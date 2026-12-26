@@ -609,6 +609,14 @@ func (r *reader) funcArgument(n *node, c *call, index int) value {
 	case c == nil:
 		return unread
 	case c.site != nil && c.site.Call.TupleArgs:
+		for _, argument := range c.site.Call.Funcs {
+			if argument.Index == index && len(argument.From) == 1 {
+				from := argument.From[0]
+				if from.Kind == program.ReadOutside && from.Result == index && strings.HasPrefix(n.fn.Package.Strings[from.Name], "context.") {
+					return r.read(n, from)
+				}
+			}
+		}
 		return unread
 	case r.layerTable.calls[c].runs == "wrap":
 		return value{kind: program.ReadNil}

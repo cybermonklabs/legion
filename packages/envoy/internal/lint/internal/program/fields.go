@@ -35,10 +35,25 @@ type TextMap struct {
 
 func fieldKey(info *types.Info, x *ast.SelectorExpr) (string, bool) {
 	selection, ok := info.Selections[x]
-	if !ok || selection.Kind() != types.FieldVal || len(selection.Index()) != 1 || !isString(selection.Obj().Type()) {
+	if !ok || selection.Kind() != types.FieldVal || !isString(selection.Obj().Type()) {
 		return "", false
 	}
-	return structField(selection.Recv(), selection.Obj().Name())
+	owner := selection.Recv()
+	path := selection.Index()
+	if len(path) == 0 || len(path) > 16 {
+		return "", false
+	}
+	for _, index := range path[:len(path)-1] {
+		if pointer, ok := types.Unalias(owner).(*types.Pointer); ok {
+			owner = pointer.Elem()
+		}
+		fields, ok := owner.Underlying().(*types.Struct)
+		if !ok || index < 0 || index >= fields.NumFields() {
+			return "", false
+		}
+		owner = fields.Field(index).Type()
+	}
+	return structField(owner, selection.Obj().Name())
 }
 
 func structField(t types.Type, field string) (string, bool) {

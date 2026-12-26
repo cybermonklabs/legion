@@ -341,6 +341,15 @@ func (b *builder) recordAssignedVars() {
 	for _, file := range b.sources {
 		ast.Inspect(file, func(visited ast.Node) bool {
 			switch x := visited.(type) {
+			case *ast.AssignStmt:
+				for _, target := range x.Lhs {
+					switch ast.Unparen(target).(type) {
+					case *ast.IndexExpr, *ast.StarExpr:
+						if variable := collectionAlias(b.pass.TypesInfo, target); !packageLevel(variable) {
+							add(variable)
+						}
+					}
+				}
 			case *ast.UnaryExpr:
 				if x.Op == token.AND {
 					add(collectionAlias(b.pass.TypesInfo, x.X))

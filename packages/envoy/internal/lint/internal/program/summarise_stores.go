@@ -243,7 +243,9 @@ func (b *builder) readStores(root ast.Node, n *node, table *storeTable) {
 				}
 			}
 			if key, value := contextStore(info, x); key != "" {
-				if _, isFunc := info.TypeOf(value).Underlying().(*types.Signature); isFunc {
+				_, isFunc := info.TypeOf(value).Underlying().(*types.Signature)
+				_, boxed := info.TypeOf(value).Underlying().(*types.Interface)
+				if isFunc || boxed {
 					b.storeFunc(table.of(key), value, n)
 				}
 			}

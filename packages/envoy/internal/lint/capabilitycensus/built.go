@@ -3,6 +3,7 @@ package capabilitycensus
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"go/ast"
 	"go/types"
 	"maps"
@@ -12,25 +13,31 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
 type builtCode struct {
-	funcs     map[string]*program.TextFunc
-	decls     map[string]*program.TextDeclaration
-	hashes    map[string]string
-	unread    map[string][]string
-	assigned  map[string]bool
-	taken     map[string]bool
-	callers   map[string][]textCall
-	fields    map[string][]program.FieldLiteral
-	stored    map[string]bool
-	maps      map[string]*program.TextMap
-	mapWrites map[string]bool
-	called    map[string]bool
-	built     map[builtKey]builtText
-	rendered  map[*program.Text]rendering
-	joins     map[*program.Text][]string
-	takes     map[string]bool
+	funcs           map[string]*program.TextFunc
+	decls           map[string]*program.TextDeclaration
+	initializations map[string]effectiveTextDeclaration
+	collections     *collectionProofs
+	program         *program.Program
+	conditions      []program.ProofCondition
+	conditioned     map[string]*builtCode
+	hashes          map[string]string
+	unread          map[string][]string
+	assigned        map[string]bool
+	taken           map[string]bool
+	callers         map[string][]textCall
+	fields          map[string][]program.FieldLiteral
+	stored          map[string]bool
+	maps            map[string]*program.TextMap
+	mapWrites       map[string]bool
+	called          map[string]bool
+	built           map[builtKey]builtText
+	rendered        map[*program.Text]rendering
+	joins           map[*program.Text][]string
+	takes           map[string]bool
 }
 
 type textCall struct {
@@ -40,10 +47,16 @@ type textCall struct {
 }
 
 func newBuiltCode(prog *program.Program) *builtCode {
+	return newBuiltCodeUnder(prog, nil)
+}
+
+func newBuiltCodeUnder(prog *program.Program, conditions []program.ProofCondition) *builtCode {
 	code := &builtCode{funcs: map[string]*program.TextFunc{}, decls: map[string]*program.TextDeclaration{}, hashes: map[string]string{}, unread: map[string][]string{},
 		assigned: map[string]bool{}, taken: map[string]bool{}, callers: map[string][]textCall{}, fields: map[string][]program.FieldLiteral{},
 		stored: map[string]bool{}, maps: map[string]*program.TextMap{}, mapWrites: map[string]bool{}, called: map[string]bool{},
 		built: map[builtKey]builtText{}, rendered: map[*program.Text]rendering{}, joins: map[*program.Text][]string{}, takes: map[string]bool{}}
+	code.program = prog
+	code.conditions = slices.Clone(conditions)
 	hashNames := map[string][]string{}
 	for _, pkg := range prog.Packages {
 		for index := range pkg.Texts {
@@ -81,6 +94,8 @@ func newBuiltCode(prog *program.Program) *builtCode {
 			code.called[name] = true
 		}
 	}
+	code.collections = newCollectionProofs(prog)
+	code.installInitializations(prog)
 	named := map[string]string{}
 	namedUnread := map[string][]string{}
 	for name, fn := range code.funcs {
@@ -109,7 +124,7 @@ func newBuiltCode(prog *program.Program) *builtCode {
 			}
 		}
 		for index := range pkg.Declarations {
-			declared := &pkg.Declarations[index]
+			declared, _, _ := code.effectiveDeclaration(pkg.Declarations[index].Name)
 			holder := &program.TextFunc{Name: declared.Name, Code: declared.Code}
 			var calls func(text program.Text)
 			calls = func(text program.Text) {
@@ -124,6 +139,23 @@ func newBuiltCode(prog *program.Program) *builtCode {
 		}
 	}
 	return code
+}
+
+func (code *builtCode) underConditions(conditions []program.ProofCondition) *builtCode {
+	if reflect.DeepEqual(code.conditions, conditions) {
+		return code
+	}
+	encoded, _ := json.Marshal(conditions)
+	key := string(encoded)
+	if held := code.conditioned[key]; held != nil {
+		return held
+	}
+	if code.conditioned == nil {
+		code.conditioned = map[string]*builtCode{}
+	}
+	held := newBuiltCodeUnder(code.program, conditions)
+	code.conditioned[key] = held
+	return held
 }
 
 func (code *builtCode) withNames(line, own string, names []string) string {
@@ -196,11 +228,15 @@ func (code *builtCode) functionCode(name string) string {
 }
 
 func (code *builtCode) ownCode(name string) string {
+	return code.ownCodeUnder(name, code.conditions)
+}
+
+func (code *builtCode) ownCodeUnder(name string, conditions []program.ProofCondition) string {
 	if len(code.unread[name]) > 0 {
 		return ""
 	}
 	if fn := code.funcs[name]; fn != nil {
-		if code.funcCode(fn) == "" {
+		if code.funcCodeUnder(fn, conditions) == "" {
 			return ""
 		}
 		return fn.Code
@@ -209,23 +245,35 @@ func (code *builtCode) ownCode(name string) string {
 }
 
 func (code *builtCode) funcCode(fn *program.TextFunc) string {
+	return code.funcCodeUnder(fn, code.conditions)
+}
+
+func (code *builtCode) funcCodeUnder(fn *program.TextFunc, conditions []program.ProofCondition) string {
 	lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
-	if !code.statementCode(fn, lines) {
+	if !code.statementCodeUnder(fn, lines, conditions) {
 		return ""
 	}
 	return linesHash(lines)
 }
 
 func (code *builtCode) statementCode(fn *program.TextFunc, lines map[string]bool) bool {
+	return code.statementCodeUnder(fn, lines, code.conditions)
+}
+
+func (code *builtCode) statementCodeUnder(fn *program.TextFunc, lines map[string]bool, conditions []program.ProofCondition) bool {
 	if fn.Code == "" || len(code.unread[fn.Name]) > 0 {
 		return false
 	}
-	return code.statementDependencies(fn, lines)
+	return code.statementDependenciesUnder(fn, lines, conditions)
 }
 
 func (code *builtCode) statementDependencies(fn *program.TextFunc, lines map[string]bool) bool {
+	return code.statementDependenciesUnder(fn, lines, code.conditions)
+}
+
+func (code *builtCode) statementDependenciesUnder(fn *program.TextFunc, lines map[string]bool, conditions []program.ProofCondition) bool {
 	for _, text := range fn.Built {
-		if _, unread := code.followFrom(fn, text, lines, false); len(unread) > 0 {
+		if _, unread := code.followSourcesUnder(fn, text, lines, nil, false, conditions); len(unread) > 0 {
 			return false
 		}
 	}
@@ -233,12 +281,12 @@ func (code *builtCode) statementDependencies(fn *program.TextFunc, lines map[str
 		if slices.ContainsFunc(fn.Built, func(text program.Text) bool { return reflect.DeepEqual(text, sent.Text) }) {
 			continue
 		}
-		if _, unread := code.followFrom(fn, sent.Text, lines, false); len(unread) > 0 {
+		if _, unread := code.followSourcesUnder(fn, sent.Text, lines, nil, false, conditions); len(unread) > 0 {
 			return false
 		}
 	}
 	for _, text := range fn.PinSent {
-		if _, unread := code.followFrom(fn, text, lines, false); len(unread) > 0 {
+		if _, unread := code.followSourcesUnder(fn, text, lines, nil, false, conditions); len(unread) > 0 {
 			return false
 		}
 	}
@@ -257,9 +305,10 @@ func (code *builtCode) pinned(name string) (hash string, found bool) {
 			hashes = append(hashes, code.functionCode(full))
 		}
 	}
-	for full, declared := range code.decls {
+	for full := range code.decls {
 		if shortName(full) == name {
-			lines := map[string]bool{"decl " + declared.Name + " " + declared.Code: true}
+			declared, _, _ := code.effectiveDeclaration(full)
+			lines := map[string]bool{}
 			if _, unread := code.followFrom(&program.TextFunc{Name: declared.Name, Code: declared.Code},
 				program.Text{Kind: program.TextDecl, Name: declared.Name}, lines, false); len(unread) > 0 {
 				hashes = append(hashes, "")
@@ -277,17 +326,18 @@ func (code *builtCode) pinned(name string) (hash string, found bool) {
 func (code *builtCode) codeOf(names []string) (hash string, missing []string) {
 	lines := map[string]bool{}
 	for _, name := range names {
-		switch fn, declared, hashed := code.funcs[name], code.decls[name], code.hashes[name]; {
+		declared, _, _ := code.effectiveDeclaration(name)
+		switch fn, hashed := code.funcs[name], code.hashes[name]; {
 		case fn != nil && code.ownCode(name) != "":
 			lines["func "+fn.Name+" "+fn.Code] = true
 		case declared != nil && declared.Code != "":
-			lines["decl "+declared.Name+" "+declared.Code] = true
 			checked := map[string]bool{}
 			_, unread := code.followFrom(&program.TextFunc{Name: declared.Name, Code: declared.Code},
 				program.Text{Kind: program.TextDecl, Name: declared.Name}, checked, false)
 			if len(unread) > 0 || linesHash(checked) == "" {
 				missing = append(missing, name)
 			}
+			maps.Copy(lines, checked)
 		case hashed != "" && code.ownCode(name) != "":
 			lines["func "+name+" "+hashed] = true
 		default:
@@ -318,6 +368,10 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 }
 
 func (code *builtCode) followSources(in *program.TextFunc, text program.Text, lines, sources map[string]bool, supplier bool) ([]string, []string) {
+	return code.followSourcesUnder(in, text, lines, sources, supplier, code.conditions)
+}
+
+func (code *builtCode) followSourcesUnder(in *program.TextFunc, text program.Text, lines, sources map[string]bool, supplier bool, conditions []program.ProofCondition) ([]string, []string) {
 	record := func(line string, proofOnly bool) {
 		lines[line] = true
 		if sources != nil && !proofOnly {
@@ -331,6 +385,7 @@ func (code *builtCode) followSources(in *program.TextFunc, text program.Text, li
 	}
 	seen := map[string]bool{}
 	visited, exhausted := 0, false
+	opaque := false
 	type frame struct {
 		fn       *program.TextFunc
 		args     []program.Text
@@ -338,6 +393,17 @@ func (code *builtCode) followSources(in *program.TextFunc, text program.Text, li
 		depth    int
 		supplier bool
 	}
+	type memoKey struct {
+		at                *frame
+		text, seen        string
+		proofOnly, opaque bool
+	}
+	type memoValue struct {
+		lines, sources   map[string]bool
+		seen             []string
+		others, unpinned []string
+	}
+	memo := map[memoKey]memoValue{}
 	var visit func(at *frame, text program.Text, proofOnly bool)
 	visit = func(at *frame, text program.Text, proofOnly bool) {
 		if exhausted {
@@ -350,23 +416,75 @@ func (code *builtCode) followSources(in *program.TextFunc, text program.Text, li
 			exhausted = true
 			return
 		}
+		for _, fault := range code.checkCollectionObligations(text.Obligations, conditions, lines) {
+			unheld(fault)
+		}
 		switch text.Kind {
+		case program.TextConst:
+			if sources != nil && !proofOnly && opaque {
+				sources["literal "+sqltext.Collapse(text.Name)] = true
+			}
 		case program.TextDecl:
-			declared := code.decls[text.Name]
+			declared, faults, assigned := code.effectiveDeclaration(text.Name)
 			if declared == nil {
 				unheld("the declaration " + text.Name + ", which the census holds no summary of")
 				return
 			}
 			record("decl "+declared.Name+" "+declared.Code, proofOnly)
+			for _, fault := range faults {
+				unheld(fault)
+			}
 			if seen["decl "+declared.Name] {
 				return
 			}
 			seen["decl "+declared.Name] = true
-			if declared.Var && code.assigned[declared.Name] {
+			if declared.Var && assigned {
 				unheld("the package-level variable " + declared.Name + ", which a function of the module assigns")
+			}
+			if declared.Var {
+				for _, fault := range code.packageVarCallFaults(declared.Name, conditions, lines) {
+					unheld(fault)
+				}
 			}
 			visit(&frame{fn: &program.TextFunc{Name: declared.Name}}, declared.Value, proofOnly)
 		case program.TextCall:
+			encoded, _ := json.Marshal(text)
+			key := memoKey{at: at, text: string(encoded), seen: strings.Join(slices.Sorted(maps.Keys(seen)), "\x00"), proofOnly: proofOnly, opaque: opaque}
+			if held, ok := memo[key]; ok {
+				maps.Copy(lines, held.lines)
+				if sources != nil {
+					maps.Copy(sources, held.sources)
+				}
+				for _, name := range held.seen {
+					seen[name] = true
+				}
+				others = append(others, held.others...)
+				unpinned = append(unpinned, held.unpinned...)
+				return
+			}
+			outerLines, outerSources := lines, sources
+			lines = map[string]bool{}
+			if sources != nil {
+				sources = map[string]bool{}
+			}
+			firstOther, firstUnpinned := len(others), len(unpinned)
+			defer func() {
+				slices.Sort(others[firstOther:])
+				others = others[:firstOther+len(slices.Compact(others[firstOther:]))]
+				slices.Sort(unpinned[firstUnpinned:])
+				unpinned = unpinned[:firstUnpinned+len(slices.Compact(unpinned[firstUnpinned:]))]
+				if !exhausted {
+					memo[key] = memoValue{
+						lines: lines, sources: sources, seen: slices.Sorted(maps.Keys(seen)),
+						others: slices.Clone(others[firstOther:]), unpinned: slices.Clone(unpinned[firstUnpinned:]),
+					}
+				}
+				maps.Copy(outerLines, lines)
+				if outerSources != nil {
+					maps.Copy(outerSources, sources)
+				}
+				lines, sources = outerLines, outerSources
+			}()
 			callee := code.funcs[text.Name]
 			if callee == nil {
 				if text.Result != 0 {
@@ -470,15 +588,18 @@ func (code *builtCode) followSources(in *program.TextFunc, text program.Text, li
 				visit(at, each, proofOnly)
 			}
 		case program.TextOther:
-			if text.Unpinned {
+			if text.Unpinned && len(text.Obligations) == 0 {
 				unheld(text.Name + " in " + at.fn.Name)
 				lines[""] = true
-			} else {
+			} else if len(text.Obligations) == 0 {
 				others = append(others, text.Name+" in "+at.fn.Name)
 			}
+			held := opaque
+			opaque = true
 			for _, each := range text.Of {
 				visit(at, each, proofOnly)
 			}
+			opaque = held
 		case program.TextField:
 			if line, other := code.field(text.Name); other != "" {
 				others = append(others, other+" in "+at.fn.Name)

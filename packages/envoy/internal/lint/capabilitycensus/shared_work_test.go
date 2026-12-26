@@ -11,9 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
 const (
@@ -941,4 +943,82 @@ func TestAFuncValueOfPackageContextRunsContextsCodeAndAModuleFuncValueStillFault
 	tree, share := sharedTree(t, contextValueRows, nilStrip, "\n")
 	linttest.Expect(t, sharedReports(t, tree, sharedCensus(t)),
 		unfollowed(t, share, spotAt("held = makeStop(ctx)"), "stored in held", "makeStop(ctx)"))
+	t.Run("tuple parent effects and unknown origins", func(t *testing.T) {
+		const path = "github.com/sjawhar/envoy/internal/contextcallbacks"
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/callbacks.go": `package contextcallbacks
+import "context"
+var opaque func()
+var supplier = context.WithCancel
+type custom struct { context.Context }
+func (c custom) Err() error { opaque(); return nil }
+func accept(_ context.Context, cancel context.CancelFunc) { defer cancel() }
+func modulePair(ctx context.Context) (context.Context, context.CancelFunc) { return ctx, opaque }
+func parent(ctx context.Context) { accept(context.WithCancel(custom{ctx})) }
+func module(ctx context.Context) { accept(modulePair(ctx)) }
+func indirect(ctx context.Context) { accept(supplier(ctx)) }
+`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanup()
+		inspect := &analysis.Analyzer{
+			Name:     "tuplecontextcallbacks",
+			Doc:      "checks tuple cancellation callbacks retain parent effects and unknown origins",
+			Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+				r := &reader{
+					pass: pass, prog: prog, nodes: map[*program.Func]*node{}, named: map[string][]*node{},
+					funcsRead: map[funcsKey]funcs{}, storedNames: map[string]string{},
+				}
+				r.declare(nil)
+				for _, n := range r.all {
+					r.readCalls(n)
+				}
+				for _, row := range []struct {
+					caller string
+					method bool
+					unread bool
+				}{
+					{caller: "parent", method: true},
+					{caller: "module", unread: true},
+					{caller: "indirect", unread: true},
+				} {
+					caller := r.nodes[prog.Func(path, row.caller)]
+					if caller == nil {
+						t.Fatalf("the summary omitted contextcallbacks.%s", row.caller)
+					}
+					var found bool
+					for _, c := range caller.calls {
+						if c.site.Callee.Path != path || c.site.Callee.Name != "accept" {
+							continue
+						}
+						found = true
+						got := r.argumentFuncs(caller, c, 1)
+						wantFunctions := 0
+						if row.method {
+							wantFunctions = 1
+						}
+						if got.unread != row.unread || got.inert != !row.unread || len(got.fns) != wantFunctions {
+							t.Errorf("%s callback origins = %+v, want %d function(s), unread %t and inert %t",
+								row.caller, got, wantFunctions, row.unread, !row.unread)
+						}
+						if row.method && len(got.fns) == 1 && got.fns[0].fn != prog.Func(path, "custom.Err") {
+							t.Errorf("%s callback runs %s, want custom.Err", row.caller, got.fns[0].name)
+						}
+						for _, index := range []int{-1, 0, 2} {
+							if got := r.funcArgument(caller, c, index); got.kind != program.ReadUnread {
+								t.Errorf("%s callback slot %d = %v, want ReadUnread", row.caller, index, got.kind)
+							}
+						}
+					}
+					if !found {
+						t.Errorf("%s has no summarized accept call", row.caller)
+					}
+				}
+				return nil, nil
+			},
+		}
+		analysistest.Run(t, dir, inspect, path)
+	})
 }

@@ -1,6 +1,9 @@
 package capabilitycensus
 
 import (
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
@@ -98,5 +101,117 @@ func TestForwardedActualProofKeepsItsDependenciesWithinTheBound(t *testing.T) {
 	}
 	if pin, unread := check("select 1", true); pin != "" || len(unread) == 0 {
 		t.Errorf("an assigned forwarded dependency supplies pin %q with unread %q", pin, unread)
+	}
+	t.Run("shared call graph", func(t *testing.T) {
+		check := func(body string, assigned bool) (string, []string, map[string]bool) {
+			parameter := program.Text{Kind: program.TextParam}
+			functions := []program.TextFunc{{Name: "m.branch0", Code: "branch0", Returns: []program.Text{parameter}}}
+			for depth := 1; depth <= 17; depth++ {
+				called := program.Text{Kind: program.TextCall, Name: functions[depth-1].Name, Of: []program.Text{parameter}}
+				functions = append(functions, program.TextFunc{
+					Name: "m.branch" + strconv.Itoa(depth), Code: "branch" + strconv.Itoa(depth),
+					Returns: []program.Text{{Kind: program.TextJoin, Of: []program.Text{called, called}}},
+				})
+			}
+			pkg := &program.Package{
+				Texts: functions,
+				Declarations: []program.TextDeclaration{{
+					Name: leaf, Code: body, Var: true, Value: program.Text{Kind: program.TextConst, Name: body},
+				}},
+			}
+			if assigned {
+				pkg.AssignedVars = []string{leaf}
+			}
+			code := newBuiltCode(&program.Program{Packages: []*program.Package{pkg}})
+			text := program.Text{Kind: program.TextCall, Name: "m.branch17", Of: []program.Text{{Kind: program.TextDecl, Name: leaf}}}
+			lines := map[string]bool{}
+			_, hard := code.followSources(&program.TextFunc{Name: "m.read", Code: "read"}, text, lines, nil, false)
+			return linesHash(lines), hard, lines
+		}
+		first, hard, lines := check("select 1", false)
+		if first == "" || len(hard) > 0 {
+			t.Fatalf("a finite shared call graph exhausts its proof: hash %q, hard %q", first, hard)
+		}
+		for depth := 0; depth <= 17; depth++ {
+			name := "branch" + strconv.Itoa(depth)
+			if !lines["func m."+name+" "+name] {
+				t.Errorf("shared call proof drops %s", name)
+			}
+		}
+		if second, hard, _ := check("select 2", false); second == "" || second == first || len(hard) > 0 {
+			t.Errorf("shared call proof loses changed supplier: first %q, second %q, hard %q", first, second, hard)
+		}
+		if hash, hard, _ := check("select 1", true); hash != "" || len(hard) == 0 {
+			t.Errorf("shared call proof hides assigned supplier: hash %q, hard %q", hash, hard)
+		}
+	})
+}
+
+func TestOpaqueActualProofKeepsExecutedSQLSources(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"built", "sent", "pin-sent"} {
+		t.Run(kind, func(t *testing.T) {
+			nested := program.TextFunc{Name: "m.nested", Code: "nested", Returns: []program.Text{{Kind: program.TextConst, Name: "id"}}}
+			write := program.Text{Kind: program.TextDecl, Name: "m.write"}
+			switch kind {
+			case "built":
+				nested.Built = []program.Text{write}
+			case "sent":
+				nested.Sent = []program.SentText{{Text: write}}
+			case "pin-sent":
+				nested.PinSent = []program.Text{write}
+			}
+			code := newBuiltCode(&program.Program{Packages: []*program.Package{{
+				Texts: []program.TextFunc{
+					{Name: "m.ignore", Code: "ignore", Returns: []program.Text{{Kind: program.TextConst, Name: "select 1"}}},
+					nested,
+				},
+				Declarations: []program.TextDeclaration{{
+					Name: "m.write", Code: "write", Value: program.Text{Kind: program.TextConst, Name: "delete from rows"},
+				}},
+			}}})
+			text := program.Text{Kind: program.TextCall, Name: "m.ignore", Of: []program.Text{{
+				Kind: program.TextOther, Name: "the call external",
+				Of: []program.Text{{Kind: program.TextCall, Name: "m.nested"}},
+			}}}
+			lines, sources := map[string]bool{}, map[string]bool{}
+			others, hard := code.followSources(&program.TextFunc{Name: "m.Read", Code: "read"}, text, lines, sources, false)
+			if linesHash(lines) == "" || len(others) != 0 || len(hard) != 0 {
+				t.Errorf("ignored ordinary opacity changes dependency proof: hash %q, leaves %q, hard %q", linesHash(lines), others, hard)
+			}
+			if !sources["decl m.write write"] {
+				t.Errorf("executed %s SQL inside an ignored opaque actual loses its source: %v", kind, sources)
+			}
+			if !sources["func m.nested nested"] {
+				t.Errorf("executed %s SQL loses its containing function's source: %v", kind, sources)
+			}
+		})
+	}
+}
+
+func TestOpaqueActualHardFailuresCannotSupplyRawPins(t *testing.T) {
+	t.Parallel()
+	for _, semantic := range []bool{false, true} {
+		for _, hard := range []bool{false, true} {
+			opaque := program.Text{Kind: program.TextOther, Name: "the call external", Of: []program.Text{{
+				Kind: program.TextOther, Name: "failed dependency", Unpinned: hard,
+			}}}
+			code := newBuiltCode(&program.Program{Packages: []*program.Package{{
+				Texts: []program.TextFunc{{Name: "m.ignore", Code: "ignore", Returns: []program.Text{{Kind: program.TextConst, Name: "select 1"}}}},
+			}}})
+			text := opaque
+			if !semantic {
+				text = program.Text{Kind: program.TextCall, Name: "m.ignore", Of: []program.Text{opaque}}
+			}
+			lines := map[string]bool{}
+			others, unpinned := code.followSources(&program.TextFunc{Name: "m.Read", Code: "read"}, text, lines, nil, false)
+			if (linesHash(lines) == "") != hard || (len(unpinned) > 0) != hard {
+				t.Errorf("semantic %t, hard %t keeps raw hash %q and failures %q", semantic, hard, linesHash(lines), unpinned)
+			}
+			ordinary := slices.ContainsFunc(others, func(why string) bool { return strings.Contains(why, "the call external") })
+			if ordinary != semantic {
+				t.Errorf("semantic %t, hard %t keeps ordinary opaque leaf %t: %q", semantic, hard, ordinary, others)
+			}
+		}
 	}
 }

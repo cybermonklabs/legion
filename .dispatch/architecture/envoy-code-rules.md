@@ -4,3 +4,7 @@ parent: envoy
 depends_on: {dispatch-api: build, dispatch-docs: build, dispatch-pmdoc: build, dispatch-refs: build, dispatch-graph: build, dispatch-store: build, dispatch-platform: build, dispatch-delivery: build, envoy-listener: build, envoy: build, pgmigrate: build, clock: build}
 paths: [packages/envoy/internal/lint, packages/envoy/cmd/code-rules]
 ---
+
+Dependency pins compose collection effects and storage transfers from each module package's own summary; an external collection call needs an explicit versioned contract, checked configuration and callback effects.
+Initialization proofs keep the declared and pre-store values beside every supported initialization store, with one phase-independent union for all pin consumers.
+Conditional callback evidence belongs to its consumer's immutable proof view; missing storage, result or callback provenance refuses a pin.

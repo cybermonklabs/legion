@@ -28,6 +28,7 @@ type queryer interface { Exec(context.Context, string) (int, error) }
 type kinds []string
 
 var values = [...]string{"first"}
+var readOnlyValues = [...]string{"first"}
 var mutableQuery = "select 1"
 func changeQuery() { mutableQuery = "select 2" }
 func helperSQL() string { return mutableQuery }
@@ -137,11 +138,13 @@ func ReadTuple(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + 
 func ReadQuoted(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + quoted()) }
 func ReadQuotedUnchanged(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + quotedUnchanged()) }
 func ReadIgnoredOpaque(arms []string, ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + ignored(arms)) }
-func ReadUnchanged(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(unchanged(values[:]), ",")) }
+func ReadUnchanged(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(unchanged(readOnlyValues[:]), ",")) }
+func ReadMutatedUnchanged(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(unchanged(values[:]), ",")) }
 func ReadForwarded(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(forwarded(), ",")) }
 func ReadHiddenSort(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(sortedBehindHelper(), ",")) }
 func ReadSorted(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(sortedHere(), ",")) }
-func ReadExcluded(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(excluded(values[:]), ",")) }
+func ReadExcluded(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(excluded(readOnlyValues[:]), ",")) }
+func ReadMutatedExcluded(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(excluded(values[:]), ",")) }
 func ReadLiteral(ctx context.Context, q queryer) {
 	run := func() { _, _ = q.Exec(ctx, helperSQL()) }
 	run()
@@ -172,7 +175,7 @@ func ReadNested(ctx context.Context, q queryer) {
 		t.Fatal("the analyzer produced no program")
 	}
 	code := newBuiltCode(prog)
-	for _, name := range []string{"ReadDirect", "ReadParameter", "ReadAlias", "ReadClosure", "ReadConverted", "ReadClipped", "ReadTuple", "ReadForwarded", "ReadHiddenSort", "ReadQuoted", "ReadLiteral", "ReadCaptured", "ReadNested"} {
+	for _, name := range []string{"ReadDirect", "ReadParameter", "ReadAlias", "ReadClosure", "ReadConverted", "ReadClipped", "ReadTuple", "ReadForwarded", "ReadHiddenSort", "ReadQuoted", "ReadLiteral", "ReadCaptured", "ReadNested", "ReadMutatedUnchanged", "ReadMutatedExcluded"} {
 		full := path + "." + name
 		if got := code.functionCode(full); got != "" {
 			t.Errorf("%s supplies function pin %q despite an unproved collection mutation or result", name, got)
@@ -941,5 +944,106 @@ func Write(ctx context.Context, q queryer, itemID string) {
 	hard := collect(t, strings.Replace(source, `Read(ctx, q, "rows", itemID)`, `Read(ctx, q, "rows", mutableID)`, 1))
 	if hard.hash != "" {
 		t.Errorf("an assigned declaration in a proof-only actual supplies hash %q", hard.hash)
+	}
+}
+
+func TestOpaqueSQLSourcesScanOnlyTheirSemanticActuals(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/sqlopaque"
+	const source = `package sqlopaque
+
+import (
+	"context"
+	"strings"
+)
+
+type queryer interface { Exec(context.Context, string, ...any) (int, error) }
+const clause = "for update"
+var mutableSQL = "delete from rows"
+func assignSQL() { mutableSQL = "select 1" }
+func wrap(value string) string { return strings.ToUpper(value) }
+func ignore(value string) string { return "select 1" }
+func Read(ctx context.Context, q queryer, statement string) {
+	_, _ = q.Exec(ctx, statement)
+}
+func ReadWrapped(ctx context.Context, q queryer) {
+	_, _ = q.Exec(ctx, "select id from rows where true " + wrap(clause))
+}
+func Caller(ctx context.Context, q queryer) {
+	_, _ = q.Exec(ctx, "insert into unrelated (id) values (1)")
+	Read(ctx, q, strings.ToUpper("delete from rows"))
+}
+`
+	collect := func(t *testing.T, source string) map[string]builtText {
+		t.Helper()
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/opaque.go": source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		got := map[string]builtText{}
+		analyzer := &analysis.Analyzer{Name: "sqlopaque", Doc: "checks literals of opaque semantic SQL operands", Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+				code := newBuiltCode(prog)
+				w := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
+				for _, name := range []string{"Read", "ReadWrapped"} {
+					fn, text := prog.Func(path, name), code.funcs[path+"."+name]
+					if fn == nil || text == nil || len(text.Sent) != 1 {
+						t.Fatalf("the fixture keeps no single SQL statement of %s", name)
+					}
+					got[name] = w.build(code, writeStatement{fn: &node{fn: fn}, at: place{site: fn.Package.Site(text.Sent[0].At)}}, nil)
+				}
+				return nil, nil
+			}}
+		analysistest.Run(t, dir, analyzer, path)
+		return got
+	}
+	baseline := collect(t, source)
+	for _, row := range []struct{ name, piece string }{
+		{"Read", "delete from rows"},
+		{"ReadWrapped", "for update"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := baseline[row.name]
+			if !got.read || got.hash == "" || !slices.ContainsFunc(got.others, func(why string) bool { return strings.Contains(why, "the call strings.ToUpper") }) {
+				t.Errorf("ordinary opaque SQL loses its readable pin or leaf: read %t, hash %q, leaves %q", got.read, got.hash, got.others)
+			}
+			if !slices.Contains(got.pieces, row.piece) || !slices.Contains(got.writes, `"`+row.piece+`"`) {
+				t.Errorf("opaque semantic SQL loses literal %q from its write/lock scan: pieces %q, writes %q", row.piece, got.pieces, got.writes)
+			}
+			if slices.Contains(got.pieces, "insert into unrelated (id) values (1)") {
+				t.Errorf("opaque semantic SQL scans the proof-only caller's unrelated statement: %q", got.pieces)
+			}
+		})
+	}
+	changed := collect(t, strings.Replace(source, "insert into unrelated (id)", "insert into another_unrelated (id)", 1))
+	if got := changed["Read"]; got.hash == "" || got.hash == baseline["Read"].hash || !slices.Equal(got.writes, baseline["Read"].writes) {
+		t.Errorf("an unrelated caller edit loses its independent proof identity or changes SQL writes: hash %q, writes %q; baseline hash %q, writes %q",
+			got.hash, got.writes, baseline["Read"].hash, baseline["Read"].writes)
+	}
+	safe := strings.Replace(source, `strings.ToUpper("delete from rows")`, `strings.ToUpper("select id from rows")`, 1)
+	safe = strings.Replace(safe, `const clause = "for update"`, `const clause = "select 1"`, 1)
+	for name, got := range collect(t, safe) {
+		if got.hash == "" || got.hash == baseline[name].hash || len(got.others) == 0 || len(got.writes) != 0 {
+			t.Errorf("safe opaque %s loses its changed pin or invents a write: hash %q, leaves %q, writes %q", name, got.hash, got.others, got.writes)
+		}
+	}
+	ignored := collect(t, strings.Replace(source, `strings.ToUpper("delete from rows")`, `ignore(strings.ToUpper("delete from rows"))`, 1))["Read"]
+	if ignored.hash == "" || len(ignored.others) != 0 || len(ignored.writes) != 0 {
+		t.Errorf("an ignored ordinary opaque actual becomes semantic SQL: hash %q, leaves %q, writes %q", ignored.hash, ignored.others, ignored.writes)
+	}
+	folded := collect(t, strings.Replace(source, `Read(ctx, q, strings.ToUpper("delete from rows"))`,
+		`const query = "de" + "lete from rows"; Read(ctx, q, strings.ToUpper(query))`, 1))["Read"]
+	if folded.hash == "" || !slices.Contains(folded.writes, `"delete from rows"`) {
+		t.Errorf("a represented local constant loses its opaque SQL scan: hash %q, pieces %q, writes %q", folded.hash, folded.pieces, folded.writes)
+	}
+	hard := collect(t, strings.Replace(source, `strings.ToUpper("delete from rows")`, `strings.ToUpper(mutableSQL)`, 1))["Read"]
+	if hard.hash != "" || !slices.ContainsFunc(hard.others, func(why string) bool { return strings.Contains(why, "which a function of the module assigns") }) {
+		t.Errorf("an opaque semantic actual hides a hard dependency failure: hash %q, leaves %q", hard.hash, hard.others)
+	}
+	ignoredHard := collect(t, strings.Replace(source, `strings.ToUpper("delete from rows")`, `ignore(strings.ToUpper(mutableSQL))`, 1))["Read"]
+	if ignoredHard.hash != "" || !slices.ContainsFunc(ignoredHard.others, func(why string) bool { return strings.Contains(why, "which a function of the module assigns") }) {
+		t.Errorf("an ignored opaque actual hides a hard dependency failure: hash %q, leaves %q", ignoredHard.hash, ignoredHard.others)
 	}
 }

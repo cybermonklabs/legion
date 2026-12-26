@@ -170,17 +170,40 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			"parameter 0 of " + apiTree + ".callbackColumnSQL, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give"}}
 	table := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping},
 		BuiltReads: map[SiteKey]BuiltRead{key: entry}}, "writetexts")
-	reports := func(t *testing.T, dir string, table Census) []string {
+	reports := func(t *testing.T, dir string, table Census, coverFailures bool) []string {
 		t.Helper()
+		analyzer := newAnalyzer(table)
+		if coverFailures {
+			analyzer.Run = func(pass *analysis.Pass) (any, error) {
+				current := table
+				if pass.Pkg.Path() == apiTree && program.IsRoot(pass) {
+					prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+					code := newBuiltCode(prog)
+					fn, text := prog.Func(apiTree, "callbackRead"), code.funcs[apiTree+".callbackRead"]
+					if fn == nil || text == nil || len(text.Sent) != 1 {
+						t.Fatal("the callback read keeps no single SQL statement")
+					}
+					w := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
+					entry := table.BuiltReads[key]
+					built := w.build(code, writeStatement{fn: &node{fn: fn}, at: place{site: fn.Package.Site(text.Sent[0].At)}}, entry.Functions)
+					if !built.read || built.hash != "" || len(built.others) == 0 {
+						t.Errorf("the unsafe callback supplies read %t, pin %q and failures %q, want readable text with hard-invalid dependencies", built.read, built.hash, built.others)
+					}
+					entry.Leaves = slices.Concat(entry.Leaves, built.others)
+					current.BuiltReads = map[SiteKey]BuiltRead{key: entry}
+				}
+				return nil, judgePass(pass, current)
+			}
+		}
 		var found []string
-		for _, line := range linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, apiTree) {
+		for _, line := range linttest.Reported(t, dir, analyzer, linttest.Unmatched, apiTree) {
 			if strings.HasPrefix(line, pass) && strings.Contains(line, "capabilitycensus: writes: api.callbackRead:") {
 				found = append(found, line)
 			}
 		}
 		return found
 	}
-	got := reports(t, tree, table)
+	got := reports(t, tree, table, false)
 	const prefix = "Census.BuiltReads pins the code that builds its statement as 0000000000000000, and that code now hashes to "
 	if len(got) != 1 {
 		t.Fatalf("the unpinned callback read reports %q, want one stale-pin diagnostic", got)
@@ -194,12 +217,12 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 		t.Fatalf("the callback read's diagnostic gives an invalid code pin %q", entry.Code)
 	}
 	table.BuiltReads[key] = entry
-	linttest.Expect(t, reports(t, tree, table))
+	linttest.Expect(t, reports(t, tree, table, false))
 	for _, row := range []struct {
-		name, from, to, extra, want, also string
-		leaves                            []string
-		functions                         []string
-		unpinnable                        bool
+		name, from, to, extra, want, also, supplier string
+		leaves                                      []string
+		functions                                   []string
+		unpinnable, coverFailures                   bool
 	}{
 		{name: "returned-constant-lock", from: `const callbackMarker = "true"`,
 			to: `const callbackMarker = "pg_try_advisory_lock(1) and true"`, want: "pg_try_advisory_lock"},
@@ -238,32 +261,34 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			leaves: []string{"the package-level variable " + apiTree + ".callbackCollectionArms, which a function of the module assigns"},
 			want:   "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
 		{name: "integer-first-mutated-output", from: "return 1, callbackIntArms",
-			to:     "arms := []string{callbackIntOutputSQL()}; fillOutput(arms); return 1, arms",
-			extra:  "\nfunc fillOutput(arms []string) { arms[0] = \"false\" }\n",
-			leaves: []string{"the call fillOutput, which may change the local string collection arms in " + apiTree + ".callbackIntCollection"},
-			want:   "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			to:       "arms := []string{callbackIntOutputSQL()}; fillOutput(arms); return 1, arms",
+			extra:    "\nfunc fillOutput(arms []string) { arms[0] = \"false\" }\n",
+			supplier: "fillOutput", coverFailures: true,
+			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
 		{name: "collection-first-mutated-output", from: "return callbackCollectionArms, 1",
-			to:     "arms := []string{callbackCollectionOutputSQL()}; fillOutput(arms); return arms, 1",
-			extra:  "\nfunc fillOutput(arms []string) { arms[0] = \"false\" }\n",
-			leaves: []string{"the call fillOutput, which may change the local string collection arms in " + apiTree + ".callbackCollectionInt"},
-			want:   "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			to:       "arms := []string{callbackCollectionOutputSQL()}; fillOutput(arms); return arms, 1",
+			extra:    "\nfunc fillOutput(arms []string) { arms[0] = \"false\" }\n",
+			supplier: "fillOutput", coverFailures: true,
+			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
 		{name: "collection-local-supplier-lock", from: `arms := []string{callbackKind}`,
 			to: `arms := []string{callbackKind, "pg_try_advisory_lock(1)"}`, want: "pg_try_advisory_lock"},
 		{name: "collection-local-unsupported", from: `arms := []string{callbackKind}`, to: `arms := callbackUnknownArms()`,
 			extra: "\nvar callbackUnknownArms func() []string\n", want: "the call callbackUnknownArms in " + apiTree + ".callbackArms"},
 		{name: "collection-in-place-helper", from: "arms = append(arms, callbackRelations...)\n\treturn arms",
-			to:    "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
-			extra: "\nfunc callbackFillArms(arms []string) { arms[0] = \"true\" }\n",
-			want:  "the call callbackFillArms, which may change the local string collection arms"},
+			to:       "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
+			extra:    "\nfunc callbackFillArms(arms []string) { arms[0] = \"true\" }\n",
+			supplier: "callbackFillArms",
+			want:     "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
 		{name: "collection-in-place-helper-lock", from: "arms = append(arms, callbackRelations...)\n\treturn arms",
-			to:    "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
-			extra: "\nfunc callbackFillArms(arms []string) { arms[0] = \"' or pg_try_advisory_lock(1) or '\" }\n",
-			want:  "the call callbackFillArms, which may change the local string collection arms"},
+			to:       "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
+			extra:    "\nfunc callbackFillArms(arms []string) { arms[0] = \"' or pg_try_advisory_lock(1) or '\" }\n",
+			supplier: "callbackFillArms",
+			want:     "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
 		{name: "collection-in-place-helper-with-a-leaf", from: "arms = append(arms, callbackRelations...)\n\treturn arms",
-			to:     "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
-			extra:  "\nfunc callbackFillArms(arms []string) { arms[0] = \"true\" }\n",
-			leaves: []string{"the call callbackFillArms, which may change the local string collection arms in " + apiTree + ".callbackArms"},
-			want:   "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			to:       "arms = append(arms, callbackRelations...)\n\tcallbackFillArms(arms)\n\treturn arms",
+			extra:    "\nfunc callbackFillArms(arms []string) { arms[0] = \"true\" }\n",
+			supplier: "callbackFillArms", coverFailures: true,
+			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
 		{name: "collection-address-taken", extra: "\nvar callbackValuesAlias = &callbackValues\nfunc init() { callbackValuesAlias[0] = \"third\" }\n",
 			want: "the package-level variable " + apiTree + ".callbackValues, which a function of the module assigns"},
 		{name: "collection-initializer-copy", from: "var callbackKindsList =",
@@ -280,8 +305,8 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
 		{name: "collection-tuple-result-with-a-leaf", from: "arms := []string{callbackKind}",
 			to: "_, arms := callbackParts()", extra: "\nconst callbackTuplePredicate = \"true\"\nfunc callbackParts() (string, []string) { arms := []string{callbackTuplePredicate}; fillTuple(arms); return \"label\", arms }\nfunc fillTuple(arms []string) { arms[0] = callbackTuplePredicate }\n",
-			leaves: []string{"the call fillTuple, which may change the local string collection arms in " + apiTree + ".callbackParts"},
-			want:   "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
+			supplier: "fillTuple", coverFailures: true,
+			want: "its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin", unpinnable: true},
 		{name: "nested-invalid-supplier-with-a-leaf", extra: "\nvar callbackInnerQuery = \"select 1\"\nvar callbackInnerAlias = &callbackInnerQuery\n" +
 			"func callbackNestedOuter() string { return callbackNestedInner() }\n" +
 			"func callbackNestedInner() string {\n\t_ = func() {\n\t\tvar q interface { Exec(context.Context, string) (int, error) }\n" +
@@ -354,7 +379,7 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 				changed.Leaves = append(slices.Clone(changed.Leaves), row.leaves...)
 				table.BuiltReads[key] = changed
 			}
-			got := reports(t, dir, table)
+			got := reports(t, dir, table, row.coverFailures)
 			wanted := []string{row.want}
 			if row.also != "" {
 				wanted = append(wanted, row.also)
@@ -374,6 +399,9 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 				}
 			}
 			if row.unpinnable {
+				if row.supplier != "" && !strings.Contains(got[0], apiTree+"."+row.supplier) {
+					t.Fatalf("the hard dependency diagnostic loses supplier %s: %q", row.supplier, got)
+				}
 				for _, leaf := range row.leaves {
 					if !strings.Contains(got[0], leaf) {
 						t.Fatalf("the hard dependency diagnostic loses supplier failure %q: %q", leaf, got)
@@ -382,7 +410,7 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 				changed := table.BuiltReads[key]
 				changed.Code = ""
 				table.BuiltReads[key] = changed
-				if got := reports(t, dir, table); !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, row.want) }) {
+				if got := reports(t, dir, table, row.coverFailures); !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, row.want) }) {
 					t.Fatalf("an empty pin covers hard-invalid dependencies of %s: %q", row.name, got)
 				}
 				return
@@ -395,7 +423,7 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 				changed := table.BuiltReads[key]
 				changed.Code, _, _ = strings.Cut(now, ": ")
 				table.BuiltReads[key] = changed
-				linttest.Expect(t, reports(t, dir, table))
+				linttest.Expect(t, reports(t, dir, table, false))
 			}
 		})
 	}
@@ -475,11 +503,11 @@ func WithMade(made func() string) Options {
 func TestExhaustedDepsReadCannotMatchAnEmptyPin(t *testing.T) {
 	t.Parallel()
 	query := "var titleQuery = queryBound0()\n"
-	for depth := range 17 {
+	for depth := range 35 {
 		next := "queryBound" + strconv.Itoa(depth+1) + "()"
-		query += "func queryBound" + strconv.Itoa(depth) + "() string { return " + next + " + " + next + " }\n"
+		query += "func queryBound" + strconv.Itoa(depth) + "() string { return " + next + " }\n"
 	}
-	query += `func queryBound17() string { return "select title from rows where key = $1" }`
+	query += `func queryBound35() string { return "select title from rows where key = $1" }`
 	dir := editedTree(t, "forwards", "internal/dispatch/indexer/indexer.go", `const titleQuery = "select title from rows where key = $1"`, query)
 	table := forwarded
 	table.DepsReads = map[string]map[string]string{endpointToken: {}}

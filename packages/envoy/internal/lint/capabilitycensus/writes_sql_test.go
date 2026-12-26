@@ -132,7 +132,7 @@ const extensionPins = "../../bazel/postgres/extensions.bzl"
 var extensionPin = map[string]*regexp.Regexp{
 	"btree_gin":     regexp.MustCompile(`_POSTGRESQL\.format\(version = "([0-9]+)\.`),
 	"pg_textsearch": regexp.MustCompile(`/postgresql-[0-9]+-pg-textsearch_([0-9.]+)-`),
-	"vector":        regexp.MustCompile(`/postgresql-[0-9]+-pgvector_([0-9.]+)-`),
+	"vector":        regexp.MustCompile(`/postgresql-(?:[0-9]+|\{major\})-pgvector_([0-9.]+)-`),
 }
 
 func TestEachExtensionIsReadAtItsPinnedVersion(t *testing.T) {

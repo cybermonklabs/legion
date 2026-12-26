@@ -39,6 +39,11 @@ body: |-
   before child authorization, empty approved check sets continue to later
   rules, and CI-attester annotation selects stored-plan refusals in a stable
   order.
+  Callback proofs check captured string collections through queued and cut
+  execution, including consumers that read only the pin, and refuse a callback
+  whose supplier they cannot follow. Receiver proofs bind the active caller and
+  the selected construction, record writes through aliases of the object, and
+  refuse a result that no caller binding maps.
 time: 2026-12-26T00:05:00Z
 custom:
     Issue: INFRA-7640

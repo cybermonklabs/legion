@@ -22,7 +22,7 @@ const maxBuiltTexts = 1024
 func (w *writesWalk) unread(statement writeStatement, at reading) {
 	const unread = "it sends a statement whose SQL the census cannot read, so it cannot tell it from a write"
 	entry, named := w.table.BuiltReads[statement.key]
-	built := w.builder(statement, entry.Functions)
+	built := w.builder(statement, entry.Functions, entry.Uncalled)
 	if !named {
 		advice := "name the statement with a constant"
 		if built.read && built.hash != "" && len(built.others) == 0 && len(built.writes) == 0 {
@@ -121,11 +121,11 @@ type builtKey struct {
 	functions string
 }
 
-func (w *writesWalk) builder(statement writeStatement, functions []string) builtText {
+func (w *writesWalk) builder(statement writeStatement, functions, uncalled []string) builtText {
 	if w.c.code == nil {
 		w.c.code = newBuiltCode(w.c.prog)
 	}
-	code := w.c.code
+	code := w.c.code.underConditions(w.c.code.collectionConditions(uncalled, w.table.Seams))
 	key := builtKey{site: statement.key, functions: strings.Join(functions, "\n")}
 	if built, ok := code.built[key]; ok {
 		return built
@@ -136,6 +136,10 @@ func (w *writesWalk) builder(statement writeStatement, functions []string) built
 }
 
 func (w *writesWalk) build(code *builtCode, statement writeStatement, functions []string) builtText {
+	return w.buildUnder(code, statement, functions, code.conditions)
+}
+
+func (w *writesWalk) buildUnder(code *builtCode, statement writeStatement, functions []string, conditions []program.ProofCondition) builtText {
 	fn := code.funcs[textName(statement.fn)]
 	if fn == nil || statement.fn.fn == nil {
 		return builtText{}
@@ -151,9 +155,9 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 		}
 		lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
 		sources := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
-		others, _ := code.followSources(fn, sent.Text, lines, sources, false)
+		others, _ := code.followSourcesUnder(fn, sent.Text, lines, sources, false, conditions)
 		built := builtText{read: true, others: others, in: fn, text: &sent.Text}
-		if code.ownCode(fn.Name) == "" {
+		if code.ownCodeUnder(fn.Name, conditions) == "" {
 			lines[""] = true
 			built.others = append(built.others, "the function "+fn.Name+", whose dependencies the census cannot pin")
 		}
@@ -161,11 +165,11 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 			if pinned := code.funcs[name]; pinned != nil {
 				lines["func "+pinned.Name+" "+pinned.Code] = true
 				sources["func "+pinned.Name+" "+pinned.Code] = true
-				if code.ownCode(pinned.Name) == "" {
+				if code.ownCodeUnder(pinned.Name, conditions) == "" {
 					lines[""] = true
 					built.others = append(built.others, "the function "+pinned.Name+", whose dependencies the census cannot pin")
 				}
-				others, unpinned := code.followSources(pinned, program.Text{Kind: program.TextAll, Of: returnedTexts(pinned)}, lines, sources, true)
+				others, unpinned := code.followSourcesUnder(pinned, program.Text{Kind: program.TextAll, Of: returnedTexts(pinned)}, lines, sources, true, conditions)
 				built.others = append(built.others, others...)
 				if len(unpinned) > 0 {
 					lines[""] = true
@@ -173,7 +177,7 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 			} else if hash, found := code.hashes[name]; found {
 				lines["func "+name+" "+hash] = true
 				sources["func "+name+" "+hash] = true
-				if code.ownCode(name) == "" {
+				if code.ownCodeUnder(name, conditions) == "" {
 					lines[""] = true
 					built.others = append(built.others, "the function "+name+", whose dependencies the census cannot pin")
 				}
@@ -196,15 +200,19 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 					elsewhere = append(elsewhere, sent.Text)
 				}
 				placed = placedPieces(returnedTexts(held), elsewhere)
-			case kind == "decl" && code.decls[name] != nil:
-				pieces = code.decls[name].Pieces
-				placed = placedPieces([]program.Text{code.decls[name].Value}, nil)
+			case kind == "decl":
+				if declared, _, _ := code.effectiveDeclaration(name); declared != nil {
+					pieces = declared.Pieces
+					placed = placedPieces([]program.Text{declared.Value}, nil)
+				}
 			case kind == "map" && code.maps[name] != nil:
 				pieces = code.maps[name].Pieces
 			case kind == "field":
 				for _, literal := range code.fields[name] {
 					pieces = append(pieces, sqltext.Collapse(literal.Text))
 				}
+			case kind == "literal":
+				pieces = []string{rest}
 			}
 			for _, piece := range pieces {
 				built.pieces = append(built.pieces, piece)
@@ -680,9 +688,9 @@ func (r *renderer[T]) decl(name string) T {
 	if texts, ok := r.decls[name]; ok {
 		return texts
 	}
-	declared := r.code.decls[name]
+	declared, faults, assigned := r.code.effectiveDeclaration(name)
 	key := "decl " + name
-	if declared == nil || declared.Var && r.code.assigned[name] || r.active[key] {
+	if declared == nil || len(faults) > 0 || declared.Var && assigned || r.active[key] {
 		return r.read.part()
 	}
 	r.active[key] = true

@@ -216,20 +216,22 @@ type Returns struct {
 // element, and through a wrap of errors to what it wraps (fmt.Errorf's %w operands, errors.Join's
 // operands); any other value is unread.
 type Sink struct {
-	info         *types.Info
-	body         *ast.BlockStmt
-	params       []*types.Var
-	results      []*types.Var
-	recv         *types.Var
-	variadic     bool
-	locals       map[*types.Var]*assignments
-	returned     []Returns
-	read         bool
-	funcReturned *[]Returns
-	loops        []ast.Node
-	jumps        bool
-	bodies       func(*types.Func) *ast.BlockStmt
-	built        *[]ast.Expr
+	info              *types.Info
+	body              *ast.BlockStmt
+	params            []*types.Var
+	results           []*types.Var
+	recv              *types.Var
+	variadic          bool
+	locals            map[*types.Var]*assignments
+	returned          []Returns
+	read              bool
+	funcReturned      *[]Returns
+	loops             []ast.Node
+	jumps             bool
+	bodies            func(*types.Func) *ast.BlockStmt
+	built             *[]ast.Expr
+	collectionEffects func(*types.Func) *CollectionEffect
+	collectionOwner   Ref
 }
 
 type assignments struct {

@@ -107,9 +107,14 @@ func (b *builder) record() {
 	b.recordSentinels()
 	b.recordContexts()
 	b.recordRows()
+	b.recordCollectionEffects()
+	b.recordCollectionCallbackEffects()
+	b.recordCollectionReceiverFields()
 	b.recordTexts()
+	b.recordCollectionCallbackObligations()
 	b.recordAssignedVars()
 	b.recordFieldsAndMaps()
+	b.recordTextInitializations()
 	b.recordCalledExported()
 	for _, file := range b.sources {
 		for _, spec := range file.Imports {
@@ -294,7 +299,18 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 						typ = typ.(*types.Slice).Elem()
 					}
 					if isFuncType(typ) {
-						record.Funcs = append(record.Funcs, ArgFrom{Index: at, From: []Read{{Kind: ReadUnread, Name: b.str("tuple arguments the summary cannot follow")}}})
+						origin := Origin{Kind: ReadUnread, Name: "tuple arguments the summary cannot follow"}
+						if inner != nil {
+							fn := calledFunc(b.pass.TypesInfo, inner)
+							if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "context" && at < fn.Signature().Results().Len() &&
+								isFuncType(fn.Signature().Results().At(at).Type()) {
+								from := n.sink.result(inner, at, readsFunc, map[*types.Var]bool{})
+								if from.Kind == ReadOutside && from.Call == inner && from.Result == at {
+									origin = from
+								}
+							}
+						}
+						record.Funcs = append(record.Funcs, ArgFrom{Index: at, From: b.reads(n, []Origin{origin})})
 					}
 				}
 			}

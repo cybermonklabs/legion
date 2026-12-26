@@ -18,9 +18,11 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -206,6 +208,73 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 			"Census.AtCut names store.endRead as run only under a cut, which holds only while no cut reaches the capability route's context, "+
 				"and the route's row declares an as-of read (Read.AsOf asOfAnswers)"),
 	)
+}
+
+func TestACollectionRewriteConditionStaysWithItsBuiltRead(t *testing.T) {
+	t.Parallel()
+	tree := filepath.Join(analysistest.TestData(), "writesettle")
+	sourcePath := filepath.Join("src", filepath.FromSlash(apiTree), "rows_built.go")
+	source, err := os.ReadFile(filepath.Join(tree, sourcePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reader = `
+func readCollectionRewrite(ctx context.Context) error {
+	values := []string{"title"}
+	query := "select 1"
+	if rewrite, ok := ctx.Value(stepRewriteKey{}).(func([]string) string); ok {
+		query = rewrite(values)
+	}
+	var held bool
+	return sharedPool.QueryRow(ctx, query).Scan(&held)
+}
+`
+	for _, row := range []struct {
+		name, addition string
+		closed         bool
+	}{
+		{"unused unique setter", "", true},
+		{"production setter", `func useRewrite(ctx context.Context) context.Context { return WithStepRewrite(ctx, func(value string) string { return value }) }`, false},
+		{"setter value", `var savedRewriteSetter = WithStepRewrite`, false},
+		{"second setter", `func anotherRewrite(ctx context.Context, rewrite func(string) string) context.Context { return context.WithValue(ctx, stepRewriteKey{}, rewrite) }`, false},
+		{"open setter", `func openRewrite(ctx context.Context, rewrite any) context.Context { return context.WithValue(ctx, stepRewriteKey{}, rewrite) }`, false},
+		{"copied store", `type otherRewriteKey struct{}; func copiedRewrite(ctx context.Context) context.Context { return context.WithValue(ctx, stepRewriteKey{}, ctx.Value(otherRewriteKey{})) }`, false},
+		{"result store", `func unknownRewrite() func(string) string; func resultRewrite(ctx context.Context) context.Context { return context.WithValue(ctx, stepRewriteKey{}, unknownRewrite()) }`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := copiedTree(t, tree)
+			if err := os.WriteFile(filepath.Join(dir, sourcePath), append(append(slices.Clone(source), reader...), row.addition...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var code *builtCode
+			analyzer := &analysis.Analyzer{Name: "collectionrewrite", Doc: "checks scoped callback exclusion", Requires: []*analysis.Analyzer{program.Analyzer}, Run: func(pass *analysis.Pass) (any, error) {
+				code = newBuiltCode(pass.ResultOf[program.Analyzer].(*program.Result).Program())
+				return nil, nil
+			}}
+			analysistest.Run(t, dir, analyzer, apiTree)
+			if code == nil {
+				t.Fatal("the analyzer produced no callback proof")
+			}
+			name := apiTree + ".readCollectionRewrite"
+			if got := code.functionCode(name); got != "" {
+				t.Errorf("an unconditional consumer accepts the unresolved collection rewrite: %q", got)
+			}
+			conditions := code.collectionConditions([]string{apiTree + ".WithStepRewrite"}, map[string]string{"api.stepRewriteKey{}": "only the listed unused setter stores the callback"})
+			if (len(conditions) > 0) != row.closed {
+				t.Fatalf("closed callback exclusion %v, want %v", conditions, row.closed)
+			}
+			scoped := code.underConditions(conditions)
+			if got := scoped.functionCode(name); (got != "") != row.closed {
+				t.Errorf("conditioned pin %q, closed %v", got, row.closed)
+			}
+			if got := scoped.underConditions(nil).functionCode(name); got != "" {
+				t.Errorf("an unconditional consumer borrowed the scoped proof: %q", got)
+			}
+			if got := code.functionCode(name); got != "" {
+				t.Errorf("the scoped consumer changed the original graph: %q", got)
+			}
+		})
+	}
 }
 
 func TestTheCheckAdmitsTheWritersOfItsOwnLayersAlone(t *testing.T) {
