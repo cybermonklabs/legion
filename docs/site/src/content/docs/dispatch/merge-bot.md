@@ -133,11 +133,12 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
 merely the window's readiness from being in the queue. Its current head needs strict success for
-each check main's ruleset requires, at a stacked layer as at any other. In Legion, `ci` covers
-affected builds and small tests at the pull-request head; it does not test the combined group.
-While stage, drain or land mode is active, the window uses the same head-check list and requires
-strict success, so neutral and skipped runs do not count. Off and
-print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
+each check main's ruleset requires, at a stacked layer as at any other.
+In Legion, the pull-request run of `ci` covers affected builds and small tests; the run on the
+bot's staging push tests the combined group.
+While stage, drain or land mode is active, the window judges a pull request outside the merge
+queue by the same head-check list and requires strict success, so neutral and skipped runs do not count.
+Both lists exclude the window's check, by either name,
 `merge-window` or `Legion merge order`, and the bot's own `merge-bot` check: a run of App 5341240,
 which posts success on it only right before it merges, and failure when it revokes or sweeps an unused success, and a `merge-bot` that no rule pins to an App, which
 that run satisfies. A `merge-bot` that the rules take from another App is a check the bot does
@@ -147,6 +148,9 @@ run. A same-name commit status or a run from any other App does not count. The C
 window keep the newest run of each name per App, so a newer run from another App cannot hide it.
 When no rule pins the check, every producer must succeed: the newest run from each App and each
 commit status.
+Off and print modes add no strict-success rule to the window's own head readiness.
+In print mode, an unqueued pull request holds by rank only while the bot would take it, which
+needs strict success.
 
 The bot takes only a pull request whose head branch is in the repository. A pull request from a
 fork stays out of every group, in every mode and under either tester, as `from_fork`: the bot
@@ -177,8 +181,12 @@ In every mode but off, the window judges each open pull request that is not a dr
 the default branch, approved or not.
 With the event feed connected, intervening reconcile passes can read only owed repairs.
 A lost push, draft change or close can wait for the periodic whole-repository read; a recorded event gap or base move can trigger that read sooner.
-A pull request holds others by its rank while it is queued or the bot would take it at its current head.
-For an unqueued head, every fact of this section holds and the bot did not exclude it.
+A pull request confirmed in the merge queue at its head holds a conflicting pull request outside
+the queue and its stack, at any rank.
+An unqueued pull request holds by rank only if its issue is not in Backlog, its approval
+qualifies for rank and, where the bot's mode is not off, the bot would take its current head.
+An approval on an older head grants rank only when verified merges of the default branch are
+the only changes from that head to the current one.
 A member of a group the bot tests or merges holds a conflicting pull request at any rank, since it merges first.
 A fact of the bot's that the window cannot read, such as an issue's results or design gate whose read failed, leaves each verdict it could change not judged.
 The groups the bot records hold, as members or left

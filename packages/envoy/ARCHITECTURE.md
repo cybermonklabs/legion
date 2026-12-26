@@ -205,6 +205,10 @@ The three share one module, which pins their dependency versions, and one image;
   `presence` writes presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
   `presence` reads a session's presence through the caller's JetStream client (`ReadSession`).
 
+- `prtext` is the shared public parser for pull-request attribution, used by the webhook normalizer and Dispatch.
+  It imports the standard library alone, so intake links no Dispatch implementation through it.
+  Its version binds a body's carried inputs to the parser that read them; a reader accepts no inputs from another version.
+
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
   It does not exempt other imports or members in the file.
