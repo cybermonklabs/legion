@@ -13,33 +13,39 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func writeGoingRunInteraction(ctx context.Context, tx pgx.Tx, id, login, project, conversation string, at time.Time) error {
-	nodes, tuples := graphstore.AgentInteractionFacts(graphstore.AgentInteraction{
-		ID: id, Author: graphstore.AgentRunAuthor(login), Project: project, Conversation: conversation, At: at,
-	})
+func writeGoingRunInteraction(ctx context.Context, tx pgx.Tx, run graphstore.AgentInteraction) error {
+	nodes, tuples := graphstore.AgentInteractionFacts(run)
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
-		return fmt.Errorf("write the interaction of agent run %s: %w", id, err)
+		return fmt.Errorf("write the interaction of agent run %s: %w", run.ID, err)
 	}
 	return nil
 }
 
-// A caller holding a run row can write a missing node, but must not lock an existing node.
 func ensureGoingRunInteraction(ctx context.Context, tx pgx.Tx, id string) error {
-	var login, project, conversation string
-	var at time.Time
-	err := tx.QueryRow(ctx, `
+	run, err := readOwedGoingRunInteraction(ctx, tx, id)
+	if err != nil || run.ID == "" {
+		return err
+	}
+	return writeGoingRunInteraction(ctx, tx, run)
+}
+
+func readOwedGoingRunInteraction(ctx context.Context, q store.Queryer, id string) (graphstore.AgentInteraction, error) {
+	run := graphstore.AgentInteraction{ID: id}
+	var login string
+	err := q.QueryRow(ctx, `
 		select r.author_login, coalesce(r.context->>'project', ''), coalesce(r.conversation_id, r.id)::text, r.created_at
 		from going_runs r
 		where r.id = $1::uuid and r.state is not null
 		  and not exists (select 1 from graph_nodes n where n.kind = $2 and n.id = r.id::text)
-	`, id, graphstore.KindInteraction).Scan(&login, &project, &conversation, &at)
+	`, id, graphstore.KindInteraction).Scan(&login, &run.Project, &run.Conversation, &run.At)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return graphstore.AgentInteraction{}, nil
 	}
 	if err != nil {
-		return fmt.Errorf("read the interaction owed by agent run %s: %w", id, err)
+		return graphstore.AgentInteraction{}, fmt.Errorf("read the interaction owed by agent run %s: %w", id, err)
 	}
-	return writeGoingRunInteraction(ctx, tx, id, login, project, conversation, at)
+	run.Author = graphstore.AgentRunAuthor(login)
+	return run, nil
 }
 
 // Sweep removes conversations whose newest run is outside the retention window. Their graph
@@ -75,8 +81,66 @@ func Sweep(ctx context.Context, pool *store.Pool) error {
 
 const interactionNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
 
-// Take the person lock, then existing graph nodes, then run rows. Skip the whole conversation
-// rather than wait for a writer that needs one of the locks the sweep already holds.
+func sweptGoingRunFacts(ctx context.Context, q store.Queryer, ids []string) ([]graphstore.Node, []graphstore.Tuple, error) {
+	var roots, materialized []graphstore.Node
+	var tuples []graphstore.Tuple
+	for _, id := range ids {
+		node, exists, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, q, graphstore.KindInteraction, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if exists {
+			if node.State != graphstore.StateGone {
+				roots = append(roots, node)
+			}
+			continue
+		}
+		run, err := readOwedGoingRunInteraction(ctx, q, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if run.ID != "" {
+			factNodes, factTuples := graphstore.AgentInteractionFacts(run)
+			materialized = append(materialized, factNodes...)
+			tuples = append(tuples, factTuples...)
+			roots = append(roots, graphstore.Node{Kind: graphstore.KindInteraction, ID: id})
+		}
+	}
+	nodes, err := graphstore.StateNodes(ctx, q, roots, graphstore.StateGone)
+	if err != nil || len(nodes) == 0 {
+		return nil, nil, err
+	}
+	nodes = append(nodes, materialized...)
+	for _, id := range ids {
+		nodes = append(nodes, graphstore.Node{Kind: graphstore.KindInteraction, ID: id})
+	}
+	return nodes, tuples, nil
+}
+
+func lockSweptGoingRunInteractions(ctx context.Context, tx pgx.Tx, ids []string, nodes []graphstore.Node, tuples []graphstore.Tuple) (bool, error) {
+	var skipped []string
+	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.RegisterFacts(b, nodes, tuples)
+		for _, id := range ids {
+			b.Queue("", interactionNodeTaken, graphstore.KindInteraction, id).Query(func(rows pgx.Rows) error {
+				if !rows.Next() {
+					skipped = append(skipped, id)
+				}
+				return rows.Err()
+			})
+		}
+		return nil
+	})
+	if err != nil || len(skipped) == 0 {
+		return err == nil, err
+	}
+	var exists bool
+	err = tx.QueryRow(ctx, `select exists (select 1 from graph_nodes where kind = $1 and id = any($2::text[]))`,
+		graphstore.KindInteraction, skipped).Scan(&exists)
+	return !exists, err
+}
+
+// The person lock stabilizes creation and lease repair before the sweep declares its graph heads.
 func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation, login string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -96,18 +160,16 @@ func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation,
 	if err != nil || len(ids) == 0 {
 		return err
 	}
-	for _, id := range ids {
-		taken, err := tx.Exec(ctx, interactionNodeTaken, graphstore.KindInteraction, id)
-		if err != nil {
-			return err
-		}
-		if taken.RowsAffected() == 0 {
-			var exists bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from graph_nodes where kind = $1 and id = $2)`,
-				graphstore.KindInteraction, id).Scan(&exists); err != nil || exists {
-				return err
-			}
-		}
+	plannedNodes, plannedTuples, err := sweptGoingRunFacts(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+	writer := graphstore.AgentRunSweepWriter()
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(writer)); err != nil {
+		return err
+	}
+	if locked, err := lockSweptGoingRunInteractions(ctx, tx, ids, plannedNodes, plannedTuples); err != nil || !locked {
+		return err
 	}
 	rows, err = tx.Query(ctx, conversationRows+` for update skip locked`, conversation)
 	if err != nil {
@@ -124,21 +186,26 @@ func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation,
 	`, conversation, kept.Seconds()).Scan(&expired); err != nil || !expired {
 		return err
 	}
-	nodes := make([]graphstore.Node, 0, len(ids))
-	for _, id := range ids {
-		if err := ensureGoingRunInteraction(ctx, tx, id); err != nil {
+	if len(plannedNodes) != 0 {
+		nodes := make([]graphstore.Node, 0, len(ids))
+		for _, id := range ids {
+			if err := ensureGoingRunInteraction(ctx, tx, id); err != nil {
+				return err
+			}
+			node, exists, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
+			if err != nil {
+				return err
+			}
+			if exists && node.State != graphstore.StateGone {
+				nodes = append(nodes, node)
+			}
+		}
+		if len(nodes) == 0 {
+			return nil
+		}
+		if _, err := graphstore.WriteState(ctx, tx, nodes, graphstore.StateGone, time.Now().UTC(), writer); err != nil {
 			return err
 		}
-		node, exists, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
-		if err != nil {
-			return err
-		}
-		if exists && node.State != graphstore.StateGone {
-			nodes = append(nodes, node)
-		}
-	}
-	if _, err := graphstore.WriteState(ctx, tx, nodes, graphstore.StateGone, time.Now().UTC(), graphstore.AgentRunSweepWriter()); err != nil {
-		return err
 	}
 	if _, err := tx.Exec(ctx, `delete from going_runs where id = any($1::uuid[])`, ids); err != nil {
 		return err

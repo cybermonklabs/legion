@@ -281,6 +281,9 @@ func placesUnderAuthorOnly(kind, toKind, toID string) bool {
 }
 
 func Retarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) error {
+	if err := store.EnableGraphTransaction(tx, WriterOf(pointer.Who)); err != nil {
+		return err
+	}
 	moved, err := planRetarget(ctx, tx, pointer, toKind, toID)
 	if err != nil || len(moved) == 0 {
 		return err
@@ -292,7 +295,13 @@ func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID st
 	if pointer.Kind == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")
 	}
-	if err := store.ExecLockWait(ctx, tx, NodeRowLockSQL, pointer.FromKind, pointer.FromID); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.RegisterGraphNode(pointer.FromKind, pointer.FromID)
+		b.RegisterGraphNode(pointer.ToKind, pointer.ToID)
+		b.RegisterGraphNode(toKind, toID)
+		b.QueueLockWait("", NodeRowLockSQL, pointer.FromKind, pointer.FromID)
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("lock the node whose %s tuple moves: %w", pointer.Kind, err)
 	}
 	held, err := CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Kind})

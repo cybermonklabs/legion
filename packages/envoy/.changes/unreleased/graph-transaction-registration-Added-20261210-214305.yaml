@@ -1,0 +1,35 @@
+kind: Added
+body: |-
+  Dispatch document-ledger writes register their node and tuple from-end plan under one graph
+  transaction identity. Document gates retain their strongest declared mode, and later batches
+  can lock new document nodes only inside a document already held exclusively.
+  Issue creation plans the spec's block-index write at the graph open, including the author
+  nodes of decisions and readings with no author attribute. The index's later ledger batch
+  then stays within that plan.
+  Pool transactions and BeginOn transactions on idle pinned connections seal opened graph
+  identities immediately before commit or the prepared-transaction test helper's PREPARE.
+  The seal ends a commit tail: the update of the head of every node the transaction changed,
+  then the flush of the deferrable constraint groups, then the seal. A writer's last write
+  batch carries the tail (WriteBatch.SendLast), so the commit sends COMMIT alone; a
+  transaction with a BeforeCommit step gets the tail as one batch after the step. The flush
+  reads every current deferrable constraint group from the catalog, excluding the graph close
+  and other sessions' temporary schemas, quotes each schema-qualified name, sets them all
+  IMMEDIATE in one SET CONSTRAINTS, sends none where the catalog holds no group and never uses
+  SET CONSTRAINTS ALL. A failed head update or flush rolls back the transaction before the seal
+  runs. BeginOn refuses to adopt an active
+  or aborted transaction without changing it. Early constraint firing, enabled
+  graph writes in savepoints, foreign graph transactions, plan expansion and batches after
+  the seal are refused. Non-enabled transactions retain their existing savepoint writes.
+  Foreground document transactions record the resolved person or session writer and credential
+  identifiers, never credential secrets. Background passes keep their service identity; the
+  outbox's records write as the service `outbox`. Messages, broadcasts, session replies, ask
+  follows and unfollows, decision Keeps, the orphan sweep, the decisions step's catch-up, and the
+  census's role, session, block, block-reference, comment, ask, ask-follower, object and scope
+  batches now write the store in a graph transaction too.
+  Other tracked transactions keep their existing non-opening behavior. Rolling back a savepoint of
+  a pool transaction now also releases it, so later statements of that transaction run at its own
+  level. The advertised graph protocol remains 0, and graph close publishes no position or tuple
+  link.
+time: 2026-12-10T21:43:05Z
+custom:
+  Issue: INFRA-8072

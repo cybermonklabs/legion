@@ -590,7 +590,8 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 		return askRewriteWrite{}, "", err
 	}
 	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	// Dispatch itself writes the edit (reviewerActor), so its graph transaction names it.
+	documentCtx, ledger := s.joinDocuments(ctx, tx, reviewerActor)
 	defer ledger.Discard()
 	unlocked, err := s.loadAsk(ctx, tx, run.askID)
 	if err != nil {

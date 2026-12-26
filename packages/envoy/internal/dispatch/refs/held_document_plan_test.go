@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,11 +40,9 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 				At: at, Who: who, SourceEvent: cause, Asserted: true,
 			})
 	}
-	seed := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
-		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			graphstore.QueueWrite(b, nodes, tuples)
-			return nil
-		})
+	seed := storetest.RecordedWriteBatch(t, func(b *store.WriteBatch) error {
+		graphstore.QueueWrite(b, nodes, tuples)
+		return nil
 	})
 	keyed := map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
 

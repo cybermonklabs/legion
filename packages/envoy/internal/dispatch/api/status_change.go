@@ -606,12 +606,12 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		}
 		return tx.Commit(ctx)
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
+	_, ledger := s.joinDocuments(ctx, tx, run.writer.actor)
 	defer ledger.Discard()
 	if err := lockPatchOwners(ctx, tx, run.key); err != nil {
 		return err
 	}
-	commented, stored, err := s.queueIssueComment(ctx, tx, ledger, run.key, parentStatusRuleActor, body)
+	commented, stored, err := s.queueIssueComment(ctx, tx, ledger, run.key, commentRowID(), parentStatusRuleActor, body)
 	if err != nil {
 		return err
 	}

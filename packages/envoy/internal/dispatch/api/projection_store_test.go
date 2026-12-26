@@ -397,14 +397,21 @@ func requireOneTransactionPerWrite(t *testing.T, ctx context.Context, run *proje
 
 func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer projectionWriter, failBefore int, abort bool) *watchedTx {
 	t.Helper()
-	tx, err := r.database.Pool.Begin(ctx)
+	watched := &watchedTx{failBefore: failBefore, abort: abort,
+		traced: &watchedWrite{}}
+	tx, err := r.database.Pool.Begin(store.WithTransactionInstrumentForTest(ctx, func(driver pgx.Tx) pgx.Tx {
+		watched.Tx = driver
+		return watched
+	}))
 	if err != nil {
 		t.Fatalf("begin %s: %v", writer.name, err)
 	}
-	watched := &watchedTx{Tx: tx, failBefore: failBefore, abort: abort,
-		traced: &watchedWrite{}, backend: tx.Conn().PgConn().PID()}
+	if watched.Tx == nil {
+		t.Fatalf("%s's transaction was not instrumented", writer.name)
+	}
+	watched.backend = tx.Conn().PgConn().PID()
 	ctx = context.WithValue(ctx, watchedWriteKey{}, watched.traced)
-	writeErr := writer.write(ctx, watched)
+	writeErr := writer.write(ctx, tx)
 	if writeErr == nil {
 		writeErr = watched.after(ctx)
 	}
@@ -413,6 +420,20 @@ func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer pro
 	}
 	if failBefore >= 0 && writeErr == nil {
 		t.Errorf("%s ran to the end with a failure injected before statement %d", writer.name, failBefore)
+	}
+	if failBefore >= 0 {
+		if !watched.injected {
+			t.Fatalf("%s failed before reaching its injected fault: %v", writer.name, writeErr)
+		}
+		if !abort && !errors.Is(writeErr, errInjected) {
+			t.Fatalf("%s failed with %v, want the original injected writer failure", writer.name, writeErr)
+		}
+		if abort {
+			var pgErr *pgconn.PgError
+			if !errors.As(writeErr, &pgErr) || (pgErr.Code != "22012" && pgErr.Code != "25P02") {
+				t.Fatalf("%s failed with %v, want the injected division-by-zero or its aborted transaction", writer.name, writeErr)
+			}
+		}
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll %s back: %v", writer.name, err)

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -157,6 +158,12 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	defer tx.Rollback(r.Context())
+	// A follow writes the session's node and states the ask's followed_by, and an unfollow
+	// retracts it, so the transaction is a graph transaction of the actor.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
 	own, scope, err := s.loadAskOwnerAndScope(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -208,9 +215,13 @@ func (s *server) writeAskFollower(
 		}
 		return true
 	}
+	sendEvent := store.RunLastWrite
+	if readBack != nil || mutation != nil {
+		sendEvent = store.RunWrite
+	}
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
 		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
-	}), held)
+	}), held, sendEvent)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false

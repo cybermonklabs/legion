@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -98,12 +99,21 @@ func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAft
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 
 	ctx, cancel := context.WithCancel(context.Background())
-	tx, err := service.store.Pool.Begin(ctx)
+	// The cancel follows the driver's own COMMIT, under the store's transaction, which the ledger
+	// joins and whose commit path still seals its graph transaction first.
+	instrumented := false
+	tx, err := service.store.Pool.Begin(store.WithTransactionInstrumentForTest(ctx, func(driver pgx.Tx) pgx.Tx {
+		instrumented = true
+		return cancelAfterCommitTx{Tx: driver, cancel: cancel}
+	}))
 	if err != nil {
 		t.Fatalf("begin edit: %v", err)
 	}
 	defer tx.Rollback(context.Background())
-	joined, ledger := service.Join(ctx, &cancelAfterCommitTx{Tx: tx, cancel: cancel})
+	if !instrumented {
+		t.Fatal("the edit's transaction was not instrumented to cancel after its commit")
+	}
+	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	actor := model.Actor{Kind: "session", ID: "canceled-after-commit-session"}
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{
@@ -113,6 +123,9 @@ func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAft
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the ask block: %v", err)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("the successful commit did not reach cancellation: %v", ctx.Err())
 	}
 
 	owed, lastActor, err := readOwedSettlement(context.Background(), service.store.Pool, artifactID)
@@ -1024,6 +1037,9 @@ func appendCreditedTo(t *testing.T, service *Service, artifactID string, credite
 	}
 }
 
+// cancelAfterCommitTx stands between a store transaction and its driver transaction
+// (store.WithTransactionInstrumentForTest) and cancels the request's context once the driver's COMMIT
+// has succeeded, as a request whose client goes away right after its commit is.
 type cancelAfterCommitTx struct {
 	pgx.Tx
 	cancel context.CancelFunc

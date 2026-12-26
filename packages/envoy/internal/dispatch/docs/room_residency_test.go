@@ -16,6 +16,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
@@ -906,7 +907,7 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 					defer cancel()
 					_ = conn.Close(terminate)
 				}
-				tx, err := conn.Begin(ctx)
+				tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
 				if err != nil {
 					closeConn()
 					t.Fatal(err)

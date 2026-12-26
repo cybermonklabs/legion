@@ -1,21 +1,34 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 const premortemCapturePath = "packages/dispatch/e2e/fixtures/acme-1098-premortem.json"
@@ -207,6 +220,9 @@ func (r premortemRig) premortemMap() []PremortemEntry {
 func (r premortemRig) convert(entries []PremortemEntry, dryRun bool) (PremortemReport, error) {
 	r.t.Helper()
 	ctx := context.Background()
+	if dryRun {
+		ctx = store.WithRollbackOnly(ctx)
+	}
 	tx, err := r.database.Pool.Begin(ctx)
 	if err != nil {
 		r.t.Fatalf("begin the conversion: %v", err)
@@ -221,7 +237,11 @@ func (r premortemRig) convert(entries []PremortemEntry, dryRun bool) (PremortemR
 		r.t.Fatalf("the conversion answers the events %+v beside %+v, want the one document.retired of its retirement, and none where it retired nothing",
 			events, report)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(ctx); dryRun {
+		if !errors.Is(err, store.ErrRollbackOnly) {
+			r.t.Fatalf("commit the dry run: %v; want ErrRollbackOnly", err)
+		}
+	} else if err != nil {
 		r.t.Fatalf("commit the conversion: %v", err)
 	}
 	return report, nil
@@ -539,5 +559,858 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 			map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice"), http.StatusBadRequest, "INVALID_POINTER",
 			append([]string{"6", "5"}, names...)...)
 		unchanged(name)
+	}
+}
+
+// premortemProofContext marks only the conversion's statements, not the fixture's
+// background work or the concurrent risk assertion.
+type premortemProofContext struct{}
+
+type premortemPlanTrace struct {
+	explaintest.BatchRecorder
+	mu         sync.Mutex
+	queries    []string
+	beforeLock func()
+}
+
+type premortemPlanSnapshot struct {
+	statements []string
+	opens      [][]store.GraphNode
+	documents  [][]string
+	modes      [][]string
+	late       []store.GraphNode
+}
+
+func (p *premortemPlanTrace) snapshot() premortemPlanSnapshot {
+	p.mu.Lock()
+	snapshot := premortemPlanSnapshot{statements: slices.Clone(p.queries)}
+	p.mu.Unlock()
+	for _, statement := range p.Statements() {
+		snapshot.statements = append(snapshot.statements, statement.SQL)
+		if strings.Contains(statement.SQL, "public.graph_tx_open(") {
+			kinds, ids := statement.Args[3].([]string), statement.Args[4].([]string)
+			nodes := make([]store.GraphNode, len(kinds))
+			for index := range kinds {
+				nodes[index] = store.GraphNode{Kind: kinds[index], ID: ids[index]}
+			}
+			snapshot.opens = append(snapshot.opens, nodes)
+			snapshot.documents = append(snapshot.documents, slices.Clone(statement.Args[1].([]string)))
+			snapshot.modes = append(snapshot.modes, slices.Clone(statement.Args[2].([]string)))
+		}
+		if strings.Contains(statement.SQL, "public.graph_tx_lock_nodes(") {
+			kinds, ids := statement.Args[0].([]string), statement.Args[1].([]string)
+			for index := range kinds {
+				snapshot.late = append(snapshot.late, store.GraphNode{Kind: kinds[index], ID: ids[index]})
+			}
+		}
+	}
+	return snapshot
+}
+
+func (p *premortemPlanTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(premortemProofContext{}) == nil {
+		return ctx
+	}
+	p.mu.Lock()
+	p.queries = append(p.queries, data.SQL)
+	p.mu.Unlock()
+	return ctx
+}
+
+func (p *premortemPlanTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if ctx.Value(premortemProofContext{}) == nil {
+		return ctx
+	}
+	if isPremortemOwnerLockBatch(data.Batch) {
+		p.mu.Lock()
+		hook := p.beforeLock
+		p.beforeLock = nil
+		p.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}
+	return p.BatchRecorder.TraceBatchStart(ctx, conn, data)
+}
+
+func isPremortemOwnerLockBatch(batch *pgx.Batch) bool {
+	for _, query := range batch.QueuedQueries {
+		if strings.Contains(query.SQL, "public.owner_lock(") {
+			return true
+		}
+	}
+	return false
+}
+
+// premortemEveryAttemptTrace runs change before the first owner lock of every attempt of a
+// conversion, each attempt being a transaction of its own begun under the conversion's context,
+// so each attempt's locked reread meets a changed plan. change runs on the conversion's own
+// goroutine, before the attempt holds any lock, as premortemPlanTrace.beforeLock does.
+type premortemEveryAttemptTrace struct {
+	mu       sync.Mutex
+	armed    bool
+	attempts int
+	change   func()
+}
+
+func (p *premortemEveryAttemptTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(premortemProofContext{}) != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "begin") {
+		p.mu.Lock()
+		p.armed = true
+		p.mu.Unlock()
+	}
+	return ctx
+}
+
+func (p *premortemEveryAttemptTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+func (p *premortemEveryAttemptTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if ctx.Value(premortemProofContext{}) == nil || !isPremortemOwnerLockBatch(data.Batch) {
+		return ctx
+	}
+	p.mu.Lock()
+	var change func()
+	if p.armed {
+		p.armed = false
+		p.attempts++
+		change = p.change
+	}
+	p.mu.Unlock()
+	if change != nil {
+		change()
+	}
+	return ctx
+}
+
+func (p *premortemEveryAttemptTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (p *premortemEveryAttemptTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {
+}
+
+// attempted is how many attempts reached their first owner lock.
+func (p *premortemEveryAttemptTrace) attempted() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.attempts
+}
+
+func premortemProofStore(t *testing.T, rig premortemRig, trace *premortemPlanTrace) (*store.Store, uint32) {
+	t.Helper()
+	database := storetest.TracedStore(t, storetest.SingleConnection(t, rig.database), trace)
+	var pid uint32
+	if err := database.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return database, pid
+}
+
+// The shared assertion binds every conversion batch to the open's identity through
+// its PostgreSQL xid. Protocol 0 must not publish a position or link any tuple.
+func requirePremortemIdentity(t *testing.T, rig premortemRig, report PremortemReport, writer string, declared []store.GraphNode) {
+	t.Helper()
+	ctx := t.Context()
+	if report.Lens.Address == nil || len(report.Risks) != 11 {
+		t.Fatalf("conversion did not report its lens and eleven risks: %+v", report)
+	}
+	lens := strings.TrimPrefix(*report.Lens.Address, "dispatch://lens/")
+	var identity, xid, foundWriter string
+	var protocol int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select t.id::text, t.xid::text, coalesce(t.person_id, t.service), t.protocol
+		from graph_node_heads h join graph_transactions t on t.xid = h.locked_xid
+		where h.kind = 'lens' and h.id = $1
+	`, lens).Scan(&identity, &xid, &foundWriter, &protocol); err != nil {
+		t.Fatalf("conversion has no declared lens identity: %v", err)
+	}
+	if foundWriter != writer || protocol != 0 {
+		t.Fatalf("conversion writer=%q protocol=%d; want %q and 0", foundWriter, protocol, writer)
+	}
+	var identities, positions, linked, outside, events int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select
+			(select count(*) from graph_transactions where xid = $1::xid8),
+			(select count(*) from graph_commit_positions where transaction_id = $2::uuid),
+			(select count(*) from graph_tuple_transactions a join graph_tuples g using (seq)
+			 where g.xmin::text::bigint = ($1::text::bigint % 4294967296)),
+			((select count(*) from graph_tuples g
+			  where g.xmin::text::bigint = ($1::text::bigint % 4294967296)
+			  and not exists (select 1 from graph_node_heads h
+				 where h.kind = g.from_kind and h.id = g.from_id and h.locked_xid = $1::xid8))
+			 + (select count(*) from graph_nodes n
+			    where n.xmin::text::bigint = ($1::text::bigint % 4294967296)
+			    and not exists (select 1 from graph_node_heads h
+				   where h.kind = n.kind and h.id = n.id and h.locked_xid = $1::xid8))),
+			(select count(*) from graph_transaction_events where transaction_id = $2::uuid)
+	`, xid, identity).Scan(&identities, &positions, &linked, &outside, &events); err != nil {
+		t.Fatal(err)
+	}
+	if identities != 1 || positions != 0 || linked != 0 || outside != 0 || events != 0 {
+		t.Fatalf("identity=%s identities=%d positions=%d linked=%d undeclared writes=%d linked events=%d",
+			identity, identities, positions, linked, outside, events)
+	}
+	var retirements int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select count(*) from events where type=$1 and payload->>'artifact_id'=$2
+			and xmin::text::bigint=($3::text::bigint % 4294967296)
+	`, model.DocumentRetiredEventType, rig.documentID, xid).Scan(&retirements); err != nil || retirements != 1 {
+		t.Fatalf("conversion retirement did not use its one identity: events=%d, %v", retirements, err)
+	}
+	expected := []store.GraphNode{{Kind: graphstore.KindArtifact, ID: rig.refKey}, {Kind: graphstore.KindLens, ID: lens}}
+	for _, risk := range report.Risks {
+		if risk.Address == nil {
+			t.Fatalf("conversion did not report risk %d's stored address", risk.Number)
+		}
+		expected = append(expected, store.GraphNode{Kind: graphstore.KindRisk, ID: strings.TrimPrefix(*risk.Address, "dispatch://risk/")})
+	}
+	if writer == "alice" {
+		expected = append(expected, store.GraphNode{Kind: graphstore.KindPerson, ID: "alice"})
+	}
+	for _, node := range declared {
+		if !slices.Contains(expected, node) {
+			expected = append(expected, node)
+		}
+	}
+	for _, node := range expected {
+		var held, sameWrite bool
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select exists (select 1 from graph_node_heads where kind=$1 and id=$2 and locked_xid=$3::xid8),
+				exists (select 1 from graph_tuples where from_kind=$1 and from_id=$2
+					and xmin::text::bigint=($3::text::bigint % 4294967296))
+		`, node.Kind, node.ID, xid).Scan(&held, &sameWrite); err != nil {
+			t.Fatal(err)
+		}
+		// Author rows may already carry identical facts, so restating one
+		// need not append another tuple. Its head must still be declared and held.
+		mustAppend := node.Kind == graphstore.KindArtifact || node.Kind == graphstore.KindLens || node.Kind == graphstore.KindRisk
+		if !held || (mustAppend && !sameWrite) || (declared != nil && !slices.Contains(declared, node)) {
+			t.Fatalf("conversion batch node %+v: held=%t same identity=%t declared=%t", node, held, sameWrite, slices.Contains(declared, node))
+		}
+	}
+}
+
+func TestAConversionPlansItsWholeTransactionBeforeItsFirstLock(t *testing.T) {
+	t.Parallel()
+	t.Run("union-before-first-lock", func(t *testing.T) {
+		rig := newPremortemRig(t)
+		// Drain the rig's background writers before holding the check owner and
+		// source node, so the conversion waits directly behind each fixture.
+		awaitSettledDocuments(t, rig.database)
+		trace := new(premortemPlanTrace)
+		database, pid := premortemProofStore(t, rig, trace)
+		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), premortemProofContext{}, true))
+		defer cancel()
+		owner, err := rig.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer owner.Rollback(context.Background())
+		checkOwner := store.IssueOwner(rig.otherIssue)
+		if err := store.LockOwner(t.Context(), owner, checkOwner); err != nil {
+			t.Fatal(err)
+		}
+		holder, err := rig.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Rollback(context.Background())
+		// The check owner and the source graph node have separate holders.
+		if tag, err := holder.Exec(t.Context(), `select 1 from graph_nodes where kind=$1 and id=$2 for no key update`,
+			graphstore.KindArtifact, rig.refKey); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("hold the source graph-node row: rows=%d err=%v", tag.RowsAffected(), err)
+		}
+		t.Logf("union fixture: check owner on backend %d, graph-node row on backend %d, conversion on backend %d",
+			owner.Conn().PgConn().PID(), holder.Conn().PgConn().PID(), pid)
+		type answer struct {
+			report PremortemReport
+			err    error
+		}
+		done := make(chan answer, 1)
+		exited := make(chan struct{})
+		defer func() {
+			cancel()
+			_ = owner.Rollback(context.Background())
+			_ = holder.Rollback(context.Background())
+			<-exited
+		}()
+		// On a failure this runs before the rollbacks above, while the holders still hold: it names
+		// what the conversion waits for, each backend that blocks it with its activity and granted
+		// locks, and each issue's owner-lock holder with what that holder waits for
+		// (readIssueOwnerLockHolder, storetest.LockWaitsOf), so a stop names its blocker.
+		defer func() {
+			if !t.Failed() {
+				return
+			}
+			ctx := context.Background()
+			diagnose, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Logf("union diagnostics: begin the reading: %v", err)
+				return
+			}
+			defer diagnose.Rollback(ctx)
+			waits, err := storetest.LockWaitsOf(ctx, diagnose, pid)
+			t.Logf("union diagnostics: conversion backend %d waits for: %s (read error: %v)", pid, waits, err)
+			rows, err := diagnose.Query(ctx, `
+				select a.pid, coalesce(a.state, ''), coalesce(a.query, ''),
+					coalesce((select string_agg(format('%s %s', l.locktype, l.mode), '; ' order by l.locktype, l.mode)
+						from pg_locks l where l.pid = a.pid and l.granted), 'no lock')
+				from pg_stat_activity a where a.pid = any(pg_blocking_pids($1))`, pid)
+			if err != nil {
+				t.Logf("union diagnostics: read the conversion's blockers: %v", err)
+			} else {
+				for rows.Next() {
+					var blocker int32
+					var state, query, granted string
+					if err := rows.Scan(&blocker, &state, &query, &granted); err != nil {
+						t.Logf("union diagnostics: read a blocker: %v", err)
+						break
+					}
+					t.Logf("union diagnostics: blocker backend %d, state %q, query %q, holds: %s", blocker, state, query, granted)
+				}
+				rows.Close()
+			}
+			for _, issue := range []string{rig.issue, rig.otherIssue} {
+				holding := readIssueOwnerLockHolder(t, rig.database, issue)
+				if holding == nil {
+					t.Logf("union diagnostics: no backend holds issue %s's owner lock", issue)
+					continue
+				}
+				waits, err := storetest.LockWaitsOf(ctx, diagnose, uint32(holding.pid))
+				t.Logf("union diagnostics: issue %s's owner lock is held by %s, which waits for: %s (read error: %v)", issue, holding, waits, err)
+			}
+		}()
+		actor := model.Actor{Kind: "user", ID: "alice", Proven: true}
+		go func() {
+			defer close(exited)
+			report, _, err := RunPremortemConversion(ctx, database.Pool, actor, actor, rig.issue, rig.slug, rig.premortemMap(), false)
+			done <- answer{report, err}
+		}()
+		t.Logf("union fixture: conversion started; waiting for it to queue behind the check owner")
+		if answer, early := storetest.WaitForQueuedBehind(t, owner, pid, done); early {
+			t.Fatalf("conversion returned before its check's owner lock: %v", answer.err)
+		}
+		var ownerWait bool
+		var ownerTransaction string
+		var earlyGraphLocks []string
+		if err := owner.QueryRow(t.Context(), `
+			select exists (select 1 from pg_locks
+				where pid=$1 and database=(select oid from pg_database where datname=current_database())
+				and locktype='advisory' and classid=$2::oid and objid=hashtext($3)::oid and objsubid=2
+				and not granted and pg_backend_pid()=any(pg_blocking_pids(pid))),
+				(select virtualtransaction from pg_locks where pid=$1 and locktype='virtualxid' and granted),
+				array(select distinct relation::regclass::text || ' ' || mode from pg_locks
+					where pid=$1 and database=(select oid from pg_database where datname=current_database())
+					and relation in ('graph_document_gates'::regclass, 'graph_node_heads'::regclass, 'graph_transactions'::regclass)
+					and mode <> 'AccessShareLock' and granted order by 1)
+		`, pid, store.OwnerLockNamespace, checkOwner.LockKey()).Scan(&ownerWait, &ownerTransaction, &earlyGraphLocks); err != nil {
+			t.Fatal(err)
+		}
+		if !ownerWait {
+			t.Fatalf("conversion backend %d did not wait directly on the held check-owner advisory lock", pid)
+		}
+		if len(earlyGraphLocks) != 0 {
+			t.Fatalf("conversion opened graph before owner/domain locks: backend=%d locks=%v", pid, earlyGraphLocks)
+		}
+		if opens := trace.snapshot().opens; len(opens) != 0 {
+			t.Fatalf("conversion sent a graph open before owner/domain locks: %v", opens)
+		}
+		if err := owner.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("union fixture: check owner released; waiting for the conversion to queue behind the graph-node row")
+		if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, done); early {
+			t.Fatalf("conversion returned before its first graph-node row lock: %v", answer.err)
+		}
+		var nodeWait, openedBeforeLock bool
+		var heldOwners int
+		var nodeTransaction, nodeXID string
+		if err := holder.QueryRow(t.Context(), `
+			select exists (select 1 from pg_locks w join pg_locks h using (transactionid)
+				where w.pid=$1 and w.locktype='transactionid' and not w.granted
+				and h.pid=pg_backend_pid() and h.locktype='transactionid' and h.mode='ExclusiveLock' and h.granted
+				and pg_backend_pid()=any(pg_blocking_pids(w.pid))),
+			(select count(*) from pg_locks
+				where pid=$1 and database=(select oid from pg_database where datname=current_database())
+				and locktype='advisory' and classid=$2::oid and objid in (hashtext($3)::oid, hashtext($4)::oid)
+				and objsubid=2 and mode='ExclusiveLock' and granted),
+				(select virtualtransaction from pg_locks where pid=$1 and locktype='virtualxid' and granted),
+				coalesce((select transactionid::text from pg_locks where pid=$1 and locktype='transactionid' and mode='ExclusiveLock' and granted), ''),
+				exists (select 1 from pg_locks
+					where pid=$1 and database=(select oid from pg_database where datname=current_database())
+					and relation='graph_transactions'::regclass and mode='RowExclusiveLock' and granted)
+				and exists (select 1 from pg_locks
+					where pid=$1 and database=(select oid from pg_database where datname=current_database())
+					and relation='graph_node_heads'::regclass and mode='RowExclusiveLock' and granted)
+				and exists (select 1 from pg_locks
+					where pid=$1 and database=(select oid from pg_database where datname=current_database())
+					and relation='graph_document_gates'::regclass and mode='RowShareLock' and granted)
+		`, pid, store.OwnerLockNamespace, store.IssueOwner(rig.issue).LockKey(), checkOwner.LockKey()).
+			Scan(&nodeWait, &heldOwners, &nodeTransaction, &nodeXID, &openedBeforeLock); err != nil {
+			t.Fatal(err)
+		}
+		if !nodeWait || nodeTransaction != ownerTransaction {
+			t.Fatalf("conversion did not advance the same transaction from owner to graph-node hold: backend=%d owner=%s node=%s waits=%t",
+				pid, ownerTransaction, nodeTransaction, nodeWait)
+		}
+		if heldOwners != 2 {
+			t.Fatalf("conversion holds %d of its two issue owners at the first graph-node lock", heldOwners)
+		}
+		// The backend is waiting inside the node-row statement, so the earlier
+		// open has finished, not merely reached a query-start trace callback.
+		held := trace.snapshot()
+		if err := holder.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		result := testwait.Receive(t, "the conversion after its graph-node row lock is released", done)
+		if result.err != nil {
+			t.Fatalf("conversion failed: %v", result.err)
+		}
+		if !openedBeforeLock {
+			t.Fatal("conversion had no identity and complete held set before its first graph-node row lock")
+		}
+		snapshot := trace.snapshot()
+		if len(held.opens) != 1 || len(snapshot.opens) != 1 || len(snapshot.late) != 0 {
+			t.Fatalf("conversion opens before row lock=%d total=%d late nodes=%v; want one complete open", len(held.opens), len(snapshot.opens), snapshot.late)
+		}
+		if !slices.Equal(snapshot.documents[0], []string{rig.refKey}) || !slices.Equal(snapshot.modes[0], []string{"shared"}) {
+			t.Fatalf("conversion gates=%v modes=%v; want source shared", snapshot.documents, snapshot.modes)
+		}
+		requirePremortemIdentity(t, rig, result.report, "alice", snapshot.opens[0])
+		var sameXID bool
+		lens := strings.TrimPrefix(*result.report.Lens.Address, "dispatch://lens/")
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select exists (select 1 from graph_node_heads h join graph_transactions t on t.xid=h.locked_xid
+				where h.kind='lens' and h.id=$1 and t.xid::text::bigint % 4294967296 = $2::bigint)
+		`, lens, nodeXID).Scan(&sameXID); err != nil || !sameXID {
+			t.Fatalf("conversion identity did not commit the xid held at its first graph-node row lock: xid=%s same=%t err=%v", nodeXID, sameXID, err)
+		}
+	})
+	t.Run("retracted-risks-changed", func(t *testing.T) {
+		rig := newPremortemRig(t)
+		held := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "premortem-with-a-check.md",
+			rig.capture.Document.Markdown+"\n:::check{#pm9}\nThe conversion retires this check.\n:::\n")
+		rig.slug, rig.refKey, rig.documentID = held.Artifact.Slug, held.Artifact.RefKey, held.Artifact.ID
+		check := refs.BlockRef("dispatch://"+rig.issue+"/artifact/"+rig.slug, "pm9")
+		lens := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", map[string]any{"verdict": "An existing risk."})
+		trace := new(premortemPlanTrace)
+		database, _ := premortemProofStore(t, rig, trace)
+		var risk string
+		trace.beforeLock = func() {
+			response := rig.post("/risks", map[string]any{
+				"lens": lens.Address, "heading": "Added after the unlocked read", "early_warning": "The plan changes.",
+				"prevention": "Read the risks again under the owner lock.", "prevented_by": check,
+			}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("add the concurrent risk: status=%d body=%s", response.Code, response.Body.String())
+			}
+			risk = decodeBody[riskWritten](t, response).ID
+		}
+		ctx := context.WithValue(t.Context(), premortemProofContext{}, true)
+		report, _, err := RunPremortemConversion(ctx, database.Pool, PremortemConverter, PremortemConverter,
+			rig.issue, rig.slug, rig.premortemMap(), false)
+		if err != nil {
+			t.Fatalf("replanned conversion failed: %v", err)
+		}
+		node := store.GraphNode{Kind: graphstore.KindRisk, ID: risk}
+		snapshot := trace.snapshot()
+		if risk == "" || len(snapshot.opens) != 2 || slices.Contains(snapshot.opens[0], node) || !slices.Contains(snapshot.opens[1], node) {
+			t.Fatalf("risk=%q plans=%v; want one aborted plan followed by a plan declaring the new risk", risk, snapshot.opens)
+		}
+		if pointers := rig.current(graphstore.KindRisk, risk, graphstore.TuplePreventedBy); len(pointers) != 0 {
+			t.Fatalf("replanned retirement left the new risk prevented by %v", pointers)
+		}
+		var committed int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from graph_transactions where service='system:premortem-convert'`).Scan(&committed); err != nil || committed != 1 {
+			t.Fatalf("aborted and replanned conversion left %d identities: %v", committed, err)
+		}
+		requirePremortemIdentity(t, rig, report, "system:premortem-convert", snapshot.opens[1])
+	})
+	// A plan that changes in every attempt answers 409 STATE_CONTENDED with Retry-After: 1 and
+	// writes nothing, as the state route and the document removal do (replanned).
+	t.Run("retracted-risks-change-in-every-attempt", func(t *testing.T) {
+		rig := newPremortemRig(t)
+		held := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "premortem-with-a-check.md",
+			rig.capture.Document.Markdown+"\n:::check{#pm9}\nThe conversion retires this check.\n:::\n")
+		rig.slug, rig.refKey, rig.documentID = held.Artifact.Slug, held.Artifact.RefKey, held.Artifact.ID
+		check := refs.BlockRef("dispatch://"+rig.issue+"/artifact/"+rig.slug, "pm9")
+		lens := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", map[string]any{"verdict": "An existing risk."})
+		trace := &premortemEveryAttemptTrace{change: func() {
+			response := rig.post("/risks", map[string]any{
+				"lens": lens.Address, "heading": "Added after the unlocked read", "early_warning": "The plan changes.",
+				"prevention": "Read the risks again under the owner lock.", "prevented_by": check,
+			}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Errorf("add the concurrent risk: status=%d body=%s", response.Code, response.Body.String())
+			}
+		}}
+		deps := rig.deps
+		deps.Store = storetest.TracedStore(t, rig.database, trace)
+		handler, _ := oneConnectionHandler(t, deps)
+		request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/artifacts/"+rig.slug+"/premortem-convert",
+			map[string]any{"prevented_by": rig.premortemMap()}, "alice")
+		request = request.WithContext(context.WithValue(request.Context(), premortemProofContext{}, true))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if attempts := trace.attempted(); attempts != statePlanAttempts {
+			t.Fatalf("the conversion reached %d owner-lock batches, want %d (HTTP %d)", attempts, statePlanAttempts, response.Code)
+		}
+		requireStateContended(t, response)
+		if retirements := rig.retirements(rig.documentID); len(retirements) != 0 {
+			t.Fatalf("the refused conversion left the document.retired events %v; want none", retirements)
+		}
+		if moved := rig.current(graphstore.KindArtifact, rig.refKey, graphstore.TupleMovedTo); len(moved) != 0 {
+			t.Fatalf("the refused conversion moved the document's address to %v; want nowhere", moved)
+		}
+	})
+	for _, surface := range []string{"route", "command"} {
+		t.Run(surface, func(t *testing.T) {
+			rig := newPremortemRig(t)
+			report := premortemSurface(t, rig, surface, false)
+			writer := "alice"
+			if surface == "command" {
+				writer = "system:premortem-convert"
+			}
+			requirePremortemIdentity(t, rig, report, writer, nil)
+		})
+	}
+	t.Run("fault-controls", func(t *testing.T) {
+		if raceEnabled {
+			t.Skip("run this fault build with plain go test without -race")
+		}
+		premortemFaultBuild(t, "helpers-declare-independently", "union-before-first-lock", "node lens/")
+		premortemFaultBuild(t, "graph-open-before-owners", "union-before-first-lock", "conversion opened graph before owner/domain locks")
+		premortemFaultBuild(t, "skip-retraction-reread", "retracted-risks-changed", "node risk/")
+	})
+}
+
+func premortemSurface(t *testing.T, rig premortemRig, surface string, dry bool) PremortemReport {
+	t.Helper()
+	if surface == "route" {
+		response := dispatchRequest(t, rig.handler, http.MethodPost,
+			"/api/v1/issues/"+rig.issue+"/artifacts/"+rig.slug+"/premortem-convert",
+			map[string]any{"prevented_by": rig.premortemMap(), "dry_run": dry}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("route conversion failed: status=%d body=%s", response.Code, response.Body.String())
+		}
+		return decodeBody[PremortemReport](t, response)
+	}
+	stdout, stderr, err := premortemCommand(t, rig, rig.premortemMap(), dry)
+	if err != nil {
+		t.Fatalf("command conversion failed: %v\nstdout=%s\nstderr=%s", err, stdout, stderr)
+	}
+	var report PremortemReport
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("command report: %v\n%s", err, stdout)
+	}
+	return report
+}
+
+func premortemCommand(t *testing.T, rig premortemRig, entries []PremortemEntry, dry bool) (string, string, error) {
+	t.Helper()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-premortem", Dir: "../../../cmd/dispatch"})
+	var mapping strings.Builder
+	for _, entry := range entries {
+		checks := strings.Join(entry.Checks, " ")
+		if checks == "" {
+			checks = "none"
+		}
+		fmt.Fprintf(&mapping, "%d\t%s\t%s\n", entry.Risk, checks, entry.Reason)
+	}
+	file := filepath.Join(t.TempDir(), "prevented-by.tsv")
+	if err := os.WriteFile(file, []byte(mapping.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"premortem-convert", "--issue", rig.issue, "--artifact", rig.slug, "--prevented-by", file}
+	if dry {
+		args = append(args, "--dry-run")
+	}
+	command := exec.CommandContext(testwait.Context(t), binary, args...)
+	command.Dir = testcheckout.Dir(t)
+	command.Env = append(os.Environ(), "DATABASE_URL="+rig.database.Pool.Config().ConnString())
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	err := command.Run()
+	return stdout.String(), stderr.String(), err
+}
+
+// Counts include protocol side tables, retirements and events, not just the lens
+// and risks. The notification barrier below checks room-removal announcements.
+func premortemEffects(t *testing.T, rig premortemRig) [8]int64 {
+	t.Helper()
+	var counts [8]int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from graph_nodes), (select count(*) from graph_tuples),
+			(select count(*) from graph_transactions), (select count(*) from graph_node_heads),
+			(select count(*) from graph_commit_positions), (select count(*) from graph_tuple_transactions),
+			(select count(*) from artifact_retirements), (select count(*) from events)
+	`).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4], &counts[5], &counts[6], &counts[7]); err != nil {
+		t.Fatal(err)
+	}
+	return counts
+}
+
+func TestADryRunConvertsInARollbackOnlyTransaction(t *testing.T) {
+	t.Parallel()
+	for _, surface := range []string{"route", "command"} {
+		t.Run(surface+"-dry-run", func(t *testing.T) {
+			rig := newPremortemRig(t)
+			// Listen before the dry run, then put a notification after it on the
+			// same database. Seeing the barrier proves that no earlier committed
+			// room-removal announcement was skipped by an immediate empty poll.
+			listener, err := pgx.ConnectConfig(t.Context(), rig.database.Pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close(t.Context())
+			if _, err := listener.Exec(t.Context(), "listen dispatch_doc_removed; listen premortem_proof_barrier"); err != nil {
+				t.Fatal(err)
+			}
+			trace := new(premortemPlanTrace)
+			if surface == "route" {
+				database, _ := premortemProofStore(t, rig, trace)
+				handler, _, _ := newTestServer(t, testServerOptions{store: database})
+				rig.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), premortemProofContext{}, true)))
+				})
+			}
+			before := premortemEffects(t, rig)
+			report := premortemSurface(t, rig, surface, true)
+			if !report.DryRun || report.Lens.Address != nil || report.Document.MovedTo != nil ||
+				report.Lens.Verdict == nil || len(report.Risks) != 11 {
+				t.Fatalf("dry-run report=%+v", report)
+			}
+			for _, risk := range report.Risks {
+				if risk.Address != nil {
+					t.Fatalf("dry run names a stored risk: %+v", risk)
+				}
+			}
+			if surface == "route" {
+				snapshot := trace.snapshot()
+				if len(snapshot.opens) != 1 {
+					t.Fatalf("route dry run did not open its real graph transaction: %v", snapshot.opens)
+				}
+				if !slices.Contains(snapshot.statements, "begin isolation level read committed") {
+					t.Fatalf("route dry run did not begin at READ COMMITTED: %v", snapshot.statements)
+				}
+				for _, statement := range snapshot.statements {
+					if statement == "commit" || strings.Contains(statement, "graph_tx_seal(") || strings.Contains(statement, "savepoint") {
+						t.Fatalf("route dry run sent a commit, seal or savepoint: %s", statement)
+					}
+				}
+			}
+			if after := premortemEffects(t, rig); after != before {
+				t.Fatalf("dry run committed effects: before=%v after=%v", before, after)
+			}
+			if !slices.Contains(issueDocumentIDs(t, rig.handler, rig.issue), rig.documentID) || len(rig.retirements(rig.documentID)) != 0 {
+				t.Fatal("dry run retired the document or published a retirement")
+			}
+			if _, err := rig.database.Pool.Exec(t.Context(), `select pg_notify('premortem_proof_barrier', $1)`, rig.documentID); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				notification, err := listener.WaitForNotification(testwait.Context(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if notification.Channel == "premortem_proof_barrier" && notification.Payload == rig.documentID {
+					break
+				}
+				if notification.Channel == "dispatch_doc_removed" && notification.Payload == rig.documentID {
+					t.Fatal("dry run committed a room-removal announcement")
+				}
+			}
+			// A write-only pointer rule must still run. This check of another
+			// project is rejected by the real write, not just by map parsing.
+			foreign, _ := rig.otherProjectCheck()
+			entries := rig.premortemMap()
+			entries[0].Checks = []string{foreign}
+			if surface == "route" {
+				requireRefusedNaming(t, "dry-run real pointer validation", dispatchRequest(t, rig.handler, http.MethodPost,
+					"/api/v1/issues/"+rig.issue+"/artifacts/"+rig.slug+"/premortem-convert",
+					map[string]any{"prevented_by": entries, "dry_run": true}, "alice"),
+					http.StatusBadRequest, "INVALID_POINTER", foreign)
+			} else {
+				stdout, stderr, err := premortemCommand(t, rig, entries, true)
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 1 || stdout != "" || !strings.Contains(stderr, foreign) {
+					t.Fatalf("command dry run did not execute pointer validation: err=%v stdout=%s stderr=%s", err, stdout, stderr)
+				}
+			}
+		})
+	}
+	t.Run("commit-refused", func(t *testing.T) {
+		rig := newPremortemRig(t)
+		trace := new(premortemPlanTrace)
+		database, _ := premortemProofStore(t, rig, trace)
+		ctx := store.WithRollbackOnly(context.WithValue(t.Context(), premortemProofContext{}, true))
+		stepCalled := false
+		ctx = store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { stepCalled = true; return nil })
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		before := premortemEffects(t, rig)
+		if _, _, err := ConvertPremortem(ctx, tx, PremortemConverter, PremortemConverter, rig.issue, rig.slug, rig.premortemMap(), false); err != nil {
+			t.Fatalf("real conversion in rollback-only transaction: %v", err)
+		}
+		var writes int
+		if err := tx.QueryRow(ctx, `select count(*) from artifact_retirements where artifact_id=$1`, rig.documentID).Scan(&writes); err != nil || writes != 1 {
+			t.Fatalf("rollback-only transaction did not execute the real retirement: %d, %v", writes, err)
+		}
+		// A different Commit context cannot remove the mark captured at Begin.
+		commitContext := context.WithValue(t.Context(), premortemProofContext{}, true)
+		if err := tx.Commit(commitContext); !errors.Is(err, store.ErrRollbackOnly) {
+			t.Fatalf("rollback-only commit was not refused with ErrRollbackOnly: %v", err)
+		}
+		if stepCalled {
+			t.Fatal("rollback-only commit ran BeforeCommit")
+		}
+		for _, statement := range trace.snapshot().statements {
+			if statement == "commit" || strings.Contains(statement, "graph_tx_seal(") {
+				t.Fatalf("rollback-only commit sent a seal or commit: %s", statement)
+			}
+		}
+		if after := premortemEffects(t, rig); after != before {
+			t.Fatalf("refused commit left effects: before=%v after=%v", before, after)
+		}
+		t.Run("begin-tx-and-prepare", func(t *testing.T) {
+			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if _, _, err := ConvertPremortem(ctx, tx, PremortemConverter, PremortemConverter,
+				rig.issue, rig.slug, rig.premortemMap(), false); err != nil {
+				t.Fatal(err)
+			}
+			gid := "premortem-must-not-prepare-" + rig.documentID
+			err = store.PrepareTransaction(commitContext, tx, gid)
+			if err == nil {
+				if _, cleanup := rig.database.Pool.Exec(t.Context(), "rollback prepared "+store.QuoteLiteral(gid)); cleanup != nil {
+					t.Fatalf("unexpected prepared conversion could not be rolled back: %v", cleanup)
+				}
+			}
+			if !errors.Is(err, store.ErrRollbackOnly) {
+				t.Fatalf("rollback-only prepare=%v; want ErrRollbackOnly", err)
+			}
+			if stepCalled || premortemEffects(t, rig) != before {
+				t.Fatal("rollback-only prepare ran BeforeCommit or left effects")
+			}
+			for _, statement := range trace.snapshot().statements {
+				if statement == "commit" || strings.HasPrefix(statement, "prepare transaction ") || strings.Contains(statement, "graph_tx_seal(") {
+					t.Fatalf("rollback-only prepare sent a seal, commit or prepare: %s", statement)
+				}
+			}
+		})
+		t.Run("begin-func", func(t *testing.T) {
+			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				_, _, err := ConvertPremortem(ctx, tx, PremortemConverter, PremortemConverter,
+					rig.issue, rig.slug, rig.premortemMap(), false)
+				return err
+			})
+			if !errors.Is(err, store.ErrRollbackOnly) || stepCalled || premortemEffects(t, rig) != before {
+				t.Fatalf("rollback-only BeginFunc=%v, BeforeCommit=%t; want refusal with no effects", err, stepCalled)
+			}
+		})
+	})
+	t.Run("fault-controls", func(t *testing.T) {
+		if raceEnabled {
+			t.Skip("run this fault build with plain go test without -race")
+		}
+		premortemFaultBuild(t, "savepoint-dry-run", "route-dry-run", "a graph write never runs inside a savepoint")
+		premortemFaultBuild(t, "commit-through", "commit-refused", "rollback-only commit was not refused")
+	})
+}
+
+// Each control compiles the real source with exactly one fault, then runs the
+// same named proof in that binary. The child runs only that subtest and never
+// starts another control. No production flag or fixture response selects a fault.
+func premortemFaultBuild(t *testing.T, fault, arm, refusal string) {
+	t.Helper()
+	if os.Getenv("DISPATCH_PREMORTEM_FAULT_CHILD") != "" {
+		return
+	}
+	var path, from, to string
+	switch fault {
+	case "helpers-declare-independently":
+		path = "premortem_convert.go"
+		from = "if err := plan.open(ctx, tx, recorded); err != nil {"
+		to = "if err := plan.useHelperDeclarations(ctx, tx, recorded); err != nil {"
+	case "graph-open-before-owners":
+		path = "premortem_convert.go"
+		ownerLock := "\tif err := lockReasoningOwners(ctx, tx, key, checks); err != nil {\n" +
+			"\t\treturn PremortemReport{}, nil, fmt.Errorf(\"take the owner locks of %s and of the documents of the checks its map names: %w\", key, err)\n\t}\n"
+		graphOpen := "\tif err := plan.open(ctx, tx, recorded); err != nil {\n\t\treturn PremortemReport{}, nil, err\n\t}\n"
+		from, to = ownerLock+graphOpen, graphOpen+ownerLock
+	case "skip-retraction-reread":
+		path = "premortem_convert.go"
+		from = "if err := plan.revalidatePreventions(ctx, tx, recorded); err != nil {"
+		to = "if err := error(nil); err != nil {"
+	case "savepoint-dry-run":
+		path = "premortem_convert.go"
+		from = "\tretired, err := retireConvertedDocument(ctx, tx, source, key, lensID, lens, at, recorded)"
+		// The route deliberately hides internal errors. The fault build logs
+		// only the real typed refusal it observes, and still returns it to
+		// the real route; the route's ordinary success assertion must fail.
+		to = "\tif dryRun {\n\t\tnested, err := tx.Begin(ctx)\n\t\tif err != nil { return PremortemReport{}, nil, err }\n\t\tdefer nested.Rollback(ctx)\n\t\ttx = nested\n\t}\n" + from + "\n\tif dryRun && errors.Is(err, store.ErrGraphWriteInSavepoint) { fmt.Printf(\"observed dry-run fault: %v\\n\", err) }"
+	case "commit-through":
+		path = "../store/pool.go"
+		from = "if t.rollbackOnly {"
+		to = "if false && t.rollbackOnly {"
+	default:
+		t.Fatalf("unknown conversion fault %q", fault)
+	}
+	source := testcheckout.In(t, path)
+	original, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(original, []byte(from)) != 1 {
+		t.Fatalf("fault %s has no unique source anchor %q", fault, from)
+	}
+	body := strings.Replace(string(original), from, to, 1)
+	if fault == "helpers-declare-independently" {
+		body += `
+func (p *premortemConversionPlan) useHelperDeclarations(ctx context.Context, tx pgx.Tx, actor model.Actor) error {
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil { return err }
+	var err error
+	p.at, err = transactionNow(ctx, tx)
+	return err
+}
+`
+	}
+	directory := t.TempDir()
+	replacement := filepath.Join(directory, "replacement.go")
+	if err := os.WriteFile(replacement, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{source: replacement}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlayFile := filepath.Join(directory, "overlay.json")
+	if err := os.WriteFile(overlayFile, overlay, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(directory, "api.test")
+	buildContext := testwait.Context(t)
+	release := cmdtest.LockBuild()
+	output, ended, err := testgo.OutputWithin(buildContext, exec.CommandContext(buildContext, "go", "test", "-c", "-p=1", "-vet=off", "-overlay", overlayFile, "-o", binary, "."))
+	release()
+	if ended || err != nil {
+		t.Fatalf("build conversion fault %s: %v\n%s", fault, err, output)
+	}
+	top := "TestAConversionPlansItsWholeTransactionBeforeItsFirstLock"
+	if arm == "route-dry-run" || arm == "commit-refused" {
+		top = "TestADryRunConvertsInARollbackOnlyTransaction"
+	}
+	runContext := testwait.Context(t)
+	child := exec.CommandContext(runContext, binary, "-test.run=^"+top+"$/^"+arm+"$", "-test.count=1", "-test.v")
+	child.Env = append(os.Environ(), "DISPATCH_PREMORTEM_FAULT_CHILD="+fault)
+	output, ended, err = testgo.OutputWithin(runContext, child)
+	if ended || err == nil || !bytes.Contains(output, []byte(refusal)) {
+		t.Fatalf("fault %s must fail %s/%s with %q; err=%v\n%s", fault, top, arm, refusal, err, output)
 	}
 }

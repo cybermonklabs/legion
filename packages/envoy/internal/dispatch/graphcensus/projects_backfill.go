@@ -569,9 +569,12 @@ func derefText(value *string) string {
 // this run to paper over. Each node and what it states carry its row's own create event where the
 // read found one (readObjectNodes), and the sentinel otherwise: the batch writes its nodes in
 // ascending id, in runs of consecutive nodes of one cause, each run's nodes queued as one write
-// (graphstore.PlanUncaused and graphstore.QueueNodes) and then stated through graphstore.Caused
-// under that cause, and the report counts the tuples the store appended for those runs
-// (graphstore.Counting).
+// (graphstore.PlanUncaused and graphstore.QueueNodes) and then stated through
+// graphstore.QueueCaused under that cause, and the report counts the tuples the store appended for
+// those runs (graphstore.Counting). Its transaction is a graph transaction of the census's actor,
+// and every run goes in one batch, the transaction's last: the open plans every node of the batch,
+// since no later batch may lock a node whose kind has no document, and the batch carries the
+// commit tail.
 //
 // The batch was read before this transaction opened, and a removal may commit in between: a node
 // written live then would stand behind no row. So for a kind a writer deletes rows of
@@ -616,6 +619,10 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 	var xid string
 	var pid uint32
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		writer := graphstore.WriterOf(backfillActor).WithSummary("Backfill " + kind.kind + " nodes")
+		if err := store.EnableGraphTransaction(tx, writer); err != nil {
+			return err
+		}
 		if kind.owners != "" {
 			if err := lockObjectOwners(ctx, tx, kind, ids); err != nil {
 				return err
@@ -656,57 +663,53 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 			write = append(write, node)
 		}
 		written.Rows, written.Nodes = int64(len(write)), int64(len(write))
-		for start := 0; start < len(write); {
-			end := start + 1
-			for end < len(write) && write[end].SourceEvent == write[start].SourceEvent {
-				end++
-			}
-			run := write[start:end]
-			// A node a writer left standing for an earlier row is stated gone and then live by
-			// the run's own tuples, both under its cause: one node write of the node in this
-			// transaction leaves one mark on its row (graphstore's nodeMarks), so a second write of
-			// it would lose the first's statement, and the node write then states no state of its
-			// own beside them.
-			var stated []graphstore.Tuple
-			for _, node := range run {
-				if statement, ok := taken[node.ID]; ok {
-					stated = append(stated, stateTuple(statement), stateTuple(node))
+		var appended []*int64
+		logAsks := kind.kind == graphstore.KindAsk && len(write) > 0
+		if err := store.RunLastWrite(ctx, tx, func(b *store.WriteBatch) error {
+			for start := 0; start < len(write); {
+				end := start + 1
+				for end < len(write) && write[end].SourceEvent == write[start].SourceEvent {
+					end++
 				}
-			}
-			// PlanUncaused sets each node's SourceEvent to the sentinel where it stands, so the
-			// run's one cause (the loop above grouped the nodes by it) is read before it.
-			cause := run[0].SourceEvent
-			made := graphstore.PlanUncaused(run, stated)
-			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				run := write[start:end]
+				// A node a writer left standing for an earlier row is stated gone and then live
+				// by the run's own tuples, both under its cause: one node write of the node in
+				// this transaction leaves one mark on its row (graphstore's nodeMarks), so a
+				// second write of it would lose the first's statement, and the node write then
+				// states no state of its own beside them.
+				var stated []graphstore.Tuple
+				for _, node := range run {
+					if statement, ok := taken[node.ID]; ok {
+						stated = append(stated, stateTuple(statement), stateTuple(node))
+					}
+				}
+				// PlanUncaused sets each node's SourceEvent to the sentinel where it stands, so
+				// the run's one cause (the loop above grouped the nodes by it) is read before it.
+				cause := run[0].SourceEvent
+				made := graphstore.PlanUncaused(run, stated)
+				count := new(int64)
+				appended = append(appended, count)
 				graphstore.QueueNodes(b, made)
-				return nil
-			}); err != nil {
-				return err
+				graphstore.QueueCaused(b, graphstore.Counting(made, count), cause)
+				start = end
 			}
-			var appended int64
-			if err := graphstore.Caused(ctx, tx, graphstore.Counting(made, &appended), cause); err != nil {
-				return err
+			if logAsks && askDecisionsTick(ctx) {
+				queueAskBatchXID(b, &xid)
 			}
-			written.Tuples += appended
-			start = end
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, count := range appended {
+			written.Tuples += *count
 		}
 		// kept for one release: decisions-step
-		if kind.kind == graphstore.KindAsk && len(write) > 0 {
+		if logAsks {
 			askIDs = make([]string, len(write))
 			for index, node := range write {
 				askIDs[index] = node.ID
 			}
-			// On a decisions tick the line also names the transaction, which costs a statement
-			// (askBatchTransaction). The block-index tick's pass runs this batch for good and
-			// names no tick, so there the line names the connection's backend alone, which costs
-			// none.
 			pid = tx.Conn().PgConn().PID()
-			// kept for one release: decisions-step
-			if askDecisionsTick(ctx) {
-				if _, xid, err = askBatchTransaction(ctx, tx); err != nil {
-					return err
-				}
-			}
 		}
 		return nil
 	}); err != nil {
@@ -876,13 +879,18 @@ func backfillScopes(ctx context.Context, database *store.Store) ([]KindBackfill,
 	return done, nil
 }
 
-// writeScopeBatch fills one batch's scopes in one transaction. A block node is written under the
-// revision fence (refs.IndexBlocks), so the fill of a block's node takes the fence of each
-// document it fills first, as every other writer of a block's node does (lockBlockDocuments); a
-// comment's node is written under no fence, and its fill takes the node rows alone.
+// writeScopeBatch fills one batch's scopes in one transaction, a graph transaction of the
+// census's actor whose open FillScopes' batch sends with every node of the batch. A block node is
+// written under the revision fence (refs.IndexBlocks), so the fill of a block's node takes the
+// fence of each document it fills first, as every other writer of a block's node does
+// (lockBlockDocuments); a comment's node is written under no fence, and its fill takes the node
+// rows alone.
 func writeScopeBatch(ctx context.Context, database *store.Store, kind string, scopes []graphstore.Scope) (int64, error) {
 	var filled int64
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+			return err
+		}
 		if kind == refs.BlockNodeKind {
 			documents, err := blockDocuments(ctx, tx, scopes)
 			if err != nil {

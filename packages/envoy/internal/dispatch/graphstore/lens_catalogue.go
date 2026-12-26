@@ -79,6 +79,9 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 		FromKind: KindLensKind, FromID: kind.ID, Kind: TupleConstrainedBy, ToKind: KindConstraint, ToID: source,
 		At: at, Who: lensKindWriter, SourceEvent: NoEvent, Asserted: true,
 	})
+	if err := store.EnableGraphTransaction(tx, store.ServiceGraphWriter(lensKindWriter.ID)); err != nil {
+		return "", err
+	}
 	if err := Write(ctx, tx, []Node{constraint, lensKind}, tuples); err != nil {
 		return "", err
 	}

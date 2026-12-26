@@ -111,11 +111,24 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(caller.recorded)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The owner locks come before the first read of a node, where the store's lock order
+	// (api/inbox_read.go's markInboxReadThreads) puts them. An append and a retarget assert a
+	// prevented_by at to, and take the issue's lock and the lock of to's document in one sorted
+	// call (lockReasoningOwners); a retraction asserts nothing, and it and a write of any other kind
+	// take the issue's alone, which reads no row, so an issue nobody holds is still
+	// findWrittenNode's 404.
 	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
 		if err := lockReasoningOwners(ctx, tx, key, []string{input.To}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	} else if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {

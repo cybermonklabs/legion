@@ -163,15 +163,18 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 func (s *server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
+	// Recording committed this node with its row before starting the producer.
+	// Graph nodes are never deleted, so every frame can reuse its complete plan.
+	plan := graphstore.HeldRunPlan(request.ID)
 	if s.deps.Answerer == nil {
-		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
+		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured), plan); err != nil {
 			slog.Warn("dispatch going: store the no-model-configured frame", "request", request.ID, "error", err)
 		}
 		return
 	}
 	finish := func(otherwise string) {
 		code := shortCardEnding(answering, otherwise)
-		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(code), plan); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			slog.Warn("dispatch going: store the card's ending", "request", request.ID, "error", err)
 		}
 	}
@@ -202,7 +205,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 			if code := shortCardEnding(answering, ""); code != "" {
 				event = going.Fault(code)
 			}
-			_, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, event)
+			_, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, event, plan)
 			terminal = err == nil
 			if err == nil && event.Name == contracts.GoingEventEnd {
 				record.Outcome, record.Whole = "answered", s.clock().Now().Sub(record.Started)
@@ -212,7 +215,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		if err := answering.Err(); err != nil {
 			return err
 		}
-		_, err := appendGoingEvent(storing, s.deps.Store.Pool, request.ID, event)
+		_, err := appendGoingEvent(storing, s.deps.Store.Pool, request.ID, event, goingFrameOptions{plan: &plan})
 		if err == nil && event.Name == contracts.GoingEventText && record.FirstText == 0 {
 			record.FirstText = s.clock().Now().Sub(record.Started)
 		}

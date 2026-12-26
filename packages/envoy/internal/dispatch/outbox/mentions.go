@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -1906,7 +1907,9 @@ const fallbackRecordAnswer = `
 // (fallbackDelivered), as further arms of this one statement (graphstore.WriteArms), exactly as
 // a batch's record writes what the batch delivered (recordBatch): a copy the stream accepted is a
 // delivery whoever holds the hold, so those arms are written whether or not the rows are, and a
-// later pass that publishes the same copy again states nothing new under the repeat key.
+// later pass that publishes the same copy again states nothing new under the repeat key. The
+// statement is the one statement of a transaction of its own, whose write batch the arms register
+// their nodes on.
 func recordFallbackCopies(ctx context.Context, deps Deps, instance uuid.UUID, records []fallbackRecord) (bool, error) {
 	if len(records) == 0 {
 		return true, nil
@@ -1942,7 +1945,8 @@ func recordFallbackCopies(ctx context.Context, deps Deps, instance uuid.UUID, re
 	// its own, and a pass that published no copy adds neither text nor parameter.
 	args := []any{commentIDs, destinations, claims, settled, published, retryAfter, counted, instance, publisherHold, invalidRows}
 	reached := fallbackDelivered(records, time.Now())
-	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, nil)
+	batch := store.NewWriteBatch(ctx)
+	arms, stored, err := graphstore.WriteArms(&batch, len(args)+1, reached.nodes, reached.tuples, nil)
 	if err != nil {
 		return false, fmt.Errorf("record the fallback copies' deliveries: %w", err)
 	}
@@ -1952,7 +1956,8 @@ func recordFallbackCopies(ctx context.Context, deps Deps, instance uuid.UUID, re
 	args = append(args, stored...)
 	var holds bool
 	var recordedWarnings []int64
-	if err := deps.Store.Pool.QueryRow(ctx, fallbackRecordWrites+arms+fallbackRecordAnswer, args...).Scan(&holds, &recordedWarnings); err != nil {
+	batch.Queue("", fallbackRecordWrites+arms+fallbackRecordAnswer, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&holds, &recordedWarnings) })
+	if err := pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error { return sendRecord(ctx, tx, &batch) }); err != nil {
 		return false, err
 	}
 	for _, id := range recordedWarnings {

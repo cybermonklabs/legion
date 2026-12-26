@@ -14,6 +14,24 @@ type WriteBatch struct {
 	builds []func() ([]any, error)
 	last   []*lastStatement
 	run    string
+	graph  graphRegistration
+}
+
+// RegisterGraphNode registers on the batch one node its statements write a row of, or the
+// from-end of a tuple they append. A node of a document - an artifact, a block - takes its
+// document's gate shared unless the batch registers that document exclusively.
+func (b *WriteBatch) RegisterGraphNode(kind, id string) {
+	node := GraphNode{Kind: kind, ID: id}
+	if nodes := b.graph.nodes; len(nodes) == 0 || nodes[len(nodes)-1] != node {
+		b.graph.nodes = append(nodes, node)
+	}
+}
+
+// RegisterGraphDocument registers on the batch the gate of one document, by its document id (an
+// artifact's ref_key), exclusively where exclusive says so: an exclusive gate is what lets a
+// later batch of the same transaction lock a node of that document it did not declare.
+func (b *WriteBatch) RegisterGraphDocument(id string, exclusive bool) {
+	b.graph.documents = append(b.graph.documents, graphDocument{id: id, exclusive: exclusive})
 }
 
 type lastStatement struct {
@@ -135,9 +153,28 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
-	last := b.last
+	return b.send(ctx, tx, false)
+}
+
+// SendLast is Send for the last write batch of tx before its commit, in which nothing is written
+// after it: in a graph transaction that is open, or that this batch opens, it sends the commit
+// tail after the batch's own statements (lastBatchTail) - the head update of every node the
+// transaction holds, the flush of its deferred constraint groups and the seal - so the commit
+// that follows sends COMMIT alone, and the write phase holds its transaction id for this one
+// batch and the COMMIT. Any later batch of tx is refused (ErrGraphTransactionSealed). A
+// transaction that takes a BeforeCommit step gets its tail at the commit, after the step, as does
+// one whose last batch is empty: SendLast is then Send.
+func (b *WriteBatch) SendLast(ctx context.Context, tx pgx.Tx) error {
+	return b.send(ctx, tx, true)
+}
+
+// send is Send, with the commit tail after the batch's statements where last says so (SendLast).
+func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx, last bool) error {
+	registration := b.graph
+	b.graph = graphRegistration{}
+	lastStatements := b.last
 	b.last = nil
-	for _, statement := range last {
+	for _, statement := range lastStatements {
 		what, sql, args := statement.build(statement.values)
 		b.Queue(what, sql, args...)
 	}
@@ -146,6 +183,22 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	}
 	queued, builds := b.batch.QueuedQueries, b.builds
 	b.batch, b.builds = pgx.Batch{}, nil
+	var tail []*pgx.QueuedQuery
+	if last {
+		tail = lastBatchTail(tx, registration)
+	}
+	prefix, err := graphPrefix(tx, registration)
+	if err != nil {
+		return err
+	}
+	if prefix != nil {
+		queued = append([]*pgx.QueuedQuery{prefix}, queued...)
+		builds = append([]func() ([]any, error){nil}, builds...)
+	}
+	if len(tail) > 0 {
+		queued = append(queued, tail...)
+		builds = append(builds, make([]func() ([]any, error), len(tail))...)
+	}
 	measured := make([]int, len(queued))
 	for index := range measured {
 		measured[index] = -1
@@ -244,6 +297,16 @@ func RunWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) err
 		return batch.SendFailed(ctx, tx, err)
 	}
 	return batch.Send(ctx, tx)
+}
+
+// RunLastWrite is RunWrite for the last write batch of tx before its commit (SendLast): an opened
+// graph transaction's commit tail goes at the end of the batch.
+func RunLastWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) error {
+	batch := NewWriteBatch(ctx)
+	if err := write(&batch); err != nil {
+		return batch.SendFailed(ctx, tx, err)
+	}
+	return batch.SendLast(ctx, tx)
 }
 
 func (b *WriteBatch) SendFailed(ctx context.Context, tx pgx.Tx, err error) error {

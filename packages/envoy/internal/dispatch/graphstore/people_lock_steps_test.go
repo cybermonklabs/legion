@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -192,27 +191,22 @@ func settleWrite(session string, who model.Actor, receipt int64) func(context.Co
 	}
 }
 
-func startPeopleWrite(t *testing.T, ctx context.Context, database *store.Store, write func(context.Context, pgx.Tx) error) (*pgxpool.Conn, uint32, chan error) {
+func startPeopleWrite(t *testing.T, ctx context.Context, database *store.Store, write func(context.Context, pgx.Tx) error) (*pgx.Conn, uint32, chan error) {
 	t.Helper()
-	conn, err := database.Pool.Acquire(ctx)
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("acquire a connection for the write: %v", err)
+		t.Fatalf("begin the store transaction: %v", err)
 	}
-	pid := conn.Conn().PgConn().PID()
+	conn := tx.Conn()
+	pid := conn.PgConn().PID()
 	done := make(chan error, 1)
 	go func() {
-		defer conn.Release()
-		done <- func() error {
-			tx, err := conn.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback(ctx)
-			if err := write(ctx, tx); err != nil {
-				return err
-			}
-			return tx.Commit(ctx)
-		}()
+		defer tx.Rollback(ctx)
+		if err := write(ctx, tx); err != nil {
+			done <- err
+			return
+		}
+		done <- tx.Commit(ctx)
 	}()
 	return conn, pid, done
 }

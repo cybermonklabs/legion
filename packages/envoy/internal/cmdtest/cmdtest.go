@@ -180,6 +180,15 @@ func prebuiltCommand(c Command) (string, bool, error) {
 	return filepath.Join(root, filepath.FromSlash(path)), true, nil
 }
 
+// LockBuild waits for this process's other Go compilation to end and returns the
+// function that releases the lock. A test that compiles its own binary holds it
+// only while compiling, not while running that binary. BuildCommand and StartBuild
+// take the same lock themselves.
+func LockBuild() func() {
+	buildCount.Lock()
+	return buildCount.Unlock
+}
+
 func BuildCommand(t testing.TB, c Command) string {
 	t.Helper()
 	if path, configured, err := prebuiltCommand(c); configured {
@@ -253,10 +262,10 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 }
 
 func runBuild(c Command, overlay string, niced bool) (string, string) {
-	buildCount.Lock()
+	release := LockBuild()
+	defer release()
 	buildCount.n++
 	dir := filepath.Join(builds, strconv.Itoa(buildCount.n))
-	buildCount.Unlock()
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return "", err.Error()
 	}

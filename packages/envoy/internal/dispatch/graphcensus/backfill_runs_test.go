@@ -51,12 +51,16 @@ func appendOlderPodFrame(t *testing.T, database *store.Store, run string, sequen
 func giveRunItsNode(t *testing.T, database *store.Store, run string) {
 	t.Helper()
 	ctx := context.Background()
+	plan, err := graphstore.ReadRunPlan(ctx, database.Pool, run)
+	if err != nil {
+		t.Fatalf("read the plan of run %s: %v", run, err)
+	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the node of run %s: %v", run, err)
 	}
 	defer tx.Rollback(ctx)
-	if written, err := graphstore.WriteRun(ctx, tx, run); err != nil || !written.Held {
+	if written, err := graphstore.WriteRun(ctx, tx, plan); err != nil || !written.Held {
 		t.Fatalf("write the node of run %s: held %t, %v", run, written.Held, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -307,10 +311,14 @@ func requireTheOwedRunLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	run := olderPodRun(t, database, alice, "", "who answers this?", "One ")
+	declared := []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run}, {Kind: graphstore.KindPerson, ID: alice.ID}}
+	storetest.SeedGraphHeads(t, database, declared)
+	storetest.InstallGraphTransactionProbe(t, database)
 	request := lockstep.HoldRow(t, database, &lockstep.Hold{
 		Name: "the run's going_requests row", Step: lockstep.StepProjection, Taken: true,
-		Statement: "select id::text, author, project, words, created_at, ends_at from going_requests",
-		Unlocked:  []string{"going_events", "graph_nodes", "graph_tuples"},
+		Statement:  "select id::text, author, project, words, created_at, ends_at from going_requests",
+		Unlocked:   []string{"going_events", "graph_nodes", "graph_tuples"},
+		GraphNodes: declared,
 	}, `select 1 from going_requests where id = $1::uuid for update`, run)
 	now := time.Now()
 	interaction := holdWrite(t, database, &lockstep.Hold{
@@ -348,12 +356,16 @@ func requireTheRunFramesLockOrder(t *testing.T) {
 	run := olderPodRun(t, database, model.Actor{Kind: "user", ID: "alice"}, "", "and this one?", "One ")
 	giveRunItsNode(t, database, run)
 	appendOlderPodFrame(t, database, run, 2, "two.")
+	declared := []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run}}
+	storetest.SeedGraphHeads(t, database, declared)
+	storetest.InstallGraphTransactionProbe(t, database)
 	request := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the run's going_requests row", Step: lockstep.StepProjection},
 		`select 1 from going_requests where id = $1::uuid for update`, run)
 	node := lockstep.HoldRow(t, database, &lockstep.Hold{
 		Name: "the run's interaction node row", Step: lockstep.StepNode, Taken: true,
 		Kind: graphstore.KindInteraction, ID: run, Statement: graphstore.NodeRowLockSQL,
-		Unlocked: []string{"going_events", "graph_tuples"},
+		Unlocked:   []string{"going_events", "graph_tuples"},
+		GraphNodes: declared,
 	}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, graphstore.KindInteraction, run)
 
 	report := followTheBackfill(t, database, "writeRunFrames", []*lockstep.Hold{request, node})
@@ -372,10 +384,14 @@ func requireTheGoneRunLockOrder(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `delete from going_requests where id = $1::uuid`, run); err != nil {
 		t.Fatalf("delete run %s as an older pod's sweep does: %v", run, err)
 	}
+	declared := []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run}}
+	storetest.SeedGraphHeads(t, database, declared)
+	storetest.InstallGraphTransactionProbe(t, database)
 	node := lockstep.HoldRow(t, database, &lockstep.Hold{
 		Name: "the run's interaction node row", Step: lockstep.StepNode, Taken: true,
 		Kind: graphstore.KindInteraction, ID: run, Statement: graphstore.NodeRowLockSQL,
-		Unlocked: []string{"graph_tuples"},
+		Unlocked:   []string{"graph_tuples"},
+		GraphNodes: declared,
 	}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, graphstore.KindInteraction, run)
 
 	report := followTheBackfill(t, database, "writeGoneRun", []*lockstep.Hold{node})

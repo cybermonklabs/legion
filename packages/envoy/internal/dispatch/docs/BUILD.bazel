@@ -535,6 +535,7 @@ go_test(
         "token_step_test.go",
         "tokens_test.go",
         "touched_blocks_test.go",
+        "transaction_plan_test.go",
         "typed_block_anchor_test.go",
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
@@ -552,6 +553,7 @@ go_test(
         "workspace_room_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",
+        "xid_window_test.go",
     ],
     args = [
         "-test.skip",
@@ -663,6 +665,31 @@ go_test_part(
     tags = [
         "cpu:4",
         "resources:memory:2500",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_xid_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestXidWindowSettlementVersionWrite",
+            "TestXidWindowClosedIssueSettlementVersionWrite",
+        ]),
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
+        "GODEBUG": "checkfinalizers=1",
+    },
+    shared = True,
+    tags = [
+        "cpu:4",
+        "exclusive-if-local",
     ],
 )
 

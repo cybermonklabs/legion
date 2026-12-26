@@ -827,6 +827,14 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
+	// A reply writes its node, its author's, the session its follow and its answered attempt
+	// name and the facts of each in its batches, so its transaction is a graph transaction of the
+	// replying actor: its first graph batch, the one that writes the reply's row, declares every
+	// one of those nodes, and its last carries the commit tail.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1019,15 +1027,13 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
-	if err := plan.parentIndex.Write(r.Context(), tx); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	turn := plan.thread.replyTurn(actor, nil)
 	var reply model.Comment
 	nodeKind, nodeAddress := plan.stored.rowNode()
 	quote, occurrence := replyQuote(plan.replyBlock)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		registerCommentReplyPlan(b, plan, comment.ID, actor, attempt.SessionID)
+		plan.parentIndex.Queue(b)
 		if !plan.stored.unprojected {
 			graphstore.QueueNodes(b, plan.stored.written)
 		}
@@ -1088,7 +1094,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if attempt.SessionID != nil {
 		answered.session = *attempt.SessionID
 	}
-	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+	if err := store.RunLastWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		refs.QueueStamp(b, graphstore.KindComment, reply.ID)
 		if !plan.stored.unprojected {
 			graphstore.QueueCaused(b, plan.stored.written, event.ID)
@@ -1141,4 +1147,21 @@ func queueAnsweredDelivery(
 		At: at, Who: actor, SourceEvent: event, Asserted: true,
 	}})
 	return nil
+}
+
+func registerCommentReplyPlan(b *store.WriteBatch, plan commentReplyPlan, answered string, actor model.Actor, session *string) {
+	if !plan.stored.unprojected {
+		graphstore.RegisterWrite(b, plan.stored.written)
+	}
+	b.RegisterGraphNode(graphstore.KindComment, answered)
+	nodes, tuples, _ := graphstore.AuthorFacts(graphstore.KindComment, plan.id, actor, plan.createdAt, graphstore.NoEvent)
+	graphstore.RegisterFacts(b, nodes, tuples)
+	if plan.thread.AskID != nil {
+		b.RegisterGraphNode(graphstore.KindAsk, *plan.thread.AskID)
+	}
+	if session != nil {
+		if reached := strings.TrimSpace(*session); reached != "" && graphstore.AddressFits(reached) {
+			b.RegisterGraphNode(graphstore.KindSession, reached)
+		}
+	}
 }

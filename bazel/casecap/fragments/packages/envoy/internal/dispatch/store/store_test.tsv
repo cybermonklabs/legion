@@ -558,7 +558,6 @@
 ["TestTwoProcessesRefreshAConnectionOnce"]	1800
 ["TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit"]	1800
 ["TestTwoWritersAdvanceARevisionTwice"]	1800
-["TestUntrackedOperationsNeedNoTrackingWrapper"]	1800
 ["TestUserAgentReadBackfillMarksEveryExistingDirectConversationRead"]	1800
 ["TestUserThreadsCatchUpCountsAReplyTheSeedRaced"]	1800
 ["TestUserThreadsCountAnAnswerAsAWrite"]	1800

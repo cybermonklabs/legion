@@ -619,7 +619,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	tx, status, resolvedMentions := start.tx, start.status, start.mentions
 	mentions := append([]model.Mention{}, resolvedMentions...)
 	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	if !isSuggestion {
 		documentCtx = docs.WithCommentMarks(documentCtx)
@@ -886,7 +886,7 @@ type issueComment struct {
 }
 
 func (s *server) queueIssueComment(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string, author model.Actor, body string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key, id string, author model.Actor, body string,
 ) (*model.Event, string, error) {
 	body = pmdoc.LineFeeds(body)
 	if strings.TrimSpace(body) == "" {
@@ -895,7 +895,6 @@ func (s *server) queueIssueComment(
 	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, "", err
 	}
-	id := commentRowID()
 	owner := issueOwner(key)
 	comment := model.Comment{
 		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,

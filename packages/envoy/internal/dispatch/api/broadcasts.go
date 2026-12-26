@@ -305,6 +305,12 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	// Each copy's node is a graph write, so the broadcast's transaction is a graph transaction of
+	// the actor, which plans every copy's node at its open: a message node holds no document, so
+	// no later batch may lock one lazily.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		return broadcastRead{}, nil, err
+	}
 	sent := broadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
 		insert into broadcasts (author, body, delivery)
@@ -318,20 +324,31 @@ func (s *server) writeBroadcast(
 	}
 	events := make([]model.Event, 0, len(recipients))
 	sent.Recipients = make([]broadcastRecipient, 0, len(recipients))
+	// The first batch must declare every copy because messages have no document gate.
+	messageIDs := make([]string, len(recipients))
+	messageNodes := make([]graphstore.Uncaused, len(recipients))
 	var intentIDs []string
 	for position, recipient := range recipients {
 		target := "session:" + recipient.sessionID
-		messageID := uuid.NewString()
-		messageNode, err := planMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
+		messageIDs[position] = uuid.NewString()
+		messageNodes[position], err = planMessageNode(ctx, tx, messageIDs[position], nil, nil, actor, &target, sent.CreatedAt)
 		if err != nil {
 			return broadcastRead{}, nil, err
 		}
+	}
+	if len(recipients) > 0 {
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			graphstore.QueueNodes(b, messageNode)
+			for _, messageNode := range messageNodes {
+				graphstore.QueueNodes(b, messageNode)
+			}
 			return nil
 		}); err != nil {
 			return broadcastRead{}, nil, err
 		}
+	}
+	for position, recipient := range recipients {
+		target := "session:" + recipient.sessionID
+		messageID, messageNode := messageIDs[position], messageNodes[position]
 		message, err := scanMessage(tx.QueryRow(ctx, `
 			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
 			values ($1, null, $2, $3, $4, $5, $6)

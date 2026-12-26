@@ -340,7 +340,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
 		}
 	}
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.joinDocuments(ctx, tx, actor)
 	defer ledger.Discard()
 	rankPlan, err := planBoardMove(ctx, tx, call)
 	if err != nil {
@@ -982,7 +982,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	if call.comment != nil {
-		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, call.comment.author, commentBody)
+		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, commentRowID(), call.comment.author, commentBody)
 		if err != nil {
 			return issueWriteResult{}, err
 		}

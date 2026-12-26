@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -160,7 +162,8 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if _, ok := s.actingPerson(w, r); !ok {
+	person, ok := s.actingPerson(w, r)
+	if !ok {
 		return
 	}
 	var input goingRunInput
@@ -234,6 +237,10 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(person).WithSummary("Create Going Run")); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	started, err := goingrun.Create(ctx, tx, run, goingrun.Grant{Kind: grant.kind, Login: grant.login,
 		Generation: grant.generation, Expires: grant.expires, Token: grant.token})
 	switch {

@@ -241,8 +241,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// counts, and the lens, stale once the row it recorded is deleted, stated gone in the
 		// removal's own write of the stale lenses on the document (refs.StaleLensesOn), whose state
 		// tuple the term lens counts.
-		Name: "api/artifact_removal.go#removeArtifact", Database: r.database,
-		Sites: []string{"api/artifact_removal.go#removeArtifact", "api/server.go#appendCausingEvent"},
+		Name: "api/artifact_removal.go#removeArtifactAttempt", Database: r.database,
+		Sites: []string{"api/artifact_removal.go#removeArtifactAttempt", "api/server.go#appendCausingEvent"},
 		Ready: func(t *testing.T) {
 			removable := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`

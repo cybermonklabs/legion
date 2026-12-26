@@ -1,13 +1,16 @@
 package graphstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -160,23 +163,99 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // such writes of one node queue at its row and the second reads what the first appended. The
 // frame path, the sweep and the backfill's passes over frames and runs whose rows are gone try
 // to take the interaction row first (LockInteraction). Retarget takes the row of the node
-// whose pointer it moves.
+// whose pointer it moves. A registered batch opens before taking this lock.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
 
-// LockInteraction takes the interaction node row of the run whose id is run (NodeRowLockSQL), and
-// answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
-// and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames
-// and writeGoneRun) try to take that row first. The backfill of a run that has no node
-// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun). The wait
-// lifts the session's default statement_timeout for that statement alone and keeps any bound the
-// transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
-// row through its whole transaction.
-func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	tag, err := store.ExecLockWaitTag(ctx, tx, NodeRowLockSQL, KindInteraction, run)
-	if err != nil {
-		return false, fmt.Errorf("lock the interaction node of run %s: %w", run, err)
+// ErrRunPlanChanged refuses a run whose locked reread differs from its opening plan.
+// The caller rolls back and reads a new plan before trying again.
+var ErrRunPlanChanged = errors.New("graphstore: the run's author or node set changed after its transaction was planned")
+
+// RunPlan declares a run's interaction and every author node and tuple from-end its
+// materialization can write. Callers cannot omit an author from its private fields.
+type RunPlan struct {
+	id     string
+	author []byte
+	nodes  []Node
+	tuples []Tuple
+	beside []Node
+}
+
+// HeldRunPlan names an interaction node the caller proves is already committed.
+// Graph nodes are never deleted. Callers without that proof use ReadRunPlan.
+func HeldRunPlan(id string) RunPlan {
+	return RunPlan{id: id, nodes: []Node{{Kind: KindInteraction, ID: id}}}
+}
+
+// ReadRunPlan reads without locking, before the caller begins its transaction.
+// An absent node declares everything WriteRun could write from the run's author.
+// Noncanonical ids name no projection row, as they do in the sweep.
+func ReadRunPlan(ctx context.Context, q store.Queryer, id string) (RunPlan, error) {
+	plan := HeldRunPlan(id)
+	var run Interaction
+	var author []byte
+	var held bool
+	err := q.QueryRow(ctx, `
+		select r.id::text, r.author,
+		       exists (select 1 from graph_nodes n where n.kind = '`+KindInteraction+`' and n.id = r.id::text)
+		from going_requests r
+		where r.id = `+store.CanonicalUUID("$1::text"), id).Scan(&run.ID, &author, &held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return plan, nil
 	}
-	return tag.RowsAffected() == 1, nil
+	if err != nil {
+		return RunPlan{}, fmt.Errorf("read the plan of run %s: %w", id, err)
+	}
+	if held {
+		return plan, nil
+	}
+	if err := json.Unmarshal(author, &run.Author); err != nil {
+		return RunPlan{}, fmt.Errorf("decode the author of run %s: %w", run.ID, err)
+	}
+	plan.author = author
+	plan.nodes, plan.tuples = InteractionFacts(run)
+	return plan, nil
+}
+
+// Declaring includes nodes a later write of this transaction writes beside the run.
+func (p RunPlan) Declaring(nodes []Node) RunPlan {
+	p.beside = slices.Concat(p.beside, nodes)
+	return p
+}
+
+// DeclaringGone includes every current descendant WriteState takes gone with the
+// run, including hidden nodes. Call before beginning the transaction. WriteState
+// rereads beneath the locked root; a new, undeclared descendant refuses its batch.
+func (p RunPlan) DeclaringGone(ctx context.Context, q store.Queryer) (RunPlan, error) {
+	nodes, err := nodesBeneath(ctx, q, KindInteraction, p.id)
+	if err != nil {
+		return RunPlan{}, err
+	}
+	return p.Declaring(nodes), nil
+}
+
+// Register reuses the store writer's registration of nodes and tuple from-ends.
+// It queues no SQL; Send opens or checks the transaction's complete plan.
+func (p RunPlan) Register(b *store.WriteBatch) {
+	registerWrite(b, p.nodes, len(p.tuples), func(index int) *Tuple { return &p.tuples[index] })
+	RegisterWrite(b, Uncaused{Nodes: p.beside})
+}
+
+// LockInteraction registers the complete plan before taking its interaction row.
+// A missing row is materialized by WriteRun under the going_requests row lock.
+func LockInteraction(ctx context.Context, tx pgx.Tx, plan RunPlan) (bool, error) {
+	var locked bool
+	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		plan.Register(b)
+		b.QueueLockWait("", NodeRowLockSQL, KindInteraction, plan.id).Exec(func(tag pgconn.CommandTag) error {
+			locked = tag.RowsAffected() == 1
+			return nil
+		})
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("lock the interaction node of run %s: %w", plan.id, err)
+	}
+	return locked, nil
 }
 
 // FrameValueSQL is the value of one frame tuple as SQL over the frame's sequence, name and data,
@@ -209,7 +288,7 @@ func FrameTuple(run, value string, at time.Time) Tuple {
 // pointer a type rule holds and no change of its node (Tuple.Changes), so Write reads nothing and
 // appends nothing else for it, whatever run its write phase is made for. Any other tuple is
 // refused and nothing is queued: it goes through Write, which holds it to whatever applies.
-func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
+func QueueFrameTuple(batch *store.WriteBatch, tuple Tuple) error {
 	if tuple.FromKind != KindInteraction || tuple.Kind != AttributeFrame || tuple.ToKind != KindValue || tuple.Changes {
 		return fmt.Errorf("the %s tuple out of %s %s is no frame value of a run, which is all a queued append takes: append it through Write",
 			tuple.Kind, tuple.FromKind, tuple.FromID)
@@ -218,7 +297,8 @@ func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
 	if err != nil {
 		return err
 	}
-	batch.Queue(tupleInsert(1, "")+valueRepeatKey, args...)
+	batch.RegisterGraphNode(tuple.FromKind, tuple.FromID)
+	batch.Queue("", tupleInsert(1, "")+valueRepeatKey, args...)
 	return nil
 }
 
@@ -326,12 +406,10 @@ type RunWritten struct {
 // in sequence, in one Write. A row whose author names nobody gets a node reserved for an author
 // nobody proves, which nobody reads, as the stream reads that row.
 //
-// id names the run as going_requests.id reads it; the node is keyed by the row's own id::text, the
-// lowercase form the POST writes. It answers what it wrote (RunWritten): Held is false where the
-// record holds no such row, and nothing is written then. A run whose node the store holds already
-// is left as it is, answering Held and nothing written: its node and every frame written with it
-// are another write's, and this writer mends nothing. Its reads - the row, the node, the frames -
-// are its read phase, and that one Write, after all of them, its write phase.
+// plan is the unlocked read made before this transaction opened (ReadRunPlan).
+// Held is false where the projection has disappeared; an existing node is left alone.
+// Before materializing an absent node, the locked reread must name the same author
+// and node set. A difference returns ErrRunPlanChanged before writing any facts.
 //
 // It takes the run's going_requests row `for no key update` before it reads whether the node is
 // there, so two writers of one run - two frames this build writes of a run an older pod recorded,
@@ -347,20 +425,32 @@ type RunWritten struct {
 // holds it, lets its transaction go and begins again, taking the node's row first. The sweep waits
 // on the run's row the frame holds, so a frame that waited on the node while it held the row would
 // wait on the sweep as the sweep waits on it; letting its transaction go keeps that from happening.
-func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
+func WriteRun(ctx context.Context, tx pgx.Tx, plan RunPlan) (RunWritten, error) {
 	var run Interaction
 	var author []byte
-	err := tx.QueryRow(ctx, `
-		select id::text, author, project, words, created_at, ends_at
-		from going_requests
-		where id = $1::uuid
-		for no key update
-	`, id).Scan(&run.ID, &author, &run.Project, &run.Words, &run.At, &run.EndsAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return RunWritten{}, nil
-	}
+	held := false
+	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		plan.Register(b)
+		b.Queue("", `
+			select id::text, author, project, words, created_at, ends_at
+			from going_requests
+			where id = $1::uuid
+			for no key update
+		`, plan.id).QueryRow(func(row pgx.Row) error {
+			err := row.Scan(&run.ID, &author, &run.Project, &run.Words, &run.At, &run.EndsAt)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			held = err == nil
+			return err
+		})
+		return nil
+	})
 	if err != nil {
-		return RunWritten{}, fmt.Errorf("read run %s: %w", id, err)
+		return RunWritten{}, fmt.Errorf("read run %s: %w", plan.id, err)
+	}
+	if !held {
+		return RunWritten{}, nil
 	}
 	_, stored, err := ReadNode[InteractionAttributes](ctx, tx, KindInteraction, run.ID)
 	if err != nil {
@@ -371,6 +461,11 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	}
 	if err := json.Unmarshal(author, &run.Author); err != nil {
 		return RunWritten{}, fmt.Errorf("decode the author of run %s: %w", run.ID, err)
+	}
+	// InteractionFacts keys every node and tuple from-end by the run's id and author alone, and
+	// the plan's keys came from this row's id, so the same author bytes prove the same node set.
+	if !bytes.Equal(author, plan.author) {
+		return RunWritten{}, fmt.Errorf("%w: run %s", ErrRunPlanChanged, run.ID)
 	}
 	nodes, tuples := InteractionFacts(run)
 	frames, err := ReadRunFrames(ctx, tx, run.ID, false)

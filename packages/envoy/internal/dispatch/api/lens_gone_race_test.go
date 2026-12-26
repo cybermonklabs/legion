@@ -18,6 +18,9 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 		t.Fatalf("begin the gone of %s: %v", target.address, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(rig.issue)); err != nil {
+		t.Fatalf("take the owner lock of %s for the gone of %s: %v", rig.issue, target.address, err)
+	}
 	held, found, err := graphstore.ReadAnyNode(ctx, tx, target.end.kind, target.end.id)
 	if err != nil || !found {
 		t.Fatalf("read the %s %s: found %t, %v", target.kind, target.address, found, err)

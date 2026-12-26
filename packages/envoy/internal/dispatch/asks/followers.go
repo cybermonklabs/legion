@@ -22,6 +22,7 @@ func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.A
 	var followed Followed
 	var result followResult
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.RegisterGraphNode(graphstore.KindAsk, askID)
 		var err error
 		followed.Uncaused, err = queueFollow(b, askID, sessionID, who, at, nil, event, func(got followResult) error {
 			result = got
@@ -65,9 +66,9 @@ func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, 
 		err    error
 	)
 	if event == graphstore.NoEvent {
-		arms, params, held, err = graphstore.WriteArmsUncaused(6, nodes, nil, nil)
+		arms, params, held, err = graphstore.WriteArmsUncaused(b, 6, nodes, nil, nil)
 	} else {
-		arms, params, err = graphstore.WriteArms(6, nodes, nil, nil)
+		arms, params, err = graphstore.WriteArms(b, 6, nodes, nil, nil)
 	}
 	if err != nil {
 		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", askID, err)

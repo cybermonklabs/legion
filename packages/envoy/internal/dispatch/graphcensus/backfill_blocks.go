@@ -133,6 +133,11 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 		return nil, 0, fmt.Errorf("begin the block batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// The batch writes block nodes and their member tuples, so its transaction is a graph
+	// transaction of the census's actor.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+		return nil, 0, err
+	}
 	documents := make([]string, 0, len(batch))
 	for _, row := range batch {
 		documents = append(documents, row.artifactID)

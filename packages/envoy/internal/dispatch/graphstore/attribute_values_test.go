@@ -25,8 +25,12 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		misspelledVisibility = "public"
 	)
 
-	if want := []string{"live", "gone", "proposed", "settled", "overtaken"}; !slices.Equal(NodeStates(), want) {
-		t.Fatalf("NodeStates() = %v, want %v", NodeStates(), want)
+	states := NodeStates()
+	for _, known := range []string{"live", "gone", "proposed", "settled", "overtaken"} {
+		if !slices.Contains(states, known) {
+			t.Errorf("the state enumeration omits %q", known)
+			states = append(states, known)
+		}
 	}
 
 	misstated := func(node Node) Node {
@@ -40,12 +44,14 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		}
 	}
 	runArms := func(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple, claims []Claim) error {
-		arms, params, err := WriteArms(1, nodes, tuples, claims)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, "with "+arms+" select 1", params...)
-		return err
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			arms, params, err := WriteArms(b, 1, nodes, tuples, claims)
+			if err != nil {
+				return err
+			}
+			b.Queue("", "with "+arms+" select 1", params...)
+			return nil
+		})
 	}
 
 	for index, refused := range []struct {
@@ -135,7 +141,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		requireValueRefused(t, err, AttributeVisibility, misspelledVisibility)
 	})
 
-	for _, state := range NodeStates() {
+	for _, state := range states {
 		t.Run("a node written "+state, func(t *testing.T) {
 			node := IssueNode("STATE-"+state, "CORE", who, at)
 			node.State = state

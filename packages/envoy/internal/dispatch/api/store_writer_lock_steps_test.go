@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -121,6 +122,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			requireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
 	}
+	t.Run("reasoning-transaction-plans", testReasoningTransactionPlans)
 }
 
 // The lock-step rig settles its seed deliveries before measuring a writer. No relay may run beside
@@ -172,23 +174,34 @@ type storeStep struct {
 	names  string
 	caused bool
 	fenced bool
-	hold   func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun)
-	at     string
-	takes  []tableLock
+	// beforeGraphOpen is a preparation-time table hold, not an executed row lock.
+	beforeGraphOpen bool
+	hold            func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun)
+	at              string
+	takes           []tableLock
 }
 
 type storeWriter struct {
-	name            string
-	steps           []storeStep
+	name  string
+	steps []storeStep
+	// planSite names the real writer whose initial graph plan this driver checks.
+	planSite string
+	// priorLock requires the complete graph plan before the first row lock.
+	priorLock       bool
 	ready           func(t *testing.T, ctx context.Context) storeWriterRun
 	projectKeyShare bool
 	projectOwner    bool
 }
 
 type storeWriterRun struct {
-	made     graphstore.Node
-	answered string
-	write    func() error
+	made graphstore.Node
+	// planExtra is what a planSite writer's first plan declares beside its own node
+	// (lockstep.RequireTransactionPlan); planNodes are the heads a priorLock writer must hold
+	// before its first row lock (storetest.CheckGraphRowWait).
+	planExtra []store.GraphNode
+	planNodes []store.GraphNode
+	answered  string
+	write     func() error
 }
 
 const (
@@ -359,7 +372,8 @@ func (r *storeWriterRig) relayIntentSettle() storeWriter {
 
 func (r *storeWriterRig) goingRecord() storeWriter {
 	return storeWriter{
-		name: "recordGoingRequest",
+		name:     "recordGoingRequest",
+		planSite: "api/going.go#recordGoingRequest",
 		steps: []storeStep{
 			{
 				name: "the run's interaction node", order: nodeStep,
@@ -393,7 +407,8 @@ func (r *storeWriterRig) goingRecord() storeWriter {
 
 func (r *storeWriterRig) goingFrame() storeWriter {
 	return storeWriter{
-		name: "appendGoingEvent",
+		name:      "appendGoingEvent",
+		priorLock: true,
 		steps: []storeStep{
 			{
 				name: "the run's interaction node", order: nodeStep,
@@ -428,7 +443,8 @@ func (r *storeWriterRig) goingFrame() storeWriter {
 				t.Fatalf("record the run the frame is written of: %v", err)
 			}
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
+				made:      graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
+				planNodes: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					_, err := appendGoingEvent(ctx, r.callStore.Pool, run.ID, going.Text("A frame the lock steps hold."))
 					return err
@@ -440,10 +456,12 @@ func (r *storeWriterRig) goingFrame() storeWriter {
 
 func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 	return storeWriter{
-		name: "appendGoingEvent of a run with no node",
+		name:      "appendGoingEvent of a run with no node",
+		priorLock: true,
 		steps: []storeStep{
 			{
 				name: "the run's interaction node, which it finds missing", order: nodeStep,
+				beforeGraphOpen: true,
 				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 					if _, err := holder.Exec(ctx, "lock table graph_nodes in exclusive mode"); err != nil {
 						t.Fatalf("hold graph_nodes in exclusive mode: %v", err)
@@ -478,12 +496,13 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			var id string
+			author := r.fresh("lock-steps-older-pod-asker")
 			if err := r.database.Pool.QueryRow(ctx, `
 				insert into going_requests (author, project, words, ends_at)
 				values (jsonb_build_object('kind', 'user', 'id', $1::text), 'LOCK', 'Which node does the older pod''s run hold?',
 				        now() + interval '1 hour')
 				returning id::text
-			`, r.fresh("lock-steps-older-pod-asker")).Scan(&id); err != nil {
+			`, author).Scan(&id); err != nil {
 				t.Fatalf("record a run as a pod of the release before: %v", err)
 			}
 			if _, err := r.database.Pool.Exec(ctx, `
@@ -493,6 +512,9 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 			}
 			return storeWriterRun{
 				made: graphstore.Node{Kind: graphstore.KindInteraction, ID: id},
+				planNodes: []store.GraphNode{
+					{Kind: graphstore.KindInteraction, ID: id}, {Kind: graphstore.KindPerson, ID: author},
+				},
 				write: func() error {
 					sequence, err := appendGoingEvent(ctx, r.callStore.Pool, id, going.Text("A frame of the older pod's run."))
 					if err == nil && sequence != 2 {
@@ -507,7 +529,8 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 
 func (r *storeWriterRig) goingRunGone() storeWriter {
 	return storeWriter{
-		name: "goRunGone",
+		name:      "goRunGone",
+		priorLock: true,
 		steps: []storeStep{
 			{
 				name: "the run's interaction node", order: nodeStep,
@@ -560,7 +583,8 @@ func (r *storeWriterRig) goingRunGone() storeWriter {
 				t.Fatalf("date run %s an hour and a minute back: %v", run.ID, err)
 			}
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
+				made:      graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
+				planNodes: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					done, err := goRunGone(ctx, r.callStore.Pool, run.ID)
 					if err == nil && (!done.stated || !done.removed) {
@@ -577,7 +601,8 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 	event := eventAppendStep()
 	event.takes = append(event.takes, tableLock{"projects", rowShareMode})
 	return storeWriter{
-		name: "patchIssue under a run",
+		name:     "patchIssue under a run",
+		planSite: "api/issue_patch.go#writeIssue",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -603,7 +628,8 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 			runWindowAhead(t, r.database, run.ID)
 			labels := []string{r.fresh("lock-label")}
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindIssue, ID: r.issue},
+				made:      graphstore.Node{Kind: graphstore.KindIssue, ID: r.issue},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodPatch, "/api/v1/issues/"+r.issue,
 						map[string]any{"labels": labels}, login, run.ID), http.StatusOK)
@@ -615,7 +641,8 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 
 func (r *storeWriterRig) askEditForRun() storeWriter {
 	return storeWriter{
-		name: "editAsk under a run",
+		name:     "editAsk under a run",
+		planSite: "api/asks.go#writeAskEdit",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -641,7 +668,8 @@ func (r *storeWriterRig) askEditForRun() storeWriter {
 			runWindowAhead(t, r.database, run.ID)
 			question := r.fresh("Which words does the edit hold")
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindAsk, ID: ask},
+				made:      graphstore.Node{Kind: graphstore.KindAsk, ID: ask},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodPatch, "/api/v1/asks/"+ask,
 						map[string]any{"question": question}, login, run.ID), http.StatusOK)
@@ -653,7 +681,8 @@ func (r *storeWriterRig) askEditForRun() storeWriter {
 
 func (r *storeWriterRig) commentEditForRun() storeWriter {
 	return storeWriter{
-		name: "editComment under a run",
+		name:     "editComment under a run",
+		planSite: "api/comment_actions.go#editCommentAs",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -684,7 +713,8 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 			runWindowAhead(t, r.database, run.ID)
 			body := r.fresh("The words the edit holds")
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
+				made:      graphstore.Node{Kind: graphstore.KindComment, ID: comment},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodPatch, "/api/v1/comments/"+comment,
 						map[string]any{"body": body}, login, run.ID), http.StatusOK)
@@ -696,7 +726,8 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 
 func (r *storeWriterRig) messageEditForRun() storeWriter {
 	return storeWriter{
-		name: "editMessage under a run",
+		name:     "editMessage under a run",
+		planSite: "api/message_corrections.go#editMessageAs",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -722,7 +753,8 @@ func (r *storeWriterRig) messageEditForRun() storeWriter {
 			runWindowAhead(t, r.database, run.ID)
 			body := r.fresh("The words the message's edit holds")
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
+				made:      graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodPatch, "/api/v1/messages/"+message.ID,
 						map[string]any{"body": body}, login, run.ID), http.StatusOK)
@@ -734,7 +766,8 @@ func (r *storeWriterRig) messageEditForRun() storeWriter {
 
 func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 	return storeWriter{
-		name: "deleteComment under a run",
+		name:     "deleteComment under a run",
+		planSite: "api/comment_delete.go#deleteCommentAs",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -764,7 +797,8 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 			}
 			runWindowAhead(t, r.database, run.ID)
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
+				made:      graphstore.Node{Kind: graphstore.KindComment, ID: comment},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodDelete, "/api/v1/comments/"+comment, nil, login, run.ID), http.StatusOK)
 				},
@@ -775,7 +809,8 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 
 func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 	return storeWriter{
-		name: "deleteMessage under a run",
+		name:     "deleteMessage under a run",
+		planSite: "api/message_corrections.go#deleteMessageAs",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -800,7 +835,8 @@ func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 			}
 			runWindowAhead(t, r.database, run.ID)
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
+				made:      graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, login, run.ID), http.StatusOK)
 				},
@@ -1215,15 +1251,34 @@ func requireTheWrittenOrderAdmits(t *testing.T, writer storeWriter) {
 
 func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *storeWriterRig, writer storeWriter) {
 	t.Helper()
+	if writer.priorLock && !rig.graphProbeInstalled {
+		storetest.InstallGraphTransactionProbe(t, rig.database)
+		rig.graphProbeInstalled = true
+	}
 	first := firstTakers(writer.steps)
 	for index, step := range writer.steps {
 		run := writer.ready(t, ctx)
+		if writer.priorLock {
+			storetest.SeedGraphHeads(t, rig.database, run.planNodes)
+		}
 		holder, release := rig.beginHolder(t, ctx)
 		step.hold(t, ctx, holder, run)
 		backend := rig.callBackend(t, ctx)
+		rig.planTrace.Begin()
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
 		rig.waitQueued(t, ctx, holder, backend, done, writer.name+" held at "+step.name)
+		var graphWait *storetest.GraphRowWait
+		if writer.priorLock && !step.beforeGraphOpen {
+			seen, err := storetest.ReadGraphRowWait(ctx, holder, backend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := storetest.CheckGraphRowWait(seen, run.planNodes); err != nil {
+				t.Error(err)
+			}
+			graphWait = &seen
+		}
 
 		running := rig.runningStatement(t, ctx, backend)
 		held := rig.locksHeld(t, ctx, backend)
@@ -1232,6 +1287,14 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		if !strings.HasPrefix(running, normalizedStatement(step.at)) {
 			t.Errorf("%s held at %s waits at %q, which is not the statement that takes %s (%q)",
 				writer.name, step.name, running, step.name, step.at)
+		}
+		// A write stopped at a node row or a tuple append writes the node and tuple store, which it
+		// does in one graph transaction (INFRA-8072 R1), whose open took its heads before either:
+		// its transaction holds the lock the open's insert into graph_transactions took.
+		if (step.order == nodeStep || step.order == tupleStep) && !step.beforeGraphOpen &&
+			!slices.ContainsFunc(held, func(lock tableLock) bool { return lock.table == "graph_transactions" }) {
+			t.Errorf("%s held at %s writes the store outside a graph transaction: it holds no lock on graph_transactions, so no graph transaction's open took its heads before it (it holds %v)",
+				writer.name, step.name, held)
 		}
 		for position, other := range writer.steps {
 			for _, lock := range other.takes {
@@ -1269,7 +1332,13 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		case <-time.After(storeStepWait):
 			t.Fatalf("%s did not commit within %s of being let go at %s", writer.name, storeStepWait, step.name)
 		}
+		if graphWait != nil {
+			storetest.RequireGraphIdentity(t, rig.database, *graphWait)
+		}
 		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
+		if writer.planSite != "" {
+			lockstep.RequireTransactionPlan(t, rig.database, rig.planTrace, writer.planSite, run.planExtra...)
+		}
 	}
 }
 
@@ -1301,21 +1370,23 @@ func firstTakers(steps []storeStep) map[tableLock]int {
 }
 
 type storeWriterRig struct {
-	handler   http.Handler
-	database  *store.Store
-	served    *server
-	broker    *ciphertokentest.StubBroker
-	call      http.Handler
-	direct    *server
-	callStore *store.Store
-	project   string
-	issue     string
-	spec      string
-	document  string
-	mentioned string
-	message   model.Message
-	ask       string
-	named     int
+	handler             http.Handler
+	database            *store.Store
+	served              *server
+	broker              *ciphertokentest.StubBroker
+	call                http.Handler
+	direct              *server
+	callStore           *store.Store
+	planTrace           *lockstep.PlanTrace
+	project             string
+	issue               string
+	spec                string
+	document            string
+	mentioned           string
+	message             model.Message
+	ask                 string
+	named               int
+	graphProbeInstalled bool
 }
 
 func newStoreWriterRig(t *testing.T) *storeWriterRig {
@@ -1345,7 +1416,8 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 
-	rig.callStore = storetest.SingleConnection(t, database)
+	rig.planTrace = new(lockstep.PlanTrace)
+	rig.callStore = storetest.TracedStore(t, storetest.SingleConnection(t, database), rig.planTrace)
 	callDeps := deps
 	callDeps.Store = rig.callStore
 	call := http.NewServeMux()

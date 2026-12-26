@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -28,29 +29,49 @@ type Beginner interface {
 	Begin(context.Context) (pgx.Tx, error)
 }
 
-type batchRecorder struct {
-	pgx.Tx
+// BatchRecorder is a pgx tracer (pgx.QueryTracer and pgx.BatchTracer) that keeps every statement
+// of each batch its connections send, with the arguments the writer bound, in the order the batch
+// holds them. A writer's statements are recorded off a real transaction of a pool traced with it,
+// which the test rolls back: a store writer's batch must be sent in a transaction the store began,
+// so a plan is read off the statement the writer built, with the arguments it bound, rather than
+// off a copy the test keeps. It records no statement sent on its own, such as BEGIN or ROLLBACK.
+type BatchRecorder struct {
+	mu   sync.Mutex
 	sent []Statement
 }
 
-func (r *batchRecorder) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
-	for _, query := range batch.QueuedQueries {
-		r.sent = append(r.sent, Statement{SQL: query.SQL, Args: query.Arguments})
-	}
-	return unsentBatch{}
+func (*BatchRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
 }
 
-type unsentBatch struct{ pgx.BatchResults }
+func (*BatchRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (unsentBatch) Close() error { return nil }
-
-func BatchedBy(t testing.TB, send func(pgx.Tx) error) []Statement {
-	t.Helper()
-	recorder := &batchRecorder{}
-	if err := send(recorder); err != nil {
-		t.Fatalf("queue the write: %v", err)
+func (r *BatchRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, query := range data.Batch.QueuedQueries {
+		r.sent = append(r.sent, Statement{SQL: query.SQL, Args: query.Arguments})
 	}
-	return recorder.sent
+	return ctx
+}
+
+func (*BatchRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*BatchRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// Statements is every batch statement recorded, in the order the batches were sent.
+func (r *BatchRecorder) Statements() []Statement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sent)
+}
+
+// Reset discards recorded statements and releases their SQL and argument references.
+func (r *BatchRecorder) Reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.sent)
+	r.sent = r.sent[:0]
 }
 
 type RecordedTx struct {

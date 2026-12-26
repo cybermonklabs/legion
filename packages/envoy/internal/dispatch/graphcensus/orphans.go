@@ -49,6 +49,11 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		return fmt.Errorf("%w: %s holds no issue key", ErrNotOrphaned, ref)
 	}
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		// The sweep writes the node in a graph transaction of the block-index tick, which takes the
+		// node's head at its open, before the node's row.
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(SweepActor)); err != nil {
+			return err
+		}
 		var isIssue bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&isIssue); err != nil {
 			return fmt.Errorf("read the issue of %s: %w", ref, err)
@@ -62,12 +67,23 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 			return err
 		}
 		var state string
-		switch err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2 for update`,
-			graphstore.KindArtifact, ref).Scan(&state); {
-		case errors.Is(err, pgx.ErrNoRows):
-			return fmt.Errorf("%w: the store holds no node %s", ErrNotOrphaned, ref)
-		case err != nil:
+		var locked error
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			b.RegisterGraphNode(graphstore.KindArtifact, ref)
+			b.Queue(fmt.Sprintf("lock the node of %s", ref), `select state from graph_nodes where kind = $1 and id = $2 for update`,
+				graphstore.KindArtifact, ref).QueryRow(func(row pgx.Row) error {
+				locked = row.Scan(&state)
+				return nil
+			})
+			return nil
+		}); err != nil {
 			return fmt.Errorf("lock the node of %s: %w", ref, err)
+		}
+		switch {
+		case errors.Is(locked, pgx.ErrNoRows):
+			return fmt.Errorf("%w: the store holds no node %s", ErrNotOrphaned, ref)
+		case locked != nil:
+			return fmt.Errorf("lock the node of %s: %w", ref, locked)
 		case state == graphstore.StateGone:
 			return fmt.Errorf("%w: the node of %s is gone", ErrNotOrphaned, ref)
 		}
@@ -163,6 +179,9 @@ func StateStaleLensesGone(ctx context.Context, database *store.Store) (int, erro
 			if locked[issues[index]] {
 				kept = append(kept, lens)
 			}
+		}
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(SweepActor)); err != nil {
+			return err
 		}
 		gone, err := graphstore.WriteState(ctx, tx, kept, graphstore.StateGone, at.UTC(), SweepActor)
 		if err != nil {

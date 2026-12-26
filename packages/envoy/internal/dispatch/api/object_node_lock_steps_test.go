@@ -213,7 +213,8 @@ func (r *storeWriterRig) sessionReply() storeWriter {
 
 func (r *storeWriterRig) documentRemoval() storeWriter {
 	return storeWriter{
-		name: "removeArtifact",
+		name:     "removeArtifact",
+		planSite: "api/artifact_removal.go#removeArtifactAttempt",
 		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
 			objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")...),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
@@ -234,7 +235,8 @@ func (r *storeWriterRig) lensedDocumentRemoval() storeWriter {
 	node, row, event, gone := removal[0], removal[1], removal[2], removal[3]
 	gone.hold = holdGoneTupleUnderTheNextEvents(&refKey)
 	return storeWriter{
-		name: "removeArtifact of a document a lens stands on",
+		name:     "removeArtifact of a document a lens stands on",
+		planSite: "api/artifact_removal.go#removeArtifactAttempt",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)), node, row,
 			{
@@ -265,10 +267,16 @@ func (r *storeWriterRig) lensedDocumentRemoval() storeWriter {
 				t.Fatalf("the lens on %s holds %d findings, want the one it was invoked with", document.RefKey, len(invoked.Findings))
 			}
 			refKey, lens, finding = document.RefKey, invoked.ID, invoked.Findings[0].ID
-			return storeWriterRun{write: func() error {
-				return statusOrError(dispatchRequest(t, r.call, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"),
-					http.StatusNoContent)
-			}}
+			return storeWriterRun{
+				planExtra: []store.GraphNode{
+					{Kind: graphstore.KindLens, ID: lens},
+					{Kind: refs.BlockNodeKind, ID: finding},
+				},
+				write: func() error {
+					return statusOrError(dispatchRequest(t, r.call, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"),
+						http.StatusNoContent)
+				},
+			}
 		},
 	}
 }

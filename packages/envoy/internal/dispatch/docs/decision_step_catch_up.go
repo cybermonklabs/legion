@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // kept for one release: catch-up
@@ -224,6 +225,22 @@ func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []
 		}
 		unstated = append(slices.Clip(unstated), later...)
 	}
+	plan, err := catchUpPlan(askID, unstated)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(DecisionStepActor)); err != nil {
+		return 0, nil, err
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, node := range plan {
+			b.RegisterGraphNode(node.Kind, node.ID)
+		}
+		b.Queue("open the catch-up of ask "+askID+" with every node its events write", `select 1`)
+		return nil
+	}); err != nil {
+		return 0, nil, fmt.Errorf("open the catch-up of ask %s: %w", askID, err)
+	}
 	applied := 0
 	for _, event := range unstated {
 		done, err := applyCaughtUpEvent(ctx, tx, askID, event)
@@ -238,6 +255,37 @@ func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []
 		return 0, nil, fmt.Errorf("commit the catch-up of ask %s: %w", askID, err)
 	}
 	return applied, later, nil
+}
+
+// catchUpPlan is every node the events of askID may write once catchUpAsk applies them: the ask's
+// node, which every fact goes out of, the session of each follower event the store can key
+// (asks.CatchUpFollower), and the person of each answer event's answer (asks.AnswererOf), the one
+// node asks.Settle writes beside the ask's (asks' answerFacts).
+// kept for one release: catch-up
+func catchUpPlan(askID string, events []caughtUpEvent) ([]store.GraphNode, error) {
+	plan := []store.GraphNode{{Kind: graphstore.KindAsk, ID: askID}}
+	for _, event := range events {
+		if event.eventType == "ask.follower_added" || event.eventType == "ask.follower_removed" {
+			var payload model.AskFollowerEventPayload
+			if err := json.Unmarshal(event.payload, &payload); err != nil {
+				return nil, fmt.Errorf("plan event %d (%s): %w", event.id, event.eventType, err)
+			}
+			if graphstore.AddressFits(payload.SessionID) {
+				plan = append(plan, store.GraphNode{Kind: graphstore.KindSession, ID: payload.SessionID})
+			}
+			continue
+		}
+		var recorded model.Ask
+		if err := json.Unmarshal(event.payload, &recorded); err != nil {
+			return nil, fmt.Errorf("plan event %d (%s): %w", event.id, event.eventType, err)
+		}
+		if recorded.Answer != nil {
+			if login := asks.AnswererOf(*recorded.Answer); login != "" {
+				plan = append(plan, store.GraphNode{Kind: graphstore.KindPerson, ID: login})
+			}
+		}
+	}
+	return plan, nil
 }
 
 // kept for one release: catch-up

@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -71,7 +70,15 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	t.Run("two writes of one node for one run name it once, ordered by its row", func(t *testing.T) {
 		requireOneChangedByRunBehindTheNodeRow(t, ctx, fixture)
 	})
+	t.Run("WriteState transaction plan", requireStateTransactionPlan)
+	t.Run("AddLensKind transaction plan", requireCatalogueTransactionPlan)
 	storetest.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
+	t.Run("prior-lock Retarget and has_kind hold their declared heads before the rows", func(t *testing.T) {
+		priorLensRows(t, false)
+	})
+	t.Run("prior-lock ownerless frame holds one identity in node-run-frame order", func(t *testing.T) {
+		priorRunRows(t, false)
+	})
 }
 
 type lockOrderFixture struct {
@@ -116,11 +123,7 @@ func lockOrderNode(kind, id string) Node {
 	}
 }
 
-func (f *lockOrderFixture) storeWrite(ctx context.Context, conn *pgxpool.Conn, nodes []Node) error {
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return err
-	}
+func (f *lockOrderFixture) storeWrite(ctx context.Context, tx pgx.Tx, nodes []Node) error {
 	defer tx.Rollback(ctx)
 	var open bool
 	if err := tx.QueryRow(ctx, ownerStatement, lockOrderIssue).Scan(&open); err != nil {
@@ -188,9 +191,9 @@ func requireNoDeadlockBetweenOppositeOrders(t *testing.T, ctx context.Context, f
 	requireCommitted(t, secondDone, "the write given the upper of "+pair.name+" first")
 }
 
-func writeNodesInOneTransaction(ctx context.Context, db interface {
-	Begin(context.Context) (pgx.Tx, error)
-}, nodes []Node) error {
+// writeNodesInOneTransaction is one Write of nodes alone, in a transaction the store pool begins
+// and commits (pgx.BeginFunc).
+func writeNodesInOneTransaction(ctx context.Context, db *store.Pool, nodes []Node) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error { return Write(ctx, tx, nodes, nil) })
 }
 
@@ -221,10 +224,10 @@ func requireTheLowestNodeIsTakenFirst(t *testing.T, ctx context.Context, f *lock
 }
 
 func waitForTheHolderItWaitsOn(
-	t *testing.T, ctx context.Context, first, second pgx.Tx, conn *pgxpool.Conn, done chan error, what string,
+	t *testing.T, ctx context.Context, first, second pgx.Tx, conn *pgx.Conn, done chan error, what string,
 ) (behindFirst, behindSecond bool) {
 	t.Helper()
-	pid := conn.Conn().PgConn().PID()
+	pid := conn.PgConn().PID()
 	var answer error
 	answered := false
 	testwait.Until(t, what+" to queue behind either holder, or to answer", func() (string, bool) {
@@ -329,7 +332,7 @@ func requireEachStepIsWaitedAt(t *testing.T, ctx context.Context, f *lockOrderFi
 		step.hold(t, ctx, holder)
 		conn, done := startStoreWrite(t, ctx, f, []Node{nodeProjected})
 		requireQueued(t, holder, conn, done, "the write stopped at "+step.name)
-		pid := conn.Conn().PgConn().PID()
+		pid := conn.PgConn().PID()
 		running := runningStatement(t, ctx, f.database, pid)
 		locked := tablesLocked(t, ctx, f.database, pid)
 		t.Logf("held at %s, the write waits on: %s", step.name, running)
@@ -377,26 +380,18 @@ func holdTheTupleAppend(t *testing.T, ctx context.Context, holder pgx.Tx) {
 
 var storeWriters = []struct {
 	name  string
-	write func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error
+	write func(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error
 }{
-	{name: "Write", write: func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error {
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback(ctx)
-		if err := Write(ctx, tx, nodes, tuples); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	}},
-	{name: "WriteArms", write: func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error {
-		arms, params, err := WriteArms(1, nodes, tuples, nil)
-		if err != nil {
-			return err
-		}
-		_, err = conn.Exec(ctx, "with "+arms+"\nselect 1", params...)
-		return err
+	{name: "Write", write: Write},
+	{name: "WriteArms", write: func(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			arms, params, err := WriteArms(b, 1, nodes, tuples, nil)
+			if err != nil {
+				return err
+			}
+			b.Queue("", "with "+arms+"\nselect 1", params...)
+			return nil
+		})
 	}},
 }
 
@@ -415,14 +410,19 @@ func requireTheNodesBeforeTheTuples(t *testing.T, ctx context.Context, f *lockOr
 		tupleHolder, releaseTuple := beginHolder(t, ctx, f.database)
 		insertTupleRow(t, ctx, tupleHolder, tuple)
 
-		conn, err := f.database.Pool.Acquire(ctx)
+		tx, err := f.database.Pool.Begin(ctx)
 		if err != nil {
-			t.Fatalf("acquire a connection for %s: %v", writer.name, err)
+			t.Fatalf("begin a transaction for %s: %v", writer.name, err)
 		}
+		conn := tx.Conn()
 		done := make(chan error, 1)
 		go func() {
-			defer conn.Release()
-			done <- writer.write(ctx, conn, []Node{node}, []Tuple{tuple})
+			defer tx.Rollback(ctx)
+			if err := writer.write(ctx, tx, []Node{node}, []Tuple{tuple}); err != nil {
+				done <- err
+				return
+			}
+			done <- tx.Commit(ctx)
 		}()
 		behindNode, behindTuple := waitForTheHolderItWaitsOn(t, ctx, nodeHolder, tupleHolder, conn, done, writer.name)
 		if behindTuple || !behindNode {
@@ -504,15 +504,9 @@ func requireOneChangedByRunBehindTheNodeRow(t *testing.T, ctx context.Context, f
 	lockNodeRow(t, ctx, holder, marked)
 	var writes []chan error
 	for _, name := range []string{"the first write for the run", "the second write for the run"} {
-		conn, err := f.database.Pool.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("acquire a connection for %s: %v", name, err)
-		}
-		done := make(chan error, 1)
-		go func() {
-			defer conn.Release()
-			done <- writeNodesInOneTransaction(store.WithRun(ctx, run), conn, []Node{marked})
-		}()
+		conn, _, done := startPeopleWrite(t, store.WithRun(ctx, run), f.database, func(ctx context.Context, tx pgx.Tx) error {
+			return Write(ctx, tx, []Node{marked}, nil)
+		})
 		requireQueued(t, holder, conn, done, name)
 		writes = append(writes, done)
 	}
@@ -559,23 +553,23 @@ func lockNodeRow(t *testing.T, ctx context.Context, holder pgx.Tx, node Node) {
 	}
 }
 
-func startStoreWrite(t *testing.T, ctx context.Context, f *lockOrderFixture, nodes []Node) (*pgxpool.Conn, chan error) {
+func startStoreWrite(t *testing.T, ctx context.Context, f *lockOrderFixture, nodes []Node) (*pgx.Conn, chan error) {
 	t.Helper()
-	conn, err := f.database.Pool.Acquire(ctx)
+	tx, err := f.database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("acquire a connection for the write: %v", err)
+		t.Fatalf("begin the store transaction: %v", err)
 	}
+	conn := tx.Conn()
 	done := make(chan error, 1)
 	go func() {
-		defer conn.Release()
-		done <- f.storeWrite(ctx, conn, nodes)
+		done <- f.storeWrite(ctx, tx, nodes)
 	}()
 	return conn, done
 }
 
-func requireQueued(t *testing.T, holder pgx.Tx, conn *pgxpool.Conn, done chan error, what string) {
+func requireQueued(t *testing.T, holder pgx.Tx, conn *pgx.Conn, done chan error, what string) {
 	t.Helper()
-	answer, answered := storetest.WaitForQueuedBehind(t, holder, conn.Conn().PgConn().PID(), done)
+	answer, answered := storetest.WaitForQueuedBehind(t, holder, conn.PgConn().PID(), done)
 	if answered {
 		t.Fatalf("%s finished without waiting for the lock a holder has: %v%s", what, answer, deadlockNote(answer))
 	}

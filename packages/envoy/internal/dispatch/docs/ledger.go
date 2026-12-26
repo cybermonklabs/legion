@@ -36,6 +36,7 @@ type Ledger struct {
 	rebuilds        []string
 	readBacks       map[string]pmdoc.WrittenReadBack
 	wholeTexts      map[string]wholeText
+	graphWriter     store.GraphWriter
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	flushes         []*RoomFlush
@@ -147,17 +148,40 @@ func writeExec(ctx context.Context, tx pgx.Tx, what, sql string, args ...any) er
 }
 
 func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{writer: tx}
+	writer, _ := store.GraphWriterFrom(ctx)
+	ledger := &Ledger{writer: tx, graphWriter: writer}
 	return withLedger(ctx, ledger), ledger
 }
 
 func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error) error {
+	return l.sendQueue(ctx, after, false)
+}
+
+// runLastQueue is runQueue for the transaction's last write batch, which its caller commits once
+// it returns, writing nothing between: an opened graph transaction's commit tail goes at the end
+// of the batch (store.WriteBatch.SendLast), so the write phase holds its transaction id for that
+// one batch and its COMMIT.
+func (l *Ledger) runLastQueue(ctx context.Context, after func(context.Context) error) error {
+	return l.sendQueue(ctx, after, true)
+}
+
+// sendQueue is runQueue, sending the batch as the transaction's last where last says so.
+func (l *Ledger) sendQueue(ctx context.Context, after func(context.Context) error, last bool) error {
 	l.sealed = true
 	l.lockedRooms = nil
 	l.settleReads = nil
 	l.partReads = nil
 	l.liveAhead = nil
 	l.membersAhead = nil
+	if l.writer != nil {
+		writer := l.graphWriter
+		if writer == (store.GraphWriter{}) {
+			writer = store.ServiceGraphWriter("docs")
+		}
+		if err := store.EnableGraphTransaction(l.writer, writer); err != nil {
+			return err
+		}
+	}
 	queue := l.queue
 	l.queue = nil
 	batch := store.NewWriteBatch(ctx)
@@ -173,6 +197,9 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 		if err != nil {
 			return batch.SendFailed(ctx, l.writer, err)
 		}
+	}
+	if last {
+		return batch.SendLast(ctx, l.writer)
 	}
 	return batch.Send(ctx, l.writer)
 }
@@ -702,7 +729,8 @@ type ledgerContextKey struct{}
 var errUnjoined = errors.New("docs: the operation needs a transaction joined with Service.Join")
 
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx, writer: tx}
+	writer, _ := store.GraphWriterFrom(ctx)
+	ledger := &Ledger{service: s, tx: tx, writer: tx, graphWriter: writer}
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -768,7 +796,11 @@ func (l *Ledger) commit(ctx context.Context) error {
 }
 
 func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	err := l.runQueue(ctx, l.commitWrites)
+	run := l.runQueue
+	if len(l.afterWrites) == 0 && read == nil {
+		run = l.runLastQueue
+	}
+	err := run(ctx, l.commitWrites)
 	if err == nil {
 		err = l.runAfterWrites(ctx)
 	}

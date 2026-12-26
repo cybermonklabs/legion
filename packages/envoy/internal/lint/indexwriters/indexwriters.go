@@ -101,7 +101,7 @@ var IndexPasses = map[string]string{
 	"docs/decision_restore.go#writeFacts":                      "the restore's and the conversion's plan, read off the documents and the asks rows it locked",
 	"docs/removed_by.go#queueRemovals":                         "the answered asks a person's own write took the blocks of out and the person it was made for",
 	"api/block_cut_hook.go#writeBlockCut":                      "the hook request's own body (the block's excerpt, and the text the cut was made from or the loss of it) and the block's document_blocks row of the document's latest indexed version, which it updates",
-	"api/artifact_removal.go#removeArtifact":                   "the document the request removes, the changed_by_run its node states, the lenses that stand on its node, and the event it appended",
+	"api/artifact_removal.go#removeArtifactAttempt":            "the document the request removes, the changed_by_run its node states, the lenses that stand on its node, and the event it appended",
 	"api/artifacts.go#storeArtifact":                           "the facts the upload's index pass stated, the uploaded document and the event the upload appended",
 	"api/artifacts.go#commitArtifactVersionEvent":              "the facts the version's index pass stated and the event that recorded the version",
 	"api/issue_create.go#createIssueFrom":                      "the facts the spec's index pass stated, the issue the request creates and the issue's own event",

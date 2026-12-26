@@ -199,6 +199,12 @@ func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchR
 		return 0, 0, 0, fmt.Errorf("begin an ask batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// The batch writes the authors' and answerers' nodes and the asks' facts, so its transaction
+	// is a graph transaction of the census's actor.
+	writer := graphstore.WriterOf(backfillActor).WithSummary("Backfill ask facts")
+	if err := store.EnableGraphTransaction(tx, writer); err != nil {
+		return 0, 0, 0, err
+	}
 	if err := lockAskOwners(ctx, tx, batch); err != nil {
 		return 0, 0, 0, err
 	}
@@ -287,17 +293,18 @@ func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchR
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		return 0, 0, 0, fmt.Errorf("state a batch of asks: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `
-		update asks set node_kind = $2, node_address = id::text
-		where id = any($1::uuid[]) and node_kind is null
-	`, ids, graphstore.KindAsk); err != nil {
-		return 0, 0, 0, fmt.Errorf("name the nodes of an ask batch on their rows: %w", err)
-	}
-	// kept for one release: decisions-step
-	pid, xid, err := askBatchTransaction(ctx, tx)
-	if err != nil {
+	var xid string
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("name the nodes of an ask batch on their rows", `
+			update asks set node_kind = $2, node_address = id::text
+			where id = any($1::uuid[]) and node_kind is null
+		`, ids, graphstore.KindAsk)
+		queueAskBatchXID(b, &xid)
+		return nil
+	}); err != nil {
 		return 0, 0, 0, err
 	}
+	pid := tx.Conn().PgConn().PID()
 	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, 0, fmt.Errorf("commit an ask batch: %w", err)
 	}
@@ -389,6 +396,12 @@ func writeAskFollowerBatch(ctx context.Context, database *store.Store, batch []a
 		return 0, 0, 0, fmt.Errorf("begin an ask follower batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// The batch writes the followers' nodes and each followed_by, so its transaction is a graph
+	// transaction of the census's actor.
+	writer := graphstore.WriterOf(backfillActor).WithSummary("Backfill ask followers")
+	if err := store.EnableGraphTransaction(tx, writer); err != nil {
+		return 0, 0, 0, err
+	}
 	if err := lockAskOwners(ctx, tx, batch); err != nil {
 		return 0, 0, 0, err
 	}
@@ -524,16 +537,10 @@ func logAskBatchRead[T any](ctx context.Context, pass string, at time.Time, afte
 		"ask_ids", ids.String(), "rows", len(rows), "succeeded", err == nil, "error", err)
 }
 
-// askBatchTransaction reads the identity SQL witnesses of this transaction can also record:
-// its backend, which costs no statement, and its transaction ID, which costs one. Its writes
-// have already assigned the transaction an ID.
-//
-// kept for one release: decisions-step
-func askBatchTransaction(ctx context.Context, tx pgx.Tx) (pid uint32, xid string, err error) {
-	if err := tx.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
-		return 0, "", fmt.Errorf("read the ask batch's transaction identity: %w", err)
-	}
-	return tx.Conn().PgConn().PID(), xid, nil
+func queueAskBatchXID(b *store.WriteBatch, xid *string) {
+	b.Queue("read the ask batch's transaction identity", `select pg_current_xact_id()::text`).QueryRow(func(row pgx.Row) error {
+		return row.Scan(xid)
+	})
 }
 
 // logAskBatchWrite is called only after commit. Backend and transaction together join this

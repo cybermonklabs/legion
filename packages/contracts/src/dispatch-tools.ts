@@ -4272,6 +4272,9 @@ export const dispatchToolSpecs = byOrderThenName([
       "returns 409 ASK_HOLDS_STATE and writes nothing, naming the ask whose node holds the " +
       "question's state (its own ask or the source ask for a copy) or saying no ask holds " +
       "it yet. Write the state on the named ask instead. " +
+      "The server replans a changed subtree in fresh transactions for up to three total attempts. " +
+      "If every plan changes, it answers 409 STATE_CONTENDED with Retry-After: 1 and writes nothing. " +
+      "Read the subtree again and retry under a new Idempotency-Key. " +
       "Settle a proposal with dispatch settle. A node taken gone " +
       "takes what stands under it, those nodes you may not see included, so a person alone " +
       "takes a lens, a finding, a risk or a constraint to gone: any other caller, the node's " +

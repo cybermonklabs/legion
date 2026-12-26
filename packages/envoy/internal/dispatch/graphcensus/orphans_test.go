@@ -235,7 +235,8 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 		lens        = "00000000-0000-4000-8000-0000000005b3"
 		risk        = "00000000-0000-4000-8000-0000000005b4"
 	)
-	sweeper := storetest.SingleConnection(t, database)
+	trace := new(lockstep.PlanTrace)
+	sweeper := storetest.SingleConnection(t, storetest.TracedStore(t, database, trace))
 	var pid uint32
 	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatalf("read the sweep's backend: %v", err)
@@ -271,6 +272,7 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 	}
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project ORPH's row", Step: lockstep.StepEvent},
 		`select 1 from projects where key = $1 for update`, "ORPH")
+	trace.Begin()
 	swept := make(chan error, 1)
 	go func() {
 		_, err := StateStaleLensesGone(ctx, sweeper)
@@ -281,6 +283,10 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 	if got, want := lockstep.HoldNames(queued), lockstep.HoldNames([]*lockstep.Hold{owner, findingRow, lensRow, riskRow, &states}); got != want {
 		t.Errorf("the stale lens sweep queued behind %s, want %s: the owner lock, the node rows in ascending (kind, id), then the state tuples", got, want)
 	}
+	lockstep.RequireTransactionPlan(t, database, trace, "graphcensus/orphans.go#StateStaleLensesGone",
+		store.GraphNode{Kind: refs.BlockNodeKind, ID: finding},
+		store.GraphNode{Kind: graphstore.KindLens, ID: lens},
+		store.GraphNode{Kind: graphstore.KindRisk, ID: risk})
 	for _, node := range []struct{ kind, id string }{{refs.BlockNodeKind, finding}, {graphstore.KindLens, lens}, {graphstore.KindRisk, risk}} {
 		held, _, err := graphstore.ReadAnyNode(ctx, database.Pool, node.kind, node.id)
 		if err != nil || held.State != graphstore.StateGone {

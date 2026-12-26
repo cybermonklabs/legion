@@ -360,7 +360,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		return
 	}
 	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
 	if err != nil {
@@ -542,7 +542,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
 	if err != nil {
@@ -996,7 +996,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	defer tx.Rollback(r.Context())
-	_, ledger := s.deps.Docs.Join(r.Context(), tx)
+	_, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
 	if err != nil {

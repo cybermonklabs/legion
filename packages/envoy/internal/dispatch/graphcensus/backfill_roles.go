@@ -6,6 +6,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -81,12 +83,21 @@ func writeRoleBatch(ctx context.Context, database *store.Store, batch []roleRow)
 		})
 		nodes = nodes[:stated+len(owed)]
 	}
-	arms, params, err := graphstore.WriteArms(1, nodes, nil, claims)
+	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+			return err
+		}
+		return store.RunLastWrite(ctx, tx, func(b *store.WriteBatch) error {
+			arms, params, err := graphstore.WriteArms(b, 1, nodes, nil, claims)
+			if err != nil {
+				return err
+			}
+			b.Queue("write the nodes of a role batch", "with "+arms+"\nselect 1", params...)
+			return nil
+		})
+	})
 	if err != nil {
 		return 0, 0, err
-	}
-	if _, err := database.Pool.Exec(ctx, "with "+arms+"\nselect 1", params...); err != nil {
-		return 0, 0, fmt.Errorf("write the nodes of a role batch: %w", err)
 	}
 	return int64(len(nodes)), 2*int64(len(nodes)) + int64(len(claims)), nil
 }

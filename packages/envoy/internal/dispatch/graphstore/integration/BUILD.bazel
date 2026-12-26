@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "integration_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["store_writers_test.go"],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
+    deadline = 60,
+    services = ["postgres"],
+    tags = ["external"],  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/going",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

@@ -50,8 +50,12 @@ func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
 	`).Scan(&id); err != nil {
 		t.Fatalf("record a run of the command bar: %v", err)
 	}
+	plan, err := graphstore.ReadRunPlan(ctx, database.Pool, id)
+	if err != nil {
+		t.Fatalf("read the plan of run %s: %v", id, err)
+	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		written, err := graphstore.WriteRun(ctx, tx, id)
+		written, err := graphstore.WriteRun(ctx, tx, plan)
 		if err == nil && !written.Held {
 			err = fmt.Errorf("the record holds no run %s", id)
 		}

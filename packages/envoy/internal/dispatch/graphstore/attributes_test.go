@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,15 +36,17 @@ func TestANodeWrittenFromAStructReadsBackEqual(t *testing.T) {
 		t.Fatalf("read the typed node: attributes %+v, held %t, err %v; want %+v", got.Attributes, held, err, want)
 	}
 	node.Kind, node.ID, node.Supertag = KindArtifact, "bare-attributes", SupertagDocument
-	if _, _, err := WriteArms(1, []Node{node}, nil, nil); err == nil || !strings.Contains(err.Error(), node.Supertag) {
+	if _, _, err := WriteArms(new(store.WriteBatch), 1, []Node{node}, nil, nil); err == nil || !strings.Contains(err.Error(), node.Supertag) {
 		t.Fatalf("encode a node with the wrong struct: %v, want an error naming %q", err, node.Supertag)
 	}
 	node.Attributes = nil
-	arms, args, err := WriteArms(1, []Node{node}, nil, nil)
+	batch := store.NewWriteBatch(ctx)
+	arms, args, err := WriteArms(&batch, 1, []Node{node}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, "with "+arms+" select 1", args...); err != nil {
+	batch.Queue("", "with "+arms+" select 1", args...)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return batch.Send(ctx, tx) }); err != nil {
 		t.Fatal(err)
 	}
 	if got, held, err := ReadNode[NoAttributes](ctx, database.Pool, node.Kind, node.ID); err != nil || !held || got.Attributes != (NoAttributes{}) {

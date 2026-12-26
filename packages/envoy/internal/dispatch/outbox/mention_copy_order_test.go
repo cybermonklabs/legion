@@ -373,6 +373,7 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 		fallbackClaimQuery: true, fallbackEventsQuery: true, mentionDeliveryQuery: true,
 		mentionFallbackHoldsQuery: true, model.MentionCopyRuleSQL: true, fallbackWithdrawnQuery: true,
 		fallbackRecordQuery: true, storetest.PoolPing: true,
+		"begin": true, "commit": true,
 	}
 	due := map[string]*time.Time{}
 	keys, err := database.Pool.Query(ctx, `select comment_id::text || ' ' || destination from comment_fallback_copies`)

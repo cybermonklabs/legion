@@ -95,6 +95,11 @@ func writeCommentBatch(ctx context.Context, database *store.Store, ids []string,
 		return 0, 0, 0, fmt.Errorf("begin the comment batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// The batch writes comment and author nodes, so its transaction is a graph transaction of the
+	// census's actor.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+		return 0, 0, 0, err
+	}
 	if err := refs.LockCommentOwners(ctx, tx, ids); err != nil {
 		return 0, 0, 0, err
 	}
@@ -105,7 +110,7 @@ func writeCommentBatch(ctx context.Context, database *store.Store, ids []string,
 	if write.Comments() == 0 {
 		return 0, 0, 0, nil
 	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	if err := store.RunLastWrite(ctx, tx, func(b *store.WriteBatch) error {
 		write.Queue(b)
 		return nil
 	}); err != nil {

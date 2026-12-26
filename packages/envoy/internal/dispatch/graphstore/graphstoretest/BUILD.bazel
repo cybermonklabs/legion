@@ -4,6 +4,7 @@ go_library(
     name = "graphstoretest",
     srcs = [
         "graphstoretest.go",
+        "plan_before_write.go",
         "sites.go",
         "visibility.go",
     ],

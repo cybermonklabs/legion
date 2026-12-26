@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Pre-mortem conversion declares its document, lens, risks, authors and retirement
+  retractions as one graph transaction before its graph-node row writes. A changed
+  source or retirement set rolls back and replans the conversion in a fresh transaction.
+  Route and command dry runs execute the real writes in top-level rollback-only
+  transactions, without savepoints. The store refuses their commit or prepared commit
+  before BeforeCommit or a graph seal. Dry runs leave no retirement, event or room-removal
+  announcement. Graph protocol remains 0 and tuples remain unlinked.
+time: 2026-12-11T00:40:00Z
+custom:
+  Issue: premortem-transaction-plan

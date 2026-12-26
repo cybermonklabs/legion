@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -85,7 +83,7 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 		},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
-			queued := slices.DeleteFunc(queuedBy(t, writer.write), boundsTheAppend)
+			queued := slices.DeleteFunc(storetest.RecordedWriteBatch(t, writer.write), boundsTheAppend)
 			if len(queued) != 4 {
 				t.Fatalf("the writer queued %d statements besides the append's bound, want the supertag check, the node write's two and the append", len(queued))
 			}
@@ -131,12 +129,12 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 				At: at, Who: who, SourceEvent: cause,
 			})
 	}
-	prior := queuedBy(t, func(b *store.WriteBatch) error {
+	prior := storetest.RecordedWriteBatch(t, func(b *store.WriteBatch) error {
 		QueueWrite(b, nil, logged)
 		return nil
 	})
 	const first = 1
-	arms, params, err := WriteArms(first, nil, nil, claims)
+	arms, params, err := WriteArms(new(store.WriteBatch), first, nil, nil, claims)
 	if err != nil {
 		t.Fatalf("build the claim arms: %v", err)
 	}
@@ -154,11 +152,6 @@ func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 }
 
 var storeKeys = map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
-
-func queuedBy(t *testing.T, write func(*store.WriteBatch) error) []explaintest.Statement {
-	t.Helper()
-	return explaintest.BatchedBy(t, func(tx pgx.Tx) error { return store.RunWrite(context.Background(), tx, write) })
-}
 
 type appendControl func(mark, sentinel string) explaintest.Part
 

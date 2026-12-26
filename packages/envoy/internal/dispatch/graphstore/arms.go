@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type Claim struct {
@@ -19,16 +20,28 @@ type Claim struct {
 	SourceEvent      int64
 }
 
-func WriteArms(first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, error) {
-	sql, params, _, err := writeArms(first, nodes, tuples, claims, true)
+// WriteArms is this store's write as arms of a statement the caller owns and queues on b, the
+// write batch whose plan the arms join, for the writer that cannot hand its work to Write:
+// outbox.recordBatch writes what a batch of events came to in a transaction of that one
+// statement, and is retried, so what that record states about the store has to commit with the
+// record and be safe to state again. The arms are text rather than a run statement so the caller
+// keeps its one statement, and they are built here rather than written out there so this package
+// stays the only place in the tree that writes graph_nodes and graph_tuples.
+//
+// The arms register on b each node they write and the from-end of each tuple and claim they
+// append (store.WriteBatch.RegisterGraphNode), so the caller queues the statement they are
+// spliced into on b and on no other batch. A write refused or with nothing to write registers
+// nothing.
+func WriteArms(b *store.WriteBatch, first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, error) {
+	sql, params, _, err := writeArms(b, first, nodes, tuples, claims, true)
 	return sql, params, err
 }
 
-func WriteArmsUncaused(first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, Uncaused, error) {
-	return writeArms(first, nodes, tuples, claims, false)
+func WriteArmsUncaused(b *store.WriteBatch, first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, Uncaused, error) {
+	return writeArms(b, first, nodes, tuples, claims, false)
 }
 
-func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states bool) (string, []any, Uncaused, error) {
+func writeArms(b *store.WriteBatch, first int, nodes []Node, tuples []Tuple, claims []Claim, states bool) (string, []any, Uncaused, error) {
 	if err := checkBaseValues(nodes, tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
@@ -94,6 +107,10 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states b
 			return "", nil, Uncaused{}, err
 		}
 		add(func(at int) string { return claimArms(at, after) }, args)
+	}
+	registerWrite(b, nodes, len(tuples), func(index int) *Tuple { return &tuples[index] })
+	for index := range claims {
+		b.RegisterGraphNode(claims[index].FromKind, claims[index].FromID)
 	}
 	return strings.Join(arms, ",\n"), params, held, nil
 }

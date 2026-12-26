@@ -314,21 +314,51 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
+	// A lens on a document or on a block of one finds that node before the write takes the
+	// issue's owner lock, in a read-only transaction it releases first, so the write waits for
+	// the lock holding no lock on a graph table. A removal that deletes the document's row while
+	// the write waits is then the store's refusal of the write's part_of, 409 NODE_GONE naming the
+	// document by its ref_key (writeReasoningNodes); a lookup under the lock would find no row and
+	// answer the 404 of a node nobody holds. Every other node is found under the lock.
+	var on model.GraphNode
+	var onEnd storedEnd
+	document := addressNamesADocument(input.On)
+	if document {
+		var err error
+		if on, onEnd, err = s.findWrittenNodeBeforeTheLock(ctx, reader, key, input.On); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(caller.recorded)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The issue's owner lock comes before this transaction reads a node, where the store's lock
+	// order (api/inbox_read.go's markInboxReadThreads) puts it: the write holds no lock on a graph
+	// table while it waits for that lock, and reads each node as the lock's last holder left it.
+	// The lock reads no row, so an issue nobody holds is still findWrittenNode's 404, and
+	// writeReasoningNodes takes the lock again at once.
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	on, onEnd, err := findWrittenNode(ctx, tx, reader, key, input.On)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if !document {
+		if on, onEnd, err = findWrittenNode(ctx, tx, reader, key, input.On); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	kind, err := lensKindNamed(ctx, tx, reader, input.Kind)
 	if err != nil {
@@ -392,6 +422,37 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
+// addressNamesADocument is whether address names a document or a block of one, read off the
+// address alone (decodeNodeAddress), with nothing looked up.
+func addressNamesADocument(address string) bool {
+	kind, _, ok := decodeNodeAddress(address)
+	return ok && (kind == graphstore.KindArtifact || kind == refs.BlockNodeKind)
+}
+
+// findWrittenNodeBeforeTheLock is findWrittenNode in a read-only transaction of the store's pool
+// at its default isolation, which it rolls back before it answers: it enables no graph write,
+// takes no owner, row, gate or head lock and writes nothing, so it holds nothing once it answers,
+// and a write that begins after it waits for its owner lock holding no lock on a graph table.
+// The transaction is refused as begin refuses one: 503 DATABASE_UNAVAILABLE with no database
+// (readyPool), and a failed begin wrapped as begin wraps it. findWrittenNode's refusal is the
+// answer whether or not the rollback fails; a rollback that fails after a node was found is the
+// answer's error, so no write goes on after it.
+func (s *server) findWrittenNodeBeforeTheLock(ctx context.Context, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return model.GraphNode{}, storedEnd{}, err
+	}
+	read, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return model.GraphNode{}, storedEnd{}, fmt.Errorf("begin transaction: %w", err)
+	}
+	node, end, err := findWrittenNode(ctx, read, who, key, id)
+	if released := read.Rollback(ctx); err == nil && released != nil {
+		return model.GraphNode{}, storedEnd{}, fmt.Errorf("release the read of %s: %w", id, released)
+	}
+	return node, end, err
+}
+
 type lensFindingInput struct {
 	Actor      *model.Actor `json:"actor"`
 	Text       string       `json:"text" required:"true"`
@@ -424,6 +485,17 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(caller.recorded)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The issue's owner lock comes before the first read of a node, as in invokeLensFrom: the lens
+	// is read as the lock's last holder left it, so a lens taken gone while the write waits for the
+	// lock is findWrittenNode's 409 NODE_GONE.
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -513,11 +585,22 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(caller.recorded)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The owner locks come before the first read of a node, where the store's lock order
+	// (api/inbox_read.go's markInboxReadThreads) puts them: with a prevented_by, the issue's and
+	// the check's document's in one sorted call (lockReasoningOwners); without one, the issue's
+	// alone, which reads no row, so an issue nobody holds is still findWrittenNode's 404.
 	if input.PreventedBy != nil {
 		if err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	} else if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {

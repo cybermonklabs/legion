@@ -25,6 +25,7 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 		name: "removalsOf after a person's edit",
 		steps: []docsStep{
 			r.ownerStep(),
+			docsGraphOpenStep(true),
 			{
 				name: "the revision fence", order: docsFenceStep, hold: holdFenceRow, at: "with head as (select ",
 				takes: []docsTableLock{{"document_block_versions", docsRowExclusiveMode}},
@@ -61,11 +62,15 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 			}
 			answerIndexedAsk(t, r.service, r.asked, block)
 			r.awaitDurable(t, r.asked)
+			ask := blockAskOn(t, r.service, r.asked, block).ID
+			heads := r.blockGraphNodes(t, ctx, r.asked, blockByID(liveTree(t, r.service, r.asked), block))
+			heads = append(heads, store.GraphNode{Kind: graphstore.KindAsk, ID: ask})
 			login := r.fresh("lock-remover")
 			person := model.Actor{Kind: "user", ID: login}
 			return docsRun{
-				document: r.asked,
-				made:     graphstore.PersonNode(login, person, time.Now().UTC(), graphstore.NoEvent),
+				document:  r.asked,
+				graphRows: r.readyGraphOpen(t, ctx, r.asked, heads...),
+				made:      graphstore.PersonNode(login, person, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
 					return r.removeAsPerson(ctx, person, block)
 				},

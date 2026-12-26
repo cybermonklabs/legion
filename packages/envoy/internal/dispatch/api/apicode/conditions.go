@@ -415,6 +415,9 @@ var (
 	// DeleteRacedSend is a delete of a post whose pending send its own sender moved while the
 	// delete was being written.
 	DeleteRacedSend = Condition{"send moved under a delete"}
+	// StateSubtreeMoved is a state write whose part_of subtree kept changing while its
+	// plans took the graph heads, exhausting the server's attempts.
+	StateSubtreeMoved = Condition{"state subtree changed under its plan"}
 	// SuggestionDecided is an accept, a reject or a resolve of a suggestion another caller already
 	// accepted or rejected.
 	SuggestionDecided = Condition{"suggestion already decided"}

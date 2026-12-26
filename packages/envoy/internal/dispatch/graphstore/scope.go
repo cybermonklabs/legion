@@ -32,6 +32,9 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 	}
 	var filled int64
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for index := range scopes {
+			b.RegisterGraphNode(kinds[index], ids[index])
+		}
 		lockScopeNodes(b, kinds, ids)
 		b.Queue("fill the scope of graph nodes", `
 			with filled as (

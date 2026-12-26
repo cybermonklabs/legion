@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -72,6 +73,9 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 		return goingRequest{}, err
 	}
 	nodes, tuples := graphstore.InteractionFacts(run)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(author)); err != nil {
+		return goingRequest{}, err
+	}
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		return goingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
@@ -128,19 +132,29 @@ const goingFrameRow = `
 	on conflict do nothing
 	returning sequence`
 
-type goingFrameStore interface {
-	Begin(context.Context) (pgx.Tx, error)
-	QueryRow(context.Context, string, ...any) pgx.Row
+var errGoingFrameSequenceTaken = fmt.Errorf("the run's next frame sequence was taken: %w", pgx.ErrNoRows)
+
+type goingFrameOptions struct {
+	plan        *graphstore.RunPlan
+	cancelledAt *time.Time
 }
 
-func appendGoingEvent(ctx context.Context, pool goingFrameStore, requestID string, event going.Event) (int, error) {
+func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event going.Event, options ...goingFrameOptions) (int, error) {
 	data, err := json.Marshal(event.Data)
 	if err != nil {
 		return 0, err
 	}
-	tx, err := beginGoingFrame(ctx, pool, requestID)
-	if errors.Is(err, errGoingRunNodeHeld) {
-		tx, err = beginGoingFrame(ctx, pool, requestID)
+	var option goingFrameOptions
+	if len(options) > 0 {
+		option = options[0]
+	}
+	beginCtx := ctx
+	if option.cancelledAt == nil {
+		beginCtx = store.WithoutBeforeCommit(ctx)
+	}
+	tx, err := beginGoingFrame(beginCtx, pool, requestID, option.plan)
+	if errors.Is(err, errGoingRunNodeHeld) || errors.Is(err, graphstore.ErrRunPlanChanged) {
+		tx, err = beginGoingFrame(beginCtx, pool, requestID, option.plan)
 	}
 	if err != nil {
 		return 0, err
@@ -157,25 +171,32 @@ func appendGoingEvent(ctx context.Context, pool goingFrameStore, requestID strin
 	if err != nil {
 		return 0, fmt.Errorf("read the next frame of run %s: %w", requestID, err)
 	}
+	batch := store.NewWriteBatch(ctx)
 	if ended {
-		return 0, pgx.ErrNoRows
+		if option.cancelledAt == nil {
+			return 0, pgx.ErrNoRows
+		}
+		sequence = 0
+	} else {
+		if err := graphstore.QueueFrameTuple(&batch, graphstore.FrameTuple(requestID, value, at)); err != nil {
+			return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
+		}
+		batch.Queue("", goingFrameRow, requestID, sequence, event.Name, data).QueryRow(func(row pgx.Row) error {
+			err := row.Scan(&sequence)
+			if option.cancelledAt != nil && errors.Is(err, pgx.ErrNoRows) {
+				return errGoingFrameSequenceTaken
+			}
+			return err
+		})
 	}
-	batch := &pgx.Batch{}
-	if err := graphstore.QueueFrameTuple(batch, graphstore.FrameTuple(requestID, value, at)); err != nil {
-		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
+	if option.cancelledAt != nil {
+		queueGoingCancellation(&batch, requestID, option.cancelledAt)
 	}
-	batch.Queue(goingFrameRow, requestID, sequence, event.Name, data)
-	results := tx.SendBatch(ctx, batch)
-	if _, err := results.Exec(); err != nil {
-		_ = results.Close()
-		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
-	}
-	rowErr := results.QueryRow().Scan(&sequence)
-	if err := results.Close(); rowErr == nil {
-		rowErr = err
-	}
-	if rowErr != nil {
-		return 0, rowErr
+	if err := batch.SendLast(ctx, tx); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, err
+		}
+		return 0, fmt.Errorf("write the frame batch of run %s: %w", requestID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
@@ -183,12 +204,39 @@ func appendGoingEvent(ctx context.Context, pool goingFrameStore, requestID strin
 	return sequence, nil
 }
 
-func beginGoingFrame(ctx context.Context, pool goingFrameStore, requestID string) (pgx.Tx, error) {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("begin a frame of run %s: %w", requestID, err)
+func beginGoingFrame(ctx context.Context, pool *store.Pool, requestID string, known *graphstore.RunPlan) (pgx.Tx, error) {
+	return beginGoingRun(ctx, pool, requestID, goingFrameWriter, "a frame", known)
+}
+
+var (
+	goingFrameWriter = graphstore.WriterOf(graphstore.FrameWriter)
+	goingSweepWriter = graphstore.WriterOf(goingSweepActor)
+)
+
+func beginGoingRun(ctx context.Context, pool *store.Pool, requestID string, writer store.GraphWriter, what string, known *graphstore.RunPlan) (pgx.Tx, error) {
+	var plan graphstore.RunPlan
+	if known == nil {
+		discovered, err := graphstore.ReadRunPlan(ctx, pool, requestID)
+		if err != nil {
+			return nil, err
+		}
+		plan = discovered
+	} else {
+		plan = *known
 	}
-	if err := lockGoingRun(ctx, tx, requestID); err != nil {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin %s of run %s: %w", what, requestID, err)
+	}
+	if err := limitToTransactionBound(ctx, tx); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("set the transaction's bound: %w", err)
+	}
+	err = store.EnableGraphTransaction(tx, writer)
+	if err == nil {
+		err = lockGoingRun(ctx, tx, requestID, plan)
+	}
+	if err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -199,34 +247,45 @@ var errGoingRunNodeHeld = errors.New("the run's interaction node is held by anot
 
 const goingRunNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
 
-func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
-	locked, err := graphstore.LockInteraction(ctx, tx, requestID)
+func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string, plan graphstore.RunPlan) error {
+	locked, err := graphstore.LockInteraction(ctx, tx, plan)
 	if err != nil || locked {
 		return err
 	}
-	written, err := graphstore.WriteRun(ctx, tx, requestID)
+	written, err := graphstore.WriteRun(ctx, tx, plan)
 	if err != nil {
 		return err
 	}
 	if !written.Held {
 		return errGoingRunGone
 	}
-	taken, err := tx.Exec(ctx, goingRunNodeTaken, graphstore.KindInteraction, requestID)
-	if err != nil {
+	taken := false
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		plan.Register(b)
+		b.Queue("", goingRunNodeTaken, graphstore.KindInteraction, requestID).Exec(func(tag pgconn.CommandTag) error {
+			taken = tag.RowsAffected() > 0
+			return nil
+		})
+		return nil
+	}); err != nil {
 		return fmt.Errorf("lock the interaction node of run %s: %w", requestID, err)
 	}
-	if taken.RowsAffected() == 0 {
+	if !taken {
 		return errGoingRunNodeHeld
 	}
 	return nil
 }
 
-func endGoingRun(ctx context.Context, pool goingFrameStore, requestID string, event going.Event) (goingEvent, error) {
+func endGoingRun(ctx context.Context, pool *store.Pool, requestID string, event going.Event, known ...graphstore.RunPlan) (goingEvent, error) {
 	if !event.Terminal() {
 		return goingEvent{}, fmt.Errorf("end going run %s: %s is not a terminal event", requestID, event.Name)
 	}
+	var option goingFrameOptions
+	if len(known) > 0 {
+		option.plan = &known[0]
+	}
 	for range goingTerminalWrites {
-		sequence, err := appendGoingEvent(ctx, pool, requestID, event)
+		sequence, err := appendGoingEvent(ctx, pool, requestID, event, option)
 		if err == nil {
 			return goingEvent{Sequence: sequence, Event: event}, nil
 		}
@@ -244,7 +303,7 @@ func endGoingRun(ctx context.Context, pool goingFrameStore, requestID string, ev
 	return goingEvent{}, fmt.Errorf("end going run %s: %d writes each lost their sequence", requestID, goingTerminalWrites)
 }
 
-func readGoingTerminalEvent(ctx context.Context, pool goingFrameStore, requestID string) (goingEvent, error) {
+func readGoingTerminalEvent(ctx context.Context, pool *store.Pool, requestID string) (goingEvent, error) {
 	return scanGoingEvent(pool.QueryRow(ctx, `
 		select `+goingEventColumns+`
 		from going_events
@@ -465,18 +524,22 @@ type goingRunGone struct {
 }
 
 func goRunGone(ctx context.Context, pool *store.Pool, id string) (goingRunGone, error) {
-	tx, err := pool.Begin(ctx)
+	plan, err := graphstore.ReadRunPlan(ctx, pool, id)
 	if err != nil {
-		return goingRunGone{}, fmt.Errorf("begin the end of run %s: %w", id, err)
+		return goingRunGone{}, err
 	}
-	defer tx.Rollback(ctx)
-	err = lockGoingRun(ctx, tx, id)
+	plan, err = plan.DeclaringGone(ctx, pool)
+	if err != nil {
+		return goingRunGone{}, err
+	}
+	tx, err := beginGoingRun(ctx, pool, id, goingSweepWriter, "the end", &plan)
 	if errors.Is(err, errGoingRunGone) || errors.Is(err, errGoingRunNodeHeld) {
 		return goingRunGone{}, nil
 	}
 	if err != nil {
 		return goingRunGone{}, err
 	}
+	defer tx.Rollback(ctx)
 	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
 	if err != nil {
 		return goingRunGone{}, err

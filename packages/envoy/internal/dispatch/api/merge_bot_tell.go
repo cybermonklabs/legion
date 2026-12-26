@@ -60,9 +60,12 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	if err != nil {
 		return false, err
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
+	// The tell is written as the merge bot, and its graph transaction names it (joinDocuments), not
+	// the documents ledger's fallback service.
+	mergeBot := model.Actor{Kind: "system", ID: "merge-bot"}
+	_, ledger := s.joinDocuments(ctx, tx, mergeBot)
 	defer ledger.Discard()
-	created, stored, err := s.queueIssueComment(ctx, tx, ledger, left.IssueKey, model.Actor{Kind: "system", ID: "merge-bot"}, body)
+	created, stored, err := s.queueIssueComment(ctx, tx, ledger, left.IssueKey, commentRowID(), mergeBot, body)
 	if err != nil {
 		return false, err
 	}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -69,12 +71,21 @@ func writeSessionBatch(ctx context.Context, database *store.Store, batch []sessi
 	for _, row := range batch {
 		nodes = append(nodes, graphstore.SessionNode(row.id, backfillActor, row.at, row.event))
 	}
-	arms, params, err := graphstore.WriteArms(1, nodes, nil, nil)
+	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+			return err
+		}
+		return store.RunLastWrite(ctx, tx, func(b *store.WriteBatch) error {
+			arms, params, err := graphstore.WriteArms(b, 1, nodes, nil, nil)
+			if err != nil {
+				return err
+			}
+			b.Queue("write the nodes of a session batch", "with "+arms+"\nselect 1", params...)
+			return nil
+		})
+	})
 	if err != nil {
 		return 0, 0, err
-	}
-	if _, err := database.Pool.Exec(ctx, "with "+arms+"\nselect 1", params...); err != nil {
-		return 0, 0, fmt.Errorf("write the nodes of a session batch: %w", err)
 	}
 	return int64(len(nodes)), 2 * int64(len(nodes)), nil
 }

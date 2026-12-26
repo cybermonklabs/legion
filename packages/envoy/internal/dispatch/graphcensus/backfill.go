@@ -223,13 +223,40 @@ const owedRunsRead = `
 		order by r.id
 		limit $2`
 
-func writeOwedRun(ctx context.Context, database *store.Store, id string) (graphstore.RunWritten, error) {
+// beginRunWrite discovers the complete plan without locking before it begins.
+// Its caller's first registered row-lock batch opens the tracked transaction.
+// A changed author aborts this pass; a later pass reads and plans afresh.
+func beginRunWrite(ctx context.Context, database *store.Store, id, what string, gone bool) (pgx.Tx, graphstore.RunPlan, error) {
+	var plan graphstore.RunPlan
+	var err error
+	if gone {
+		// writeGoneRun's id is a node rowlessRunsRead read committed, and graph nodes are never
+		// deleted, so ReadRunPlan would answer HeldRunPlan for it.
+		plan, err = graphstore.HeldRunPlan(id).DeclaringGone(ctx, database.Pool)
+	} else {
+		plan, err = graphstore.ReadRunPlan(ctx, database.Pool, id)
+	}
+	if err != nil {
+		return nil, graphstore.RunPlan{}, err
+	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		return graphstore.RunWritten{}, fmt.Errorf("begin the node of run %s: %w", id, err)
+		return nil, graphstore.RunPlan{}, fmt.Errorf("begin %s of run %s: %w", what, id, err)
+	}
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, graphstore.RunPlan{}, err
+	}
+	return tx, plan, nil
+}
+
+func writeOwedRun(ctx context.Context, database *store.Store, id string) (graphstore.RunWritten, error) {
+	tx, plan, err := beginRunWrite(ctx, database, id, "the node", false)
+	if err != nil {
+		return graphstore.RunWritten{}, err
 	}
 	defer tx.Rollback(ctx)
-	written, err := graphstore.WriteRun(ctx, tx, id)
+	written, err := graphstore.WriteRun(ctx, tx, plan)
 	if err != nil {
 		return graphstore.RunWritten{}, err
 	}
@@ -274,17 +301,17 @@ const owedFrameRunsRead = `
 		limit $2`
 
 func writeRunFrames(ctx context.Context, database *store.Store, run string) (int64, graphstore.RunWritten, error) {
-	tx, err := database.Pool.Begin(ctx)
+	tx, plan, err := beginRunWrite(ctx, database, run, "the frames", false)
 	if err != nil {
-		return 0, graphstore.RunWritten{}, fmt.Errorf("begin the frames of run %s: %w", run, err)
+		return 0, graphstore.RunWritten{}, err
 	}
 	defer tx.Rollback(ctx)
-	locked, err := graphstore.LockInteraction(ctx, tx, run)
+	locked, err := graphstore.LockInteraction(ctx, tx, plan)
 	if err != nil {
 		return 0, graphstore.RunWritten{}, err
 	}
 	if !locked {
-		written, err := graphstore.WriteRun(ctx, tx, run)
+		written, err := graphstore.WriteRun(ctx, tx, plan)
 		if err != nil {
 			return 0, graphstore.RunWritten{}, err
 		}
@@ -340,12 +367,12 @@ var rowlessRunsRead = `
 		limit $2`
 
 func writeGoneRun(ctx context.Context, database *store.Store, id string) (bool, error) {
-	tx, err := database.Pool.Begin(ctx)
+	tx, plan, err := beginRunWrite(ctx, database, id, "the end", true)
 	if err != nil {
-		return false, fmt.Errorf("begin the end of run %s: %w", id, err)
+		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := graphstore.LockInteraction(ctx, tx, id); err != nil {
+	if _, err := graphstore.LockInteraction(ctx, tx, plan); err != nil {
 		return false, err
 	}
 	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
@@ -423,6 +450,9 @@ func writeEndedPreventions(ctx context.Context, database *store.Store, documents
 	}
 	if len(retracted) == 0 {
 		return 0, nil
+	}
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+		return 0, err
 	}
 	if err := graphstore.Write(ctx, tx, nil, retracted); err != nil {
 		return 0, fmt.Errorf("retract the prevented_by tuples at checks nobody runs: %w", err)

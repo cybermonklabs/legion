@@ -142,6 +142,9 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 		if err != nil {
 			return nil, fmt.Errorf("lease run %s: %w", c.id, err)
 		}
+		if err := store.EnableGraphTransaction(tx, store.ServiceGraphWriter("going-agent")); err != nil {
+			return nil, err
+		}
 		if err := ensureGoingRunInteraction(ctx, tx, c.id); err != nil {
 			return nil, err
 		}

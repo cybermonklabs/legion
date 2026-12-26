@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -192,6 +193,9 @@ func settleDeliveryAttempt[T any](
 		return zero, err
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(receiptOf(reported).Actor)); err != nil {
+		return zero, err
+	}
 	if err := s.deps.Events.LockOwners(ctx, tx, receiptOf(reported)); err != nil {
 		return zero, err
 	}
@@ -218,7 +222,7 @@ func settleDeliveryAttempt[T any](
 		attempt = settled
 	}
 	var event model.Event
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	if err := store.RunLastWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if err := s.deps.Events.QueueAppend(b, receiptOf(attempt), func(written model.Event) { event = written }); err != nil {
 			return err
 		}

@@ -70,6 +70,11 @@ A document an earlier build's delete marked keeps its address: an upload under i
 The [document guide](/legion/dispatch/documents/) describes the document page.
 The [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list the document lifecycle routes and their refusals from the source declarations in `internal/dispatch/api/route_*.go`.
 Read these descriptions in the same checkout, or generate the reference pages from the same build, rather than using a deployed page from another build.
+The removal declares its complete lens subtrees before its first graph lock and compares their placement and node set again under its held plan before it deletes the document's row.
+A gone-state write likewise declares every current descendant, including hidden nodes, and repeats the same recursive read under the declared heads.
+If that set changed while the heads were being acquired, the state write, the removal or the pre-mortem conversion rolls back the whole attempt and replans on the server in a fresh transaction, up to three total attempts (`api.statePlanAttempts`).
+Only if every attempt meets a changed subtree does it answer `409 STATE_CONTENDED` with `Retry-After: 1` and nothing written.
+Read again and retry under a new Idempotency-Key after that refusal, since the key keeps this 409.
 A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 2,000 blocks or one with no rendering out of its request, names no run.
 A document's settlement carries no run either (`docs.Service.settleRoomWithin`), even the one an issue's close runs on the closer's context before it closes (`settleIssueBeforeClose`): it saves what the room's writers left in it, so the asks it retracts or restores and the blocks it indexes name no run.
 

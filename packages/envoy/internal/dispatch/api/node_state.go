@@ -148,6 +148,34 @@ type nodeStateRule struct {
 	unheld  func(target stateTarget) error
 }
 
+// statePlanAttempts counts the initial transaction and any replanned attempts.
+const statePlanAttempts = 3
+
+// What the write planned changed in every attempt; no partial write may commit.
+var errStateContended error = &apiError{
+	code: apicode.StateContended, retryAfter: 1,
+	message: "the nodes the write planned kept changing across the server's attempts. Nothing was written. Read them again. Retry under a new Idempotency-Key.",
+}
+
+// replanned runs attempt, each call in a transaction of its own that commits or rolls back before
+// it returns, until a call answers anything but a changed plan (graphstore.ErrStatePlanChanged), up
+// to statePlanAttempts calls in all. When every call met a changed plan it answers
+// errStateContended: 409 STATE_CONTENDED with Retry-After: 1 and nothing written. The state route,
+// the document removal and the pre-mortem conversion replan through it.
+func replanned[T any](attempt func() (T, error)) (T, error) {
+	for range statePlanAttempts {
+		result, err := attempt()
+		if !errors.Is(err, graphstore.ErrStatePlanChanged) {
+			return result, err
+		}
+	}
+	var none T
+	return none, errStateContended
+}
+
+// rule, and the refusal stores nothing either. A changed subtree rolls back the whole attempt and
+// replans in a fresh transaction, up to statePlanAttempts total attempts, before answering 409
+// STATE_CONTENDED.
 func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor, asked string, rule nodeStateRule) {
 	proving, resolved, ok := s.resolveCaller(w, r)
 	if !ok {
@@ -167,31 +195,51 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	ctx, key, id := r.Context(), r.PathValue("key"), r.PathValue("id")
-	tx, err := s.begin(ctx)
+	result, err := replanned(func() (nodeStateWritten, error) {
+		return s.writeNodeStateAttempt(ctx, proving, writer, key, id, asked, rule)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	WriteJSON(w, http.StatusOK, result)
+}
+
+// writeNodeStateAttempt owns one transaction and returns only after it commits or
+// rolls back. It writes no response, so a changed plan can be retried by its caller.
+// It takes the issue's owner lock (store.LockOwner) before it reads any node: the store's
+// lock order on api/inbox_read.go's markInboxReadThreads puts that lock before every row of
+// the store, so the attempt never waits for it while it holds a lock on a graph table. The
+// lock is taken whether or not a row holds the key, so an issue nobody holds is still
+// findWrittenNode's 404, and writeNodeState's own lockIssueOwner returns at once under it.
+// Each attempt takes the lock in its own transaction, whose commit or rollback lets it go.
+func (s *server) writeNodeStateAttempt(ctx context.Context, proving, writer model.Actor, key, id, asked string, rule nodeStateRule) (nodeStateWritten, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return nodeStateWritten{}, err
+	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(writer)); err != nil {
+		return nodeStateWritten{}, err
+	}
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+		return nodeStateWritten{}, err
+	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nodeStateWritten{}, err
 	}
 	reader := proving.Recorded()
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nodeStateWritten{}, err
 	}
 	target := stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, id), end: end.stored()}
 	if err := resultRefusal(target, found.State, asked); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nodeStateWritten{}, err
 	}
 	if err := askHoldsState(ctx, tx, reader, target, s.questionBlocksCache); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nodeStateWritten{}, err
 	}
 	node, previous, err := writeNodeState(ctx, tx, nodeStateWrite{
 		issue: key, target: target, state: asked, who: writer, at: at,
@@ -201,14 +249,12 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		err = rule.unheld(target)
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nodeStateWritten{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nodeStateWritten{}, err
 	}
-	WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
+	return stateWritten(target, node, previous), nil
 }
 
 type nodeStateInput struct {

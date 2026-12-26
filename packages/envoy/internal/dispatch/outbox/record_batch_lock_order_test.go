@@ -60,14 +60,17 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 		}
 	}
 	lower := beginRecordHold(t, ctx, database, "the page's node row")
+	lower.graphStep = true
 	if err := graphstore.Write(ctx, lower.tx, []graphstore.Node{page}, nil); err != nil {
 		t.Fatalf("write the page's node in a transaction left open: %v", err)
 	}
 	upper := beginRecordHold(t, ctx, database, "the role's node row")
+	upper.graphStep = true
 	if err := graphstore.Write(ctx, upper.tx, []graphstore.Node{roleNode}, nil); err != nil {
 		t.Fatalf("write the role's node in a transaction left open: %v", err)
 	}
 	tuple := beginRecordHold(t, ctx, database, "the held_by tuple")
+	tuple.graphStep = true
 	if err := graphstore.Write(ctx, tuple.tx, nil, []graphstore.Tuple{heldBy}); err != nil {
 		t.Fatalf("append the held_by tuple in a transaction left open: %v", err)
 	}
@@ -114,9 +117,12 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 }
 
 type recordHold struct {
-	name     string
-	tx       pgx.Tx
-	released bool
+	name string
+	// graphStep says the hold stands for a node row or a tuple append, a step the record may take
+	// only inside a graph transaction.
+	graphStep bool
+	tx        pgx.Tx
+	released  bool
 }
 
 func beginRecordHold(t *testing.T, ctx context.Context, database *store.Store, name string) *recordHold {
@@ -155,6 +161,9 @@ func followTheRecord(t *testing.T, ctx context.Context, database *store.Store, h
 		case 0:
 		case 1:
 			queued = append(queued, behind[0])
+			if behind[0].graphStep {
+				requireTheRecordIsInAGraphTransaction(t, ctx, database, behind[0])
+			}
 			behind[0].release()
 		default:
 			t.Fatalf("the record queued behind %d holds at once, which one statement cannot do", len(behind))
@@ -162,6 +171,35 @@ func followTheRecord(t *testing.T, ctx context.Context, database *store.Store, h
 		return fmt.Sprintf("the record queued behind %d of %d holds; %d at the last read", len(queued), len(holds), len(behind)), false
 	})
 	return queued, end
+}
+
+// requireTheRecordIsInAGraphTransaction fails t unless the record's backend, queued behind a node
+// row or a tuple append, holds a lock on graph_transactions: it writes the node and tuple store,
+// which it does in one graph transaction (INFRA-8072 R1), whose open took its heads before either
+// step, and the open's insert into graph_transactions takes that lock. It is the check
+// lockstep.RequireStoppedAt makes of every writer a lock-step driver follows; this test follows
+// its writer itself, so it makes the check itself.
+func requireTheRecordIsInAGraphTransaction(t *testing.T, ctx context.Context, database *store.Store, hold *recordHold) {
+	t.Helper()
+	var tables []string
+	rows, err := database.Pool.Query(ctx, `
+		select distinct c.relname::text from pg_locks l
+		join pg_class c on c.oid = l.relation
+		join pg_stat_activity a on a.pid = l.pid
+		where l.granted and l.locktype = 'relation' and c.relkind in ('r', 'p')
+			and a.datname = current_database() and a.pid <> pg_backend_pid() and a.query like $1
+		order by 1
+	`, recordStatement)
+	if err != nil {
+		t.Fatalf("read the locks the record holds: %v", err)
+	}
+	if tables, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatalf("read the locks the record holds: %v", err)
+	}
+	if !slices.Contains(tables, "graph_transactions") {
+		t.Errorf("the record waits behind %s outside a graph transaction: it holds no lock on graph_transactions, so no graph transaction's open took its heads before it (it holds locks on %v)",
+			hold.name, tables)
+	}
 }
 
 func holdsTheRecordWaitsOn(t *testing.T, ctx context.Context, database *store.Store, holds []*recordHold) []*recordHold {

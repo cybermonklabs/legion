@@ -143,7 +143,17 @@ func decisionNode(id, text string, attributes pmdoc.BlockValues) *pmdoc.Node {
 	}}
 }
 
-// If this test fails because it is brittle, delete it.
+// The issue's inline node write opens the graph transaction before the spec's block index.
+// A decision with no author attribute still writes its creator's person node outside the spec.
+func TestCreatingAnIssueWhoseSpecHoldsAnUnauthoredDecisionPlansItsAuthorAtTheOpen(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "CORE", "A spec with an unauthored decision",
+		":::decision{#d1}\nWe chose REST.\n:::\n")
+	spec := readDecisionDocument(t, database, issue.Key, "spec")
+	requireDecidedBy(t, database, "the issue's first document", spec.address("d1"), "alice")
+}
+
 func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})

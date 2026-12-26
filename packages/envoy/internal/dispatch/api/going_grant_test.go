@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -80,6 +81,35 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 		t.Fatalf("token starts run: HTTP %d %s", res.Code, res.Body)
 	}
 	run := decodeBody[struct{ ID string }](t, res).ID
+	revision, err := graphstore.NodeRevision(t.Context(), db.Pool, graphstore.KindInteraction, run)
+	if err != nil || revision == "" {
+		t.Fatalf("new run interaction revision = %q, err=%v", revision, err)
+	}
+	var writer, person, credential string
+	var protocol int
+	if err := db.Pool.QueryRow(t.Context(), `
+		select writer_kind, coalesce(person_id, ''), coalesce(acting_credential_id, ''), protocol
+		from graph_transactions where id = $1::uuid
+	`, revision).Scan(&writer, &person, &credential, &protocol); err != nil {
+		t.Fatal(err)
+	}
+	if writer != "person" || person != "alice" || credential != token.ID || protocol != 0 {
+		t.Fatalf("run writer = %s %q, credential matches=%t, protocol=%d", writer, person, credential == token.ID, protocol)
+	}
+	var tuples, written, linked int
+	var positioned bool
+	if err := db.Pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (where t.xmin::text::bigint = g.xid::text::bigint % 4294967296),
+		       count(a.seq), exists (select 1 from graph_commit_positions where transaction_id = $2::uuid)
+		from graph_tuples t
+		join graph_transactions g on g.id = $2::uuid
+		left join graph_tuple_transactions a on a.seq = t.seq
+		where t.from_kind = 'interaction' and t.from_id = $1
+	`, run, revision).Scan(&tuples, &written, &linked, &positioned); err != nil ||
+		tuples == 0 || tuples != written || linked != 0 || positioned {
+		t.Fatalf("run graph tuples from its creation = %d of %d, links=%d, position=%t, err=%v",
+			written, tuples, linked, positioned, err)
+	}
 	budgetEnds := time.Now().Add(time.Hour)
 	caller, err := served.goingGrantCaller(t.Context(), run, budgetEnds)
 	if err != nil || caller.actor.Credential == nil || caller.actor.Credential.TokenID != token.ID {

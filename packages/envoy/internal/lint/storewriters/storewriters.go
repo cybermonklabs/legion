@@ -27,7 +27,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "storewriters",
-	Doc:      "reports a function of a non-test file that names a writer of graphstore and the register StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, a package that declares WriteFunctions and no register beside it, and a statement of a non-test file outside internal/dispatch/graphstore and internal/dispatch/graphstore/graphseedtest that writes graph_nodes or graph_tuples",
+	Doc:      "reports a function of a non-test file that names a writer of graphstore and the register StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, a package that declares WriteFunctions and no register beside it, a statement of a non-test file outside internal/dispatch/graphstore and internal/dispatch/graphstore/graphseedtest that writes graph_nodes or graph_tuples, and a site of graphstoretest.PlanBeforeWrite that does not call its plan's call before its write's",
 	Run:      run,
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 }
@@ -133,9 +133,56 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			report.Absence(pass, astread.DeclarationOf(files[file], function), "the register StoreWriteCallSites lists %s, and no file of the module holds a call of a store writer there any more: take it off the list, since the proofs of the writers rest on it naming the ones there are", site)
 		}
+		judgePlanOrder(pass, directory, files)
 	}
 	judgeDriverTests(pass, within)
 	return nil, nil
+}
+
+// PlanOrder is the register of the store's prior-lock writers, each site with the call that
+// registers its graph transaction's plan and the call that then locks or writes, read once.
+var PlanOrder = graphstoretest.PlanBeforeWrite()
+
+// judgePlanOrder reports each prior-lock site of this package's directory (PlanOrder) whose
+// function does not call its plan's call before its write's: a graph transaction declares its
+// whole plan on its first graph batch, so a write before the plan would lock outside it. The calls
+// are read in source order, each by its function's own name or a selector's last name. A site
+// whose function is gone is the stale entry's, which the register's own rule reports.
+func judgePlanOrder(pass *analysis.Pass, directory string, files map[string]*ast.File) {
+	for _, site := range slices.Sorted(maps.Keys(PlanOrder)) {
+		file, function, _ := strings.Cut(site, "#")
+		if path.Dir(file) != directory || files[file] == nil {
+			continue
+		}
+		at := token.NoPos
+		var calls []string
+		for _, declaration := range files[file].Decls {
+			fn, ok := declaration.(*ast.FuncDecl)
+			if !ok || fn.Name.Name != function || fn.Body == nil {
+				continue
+			}
+			at = fn.Name.Pos()
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				if call, ok := node.(*ast.CallExpr); ok {
+					switch name := call.Fun.(type) {
+					case *ast.Ident:
+						calls = append(calls, name.Name)
+					case *ast.SelectorExpr:
+						calls = append(calls, name.Sel.Name)
+					}
+				}
+				return true
+			})
+		}
+		if at == token.NoPos {
+			continue
+		}
+		plan, write := PlanOrder[site][0], PlanOrder[site][1]
+		if first, second := slices.Index(calls, plan), slices.Index(calls, write); first < 0 || second < 0 || first >= second {
+			report.Reportf(pass, at, "%s takes a prior node row lock, so it registers its graph transaction's plan (%s) before it locks or writes (%s), and it does not (its calls in order: %s): graphstoretest.PlanBeforeWrite names the two calls",
+				site, plan, write, strings.Join(calls, ", "))
+		}
+	}
 }
 
 type writerName struct {

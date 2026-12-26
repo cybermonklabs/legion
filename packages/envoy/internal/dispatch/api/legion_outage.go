@@ -201,7 +201,7 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
+	_, ledger := s.joinDocuments(ctx, tx, writer.actor)
 	defer ledger.Discard()
 	var event *model.Event
 	if !ended {
@@ -209,7 +209,7 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issue, writer.actor, outageJoinComment(input)); err != nil {
+		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issue, commentRowID(), writer.actor, outageJoinComment(input)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

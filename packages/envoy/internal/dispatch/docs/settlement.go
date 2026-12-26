@@ -374,7 +374,9 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := st.ledger.runQueue(ctx, nil); err != nil {
+	// The write phase: every statement this settlement decided on, in the order it made them, as
+	// the transaction's last batch, since commitSettlement only commits.
+	if err := st.ledger.runLastQueue(ctx, nil); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if advanced, err := s.commitSettlement(ctx, tx, st.ledger, room, authorCapture{}, nil); err != nil {

@@ -27126,7 +27126,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTwoProcessesRefreshAConnectionOnce"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_20","go",["TestTwoProcessesRefreshAConnectionOnce"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_18","go",["TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTwoWritersAdvanceARevisionTwice"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_3","go",["TestTwoWritersAdvanceARevisionTwice"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestUntrackedOperationsNeedNoTrackingWrapper"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_30","go",["TestUntrackedOperationsNeedNoTrackingWrapper"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestUserAgentReadBackfillMarksEveryExistingDirectConversationRead"]	1800	-
 //packages/envoy/internal/dispatch/store:store_test	go	["TestUserThreadsCatchUpCountsAReplyTheSeedRaced"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_4","go",["TestUserThreadsCatchUpCountsAReplyTheSeedRaced"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestUserThreadsCountAnAnswerAsAWrite"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_5","go",["TestUserThreadsCountAnAnswerAsAWrite"]]

@@ -12,8 +12,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -114,7 +112,8 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 		return 2
 	}
 	defer database.Pool.Close()
-	report, err := convertPremortem(ctx, database, *issue, *artifact, entries, *dryRun)
+	report, _, err := api.RunPremortemConversion(ctx, database.Pool, api.PremortemConverter, api.PremortemConverter,
+		*issue, *artifact, entries, *dryRun)
 	var refusedMap *api.PremortemMapError
 	var refusedDocument *api.PremortemDocumentError
 	switch {
@@ -138,16 +137,6 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 	}
 	fmt.Fprintf(out, "%s\n", encoded)
 	return 0
-}
-
-func convertPremortem(ctx context.Context, database *store.Store, issue, artifact string, entries []api.PremortemEntry, dryRun bool) (api.PremortemReport, error) {
-	var report api.PremortemReport
-	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		var err error
-		report, _, err = api.ConvertPremortem(ctx, tx, api.PremortemConverter, api.PremortemConverter, issue, artifact, entries, dryRun)
-		return err
-	})
-	return report, err
 }
 
 func parsePreventedBy(text string) ([]api.PremortemEntry, []int, error) {

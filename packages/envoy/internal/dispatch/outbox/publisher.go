@@ -1057,9 +1057,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // the roles and sessions it reached, the pages under them, each role's held_by tuple and the
 // delivered_to tuple of every delivery. Those arms are written whoever holds the publisher
 // hold, as the reached destinations are: a delivery that happened is no schedule to make. They
-// take no owner row - this statement runs on a pooled connection with no transaction of its own
-// - and each is repeat-safe under the store's two partial repeat keys, which is what a record
-// that is retried needs.
+// take no owner row - the statement is the one statement of a transaction of its own, whose write
+// batch the arms register their nodes on - and each is repeat-safe under the store's two partial
+// repeat keys, which is what a record that is retried needs.
 //
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
@@ -1122,7 +1122,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject}
-	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
+	batch := store.NewWriteBatch(ctx)
+	arms, stored, err := graphstore.WriteArms(&batch, len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
@@ -1132,8 +1133,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	args = append(args, stored...)
 	var holds bool
 	var recordedWarnings []int64
-	if err := deps.lanes.statement(func() error {
-		return deps.Store.Pool.QueryRow(ctx, `
+	batch.Queue("", `
 		with event_record_hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
@@ -1203,7 +1203,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			returning d.id as warning_id
 		)`+arms+`
 		select mine, (select array_agg(warning_id) from recorded where warning_id is not null) from event_record_hold
-	`, args...).Scan(&holds, &recordedWarnings)
+	`, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&holds, &recordedWarnings) })
+	if err := deps.lanes.statement(func() error {
+		return pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error { return sendRecord(ctx, tx, &batch) })
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
@@ -1211,6 +1213,19 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
 	return holds, nil
+}
+
+// outboxGraphWriter is the writer of the graph transactions the outbox's records open, which
+// write the deliveries, sessions and roles a batch reached (recordBatch, recordFallbackCopies).
+var outboxGraphWriter = store.ServiceGraphWriter("outbox")
+
+// sendRecord sends a record's one batch in tx, the transaction's last, as a graph transaction of
+// the outbox: the batch opens it where its arms write the store, and carries its commit tail.
+func sendRecord(ctx context.Context, tx pgx.Tx, batch *store.WriteBatch) error {
+	if err := store.EnableGraphTransaction(tx, outboxGraphWriter); err != nil {
+		return err
+	}
+	return batch.SendLast(ctx, tx)
 }
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope

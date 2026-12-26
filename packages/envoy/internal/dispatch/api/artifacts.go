@@ -721,7 +721,7 @@ func (s *server) storeArtifact(
 		return
 	}
 	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
@@ -1671,7 +1671,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	named, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 	if err != nil {
@@ -1843,7 +1843,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	mutation := goingMutation(r.Context())
 	documentCtx, err = mutation.guardDocument(documentCtx, artifact)
@@ -2902,21 +2902,29 @@ func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx
 }
 
 func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markWrite bool) (pgx.Tx, model.Artifact, artifactTarget, bool, bool) {
-	ctx := r.Context()
-	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
+	tx, artifact, target, open, err := s.openArtifactWriteAttempt(r.Context(), r.PathValue("id"), markWrite)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, model.Artifact{}, artifactTarget{}, false, false
+	}
+	return tx, artifact, target, open, true
+}
+
+// openArtifactWriteAttempt is openArtifactWrite's read, owner lock and locked reread, answering
+// its refusal rather than writing it, so the removal can replan in a fresh transaction
+// (removeArtifact). A preamble that refuses rolls its own transaction back.
+func (s *server) openArtifactWriteAttempt(ctx context.Context, id string, markWrite bool) (pgx.Tx, model.Artifact, artifactTarget, bool, error) {
+	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, id)
+	if err != nil {
+		return nil, model.Artifact{}, artifactTarget{}, false, err
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, model.Artifact{}, artifactTarget{}, false, false
+		return nil, model.Artifact{}, artifactTarget{}, false, err
 	}
-	refused := func(err error) (pgx.Tx, model.Artifact, artifactTarget, bool, bool) {
+	refused := func(err error) (pgx.Tx, model.Artifact, artifactTarget, bool, error) {
 		_ = tx.Rollback(ctx)
-		s.writeHandlerError(w, r, err)
-		return nil, model.Artifact{}, artifactTarget{}, false, false
+		return nil, model.Artifact{}, artifactTarget{}, false, err
 	}
 	var target artifactTarget
 	open := true
@@ -2946,7 +2954,7 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 	if err != nil {
 		return refused(err)
 	}
-	return tx, locked, target, open, true
+	return tx, locked, target, open, nil
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {

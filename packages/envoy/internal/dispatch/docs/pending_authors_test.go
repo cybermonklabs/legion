@@ -674,6 +674,13 @@ func TestAJoinedWritesAuthorsAreRecordedByTheAppendsThatCreditedThem(t *testing.
 	}
 }
 
+// errInjectedCommitRefusal is the failure refusedCommitTx answers a commit with.
+var errInjectedCommitRefusal = errors.New("injected commit refusal")
+
+// refusedCommitTx stands between a store transaction and its driver transaction
+// (store.WithTransactionInstrumentForTest). It rolls the driver transaction back where it is asked to
+// commit, and reports that the commit failed, as a commit Postgres refuses does: the store
+// transaction's commit path has run its BeforeCommit step and sealed its graph transaction by then.
 type refusedCommitTx struct {
 	pgx.Tx
 }
@@ -682,7 +689,7 @@ func (tx refusedCommitTx) Commit(ctx context.Context) error {
 	if err := tx.Tx.Rollback(ctx); err != nil {
 		return err
 	}
-	return errors.New("injected commit refusal")
+	return errInjectedCommitRefusal
 }
 
 func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
@@ -712,13 +719,24 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	if len(before.since) != 1 {
 		t.Fatalf("task A's room holds %v past its loaded head %d, want carol's append alone", before.since, before.through)
 	}
+	durable := make(map[string]string)
+	for _, table := range []string{"artifact_versions", "doc_updates", "graph_nodes", "graph_tuples", "graph_transactions"} {
+		durable[table] = tableFingerprint(t, database, table)
+	}
 
-	tx, err := taskA.store.Pool.Begin(ctx)
+	instrumented := false
+	tx, err := taskA.store.Pool.Begin(store.WithTransactionInstrumentForTest(ctx, func(driver pgx.Tx) pgx.Tx {
+		instrumented = true
+		return refusedCommitTx{Tx: driver}
+	}))
 	if err != nil {
 		t.Fatalf("begin the failing upload: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	joined, ledger := taskA.Join(ctx, refusedCommitTx{Tx: tx})
+	if !instrumented {
+		t.Fatal("the failing upload's transaction was not instrumented to refuse its commit")
+	}
+	joined, ledger := taskA.Join(ctx, tx)
 	const uploaded = "First.\n\nSecond, uploaded on task A.\n"
 	uploader := model.Actor{Kind: "session", ID: "uploader-on-task-a"}
 	if _, err := taskA.ReplaceText(joined, artifactID, uploaded, uploader, liveDocumentToken(t, taskA, artifactID)); err != nil {
@@ -731,8 +749,8 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 		t.Fatalf("insert the upload's version: %v", err)
 	}
 	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}})
-	if err := ledger.Commit(ctx); err == nil {
-		t.Fatal("the upload's commit succeeded, want the injected refusal")
+	if err := ledger.Commit(ctx); !errors.Is(err, errInjectedCommitRefusal) {
+		t.Fatalf("the upload's commit answered %v, want the injected refusal", err)
 	}
 	ledger.Discard()
 	if after := hold.snapshot(); after.through != before.through || !slices.Equal(after.since, before.since) {
@@ -740,6 +758,11 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	}
 	if owed := pendingAuthorRows(t, database, artifactID); !slices.Equal(owed, []model.Actor{alice, carol}) {
 		t.Fatalf("pending authors after the failed upload = %+v, want alice and carol: nothing committed", owed)
+	}
+	for table, was := range durable {
+		if after := tableFingerprint(t, database, table); after != was {
+			t.Fatalf("%s changed after the injected commit refusal: before=%s after=%s; neither document nor graph writes may survive", table, was, after)
+		}
 	}
 
 	if err := taskA.awaitRoomRecovery(ctx, artifactID); err != nil {

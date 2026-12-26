@@ -3755,10 +3755,15 @@ func (s *server) appendEvent(ctx context.Context, tx pgx.Tx, event model.Event) 
 // made before it existed (graphstore.Uncaused): the event's append and the append of what that
 // write stated under it, in one batch, the second naming the event's id as the id sequence left it
 // (graphstore.LatestEvent). A route that writes as it goes pays one statement for the two, as
-// it paid for the event alone.
-func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
+// it paid for the event alone. run sends the batch: store.RunWrite, or store.RunLastWrite where it
+// is the transaction's last write batch, which its caller commits once it returns, writing nothing
+// between, so the batch carries an opened graph transaction's commit tail.
+func (s *server) appendCausingEvent(
+	ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused,
+	run func(context.Context, pgx.Tx, func(*store.WriteBatch) error) error,
+) (model.Event, error) {
 	var appended model.Event
-	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	err := run(ctx, tx, func(b *store.WriteBatch) error {
 		if err := s.deps.Events.QueueAppend(b, event, func(written model.Event) { appended = written }); err != nil {
 			return err
 		}
@@ -3836,6 +3841,12 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	return tx, nil
+}
+
+// joinDocuments carries the resolved write actor into the document ledger's graph transaction.
+// Only the ledger's context changes: later background passes keep their own service identity.
+func (s *server) joinDocuments(ctx context.Context, tx pgx.Tx, actor model.Actor) (context.Context, *docs.Ledger) {
+	return s.deps.Docs.Join(store.WithGraphWriter(ctx, graphstore.WriterOf(actor)), tx)
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

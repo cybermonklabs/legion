@@ -37,6 +37,9 @@ type Hold struct {
 	Names      *Hold
 	Statement  string
 	Unlocked   []string
+	// GraphNodes are the complete opening heads expected at this held row.
+	// The caller seeds them and installs the graph transaction probe.
+	GraphNodes []store.GraphNode
 	Tx         pgx.Tx
 
 	released bool
@@ -101,6 +104,10 @@ func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, 
 			t.Errorf("%s already holds a lock on %s while it waits behind %s (%s): it ran a statement on %s, a table of a later step or of a step it does not take, before it took %s (it holds locks on %v)",
 				run, table, hold.Name, hold.Step, table, hold.Step, locked)
 		}
+	}
+	if (hold.Step == StepNode || hold.Step == StepTuple) && !slices.Contains(locked, "graph_transactions") {
+		t.Errorf("%s waits behind %s (%s) outside a graph transaction: it holds no lock on graph_transactions, so no graph transaction's open took its heads before it (it holds locks on %v)",
+			run, hold.Name, hold.Step, locked)
 	}
 }
 
@@ -212,6 +219,7 @@ func Follow(t testing.TB, database *store.Store, run string, pid uint32, done <-
 		}
 	})
 	var queued []*Hold
+	var graphWaits []storetest.GraphRowWait
 	for {
 		var behind []*Hold
 		var answer error
@@ -247,6 +255,9 @@ func Follow(t testing.TB, database *store.Store, run string, pid uint32, done <-
 			if answer != nil {
 				t.Fatalf("%s failed after it queued behind %s: %v", run, HoldNames(queued), answer)
 			}
+			for _, seen := range graphWaits {
+				storetest.RequireGraphIdentity(t, database, seen)
+			}
 			storetest.RequireNoMarkedCause(t, database, run)
 			return queued
 		}
@@ -254,6 +265,16 @@ func Follow(t testing.TB, database *store.Store, run string, pid uint32, done <-
 			t.Fatalf("%s queued behind %d holds at once (%s), which one statement cannot do", run, len(behind), HoldNames(behind))
 		}
 		RequireStoppedAt(t, ctx, database, pid, run, behind[0])
+		if nodes := behind[0].GraphNodes; len(nodes) > 0 {
+			seen, err := storetest.ReadGraphRowWait(ctx, behind[0].Tx, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := storetest.CheckGraphRowWait(seen, nodes); err != nil {
+				t.Error(err)
+			}
+			graphWaits = append(graphWaits, seen)
+		}
 		queued = append(queued, behind[0])
 		behind[0].Release()
 	}

@@ -324,6 +324,13 @@ func (s *server) markInboxReadUnder(
 // issue and no document - an operator's own write, a session-addressed event - takes no owner
 // lock at all, and invariant 1 says nothing about it.
 //
+// An enabled graph transaction takes its complete document gates and node heads after
+// the existing owner and domain locks, and before any graph_nodes row lock or graph write.
+// Its first registered batch takes gates in document-id byte order, then heads in
+// (kind, id) byte order. Later batches reuse that identity and held set. A gone-state
+// cascade reads its complete part_of subtree before those graph locks and again under
+// them, aborting the whole transaction if the set changed.
+//
 // The pointer type rules (graphstore's pointerRules) add one row lock to a write's node step. A
 // write that asserts or retracts a lens's has_kind tuple without writing that lens's node itself
 // takes the lens's graph_nodes row `for no key update`, in a statement of its write phase queued
@@ -371,7 +378,8 @@ func (s *server) markInboxReadUnder(
 //
 // A write made for a run (store.WithRun, which withinGoingRun puts on a request that names its
 // run, and which every write phase built for that request carries) adds no statement and no
-// lock: the append graphstore.QueueWrite and graphstore.QueueCaused queue reads, in its own
+// node-row lock beyond its transaction plan: the append graphstore.QueueWrite and
+// graphstore.QueueCaused queue reads, in its own
 // statement, which of the nodes the write marks changed already hold that run's changed_by_run
 // tuple, and appends with the write's own tuples those still owed. The read takes no row, so it
 // moves no step of the order, and two writes of one node for one run are ordered by what each
@@ -390,6 +398,8 @@ func (s *server) markInboxReadUnder(
 // comment's or the message's) and every document it writes, then the node (graphstore.QueueNodes),
 // the last node row its transaction takes, then its own event, and then what that node states with
 // its changed_by_run under that event (graphstore.QueueCaused).
+// Their first graph plan declares both the restated node and the interaction the run
+// names, without moving the node write after its event or before its other row/document work.
 func (s *server) markInboxReadThreads(
 	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, error) {

@@ -497,6 +497,15 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and run in the write phase after the artifact's insert. An issue created without
 	// a spec gets an empty primary document.
 	key := fmt.Sprintf("%s-%d", input.Project, number)
+	var outageCommentID string
+	if outage != nil {
+		// Reparenting can take this owner's lock before the issue row exists.
+		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		outageCommentID = commentRowID()
+	}
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -515,7 +524,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		markdown = *input.Spec
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	graphWriter := graphstore.WriterOf(actor).WithSummary("Create issue")
+	documentCtx, ledger := s.deps.Docs.Join(store.WithGraphWriter(r.Context(), graphWriter), tx)
 	defer ledger.Discard()
 	// The issue's row and its spec's artifacts row are both written below, after the document
 	// work, so what they will hold is recorded for the reads of this transaction that need it.
@@ -611,7 +621,24 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
 		graphstore.Created(graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt)),
 	}, nil)
+	// This inline batch opens the graph transaction; the spec's block index writes later, on
+	// the ledger's batch at Commit. A later batch may lock lazily only a node inside a document
+	// held exclusively, so declare the spec exclusively now. Plan the index's nodes outside the
+	// spec at the open too: the person or session that introduced a decision or reading with no
+	// author attribute.
+	if err := store.EnableGraphTransaction(tx, graphWriter); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		b.RegisterGraphDocument(specRef, true)
+		graphstore.RegisterWrite(b, specBlocks)
+		if outageCommentID != "" {
+			// The comment and its author have no document gate for a later batch to use.
+			b.RegisterGraphNode(graphstore.KindComment, outageCommentID)
+			nodes, tuples, _ := graphstore.AuthorFacts(graphstore.KindComment, outageCommentID, actor, createdAt, graphstore.NoEvent)
+			graphstore.RegisterFacts(b, nodes, tuples)
+		}
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
@@ -709,11 +736,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	var outageComment *model.Event
 	if outage != nil {
-		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
+		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, outageCommentID, actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

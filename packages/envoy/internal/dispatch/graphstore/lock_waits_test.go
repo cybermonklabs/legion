@@ -52,7 +52,7 @@ func TestTheWritersLockWaitsPastTheRolesDefault(t *testing.T) {
 		})
 	}
 	interaction := func(ctx context.Context, tx pgx.Tx) error {
-		held, err := LockInteraction(ctx, tx, run)
+		held, err := LockInteraction(ctx, tx, HeldRunPlan(run))
 		if err == nil && !held {
 			err = errors.New("the store held no interaction node of the run to take")
 		}

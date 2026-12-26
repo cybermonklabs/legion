@@ -92,6 +92,10 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	message, editedAt, ok := s.lockedMessageForCorrection(w, r, tx, actor, "edit", "edited")
 	if !ok {
 		return
@@ -180,6 +184,10 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	message, deletedAt, ok := s.lockedMessageForCorrection(w, r, tx, actor, "delete", "deleted")
 	if !ok {
 		return

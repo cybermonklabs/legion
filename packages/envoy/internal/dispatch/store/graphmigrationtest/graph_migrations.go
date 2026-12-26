@@ -259,9 +259,12 @@ func unlistedWriterRefusal(m pgmigrate.Migration, foundation int, statements []s
 	protocolDDL, trigger := false, false
 	for i, s := range statements {
 		named := len(reasons)
+		schemaForm := graphSchemaForms(s, scope.schema) != nil
 		for _, why := range graphStatementSafety(s, i == 0 && migrationFileMarker(s, m.Name), false, scope) {
 			table, ddl := strings.CutPrefix(why, "S3: graph/protocol table DDL is forbidden: ")
 			switch {
+			case ddl && schemaForm && (table == "graph_nodes" || table == "graph_tuples"):
+				continue
 			case ddl && table != "graph_nodes" && table != "graph_tuples":
 				protocolDDL = true
 			case ddl && s.node == "CreateTrigStmt":
@@ -274,7 +277,7 @@ func unlistedWriterRefusal(m pgmigrate.Migration, foundation int, statements []s
 			reasons = append(reasons, fmt.Sprintf("statement %d calls %s, whose body hides a graph/protocol writer", i+1, name))
 		}
 		table := graphWriteTable(s)
-		if len(reasons) != named || table == "" || graphSchemaForms(s, scope.schema) != nil {
+		if len(reasons) != named || table == "" || schemaForm {
 			continue
 		}
 		if s.node == "CreateTrigStmt" {
@@ -499,6 +502,53 @@ func graphDDLTable(m protoreflect.Message, includeData bool) string {
 	return ""
 }
 
+// graphDataIndexes is every index of the graph data tables, graph_nodes and graph_tuples, by its
+// name, with its table: the indexes the embedded migrations leave them, which the store's
+// TestTheReaderKnowsEveryGraphDataIndex holds to the migrated catalog. A DROP INDEX names the index
+// alone, so the reader refuses the removal of one of these by its name (graphIndexRemoval), as the
+// store's observer refuses it by comparing the tables' indexes before and after a file.
+var graphDataIndexes = map[string]string{
+	"graph_nodes_pkey":             "graph_nodes",
+	"graph_nodes_supertag":         "graph_nodes",
+	"graph_nodes_project":          "graph_nodes",
+	"graph_nodes_proposed":         "graph_nodes",
+	"graph_nodes_interaction_live": "graph_nodes",
+	"graph_nodes_hidden":           "graph_nodes",
+	"graph_tuples_pkey":            "graph_tuples",
+	"graph_tuples_once":            "graph_tuples",
+	"graph_tuples_value_once":      "graph_tuples",
+	"graph_tuples_current":         "graph_tuples",
+	"graph_tuples_current_in":      "graph_tuples",
+	"graph_tuples_values":          "graph_tuples",
+	"graph_tuples_as_of_out":       "graph_tuples",
+	"graph_tuples_as_of_in":        "graph_tuples",
+}
+
+// GraphDataIndexes is a copy of graphDataIndexes, for the store's test that holds it to the
+// migrated catalog.
+func GraphDataIndexes() map[string]string {
+	return maps.Clone(graphDataIndexes)
+}
+
+// graphIndexRemoval names the graph data index m drops and its table, unqualified or in schema
+// public, and "" where it drops none.
+func graphIndexRemoval(m protoreflect.Message) (index, table string) {
+	drop, ok := m.Interface().(*pg_query.DropStmt)
+	if !ok || drop.GetRemoveType() != pg_query.ObjectType_OBJECT_INDEX {
+		return "", ""
+	}
+	for _, object := range drop.GetObjects() {
+		parts := names(object.GetList().GetItems())
+		if len(parts) == 0 || len(parts) > 2 || (len(parts) == 2 && parts[0] != "public") {
+			continue
+		}
+		if table, found := graphDataIndexes[parts[len(parts)-1]]; found {
+			return parts[len(parts)-1], table
+		}
+	}
+	return "", ""
+}
+
 func graphProtocolFunction(parts []*pg_query.Node) bool {
 	if len(parts) == 0 {
 		return false
@@ -709,6 +759,9 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 		if scope.afterFoundation {
 			if table := graphDDLTable(m, scope.graphWriting); table != "" {
 				refuse("S3: graph/protocol table DDL is forbidden: " + table)
+			}
+			if index, table := graphIndexRemoval(m); index != "" {
+				refuse("S3: an index of a graph data table may not be removed: " + index + " on " + table)
 			}
 			if graphFunctionChange(m) || graphCloseTriggerChange(m) {
 				refuse("S3: protocol functions and the close trigger may not be altered or removed")

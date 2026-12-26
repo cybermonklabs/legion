@@ -78,7 +78,7 @@ func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 			ctx := context.Background()
 			database := storetest.Open(t)
 			labels := make([]string, 0, 8)
-			for _, statement := range queuedBy(t, writer.write) {
+			for _, statement := range storetest.RecordedWriteBatch(t, writer.write) {
 				labels = append(labels, boundLabel(statement.SQL))
 			}
 			first := slices.Index(labels, "save")

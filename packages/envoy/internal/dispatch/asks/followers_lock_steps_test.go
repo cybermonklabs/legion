@@ -35,7 +35,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 		if err := graphstore.Write(ctx, hold.Tx, []graphstore.Node{node}, nil); err != nil {
 			t.Fatalf("hold %s: %v", hold.Name, err)
 		}
-		pid, done := startFollow(t, database, func(ctx context.Context, tx pgx.Tx) error {
+		pid, done := startFollow(t, database, who, func(ctx context.Context, tx pgx.Tx) error {
 			followed, err := Follow(ctx, tx, ask, who.ID, who, followLockAt, graphstore.NoEvent)
 			if err != nil {
 				return err
@@ -60,7 +60,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 			graphstore.KindSession, who.ID); err != nil {
 			t.Fatalf("hold the session's node row: %v", err)
 		}
-		pid, done := startFollow(t, database, func(ctx context.Context, tx pgx.Tx) error {
+		pid, done := startFollow(t, database, who, func(ctx context.Context, tx pgx.Tx) error {
 			followed, err := Follow(ctx, tx, ask, who.ID, who, followLockAt.Add(time.Hour), graphstore.NoEvent)
 			if err != nil {
 				return err
@@ -113,7 +113,10 @@ func seedFollowLockAsk(t *testing.T, database *store.Store) string {
 	return ask
 }
 
-func startFollow(t *testing.T, database *store.Store, write func(context.Context, pgx.Tx) error) (uint32, <-chan error) {
+// startFollow runs write in a transaction of its own on a connection of its own, a graph
+// transaction of who as the follower route enables it, so the test knows the backend it watches,
+// and answers that backend and the channel the write's result arrives on.
+func startFollow(t *testing.T, database *store.Store, who model.Actor, write func(context.Context, pgx.Tx) error) (uint32, <-chan error) {
 	t.Helper()
 	ctx := context.Background()
 	single := storetest.SingleConnection(t, database)
@@ -129,6 +132,10 @@ func startFollow(t *testing.T, database *store.Store, write func(context.Context
 			return
 		}
 		defer tx.Rollback(ctx)
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(who)); err != nil {
+			done <- err
+			return
+		}
 		if err := write(ctx, tx); err != nil {
 			done <- err
 			return

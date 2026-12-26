@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch prior-node-lock writers open one graph transaction with their complete node plan
+  before taking the first row lock. Retarget declares the near node and both far ends; run
+  frames and backfills declare the interaction and any author nodes they may create. Gone-run
+  writers also declare every current non-gone descendant, including hidden nodes. A changed
+  author or an undeclared descendant refuses the complete write and rolls back its identity
+  and heads. The recording answer producer reuses its committed interaction-node plan for
+  every frame; other callers discover their plans without a lock and revalidate under the
+  run or interaction row. Graph protocol remains 0, with no published position or tuple
+  link.
+time: 2026-12-11T01:53:56Z
+custom:
+  Issue: prior-node-lock-transaction-plans

@@ -1,21 +1,27 @@
 package graphmigrationtest
 
 import (
-	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-func unlistedWriterMessage(file string, foundation int, reasons ...string) string {
-	return fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table (%s); give it a version after foundation %d and the protocol", file, strings.Join(reasons, "; "), foundation)
+func refusalNames(refusals []string, names ...string) bool {
+	return slices.ContainsFunc(refusals, func(refusal string) bool {
+		for _, name := range names {
+			if !strings.Contains(refusal, name) {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func unlistedWriter(refusals []string, file string) bool {
-	return len(refusals) == 1 && strings.HasPrefix(refusals[0], "unlisted migration "+file+" predates the graph transaction protocol and writes a graph or protocol table (") &&
-		strings.Contains(refusals[0], "); ")
+	return len(refusals) == 1 && refusalNames(refusals, file, "unlisted", "protocol", "statement", "version")
 }
 
 const (
@@ -30,6 +36,40 @@ func guardRefusals(sql string) (below, above []string) {
 	return below, above
 }
 
+func TestAnUnlistedWritersRefusalNamesOnlyWhatMakesItAGraphWriter(t *testing.T) {
+	t.Parallel()
+	const ddl = "alter table graph_nodes add column owner text;\n"
+	below, _ := guardRefusals(ddl + "insert into graph_nodes (kind, id) values ('person', 'p');")
+	if !unlistedWriter(below, guardBeforeFile) ||
+		!refusalNames(below, "statement 2", "graph_nodes", "foundation "+strconv.Itoa(guardFoundation)) ||
+		refusalNames(below, "statement 1") {
+		t.Fatalf("refusals = %q; want the file, the graph write at statement 2 and the foundation version", below)
+	}
+	if below, _ := guardRefusals(ddl); len(below) != 0 {
+		t.Fatalf("control: the rowless DDL alone below the foundation: refusals = %q; want none", below)
+	}
+}
+
+func TestTheGraphReaderRefusesTheRemovalOfAGraphDataIndex(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ sql, index, table string }{
+		{"drop index graph_tuples_once;", "graph_tuples_once", "graph_tuples"},
+		{"drop index graph_tuples_current_in;", "graph_tuples_current_in", "graph_tuples"},
+		{"drop index concurrently if exists public.graph_nodes_hidden;", "graph_nodes_hidden", "graph_nodes"},
+	} {
+		below, above := guardRefusals(tc.sql)
+		if !refusalNames(below, "S3", "statement 1", tc.index, "on "+tc.table) ||
+			!refusalNames(above, "S3", "statement 1", tc.index, "on "+tc.table) {
+			t.Errorf("%q: refusals below the foundation %q, above it %q; want both to name removal of %s on %s", tc.sql, below, above, tc.index, tc.table)
+		}
+	}
+	for _, sql := range []string{"drop index issues_search_idx;", "drop index other.graph_tuples_once;"} {
+		if below, above := guardRefusals(sql); len(below) != 0 || len(above) != 0 {
+			t.Errorf("control %q: refusals below the foundation %q, above it %q; want none", sql, below, above)
+		}
+	}
+}
+
 // A GRANT of USAGE on schema public adds access and takes none from the migration file helper, so
 // it is no graph write: the row-security pull requests grant it to their roles (#9974's
 // 20261216193500_dispatch_app_role, #9824's 20261216054103). A REVOKE on schema public, and a GRANT
@@ -37,7 +77,6 @@ func guardRefusals(sql string) (below, above []string) {
 // names, stay refused, below the foundation with no receipt and above it.
 func TestTheGraphReaderAdmitsAGrantOfUsageOnSchemaPublicAlone(t *testing.T) {
 	t.Parallel()
-	const why = "GRANT or REVOKE on schema public can change access to the migration file helper"
 	for _, tc := range []struct {
 		name, sql string
 		refused   bool
@@ -56,8 +95,8 @@ func TestTheGraphReaderAdmitsAGrantOfUsageOnSchemaPublicAlone(t *testing.T) {
 			}
 			continue
 		}
-		if !slices.ContainsFunc(above, func(refusal string) bool { return strings.HasSuffix(refusal, why) }) {
-			t.Errorf("%s: refusals above=%q; want %q", tc.name, above, why)
+		if !refusalNames(above, "schema public", "migration file helper") {
+			t.Errorf("%s: refusals above=%q; want the public schema privilege change refused by name", tc.name, above)
 		}
 		if len(below) == 0 {
 			t.Errorf("%s: a file below the foundation was admitted; want it refused", tc.name)
@@ -82,9 +121,8 @@ select graph_tx_append_tuples('{block}'::text[], '{d#b}'::text[], '{text}'::text
 	if got := read(graphProtocolMarker + open + seal); len(got) != 0 {
 		t.Fatalf("control: the graph-writing file without the index: refusals=%q; want none", got)
 	}
-	want := "statement 4: S3: graph/protocol table DDL is forbidden: graph_tuples"
-	if got := read(graphProtocolMarker + open + index + seal); !slices.Contains(got, want) {
-		t.Errorf("the graph-writing file with CREATE INDEX on graph_tuples: refusals=%q; want %q", got, want)
+	if got := read(graphProtocolMarker + open + index + seal); !refusalNames(got, "S3", "statement 4", "graph_tuples") {
+		t.Errorf("the graph-writing file with CREATE INDEX on graph_tuples: refusals=%q; want the DDL refusal naming statement 4 and graph_tuples", got)
 	}
 	if below, above := guardRefusals(strings.TrimSpace(index)); len(below) != 0 || len(above) != 0 {
 		t.Errorf("control: the index alone: refusals below=%q above=%q; want none", below, above)
@@ -97,11 +135,10 @@ select graph_tx_append_tuples('{block}'::text[], '{d#b}'::text[], '{text}'::text
 // N1). The control is the same index on a table the protocol does not own.
 func TestTheGraphReaderRefusesAnIndexOnAProtocolTable(t *testing.T) {
 	t.Parallel()
-	const s3 = "statement 1: S3: graph/protocol table DDL is forbidden: graph_transactions"
-	const unlisted = "unlisted migration " + guardBeforeFile + " predates the graph transaction protocol and writes a graph or protocol table (" + s3 + "); protocol-table DDL is forbidden in any version"
 	below, above := guardRefusals("create index graph_transactions_opened_at on graph_transactions (opened_at);")
-	if !slices.Contains(below, unlisted) || !slices.Contains(above, s3) {
-		t.Errorf("an index on graph_transactions: refusals below=%q above=%q; want %q below and %q above", below, above, unlisted, s3)
+	if !refusalNames(below, guardBeforeFile, "S3", "graph_transactions", "any version") ||
+		!refusalNames(above, "S3", "statement 1", "graph_transactions") {
+		t.Errorf("an index on graph_transactions: refusals below=%q above=%q; want a protocol-table DDL refusal on both sides of the foundation", below, above)
 	}
 	if below, above := guardRefusals("create index issues_created_at on issues (created_at);"); len(below) != 0 || len(above) != 0 {
 		t.Errorf("control: an index on issues: refusals below=%q above=%q; want none", below, above)
@@ -110,32 +147,35 @@ func TestTheGraphReaderRefusesAnIndexOnAProtocolTable(t *testing.T) {
 
 func TestTheGraphReaderNamesAndGuardsWriteTargets(t *testing.T) {
 	t.Parallel()
-	const markerRequired = "first statement must set the migration file marker to its own file with true"
-	const framingRequired = "graph-writing migration requires marker, open, seal and final close firing"
-	const rawTupleWrite = "statement 1: S4: raw graph/protocol DML is forbidden: graph_tuples"
-	const truncateGraph = "statement 1: S3: graph/protocol table DDL is forbidden: graph_tuples"
-	for _, tc := range []struct {
-		name, sql    string
-		below, above []string
-	}{
-		{"copy_from_nodes", `COPY public.graph_nodes FROM STDIN;`,
-			[]string{unlistedWriterMessage(guardBeforeFile, guardFoundation, "statement 1 writes graph_nodes outside the graph transaction protocol")},
-			[]string{markerRequired, framingRequired}},
-		{"copy_from_tuples", `COPY public.graph_tuples FROM STDIN;`,
-			[]string{unlistedWriterMessage(guardBeforeFile, guardFoundation, rawTupleWrite)},
-			[]string{rawTupleWrite, markerRequired, framingRequired}},
-		{"copy_to", `COPY public.graph_tuples TO STDOUT;`, nil, nil},
-		{"copy_query_to", `COPY (SELECT * FROM public.graph_tuples) TO STDOUT;`, nil, nil},
-		{"copy_non_graph", `COPY public.issues FROM STDIN;`, nil, nil},
-		{"mixed_truncate", `TRUNCATE public.issues, public.graph_tuples;`,
-			[]string{unlistedWriterMessage(guardBeforeFile, guardFoundation, truncateGraph)},
-			[]string{truncateGraph, markerRequired, framingRequired}},
-		{"truncate_non_graph", `TRUNCATE public.issues;`, nil, nil},
+	for _, tc := range []struct{ name, sql, target, rule string }{
+		{"copy_from_nodes", `COPY public.graph_nodes FROM STDIN;`, "graph_nodes", ""},
+		{"copy_from_tuples", `COPY public.graph_tuples FROM STDIN;`, "graph_tuples", "S4"},
+		{"copy_to", `COPY public.graph_tuples TO STDOUT;`, "", ""},
+		{"copy_query_to", `COPY (SELECT * FROM public.graph_tuples) TO STDOUT;`, "", ""},
+		{"copy_non_graph", `COPY public.issues FROM STDIN;`, "", ""},
+		{"mixed_truncate", `TRUNCATE public.issues, public.graph_tuples;`, "graph_tuples", "S3"},
+		{"truncate_non_graph", `TRUNCATE public.issues;`, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			below, above := guardRefusals(tc.sql)
-			if !slices.Equal(below, tc.below) || !slices.Equal(above, tc.above) {
-				t.Errorf("%s: refusals below=%q above=%q; want below=%q above=%q", tc.sql, below, above, tc.below, tc.above)
+			if tc.target == "" {
+				if len(below) != 0 || len(above) != 0 {
+					t.Errorf("a non-graph write was refused below=%q above=%q", below, above)
+				}
+				return
+			}
+			if !unlistedWriter(below, guardBeforeFile) || !refusalNames(below, "statement 1", tc.target, tc.rule) {
+				t.Errorf("refusals below=%q; want the unlisted write to %s at statement 1", below, tc.target)
+			}
+			want := 2
+			if tc.rule != "" {
+				want++
+				if !refusalNames(above, "statement 1", tc.rule, tc.target) {
+					t.Errorf("refusals above=%q; want %s naming %s at statement 1", above, tc.rule, tc.target)
+				}
+			}
+			if len(above) != want || !refusalNames(above, "first statement", "marker") || !refusalNames(above, "open", "seal", "close") {
+				t.Errorf("refusals above=%q; want %d including the missing marker and framing", above, want)
 			}
 		})
 	}
@@ -143,8 +183,8 @@ func TestTheGraphReaderNamesAndGuardsWriteTargets(t *testing.T) {
 		migration := pgmigrate.Migration{Version: guardFoundation - 1, Name: guardBeforeFile, SQL: `TRUNCATE public.issues, public.graph_tuples;`}
 		receipt := map[string]string{guardBeforeFile: pgmigrate.Checksum([]byte(migration.SQL))}
 		refusals := GraphMigrationRefusals(migration, guardFoundation, false, receipt)
-		if want := "historical graph-writing migration is not one of the pinned legacy graph writers"; !slices.Equal(refusals, []string{want}) {
-			t.Errorf("a history receipt cannot admit TRUNCATE on graph_tuples: refusals=%q; want %q", refusals, want)
+		if len(refusals) != 1 || !refusalNames(refusals, "historical", "pinned") {
+			t.Errorf("a history receipt cannot admit TRUNCATE on graph_tuples: refusals=%q", refusals)
 		}
 	})
 }
@@ -160,13 +200,11 @@ func TestTheGraphReaderNamesTheTriggerRuleBelowTheFoundation(t *testing.T) {
 `
 	const rowBefore = `create trigger graph_tuples_mark before delete on public.graph_tuples for each row execute function public.graph_tuples_mark();`
 	below, above := guardRefusals(function + rowBefore)
-	rule := "adds a trigger on graph_tuples the reader cannot read as schema"
-	fix := "a trigger on a graph data table is admitted in any version only as schema"
-	if len(below) != 1 || !strings.Contains(below[0], rule) || !strings.Contains(below[0], fix) {
-		t.Errorf("a row-level BEFORE DELETE trigger below the foundation: refusals=%q; want one naming %q and %q", below, rule, fix)
+	if len(below) != 1 || !refusalNames(below, "statement 2", "trigger", "graph_tuples", "as schema") {
+		t.Errorf("a row-level BEFORE DELETE trigger below the foundation: refusals=%q; want one naming the trigger rule and the graph table", below)
 	}
-	if want := "statement 2: S3: graph/protocol table DDL is forbidden: graph_tuples"; !slices.Contains(above, want) {
-		t.Errorf("the same file above the foundation: refusals=%q; want %q", above, want)
+	if !refusalNames(above, "statement 2", "S3", "graph_tuples") {
+		t.Errorf("the same file above the foundation: refusals=%q; want the DDL rule and the graph table at statement 2", above)
 	}
 	if below, above := guardRefusals(function + strings.Replace(rowBefore, "before delete", "after delete", 1)); len(below) != 0 || len(above) != 0 {
 		t.Errorf("control: the same function behind an AFTER trigger: refusals below=%q above=%q; want none", below, above)
@@ -196,10 +234,9 @@ func TestTheGraphReaderGuardsTheArrivalProtocolsObjects(t *testing.T) {
 		{"the position sequence set", "select setval('public.graph_commit_position_seq', 1);", "select setval('public.ordinary_seq', 1);"},
 		{"the position sequence altered", "alter sequence graph_commit_position_seq restart with 1;", "alter sequence ordinary_seq restart with 1;"},
 	} {
-		const why = "the graph arrival protocol's objects may not be altered or removed: "
 		below, above := guardRefusals(tc.sql)
-		if !slices.ContainsFunc(above, func(refusal string) bool { return strings.Contains(refusal, why) }) || len(below) == 0 {
-			t.Errorf("%s: refusals below=%q above=%q; want %q above and a refusal below", tc.name, below, above, why)
+		if !refusalNames(above, "S3", "arrival protocol") || len(below) == 0 {
+			t.Errorf("%s: refusals below=%q above=%q; want refusals on both sides and the arrival protocol rule above", tc.name, below, above)
 		}
 		if below, above := guardRefusals(tc.control); len(below) != 0 || len(above) != 0 {
 			t.Errorf("%s control: refusals below=%q above=%q; want none", tc.name, below, above)

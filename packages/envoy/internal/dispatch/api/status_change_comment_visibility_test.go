@@ -285,7 +285,7 @@ func storeLegacyStatusComment(t *testing.T, rig *privateProjectRig, parent, body
 	if err := lockPatchOwners(t.Context(), tx, parent); err != nil {
 		t.Fatal(err)
 	}
-	event, _, err := rig.served.queueIssueComment(t.Context(), tx, ledger, parent, parentStatusRuleActor, body)
+	event, _, err := rig.served.queueIssueComment(t.Context(), tx, ledger, parent, commentRowID(), parentStatusRuleActor, body)
 	if err != nil {
 		t.Fatal(err)
 	}

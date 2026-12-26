@@ -282,26 +282,49 @@ func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *server, data
 	if err != nil {
 		t.Fatalf("record the run two writers append to: %v", err)
 	}
+	firstStore := storetest.SingleConnection(t, database)
+	secondStore := storetest.SingleConnection(t, database)
+	firstPID, secondPID := singleConnectionBackend(t, ctx, firstStore), singleConnectionBackend(t, ctx, secondStore)
 	var first, second int
 	secondDone := make(chan error, 1)
 	err = heldOpen(t, database, "going_events", func() error {
 		var err error
-		first, err = appendGoingEvent(ctx, database.Pool, run.ID, going.Text("The first writer's frame. "))
+		first, err = appendGoingEvent(ctx, firstStore.Pool, run.ID, going.Text("The first writer's frame. "))
 		return err
 	}, func() {
 		go func() {
 			var err error
-			second, err = appendGoingEvent(ctx, database.Pool, run.ID, going.Text("The second writer's frame."))
+			second, err = appendGoingEvent(ctx, secondStore.Pool, run.ID, going.Text("The second writer's frame."))
 			secondDone <- err
 		}()
-		waitUntil(t, "the second writer waiting on the run's interaction row while the first held it", func() bool {
-			waiting, err := storetest.CountLockWaits(ctx, database, graphstore.NodeRowLockSQL)
-			if err != nil {
-				t.Fatalf("count the writers waiting on the run's node: %v", err)
+		// Each open plans only this run's committed interaction. Its head may still be an
+		// uncommitted insert by the first writer: ON CONFLICT then waits on that writer's
+		// transaction id without a tuple lock. An existing head uses the tuple-lock path.
+		testwait.Until(t, "the second writer waiting on the first writer's interaction head", func() (string, bool) {
+			var queued bool
+			var observed string
+			if err := database.Pool.QueryRow(ctx, `
+				select $2::integer = any(pg_blocking_pids(a.pid))
+					and starts_with(a.query, 'select public.graph_tx_open(')
+					and exists (
+						select 1 from pg_locks l where l.pid = a.pid and (
+							(l.locktype = 'transactionid' and not l.granted and l.transactionid = (
+								select backend_xid from pg_stat_activity where pid = $2 and datname = current_database()))
+							or (l.locktype = 'tuple'
+								and l.database = (select oid from pg_database where datname = current_database())
+								and l.relation = 'graph_node_heads'::regclass))),
+					jsonb_build_object(
+						'pid', a.pid, 'blocking_pids', pg_blocking_pids(a.pid),
+						'wait_event_type', a.wait_event_type, 'wait_event', a.wait_event,
+						'statement_head', left(a.query, 256),
+						'locks', (select coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) from pg_locks l where l.pid = a.pid))::text
+				from pg_stat_activity a where a.pid = $1 and a.datname = current_database()
+			`, secondPID, firstPID).Scan(&queued, &observed); err != nil {
+				t.Fatalf("read the second writer's wait on the first writer's head: %v", err)
 			}
-			return waiting == 1
+			return observed, queued
 		})
-		t.Logf("the second writer waits on the run's interaction row: %s", graphstore.NodeRowLockSQL)
+		t.Logf("the second writer %d waits on the run's interaction head held by the first writer %d", secondPID, firstPID)
 	})
 	if err != nil {
 		t.Fatalf("append the first writer's frame: %v", err)

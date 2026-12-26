@@ -141,7 +141,7 @@ func TestFillReviewContentHashesFillsOldRowsOnceAsBackfill(t *testing.T) {
 	if _, err := tx.Exec(ctx, `insert into artifact_reviews (artifact_id, version, state, actor) select $1, n, 'approved', '{"kind":"user","id":"alice"}' from unnest(array[1,2,9]) n`, artifact.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+	if _, err := tx.Exec(ctx, `set constraints artifact_reviews_event_seq immediate`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`); err != nil {

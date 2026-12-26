@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type serverGoingState struct {
@@ -64,21 +65,27 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) cancelGoingRun(ctx context.Context, requestID, code string) (time.Time, error) {
-	tx, err := s.begin(ctx)
+	pool, err := s.readyPool()
 	if err != nil {
 		return time.Time{}, err
 	}
-	defer tx.Rollback(ctx)
-	if _, err := endGoingRun(ctx, tx, requestID, going.Fault(code)); err != nil {
-		return time.Time{}, err
+	event := going.Fault(code)
+	for range goingTerminalWrites {
+		var cancelled time.Time
+		_, err := appendGoingEvent(ctx, pool, requestID, event, goingFrameOptions{cancelledAt: &cancelled})
+		if !errors.Is(err, errGoingFrameSequenceTaken) {
+			return cancelled, err
+		}
 	}
-	var cancelled time.Time
-	if err := tx.QueryRow(ctx, `
+	return time.Time{}, fmt.Errorf("end going run %s: %d writes each lost their sequence", requestID, goingTerminalWrites)
+}
+
+func queueGoingCancellation(batch *store.WriteBatch, requestID string, cancelledAt *time.Time) {
+	batch.Queue("", `
 		update going_requests set cancelled_at = coalesce(cancelled_at, now())
 		where id = $1::uuid
 		returning cancelled_at
-	`, requestID).Scan(&cancelled); err != nil {
-		return time.Time{}, err
-	}
-	return cancelled, tx.Commit(ctx)
+	`, requestID).QueryRow(func(row pgx.Row) error {
+		return row.Scan(cancelledAt)
+	})
 }

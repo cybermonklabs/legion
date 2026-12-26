@@ -145,6 +145,43 @@ func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
 	}
 }
 
+// TestMergeBotTellerRecordsTheMergeBotAsItsGraphWriter holds the tell comment's graph transaction
+// to INFRA-8072 R1: the metadata names the actor that writes, and a system writer names its own
+// service. The tell is written as the merge bot, so its one graph_transactions row names the service
+// system:merge-bot, not the documents ledger's fallback service, docs.
+func TestMergeBotTellerRecordsTheMergeBotAsItsGraphWriter(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCase(t, mergebot.ModeStage)
+	var before []string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(id::text), '{}') from graph_transactions`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if told, err := teller.Tell(t.Context(), left); !told || err != nil {
+		t.Fatalf("Tell = %t %v", told, err)
+	}
+	rows, err := database.Pool.Query(t.Context(), `
+		select writer_kind, coalesce(service, '') from graph_transactions
+		where id::text <> all($1::text[]) order by id`, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var writers []string
+	for rows.Next() {
+		var kind, service string
+		if err := rows.Scan(&kind, &service); err != nil {
+			t.Fatal(err)
+		}
+		writers = append(writers, kind+":"+service)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(writers) != 1 || writers[0] != "service:system:merge-bot" {
+		t.Fatalf("the tell recorded graph writers %q, want one row of service system:merge-bot", writers)
+	}
+}
+
 func TestMergeBotTellerQuotesUntrustedEvidence(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

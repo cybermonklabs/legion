@@ -308,6 +308,10 @@ func (s *server) createStoredMessage(
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	// The message's node is a graph write, so its transaction is a graph transaction of the actor.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		return model.Message{}, nil, err
+	}
 	var status string
 	if issueKey != nil {
 		status, err = s.lockIssue(ctx, tx, *issueKey)
@@ -435,7 +439,11 @@ func (s *server) createStoredMessage(
 	}
 	var attempt model.MessageDelivery
 	var intentIDs []string
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	send := store.RunLastWrite
+	if message.Target != nil && s.beforeDeliveryCommit != nil {
+		send = store.RunWrite
+	}
+	if err := send(ctx, tx, func(b *store.WriteBatch) error {
 		if block != nil && (!marksAgentRead || parent.ID != root) {
 			queueReplyParentMessageLock(b, parent.ID)
 		}

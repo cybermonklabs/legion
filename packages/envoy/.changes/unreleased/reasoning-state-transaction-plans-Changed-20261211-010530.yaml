@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Reasoning routes, the lens catalogue, run recording, prevention cleanup and stale-lens
+  cleanup declare their graph writes on store-owned transactions before their first graph
+  lock. Run-only object restatements declare the interaction they name as well as the
+  restated node, without moving the node write after its event. A gone-state write plans
+  every current part_of descendant, including nodes hidden from the caller, and reads the
+  same set again under its declared heads. A changed set rolls back the whole attempt.
+  The state route, the document removal and the pre-mortem conversion replan in a fresh
+  transaction for up to three attempts; only exhaustion answers 409 STATE_CONTENDED with
+  Retry-After: 1. The pre-mortem conversion answered 500 when its plan changed three times.
+  Background writers retain failed work for a later pass. Document removal declares
+  its stale-lens cascade before its first node write. These transactions remain protocol 0
+  and publish no graph commit position.
+time: 2026-12-11T01:05:30Z

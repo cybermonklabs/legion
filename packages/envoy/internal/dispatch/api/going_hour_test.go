@@ -261,11 +261,40 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+func seedSweepPlanHistory(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	// The partial index serves a small eligible set amid retained run history.
+	// Include old runs with and without a request, recent runs, and other sources.
+	if _, err := database.Pool.Exec(ctx, `
+		with population(prefix, amount, state, source, age) as (
+			values ('11000001', 24000, 'gone', 'going_requests', interval '2 hours'),
+			       ('11000002', 48, 'live', 'going_requests', interval '2 hours'),
+			       ('11000003', 480, 'live', 'going_requests', interval '2 minutes'),
+			       ('11000004', 480, 'live', 'going_runs', interval '2 hours'),
+			       ('11000005', 48, 'live', 'going_requests', interval '2 hours')
+		), nodes as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select 'interaction', prefix || '-0000-4000-8000-' || lpad(i::text, 12, '0'), 'interaction', 'author',
+			       state, jsonb_build_object('source', source), now() - age - i * interval '1 second',
+			       '{"kind":"user","id":"sweep-plan-fixture"}'::jsonb, 0
+			from population cross join lateral generate_series(1, amount) as series(i)
+			returning id, made_at, made_by
+		)
+		insert into going_requests (id, author, project, words, created_at, ends_at)
+		select id::uuid, made_by, '', 'sweep plan fixture', made_at, made_at + interval '1 minute'
+		from nodes where left(id, 8) = '11000005'`); err != nil {
+		t.Fatalf("seed run history for the sweep plans: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, "analyze graph_nodes, going_requests"); err != nil {
+		t.Fatalf("analyze run history for the sweep plans: %v", err)
+	}
+}
+
 func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	ctx := context.Background()
+	seedSweepPlanHistory(t, ctx, rig.database)
 	const index = "graph_nodes_interaction_live"
 	connection, err := rig.database.Pool.Acquire(ctx)
 	if err != nil {

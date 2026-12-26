@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A node's last-change head revision: each graph transaction's commit tail records its
+  identity and the time on the head of every node it changed, in the same database
+  transaction (graph_node_heads.last_transaction_id and last_changed_at). A node changed by a
+  transaction is one of whose graph_nodes row it wrote a version, or from which it appended a
+  tuple; a node it only held, as a retarget holds both far ends of its pointer, keeps its
+  revision, and the time is when the tail ran, so it never moves back. graphstore.NodeRevision
+  reads a node's revision.
+time: 2026-12-19T14:46:52Z
+custom:
+  Issue: INFRA-8072

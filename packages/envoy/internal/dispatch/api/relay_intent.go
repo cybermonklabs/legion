@@ -243,6 +243,11 @@ func (s *server) settleRelayIntent(
 
 	var event model.Event
 	if receipt != nil {
+		if wrote && receipt.reached {
+			if err := store.EnableGraphTransaction(tx, store.ServiceGraphWriter("delivery-relay")); err != nil {
+				return model.IntentOutcome{}, err
+			}
+		}
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := s.deps.Events.QueueAppend(b, receipt.receipt, func(written model.Event) { event = written }); err != nil {
 				return err
