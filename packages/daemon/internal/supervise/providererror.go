@@ -116,6 +116,9 @@ func (m *Machine) applyProviderError(t providerErrorTurn) (providerErrorClass, *
 }
 
 func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
+	if r := m.ordinaryResult; r != nil {
+		r.providerApplied = true
+	}
 	if m.claim.ProviderErrorRun == 0 {
 		return false
 	}

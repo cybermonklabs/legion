@@ -3584,8 +3584,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 		m.recorded(ctx, err)
 		return err
 	}
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) })
-	m.promptResultCheckpointWritten(c, nil, err)
+	err := m.writeClaim(ctx, m.observePromptWrite(&c, nil, func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) }))
 	m.publishAnswered(err)
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
@@ -3628,9 +3627,9 @@ func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
 		return m.putClaimAndDelivery(ctx, m.stored(), d)
 	}
 	d = m.forStore(d)
-	err := m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
-	m.normalResultWritten(nil, &d, err)
-	return err
+	return m.writeClaim(ctx, m.observePromptWrite(nil, &d, m.withOwedEvents(func(ctx context.Context) error {
+		return m.deps.Store.PutDelivery(ctx, m.claim.Token, d)
+	})))
 }
 
 func (m *Machine) markDeliveryRan(ctx context.Context) error {
@@ -3647,8 +3646,9 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
 	d = m.forStore(d)
-	err := m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }))
-	m.promptResultCheckpointWritten(c, &d, err)
+	err := m.writeClaim(ctx, m.observePromptWrite(&c, &d, m.withOwedEvents(func(ctx context.Context) error {
+		return m.deps.Store.PutClaimAndDelivery(ctx, c, d)
+	})))
 	if err != nil {
 		return err
 	}

@@ -400,6 +400,9 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 }
 
 func (m *Machine) endSilentRun() bool {
+	if r := m.ordinaryResult; r != nil {
+		r.silenceApplied = true
+	}
 	b := &m.claim.Budgets
 	if b.PromptFailures == 0 {
 		return false
@@ -411,11 +414,12 @@ func (m *Machine) endSilentRun() bool {
 }
 
 type taskAnswer struct {
-	delivery string
-	request  string
-	issued   bool
-	failed   bool
-	why      string
+	delivery      string
+	request       string
+	issued        bool
+	failed        bool
+	why           string
+	silenceStored bool
 }
 
 func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
@@ -449,7 +453,10 @@ func (m *Machine) applyAnswer(a taskAnswer) (ended bool, i int) {
 	if a.failed && m.answersOutstanding(a) {
 		m.disarm(TimerTurn)
 	}
-	ended, i = m.endSilentRun(), -1
+	i = -1
+	if !a.silenceStored {
+		ended = m.endSilentRun()
+	}
 	if a.issued {
 		i = m.issuedAt(a.delivery, a.request)
 	}
@@ -483,12 +490,19 @@ func (s issuedSend) same(other issuedSend) bool {
 }
 
 func (m *Machine) issuedWith(delivery, request string, generation uint64) []issuedSend {
-	return capIssued(append(slices.Clone(m.issued), issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
+	return m.capIssued(append(slices.Clone(m.issued), issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
 }
 
-func capIssued(sends []issuedSend) []issuedSend {
-	if extra := len(sends) - maxIssuedSends; extra > 0 {
-		return slices.Delete(sends, 0, extra)
+func (m *Machine) capIssued(sends []issuedSend) []issuedSend {
+	for i := 0; len(sends) > maxIssuedSends && i < len(sends); {
+		s := sends[i]
+		if slices.ContainsFunc(m.resultReceipts, func(r *promptResultReceipt) bool {
+			return r.phase != resultFinished && r.delivery == s.delivery && r.send == s.Request && r.generation == s.Generation
+		}) {
+			i++
+			continue
+		}
+		sends = slices.Delete(sends, i, i+1)
 	}
 	return sends
 }
@@ -521,7 +535,7 @@ func (m *Machine) restoreIssued(row *Delivery) {
 			merged = append(merged, s)
 		}
 	}
-	m.issued = capIssued(merged)
+	m.issued = m.capIssued(merged)
 }
 
 func (m *Machine) issuedAt(delivery, request string) int {

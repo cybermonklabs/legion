@@ -281,6 +281,8 @@ A fact passes through one pipeline:
   Arrival captures published identity and local unread-episode provenance before waiting for the machine lock, so recovery cannot rebind or discard the result while it waits.
   Ordinary synchronous results retain their own handling; a write cooldown alone does not select retained recovery.
   An ordinary result counts as handled for later replay only once its accounting is stored; a replay during later unread recovery applies what the stored row does not yet hold and finishes its pending confirmation or notice without repeating one already sent.
+  The result's journal observes each storage attempt with the exact stages it contains; a refused retry cannot erase an earlier ambiguous commit, and completed resets cannot clear a later failure run.
+  Issued-send history retains an accepted unfinished result's identity until its checkpoint completes.
   A retained result checkpoints its accounting with the claim and delivery before a later send or silent charge; its retry, retirement and notices finish separately, without applying the accounting twice.
   Completed ownership only deduplicates, and a later rebuild never revives its continuation.
 

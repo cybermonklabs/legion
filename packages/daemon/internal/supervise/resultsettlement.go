@@ -86,6 +86,7 @@ type promptAccounting struct {
 	confirmedAt                                time.Time
 	deliveredAt                                time.Time
 	markedBy                                   string
+	prompted                                   bool
 	lastSendFailureAt                          time.Time
 	lastSendError                              string
 	ran                                        bool
@@ -95,20 +96,26 @@ type promptAccounting struct {
 type promptAccountingCursor struct {
 	before, after promptAccounting
 }
+type normalResultWrite struct {
+	accounting                                         promptAccounting
+	provider, silence, retries, failures, confirmation bool
+}
 
 type normalPromptResult struct {
 	receipt             promptResultReceipt
 	before              promptAccounting
-	claimWrites         []promptAccounting
-	deliveryWrites      []promptAccounting
+	claimWrites         []normalResultWrite
+	deliveryWrites      []normalResultWrite
 	providerStored      bool
 	retriesStored       bool
 	failuresStored      bool
 	confirmationStored  bool
+	silenceStored       bool
 	providerApplied     bool
 	retriesApplied      bool
 	failuresApplied     bool
 	confirmationApplied bool
+	silenceApplied      bool
 }
 
 func (m *Machine) beginNormalResult(result StreamPromptResult, arrival *publishedView) *normalPromptResult {
@@ -117,7 +124,10 @@ func (m *Machine) beginNormalResult(result StreamPromptResult, arrival *publishe
 		return nil
 	}
 	r := m.promptResultReceipt(result, arrival, id)
-	return &normalPromptResult{receipt: r, before: resultAccounting(m.claim)}
+	normal := &normalPromptResult{receipt: r, before: resultAccounting(m.claim)}
+	normal.silenceStored = normal.before.promptFailures == 0
+	normal.providerStored = result.AgentInvoked && result.Error == "" && normal.before.providerRun == 0
+	return normal
 }
 
 func (m *Machine) finishNormalResult(r *normalPromptResult, err error) {
@@ -136,7 +146,7 @@ func (m *Machine) finishNormalResult(r *normalPromptResult, err error) {
 		return
 	}
 	a := resultAccounting(m.claim)
-	r.providerApplied = a.providerRun != r.before.providerRun
+	r.providerApplied = r.providerApplied || a.providerRun != r.before.providerRun
 	r.retriesApplied = a.retries != r.before.retries
 	r.failuresApplied = a.sendFailures > r.before.sendFailures
 	r.confirmationApplied = r.receipt.confirmed && !a.confirmedAt.IsZero()
@@ -147,67 +157,59 @@ func (m *Machine) normalResultWritten(c *Claim, d *Delivery, err error) {
 	if err != nil && (writeFailureOf(err) == WriteRefused || errors.Is(err, errWritesWait)) {
 		return
 	}
-	if err == nil {
-		for _, unfinished := range m.unfinishedResults {
-			if unfinished.receipt.holds(m.claim) {
-				unfinished.written(c, d, m.claim)
-			}
+	for _, unfinished := range m.unfinishedResults {
+		if unfinished.receipt.holds(m.claim) {
+			unfinished.written(c, d, m.claim, err)
 		}
-		for _, held := range m.resultReceipts {
-			if held.phase != resultFinished && held.ordinary != nil && held.holds(m.claim) {
-				held.ordinary.written(c, d, m.claim)
-			}
+	}
+	for _, held := range m.resultReceipts {
+		if held.phase != resultFinished && held.ordinary != nil && held.holds(m.claim) {
+			held.ordinary.written(c, d, m.claim, err)
 		}
 	}
 	r := m.ordinaryResult
 	if r == nil {
 		return
 	}
-	if c != nil && c.Generation == r.receipt.generation && c.Session == r.receipt.session {
-		a := resultAccounting(*c)
-		if err == nil {
-			r.providerStored = r.providerStored || a.providerRun != r.before.providerRun
-			r.claimWrites = nil
-		} else {
-			a.answeredFailures, a.sendFailures, a.retries = 0, 0, 0
-			a.confirmedAt, a.lastSendFailureAt, a.lastSendError, a.ran = time.Time{}, time.Time{}, "", false
-			a.deliveredAt, a.markedBy = time.Time{}, ""
-			r.claimWrites = appendAccounting(r.claimWrites, a)
-		}
-	}
-	if d == nil || d.ID != r.receipt.delivery {
-		return
-	}
-	a := resultAccounting(Claim{Pending: d})
-	if err == nil {
-		r.retriesStored = r.retriesStored || a.retries != r.before.retries
-		r.failuresStored = r.failuresStored || a.sendFailures > r.before.sendFailures
-		r.confirmationStored = r.confirmationStored || r.receipt.confirmed && !a.confirmedAt.IsZero()
-		r.deliveryWrites = nil
-	} else {
-		r.deliveryWrites = appendAccounting(r.deliveryWrites, a)
-	}
+	memory := resultAccounting(m.claim)
+	r.providerApplied = r.providerApplied || memory.providerRun != r.before.providerRun
+	r.retriesApplied = memory.retries != r.before.retries
+	r.failuresApplied = memory.sendFailures > r.before.sendFailures
+	r.confirmationApplied = r.receipt.confirmed && !memory.confirmedAt.IsZero()
+	r.written(c, d, m.claim, err)
 }
 
-func appendAccounting(writes []promptAccounting, next promptAccounting) []promptAccounting {
+func appendAccounting(writes []normalResultWrite, next normalResultWrite) []normalResultWrite {
 	if len(writes) == 0 || writes[len(writes)-1] != next {
 		return append(writes, next)
 	}
 	return writes
 }
 
-func (r *normalPromptResult) written(c *Claim, d *Delivery, live Claim) {
+func (r *normalPromptResult) written(c *Claim, d *Delivery, live Claim, err error) {
 	memory := resultAccounting(live)
 	if c != nil && c.Generation == r.receipt.generation && c.Session == r.receipt.session &&
 		resultAccounting(*c).sameClaim(memory) {
-		r.providerStored = r.providerStored || r.providerApplied
-		r.claimWrites = nil
+		if err == nil {
+			r.providerStored = r.providerStored || r.providerApplied
+			r.silenceStored = r.silenceStored || r.silenceApplied
+			r.claimWrites = nil
+		} else {
+			r.claimWrites = appendAccounting(r.claimWrites, normalResultWrite{
+				accounting: resultAccounting(*c), provider: r.providerApplied, silence: r.silenceApplied})
+		}
 	}
 	if d != nil && d.ID == r.receipt.delivery && resultAccounting(Claim{Pending: d}).sameDelivery(memory) {
-		r.retriesStored = r.retriesStored || r.retriesApplied
-		r.failuresStored = r.failuresStored || r.failuresApplied
-		r.confirmationStored = r.confirmationStored || r.confirmationApplied
-		r.deliveryWrites = nil
+		if err == nil {
+			r.retriesStored = r.retriesStored || r.retriesApplied
+			r.failuresStored = r.failuresStored || r.failuresApplied
+			r.confirmationStored = r.confirmationStored || r.confirmationApplied
+			r.deliveryWrites = nil
+		} else {
+			r.deliveryWrites = appendAccounting(r.deliveryWrites, normalResultWrite{
+				accounting: resultAccounting(Claim{Pending: d}), retries: r.retriesApplied,
+				failures: r.failuresApplied, confirmation: r.confirmationApplied})
+		}
 	}
 }
 
@@ -215,8 +217,9 @@ func (r *normalPromptResult) committed(c *Claim, d *Delivery) {
 	if c != nil && c.Generation == r.receipt.generation && c.Session == r.receipt.session {
 		a := resultAccounting(*c)
 		for _, b := range r.claimWrites {
-			if a.sameClaim(b) {
-				r.providerStored = r.providerStored || b.providerRun != r.before.providerRun
+			if a.sameClaim(b.accounting) {
+				r.providerStored = r.providerStored || b.provider
+				r.silenceStored = r.silenceStored || b.silence
 				break
 			}
 		}
@@ -226,10 +229,10 @@ func (r *normalPromptResult) committed(c *Claim, d *Delivery) {
 	}
 	a := resultAccounting(Claim{Pending: d})
 	for _, b := range r.deliveryWrites {
-		if a.sameDelivery(b) {
-			r.retriesStored = r.retriesStored || b.retries != r.before.retries
-			r.failuresStored = r.failuresStored || b.sendFailures > r.before.sendFailures
-			r.confirmationStored = r.confirmationStored || r.receipt.confirmed && !b.confirmedAt.IsZero()
+		if a.sameDelivery(b.accounting) {
+			r.retriesStored = r.retriesStored || b.retries
+			r.failuresStored = r.failuresStored || b.failures
+			r.confirmationStored = r.confirmationStored || b.confirmation
 			break
 		}
 	}
@@ -238,7 +241,11 @@ func (r *normalPromptResult) committed(c *Claim, d *Delivery) {
 func (r *normalPromptResult) reconcile(row Claim) {
 	r.committed(&row, row.Pending)
 	r.claimWrites, r.deliveryWrites = nil, nil
-	r.providerApplied, r.retriesApplied, r.failuresApplied, r.confirmationApplied = false, false, false, false
+	r.providerApplied, r.retriesApplied, r.failuresApplied, r.confirmationApplied, r.silenceApplied = false, false, false, false, false
+	if !r.providerStored {
+		r.receipt.notice = nil
+	}
+	r.receipt.confirmed = r.confirmationStored
 }
 
 func (a promptAccounting) sameClaim(b promptAccounting) bool {
@@ -249,7 +256,7 @@ func (a promptAccounting) sameClaim(b promptAccounting) bool {
 func (a promptAccounting) sameDelivery(b promptAccounting) bool {
 	return a.answeredFailures == b.answeredFailures && a.sendFailures == b.sendFailures &&
 		a.retries == b.retries && a.confirmedAt.Equal(b.confirmedAt) && a.ran == b.ran &&
-		a.deliveredAt.Equal(b.deliveredAt) && a.markedBy == b.markedBy &&
+		a.deliveredAt.Equal(b.deliveredAt) && a.markedBy == b.markedBy && a.prompted == b.prompted &&
 		a.lastSendFailureAt.Equal(b.lastSendFailureAt) && a.lastSendError == b.lastSendError
 }
 
@@ -260,6 +267,7 @@ func resultAccounting(c Claim) promptAccounting {
 		a.answeredFailures, a.sendFailures, a.retries = p.AnsweredFailures, p.SendFailures, p.ProviderErrorRetries
 		a.confirmedAt, a.ran = p.ConfirmedAt.Truncate(time.Microsecond), p.Ran
 		a.deliveredAt, a.markedBy = p.DeliveredAt.Truncate(time.Microsecond), p.MarkedBy
+		a.prompted = p.Prompted
 		a.lastSendFailureAt, a.lastSendError = p.LastSendFailureAt.Truncate(time.Microsecond), p.LastSendError
 	}
 	return a
@@ -276,6 +284,7 @@ func (a *promptAccountingCursor) committed(c Claim) bool {
 		(before.confirmedAt.Equal(after.confirmedAt) || stored.confirmedAt.Equal(after.confirmedAt)) &&
 		(before.deliveredAt.Equal(after.deliveredAt) || stored.deliveredAt.Equal(after.deliveredAt)) &&
 		(before.markedBy == after.markedBy || stored.markedBy == after.markedBy) &&
+		(before.prompted == after.prompted || stored.prompted == after.prompted) &&
 		(before.ran == after.ran || stored.ran == after.ran) &&
 		(before.sessionAgent == after.sessionAgent || stored.sessionAgent == after.sessionAgent)
 }
@@ -405,6 +414,18 @@ func (m *Machine) resultCheckpointOwed(delivery string) bool {
 	return false
 }
 
+func (m *Machine) observePromptWrite(c *Claim, d *Delivery, write func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		err := write(ctx)
+		if c == nil {
+			m.normalResultWritten(nil, d, err)
+		} else {
+			m.promptResultCheckpointWritten(*c, d, err)
+		}
+		return err
+	}
+}
+
 func (m *Machine) promptResultCheckpointWritten(c Claim, d *Delivery, err error) {
 	m.normalResultWritten(&c, d, err)
 	if d == nil || err != nil && (writeFailureOf(err) == WriteRefused || errors.Is(err, errWritesWait)) {
@@ -511,6 +532,7 @@ func (m *Machine) settlePromptResults(ctx context.Context, firstRead bool) (bool
 			r.phase = resultFinished
 			continue
 		}
+		m.rejectBusyQuestion(r)
 		if r.phase == resultReceived {
 			m.applyPromptResult(ctx, r, firstRead || r.operator)
 		}
@@ -557,7 +579,7 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 	}
 	result, p := r.result, m.claim.Pending
 	if p == nil {
-		if !result.AgentInvoked {
+		if !result.AgentInvoked && (r.ordinary == nil || !r.ordinary.silenceStored) {
 			m.endSilentRun()
 		}
 		r.phase = resultApplied
@@ -568,7 +590,9 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 		m.applyNoTurnResult(ctx, r, memoryOnly)
 	} else {
 		m.noteSendAnswered(taskAnswer{delivery: result.DeliveryID, request: result.SendID}, false)
-		m.endSilentRun()
+		if r.ordinary == nil || !r.ordinary.silenceStored {
+			m.endSilentRun()
+		}
 		m.forgetOutstanding()
 		m.waitedOut = waitedOut{}
 		m.recordSessionAgentMemory(p)
@@ -600,7 +624,7 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 			if m.claim.EndedWork.SentAgain == p.ID {
 				m.claim.EndedWork.SentAgain = ""
 			}
-			if !m.refusedTurnAfter(result.TurnSequence) {
+			if !m.refusedTurnAfter(result.TurnSequence) && (r.ordinary == nil || !r.ordinary.providerStored) {
 				m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over", "delivery", result.DeliveryID)
 			}
 			if p.ConfirmedAt.IsZero() {
@@ -624,6 +648,14 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 		m.issued[i].ResultApplied = true
 	}
 	r.phase = resultApplied
+	m.rejectBusyQuestion(r)
+}
+
+func (m *Machine) rejectBusyQuestion(r *promptResultReceipt) {
+	if !r.result.AgentInvoked && r.outcome == runtime.OutcomeAgentBusy && r.holds(m.claim) &&
+		m.claim.State != StateWorking {
+		m.askFirst = false
+	}
 }
 
 func (m *Machine) applyNoTurnResult(ctx context.Context, r *promptResultReceipt, memoryOnly bool) {
@@ -631,7 +663,9 @@ func (m *Machine) applyNoTurnResult(ctx context.Context, r *promptResultReceipt,
 	a, repeat := m.answerOf(result.DeliveryID, result.SendID)
 	if repeat {
 		if r.ordinary != nil {
-			m.endSilentRun()
+			if !r.ordinary.silenceStored {
+				m.endSilentRun()
+			}
 			r.answerFailed, r.answerIssued = r.outcome != runtime.OutcomeAgentBusy, true
 		}
 		return
@@ -678,6 +712,7 @@ func (m *Machine) applyNoTurnResult(ctx context.Context, r *promptResultReceipt,
 	if r.ordinary != nil && r.ordinary.failuresStored {
 		a.why = ""
 	}
+	a.silenceStored = r.ordinary != nil && r.ordinary.silenceStored
 	m.applyAnswer(a)
 }
 
@@ -694,13 +729,12 @@ func (m *Machine) writePromptResultCheckpoint(ctx context.Context, firstRead boo
 		p := m.forStore(*m.claim.Pending)
 		pending = &p
 	}
-	err := m.write(ctx, m.withOwedEvents(func(ctx context.Context) error {
+	err := m.write(ctx, m.observePromptWrite(&c, pending, m.withOwedEvents(func(ctx context.Context) error {
 		if pending == nil {
 			return m.deps.Store.PutClaim(ctx, c)
 		}
 		return m.deps.Store.PutClaimAndDelivery(ctx, c, *pending)
-	}))
-	m.promptResultCheckpointWritten(c, pending, err)
+	})))
 	method := "PutClaimAndDelivery"
 	if pending == nil {
 		method = "PutClaim"
@@ -752,7 +786,7 @@ func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultRecei
 			return m.afterTurn(ctx)
 		}
 		if r.busy {
-			m.askFirst = false
+			m.rejectBusyQuestion(r)
 			return m.recordBusyTurn(ctx)
 		}
 		return nil
@@ -912,7 +946,8 @@ func (m *Machine) promptResultsTurnEnded() {
 
 func (m *Machine) promptResultConfirmationUnwritten(delivery string) bool {
 	for _, r := range m.resultReceipts {
-		if r.delivery == delivery && r.phase == resultApplied && r.confirmed {
+		if r.delivery == delivery && r.phase == resultApplied && r.confirmed &&
+			(r.ordinary == nil || !r.ordinary.confirmationStored) {
 			return true
 		}
 	}

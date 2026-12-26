@@ -54,13 +54,15 @@ body: |-
   original process and send identity, including recovery that crosses their wait for the lock.
   Ordinary results keep their existing handling; a replay during later unread recovery reconciles
   unfinished ordinary accounting and completion work instead of discarding it or counting stored
-  progress again. Successful repairs preserve each result's stored stages before later outcomes
-  advance the same counters, and confirmation and provider-error notices finish once.
+  progress again. Each storage attempt preserves the exact result stages it contains, including an
+  ambiguous commit before a refused internal retry; completed resets preserve later failure runs.
+  Confirmation and provider-error notices finish once and retain only their originating stored stages.
   Recovery accounting and its terminal mark share one checkpoint, including notice-triggering
   observations and combined legacy results. Remaining retry, completion and notice work is retried
   separately, so a received answer ends the silent-failure run without spending it twice. Recovery
   keeps RPC completion bookkeeping and accepted stop deadlines, including clean results whose
-  confirmation has not committed. Legacy checkpoint comparisons include stored read marks.
+  confirmation has not committed. Legacy checkpoint comparisons include stored read marks and
+  the prompted flag. A full issued-send history retains accepted unfinished result identities.
   A later turn end supersedes a deferred busy action, whose unrelated turn cannot confirm the
   rejected task; a refused resend write retains its post-turn work. An unsuccessful runtime stop
   or close does not suppress the result's remaining work.
