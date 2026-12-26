@@ -357,7 +357,7 @@ func TestALinkThatOvertakesTheWindowsReadIsReadAgain(t *testing.T) {
 	pool := r.pool
 	linkPull(t, ctx, pool, "LINK-2", twenty)
 
-	tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
 	r.pool = storetest.Traced(t, pool, tracer, nil)
@@ -461,7 +461,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			requireVerdicts(t, "the title's LINK-3 attribution before the link", windowVerdicts(t, ctx, pool),
 				map[string]string{"head-20": "failure Held by #30", "head-30": windowFree(30)})
 
-			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+			tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
 			traced := storetest.Traced(t, pool, tracer, nil)
@@ -662,7 +662,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	attributor := NewAttributor()
 	linkPull(t, ctx, pool, "LINK-2", url)
 
-	tracer := &pauseAfterQuery{sql: attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -799,7 +799,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 			requireVerdicts(t, "before the links", windowVerdicts(t, ctx, pool), row.before)
 
 			linkPull(t, ctx, pool, row.overtaken, qURL)
-			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+			tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
 			r.pool = storetest.Traced(t, pool, tracer, nil)
@@ -1166,15 +1166,19 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	fake.app.handle("GET /repos/acme/widgets/pulls/20/commits", func(w http.ResponseWriter, _ *http.Request) {
 		commitReads.Add(1)
 		if refused.Load() {
-			w.WriteHeader(http.StatusForbidden)
-			mustEncode(t, w, map[string]string{"message": "Resource not accessible by integration"})
+			w.WriteHeader(http.StatusBadGateway)
+			mustEncode(t, w, map[string]string{"message": "Server Error"})
 			return
 		}
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]string{"message": "LINK-3: the work"}}})
+		mustEncode(t, w, []any{map[string]any{"sha": "head-20", "commit": map[string]string{"message": "LINK-3: the work"}}})
 	})
-	refresh := func() {
+	var retries []time.Duration
+	for try := 1; try < githubPageAttempts; try++ {
+		retries = append(retries, time.Duration(try)*githubPageRetryWait)
+	}
+	refresh := func(spans ...time.Duration) {
 		t.Helper()
-		if err := r.Refresh(ctx); err != nil {
+		if err := callPastPageRetries(t, r, func() error { return r.Refresh(ctx) }, spans...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1192,9 +1196,9 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	}
 	commitLinkChange(t, ctx, r.pool, tx, windowAttributor(), []string{url})
 	refused.Store(true)
-	refresh()
-	if reads := commitReads.Load(); reads != 1 {
-		t.Fatalf("#20's commit messages were requested %d times, want 1", reads)
+	refresh(retries...)
+	if reads := commitReads.Load(); reads != githubPageAttempts {
+		t.Fatalf("#20's commit messages were requested %d times, want %d: one read GitHub did not answer, in its attempts", reads, githubPageAttempts)
 	}
 	const pending = "failure Not judged: the Dispatch issue of #20"
 	requireVerdicts(t, "when the only remaining attribution read is refused", windowVerdicts(t, ctx, r.pool), map[string]string{q: pending, p: pending})

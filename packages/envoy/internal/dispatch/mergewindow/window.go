@@ -43,6 +43,7 @@ type Snapshot struct {
 	QueueCap                     int
 	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 	GiveWay                      bool
+	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
 	// built the snapshot from, for the moment it gives way (giveWayAt).
 	readAt        *time.Time
@@ -238,6 +239,9 @@ type window struct {
 	// flying is whether each pull request is a member of a group of the merge bot in flight at
 	// its head (BotFacts.InFlight).
 	flying []bool
+	// staleLandings is each landing the conflict worker could not judge because the layer's own
+	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
+	staleLandings map[landingChange]bool
 }
 
 type rankSources struct {
@@ -627,6 +631,10 @@ func (w *window) inFlight(i int) bool {
 	return w.flying[i] && w.mayLandOnDefault(i)
 }
 
+func (w *window) sharesHead(i int) bool {
+	return slices.ContainsFunc(w.atHead[w.prs[i].Head], func(j int) bool { return j != i && w.subject(j) })
+}
+
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
 // its readiness names one that no fact read settles (settledNotReady), it is ready on a trunk not
 // read, it is a ready layer on the default branch whose stack shows no run now (stackUnread), or
@@ -975,6 +983,7 @@ type judgement struct {
 	holders          []Holder
 	unread           facts
 	subjectUnread    bool
+	runUnread        bool
 	unanswered       bool
 	wait             CapWait
 	peerReadOnly     bool
@@ -1163,17 +1172,27 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	}
 	unread.add(w.readiness[i].Unread, w.readiness[i].Cause)
 	subjectUnread := len(unread.names) > 0
+	runUnread := w.strictQueueUnread[i] && w.sharesHead(i)
+	if runUnread {
+		unread.add(w.unreadLayer[i].Unread, w.unreadLayer[i].Cause)
+	}
 	asked := w.questions(i)
 	var holders []Holder
 	baseConflict := false
 	unanswered := false
-	if len(baseConflicts) > 0 {
+	if len(baseConflicts) > 0 || len(w.staleLandings) > 0 {
 		below := ""
 		for _, x := range w.chain[i] {
 			head := w.prs[x].Head
 			if baseConflicts[landingChange{below, head}] {
 				baseConflict = true
-				break
+			}
+			// The worker's answer that a layer's landing is not up to date is a fact of the run
+			// itself, so the run keeps it whatever peer's question carried it: a completion in
+			// which no peer asks about that landing leaves the answer as it is.
+			if w.staleLandings[landingChange{below, head}] {
+				runUnread = true
+				unread.add(fmt.Sprintf("the stack of #%d, not up to date", w.prs[x].Number), "")
 			}
 			below = head
 		}
@@ -1189,6 +1208,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		case !ok || !answered(answer):
 			unanswered = unanswered || !staleStack(answer)
 			if staleStack(answer) {
+				runUnread = true
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "")
 			} else if w.holderUnread(q.q) {
 				unread.add(w.unreadFact(q.q))
@@ -1229,12 +1249,12 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
 	case unanswered:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true,
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true, runUnread: runUnread,
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
-		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
+		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread}
 	case len(unread.names) > 0:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread,
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread,
 			peerReadOnly: unread.kinds == unreadPeer && !baseConflict && w.canDeferPeerRead(i)}
 	case baseConflict:
 		return judgement{kind: ConflictsWithBase}
@@ -1257,10 +1277,14 @@ func score(k VerdictKind) int {
 // for each merge group, with a in place of the conflict worker. Each pull request counts at its
 // effective rank: its own, and that of each ready upper layer of its stack that lands it. A
 // head several subjects share is judged once, at the highest effective rank of its ready
-// subjects: every subject at it but a queued one shows the verdict of its top subjects, those of
-// that rank, and where several share it the head is held only when every top is. With no ready
-// subject at it, each keeps its own verdict, and the head fails when one is Held or Not judged.
-// If a subject is already queued, the shared check stays successful for that stay.
+// subjects: every subject at it shows the verdict of its top subjects, those of that rank, and
+// where several share it the head is held only when every top is. A subject keeps its own
+// verdict there, whatever its top subjects', where it is queued or a fact of its own is not read:
+// its rank, its readiness, its stack, an answer to a conflict question of its run, its stack not
+// up to date at the head, or, under strict head checks, its queue place at the head, on which it
+// is then Not judged. With no ready subject at it, each keeps its own verdict, and the head fails
+// when one is Held or Not judged. If a subject is already queued, the shared check stays
+// successful for that stay.
 // The queue cap judges last (admit): of the heads every other rule passes, it frees those of the
 // highest-ranked ready pull requests the queue has places for, and the others wait. Beside the
 // verdicts, Evaluate answers that order, the admission list.
@@ -1269,7 +1293,23 @@ func Evaluate(s Snapshot, a Answers) Evaluation {
 }
 
 func (w *window) evaluate(a Answers) Evaluation {
+	w.staleLandings = w.staleAnswers(a)
 	return w.evaluateCompletions(a)
+}
+
+// staleAnswers is each landing of a's answers, at the snapshot's base, that the worker could not
+// judge because the layer's own stack is not up to date (staleStack).
+func (w *window) staleAnswers(a Answers) map[landingChange]bool {
+	var stale map[landingChange]bool
+	for key, answer := range a {
+		if key.Base == w.s.BaseSHA && staleStack(answer) {
+			if stale == nil {
+				stale = make(map[landingChange]bool)
+			}
+			stale[landingChange{key.Below, key.Head}] = true
+		}
+	}
+	return stale
 }
 
 func (w *window) judgeHeads(a Answers, baseConflicts map[landingChange]bool, reuse func(string, []int) (headJudgement, bool)) []headJudgement {
@@ -1326,14 +1366,45 @@ func (w *window) renderPass(judged []headJudgement, admissions []Admission) Eval
 // headJudgement is one head's verdict before its copy is written: its subjects (members, in
 // number order), each one's judgement, the places in members of its top ready subjects (tops),
 // the place of the queued subject that keeps its check successful (queued, -1 for none), and
-// whether the queue cap keeps the run published there (kept, decided in admit).
+// whether the queue cap keeps the run published there (kept, decided in admit). Where a member
+// keeps its own verdict because a fact of its own run is not read (ownRun, combineHead), shared
+// holds what every member would show of its top subjects, which the queue cap reads (admit), so
+// such a keep changes no other member's place or admission; shared and ownRun are nil where no
+// member keeps one.
 type headJudgement struct {
 	head    string
 	members []int
 	judged  []judgement
+	shared  []judgement
+	ownRun  []bool
 	tops    []int
 	queued  int
 	kept    bool
+}
+
+// at is member m's verdict as the queue cap reads it: the verdict of the head's top subjects,
+// whatever a keep of m's own unread run shows (headJudgement.shared).
+func (h headJudgement) at(m int) judgement {
+	if h.shared != nil {
+		return h.shared[m]
+	}
+	return h.judged[m]
+}
+
+// keepsOwnRun is whether member m keeps its own verdict because a fact of its own run is not read.
+func (h headJudgement) keepsOwnRun(m int) bool {
+	return h.ownRun != nil && h.ownRun[m]
+}
+
+// give gives member m the verdict j, as the queue cap gives a wait (judgeFree), leaving a kept
+// member's own verdict as it is.
+func (h headJudgement) give(m int, j judgement) {
+	if h.shared != nil {
+		h.shared[m] = j
+	}
+	if !h.keepsOwnRun(m) {
+		h.judged[m] = j
+	}
 }
 
 // judgeHead is the verdict of head, at which the subjects members are, in number order.
@@ -1347,6 +1418,8 @@ func (w *window) judgeHead(head string, members []int, a Answers, baseConflicts 
 
 func (w *window) combineHead(head string, members []int, own []judgement, tops []int) headJudgement {
 	judged := slices.Clone(own)
+	var shared []judgement
+	var ownRunKept []bool
 	if len(tops) > 0 {
 		best := 2
 		for _, k := range tops {
@@ -1372,13 +1445,24 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 			}
 			unanswered = unanswered || own[k].unanswered
 		}
+		// mine is each member's own verdict, which a member that keeps its own unread run shows.
+		mine := make([]judgement, len(members))
+		ownRun := make([]bool, len(members))
+		keeps := false
 		for k, i := range members {
+			// A member whose own run holds a fact that was not read keeps its own verdict, and no
+			// list offers it (admit), whatever else of it is unread.
+			if own[k].runUnread && len(members) > 1 {
+				ownRun[k], keeps = true, true
+			}
 			switch {
 			// A shared passing check would let the unread member enter the queue, too.
 			case w.queued(i), own[k].subjectUnread, own[k].unanswered:
 				if best == 2 || best == 1 && unread.kinds != unreadConflict {
 					judged[k].conflictReadOnly = false
 				}
+				mine[k] = judged[k]
+				continue
 			case best == 2:
 				judged[k] = judgement{kind: Held, holders: holders}
 			case best == 1:
@@ -1390,6 +1474,16 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 			default:
 				judged[k] = judgement{kind: own[k].kind}
 			}
+			mine[k] = own[k]
+		}
+		if keeps {
+			shared, ownRunKept = judged, ownRun
+			judged = slices.Clone(shared)
+			for k := range members {
+				if ownRun[k] {
+					judged[k] = mine[k]
+				}
+			}
 		}
 	}
 	queued := -1
@@ -1398,7 +1492,7 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 			queued = k
 		}
 	}
-	return headJudgement{head: head, members: members, judged: judged, tops: tops, queued: queued}
+	return headJudgement{head: head, members: members, judged: judged, shared: shared, ownRun: ownRunKept, tops: tops, queued: queued}
 }
 
 // render is the check run of a judged head: its conclusion, its title and each subject's line of

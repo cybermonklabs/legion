@@ -22,9 +22,9 @@ do not pin. A .mod file is held to its sum line, or to sum.golang.org where the 
 go alone. It keeps the .mod and .zip files of the download cache, the form a GOPROXY serves, and
 writes each .info as {"Version":"<version>"} alone: the proxy's .info also carries a time and the
 module's VCS origin, which no checksum covers and no build reads.
-The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
-certificate roots, which its key does not hold; the bytes it keeps are those the sums pin, so its
-key is a sound key for them.
+The action reads proxy.golang.org (requires-network), so a remote run keeps it on the machine that
+runs Bazel (no-remote-exec). It uses that machine's shell, coreutils and certificate roots, which its
+key does not hold; the bytes it keeps are those the sums pin, so its key is a sound key for them.
 With mode = "sums", the downloader fetches each module version the srcs' go.sum and go.work.sum
 files name, rather than what `go mod download` of their go.mod files fetches: the zip and go.mod of
 each version a line pins with h1:, and the go.mod alone of each other. Its srcs are the files that
@@ -122,7 +122,7 @@ def _go_module_proxy_impl(ctx):
         inputs = depset(ctx.files.srcs + graph_inputs + [ctx.file._pinned, ctx.file._downloader, sdk.go, sdk.root_file], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
         outputs = [out],
         env = env,
-        execution_requirements = {"requires-network": "1"},
+        execution_requirements = {"no-remote-exec": "1", "requires-network": "1"},
         mnemonic = "GoModuleProxy",
         progress_message = "Downloading the Go modules %{label} names",
     )
@@ -174,21 +174,22 @@ go_import_skeleton = rule(
 )
 
 def _go_module_proxy_repository_impl(rctx):
+    # These inputs belong to the generated action, not repository setup. Bazel Diff treats a
+    # repository attribute naming a main-workspace target as an input of repositories that can
+    # resolve it, even when their actions never use that target.
     rctx.file("BUILD.bazel", """load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")
 
 go_module_proxy(
     name = "proxy",
     srcs = {srcs},
     graph = {graph},
-    skeleton = {skeleton},
-    worker_drops = {worker_drops},
+    skeleton = "@@//bazel/go:workspace_import_skeleton" if {graph} else None,
+    worker_drops = "@@//bazel/go:worker_workspace_drops" if {graph} else None,
     visibility = ["//visibility:public"],
 )
 """.format(
         srcs = json.encode(rctx.attr.srcs),
         graph = rctx.attr.graph,
-        skeleton = json.encode(rctx.attr.skeleton) if rctx.attr.skeleton else "None",
-        worker_drops = json.encode(rctx.attr.worker_drops) if rctx.attr.worker_drops else "None",
     ))
 
 go_module_proxy_repository = repository_rule(
@@ -196,8 +197,6 @@ go_module_proxy_repository = repository_rule(
     attrs = {
         "srcs": attr.string_list(mandatory = True, doc = "The labels of the main repository whose modules the tree holds, written canonical: @@//:go_work."),
         "graph": attr.bool(doc = "go_module_proxy's graph."),
-        "skeleton": attr.string(doc = "go_module_proxy's skeleton, written canonical: @@//bazel/go:workspace_import_skeleton."),
-        "worker_drops": attr.string(doc = "go_module_proxy's worker_drops, written canonical: @@//bazel/go:worker_workspace_drops."),
     },
     doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
 )

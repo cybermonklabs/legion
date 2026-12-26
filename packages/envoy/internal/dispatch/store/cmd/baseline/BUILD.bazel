@@ -65,6 +65,10 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
+    tags = [
+        "cpu:24",
+        "resources:memory:768",
+    ],  # keep
     # Crafted source commits compile a standard-library-only driver; schema comparisons use pg_dump.
     tools = [
         "git",
@@ -73,6 +77,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
@@ -100,6 +105,8 @@ go_test_part(
         "BASELINE_HISTORY": "$(rlocationpath @baseline_history_inputs//:fixture)",
     },
     tags = [
+        "cpu:40",
+        "resources:memory:1280",
         "x86_64",
     ],
     tools = [
