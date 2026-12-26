@@ -134,7 +134,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	if launch.bootStart {
 		return nil, bootStartWait(m.subject, launch.view, launch.bootUntil)
 	}
-	keeps, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
+	keeps, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message, m.role)
 	switch {
 	case err == nil:
 		if keeps {

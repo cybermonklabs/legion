@@ -287,6 +287,8 @@ type rig struct {
 	unreadable map[string]bool
 	noRoute    map[string]int
 	held       bool
+	refused    map[string]bool
+	busDown    bool
 	holder     string
 	unknown    map[string]bool
 	waits      []time.Duration
@@ -363,15 +365,26 @@ func newRig(t *testing.T) *rig {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"reply"}`))
 	})
+	r.refused = map[string]bool{}
 	r.listener = newStandIn(t, func(w http.ResponseWriter, req request) {
 		r.mu.Lock()
-		held, holder := r.held, r.holder
+		key, _ := req.Body["dedupe_key"].(string)
+		refused := req.Path == "/v1/messages/publish" && (r.held || r.refused[key])
+		if refused {
+			r.refused[key] = true
+		}
+		down := req.Path == "/v1/messages/publish" && r.busDown
+		holder := r.holder
 		unknown := req.Path == "/v1/messages/send" && r.unknown[fmt.Sprint(req.Body["target_session"])]
 		r.mu.Unlock()
 		switch {
-		case req.Path == "/v1/messages/publish" && held:
+		case refused:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no holder","reason":"unclaimed"}`))
+			return
+		case down:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"envoy: the message bus did not answer"}`))
 			return
 		case unknown:
 			w.WriteHeader(http.StatusNotFound)

@@ -21,6 +21,6 @@ func IsUpdateAskKey(token claim.Token, key string) bool {
 	if !found {
 		return false
 	}
-	_, _, ok := parseRowAt(rest)
+	_, _, _, ok := parseRowAt(rest)
 	return ok
 }
