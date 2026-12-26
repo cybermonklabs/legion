@@ -59,7 +59,6 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 		})
 	}
 	await(bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable, 0)
-	// The repair durable must not consume a GitHub notification copy reference.
 	r.standIn()
 	outside := r.publish(ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`))
 	repair := r.publish(ciEnvelope(contracts.GithubCIRepair, "repair-lane", `{}`))
@@ -73,7 +72,7 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	receipt.DedupeKey = contracts.GitHubCIReceiptDedupeKey(receipt.SourceEventID)
 	receipt.Topic = cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.check_run.completed"
 	r.publish(receipt)
-	receipt.SourceEventID = "refused-receipt" // Wrong dedupe key, so it does not create a second debt.
+	receipt.SourceEventID = "refused-receipt"
 	await(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsDurable, r.publish(receipt))
 	var debtCount int
 	if err := r.pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where stream_epoch=123456 and raw_seq=42`).Scan(&debtCount); err != nil || debtCount != 1 {

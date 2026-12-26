@@ -831,7 +831,7 @@ const windowReviewPageInfo = `pageInfo{hasNextPage endCursor}`
 
 const windowReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login} commit{oid}}`
 
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 const windowApprovalCheckPage = 2
 
@@ -964,6 +964,7 @@ type windowGitHubPull struct {
 	Number         int             `json:"number"`
 	State          string          `json:"state"`
 	UpdatedAt      *time.Time      `json:"updatedAt"`
+	LastEditedAt   *time.Time      `json:"lastEditedAt"`
 	Head           string          `json:"headRefOid"`
 	HeadRef        string          `json:"headRefName"`
 	BaseRef        string          `json:"baseRefName"`
@@ -1434,7 +1435,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
 	needsClaim := open && r.attributor.readsMergeBotClaims(repo.full)
-	stored, differs, linkOwed, err := deliverystore.WindowHeadDifference(ctx, r.pool, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.UpdatedAt)
+	stored, differs, linkOwed, err := deliverystore.WindowHeadDifference(ctx, r.pool, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.LastEditedAt)
 	switch {
 	case err != nil:
 		return err
@@ -1461,7 +1462,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			defer cancel()
 			if needsClaim {
 				if claimErr := deliverystore.OweWindowClaimRetry(writeCtx, r.pool, repo.full, p.Number, p.Head, p.HeadRef,
-					p.BaseRef, needsClaim, p.UpdatedAt, windowLinkRetryAfter, mergewindow.MergeWindowChannel); claimErr != nil {
+					p.BaseRef, needsClaim, p.LastEditedAt, windowLinkRetryAfter, mergewindow.MergeWindowChannel); claimErr != nil {
 					return errors.Join(failure, claimErr)
 				}
 			}

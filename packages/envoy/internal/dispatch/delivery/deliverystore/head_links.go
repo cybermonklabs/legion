@@ -2,7 +2,6 @@ package deliverystore
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -40,20 +39,6 @@ const proposedLinkedPullsTerm = `linked_pulls as materialized (
 
 var linkedPullRequestsStatement = store.NewStatement("delivery.linkedPullRequests", `with recursive `+linkedPullRequestTerms+`
 	select repo, number from linked_pulls order by url`, store.Read)
-var sharedPullRequestHeadRepoStatement = store.NewStatement("delivery.sharedPullRequestHeadRepo", `
-	with attributed as (with recursive `+linkedPullRequestTerms+",\n\t"+storedHeadsRelation+"\n"+HeadsAttributedQuery+`)
-	select repo from attributed h
-	where (h.head_sha = $2 or exists (
-		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
-		  and f.number = h.number and f.head_sha = $2
-	)) and (h.head_sha = $3 or exists (
-		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
-		  and f.number = h.number and f.head_sha = $3
-	))
-	order by repo, number
-	limit 1`, store.Read)
 var headAttributedStatement = store.NewStatement("delivery.headAttributed", `with recursive `+linkedPullRequestTerms+`
 	select exists (
 		select 1 from pull_request_heads
@@ -87,18 +72,6 @@ func LinkedPullRequests(ctx context.Context, db any, issue string) ([]deliveryda
 			return nil, fmt.Errorf("read the pull requests %s links: %w", issue, err)
 		}
 		return pulls, nil
-	})
-}
-
-// SharedPullRequestHeadRepo finds an attributed pull request that has held both commits.
-func SharedPullRequestHeadRepo(ctx context.Context, db any, issue, from, to string) (string, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (string, error) {
-		var repo string
-		err := sharedPullRequestHeadRepoStatement.QueryRow(ctx, tx, issue, from, to).Scan(&repo)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
-		}
-		return repo, err
 	})
 }
 

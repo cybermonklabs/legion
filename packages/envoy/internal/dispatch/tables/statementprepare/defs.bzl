@@ -3,6 +3,18 @@
 load("@rules_go//go/private:providers.bzl", "GoStdLib")
 load("//bazel/go:srcs.bzl", "GoSrcsInfo")
 
+_INVENTORY_COMMAND = """
+set -euo pipefail
+inventory=$1
+tree=$2
+exports=$3
+out=$4
+work=$(mktemp -d "$PWD/statement-inventory.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+cp -RL -- "$tree" "$work/src"
+"$inventory" -root "$work/src" -srcdir "$PWD" -exports "$exports" -out "$out"
+"""
+
 
 def _statement_inventory_impl(ctx):
     packages = {}
@@ -23,13 +35,13 @@ def _statement_inventory_impl(ctx):
         "stdlib": stdlib.path,
     }) + "\n")
     inventory = ctx.actions.declare_file(ctx.label.name + ".json")
-    args = ctx.actions.args()
-    args.add_all(["-root", ctx.file.source.path, "-srcdir", ".", "-exports", exports.path, "-out", inventory.path])
-    ctx.actions.run(
-        executable = ctx.attr._inventory[DefaultInfo].files_to_run,
-        arguments = [args],
+    ctx.actions.run_shell(
+        command = _INVENTORY_COMMAND,
+        arguments = [ctx.executable._inventory.path, ctx.file.source.path, exports.path, inventory.path],
+        tools = [ctx.attr._inventory[DefaultInfo].files_to_run],
         inputs = depset([ctx.file.source, exports, stdlib] + archives),
         outputs = [inventory],
+        env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchStatementInventory",
         progress_message = "Extracting every owned production SQL site for %{label}",
         execution_requirements = {"block-network": "1"},

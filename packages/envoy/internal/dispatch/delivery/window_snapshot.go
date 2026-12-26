@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -180,9 +182,13 @@ func windowIssueKey(p deliverydata.WindowPullRequest) string {
 }
 
 func dispatchClaimKey(body string) string {
-	for line := range strings.SplitSeq(body, "\n") {
+	return dispatchClaimKeyOf(strings.SplitSeq(body, "\n"))
+}
+
+func dispatchClaimKeyOf(lines iter.Seq[string]) string {
+	for line := range lines {
 		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
-		if ok && key != "" && len(key) <= 21 && issueKeyCandidate.FindString(key) == key {
+		if ok && len(key) <= 21 && attributiontext.IsKey(key) {
 			return key
 		}
 	}

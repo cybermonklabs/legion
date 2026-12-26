@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -424,10 +423,6 @@ func TestRawTransactionRefused(t *testing.T) {
 			if err := wb.Send(ctx, tc.tx); err == nil {
 				t.Fatal("WriteBatch.Send with declared statement accepted non-store tx")
 			}
-			generated := store.NewGenerated(tc.tx, insertItem)
-			if _, err := generated.Exec(ctx, insertItem.SQL(), 25); err == nil {
-				t.Fatal("Generated.Exec accepted non-store tx")
-			}
 		})
 	}
 	if err := rawTx.Commit(ctx); err != nil {
@@ -448,112 +443,6 @@ func TestRawTransactionRefused(t *testing.T) {
 		}
 		requirePanicsRefused(t, "tx.Conn", func() { _ = tx.Conn() })
 		requirePanicsRefused(t, "tx.LargeObjects", func() { _ = tx.LargeObjects() })
-	})
-}
-
-type sqlcDBTX interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
-
-type sqlcQueries struct {
-	db sqlcDBTX
-}
-
-func newSQLCQueries(db sqlcDBTX) *sqlcQueries        { return &sqlcQueries{db: db} }
-func (q *sqlcQueries) WithTx(tx pgx.Tx) *sqlcQueries { return &sqlcQueries{db: tx} }
-
-func TestGeneratedRunsDeclaredStatementsAndRefusesUndeclaredSQL(t *testing.T) {
-	t.Parallel()
-	db, ctx := fixture(t)
-	var observed []store.RanStatement
-	obsCtx := store.ObserveStatements(ctx, func(statement store.RanStatement) { observed = append(observed, statement) })
-	hooks := 0
-	obsCtx = store.WithBeforeRequestWriteCommit(obsCtx, func(context.Context, pgx.Tx) error { hooks++; return nil })
-
-	tx1 := openTransaction(t, obsCtx, db)
-	gen := store.NewGenerated(tx1, insertItem, returningItem, readItems)
-	q := newSQLCQueries(gen)
-	if _, err := q.db.Exec(obsCtx, insertItem.SQL(), 31); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := q.db.Exec(obsCtx, insertItem.SQL()+" "); err == nil {
-		t.Fatal("Generated.Exec accepted SQL that differed by trailing whitespace")
-	}
-	if _, err := q.db.Query(obsCtx, `select id from typed_statement_items`); err == nil {
-		t.Fatal("Generated.Query accepted undeclared SQL")
-	}
-	var ignored int
-	if err := q.db.QueryRow(obsCtx, `select 1`).Scan(&ignored); err == nil {
-		t.Fatal("Generated.QueryRow accepted undeclared SQL")
-	}
-	finishTransaction(t, obsCtx, tx1)
-	want1 := []store.RanStatement{{Name: "statementtest.insertItem", SQL: insertItem.SQL(), Class: store.Write}}
-	if !slices.Equal(observed, want1) || hooks != 1 {
-		t.Fatalf("Generated first tx observed %+v, hooks %d; want %+v, 1", observed, hooks, want1)
-	}
-
-	observed = nil
-	hooks = 0
-	tx2 := openTransaction(t, obsCtx, db)
-	rebound := q.WithTx(gen.WithTx(tx2))
-	var gotID int
-	if err := rebound.db.QueryRow(obsCtx, returningItem.SQL(), 32).Scan(&gotID); err != nil || gotID != 32 {
-		t.Fatalf("rebound Generated.QueryRow = %d, %v; want 32", gotID, err)
-	}
-	rows, err := rebound.db.Query(obsCtx, readItems.SQL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int32])
-	if err != nil {
-		t.Fatal(err)
-	}
-	finishTransaction(t, obsCtx, tx2)
-	want2 := []store.RanStatement{
-		{Name: "statementtest.returningItem", SQL: returningItem.SQL(), Class: store.Write},
-		{Name: "statementtest.readItems", SQL: readItems.SQL(), Class: store.Read},
-	}
-	if !slices.Equal(observed, want2) || hooks != 1 || !slices.Equal(ids, []int32{31, 32}) {
-		t.Fatalf("rebound Generated observed %+v, hooks %d, ids %v; want %+v, 1, [31 32]", observed, hooks, ids, want2)
-	}
-
-	t.Run("Generated refuses raw tx rebind, duplicate SQL and transaction control", func(t *testing.T) {
-		raw := openRawConn(t, ctx, db)
-		rawTx, err := raw.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rawTx.Rollback(ctx)
-		if _, err := gen.WithTx(rawTx).Exec(ctx, insertItem.SQL(), 33); err == nil {
-			t.Fatal("Generated.WithTx(rawTx) executed")
-		}
-		dup := store.NewGenerated(openTransaction(t, ctx, db), insertItem, store.NewStatement("statementtest.duplicate", insertItem.SQL(), store.Write))
-		if _, err := dup.Exec(ctx, insertItem.SQL(), 34); err == nil {
-			t.Fatal("NewGenerated accepted duplicate SQL declarations")
-		}
-		var refused *store.RefusedMethodError
-		if _, err := gen.Begin(ctx); !errors.As(err, &refused) {
-			t.Fatalf("Generated.Begin = %v, want RefusedMethodError", err)
-		}
-		if err := gen.Commit(ctx); !errors.As(err, &refused) {
-			t.Fatalf("Generated.Commit = %v, want RefusedMethodError", err)
-		}
-		if err := gen.Rollback(ctx); !errors.As(err, &refused) {
-			t.Fatalf("Generated.Rollback = %v, want RefusedMethodError", err)
-		}
-		if _, err := gen.CopyFrom(ctx, pgx.Identifier{"typed_statement_items"}, []string{"id"}, pgx.CopyFromRows(nil)); !errors.As(err, &refused) {
-			t.Fatalf("Generated.CopyFrom = %v, want RefusedMethodError", err)
-		}
-		if err := gen.SendBatch(ctx, &pgx.Batch{}).Close(); !errors.As(err, &refused) {
-			t.Fatalf("Generated.SendBatch = %v, want RefusedMethodError", err)
-		}
-		if _, err := gen.Prepare(ctx, "p", insertItem.SQL()); !errors.As(err, &refused) {
-			t.Fatalf("Generated.Prepare = %v, want RefusedMethodError", err)
-		}
-		requirePanicsRefused(t, "Generated.Conn", func() { _ = gen.Conn() })
-		requirePanicsRefused(t, "Generated.LargeObjects", func() { _ = gen.LargeObjects() })
 	})
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
@@ -196,7 +197,7 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 	case "pr":
 		writer := pullRequestWriter{
 			pool: r.pool, github: r.github, events: r.events, attributor: r.attributor,
-			clock: r.clock, log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
+			clock: r.clock, deadlines: clock.Real(), log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
 		}
 		applied := settings
 		if !timeline {

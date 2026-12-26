@@ -210,38 +210,6 @@ func Read(ctx context.Context,tx pgx.Tx) { tx.Query(ctx,query) }`)
 	}
 }
 
-func TestSQLOwnerRefusesGeneratedQueriesOnARawTransaction(t *testing.T) {
-	fixture := newTypedFixture(t)
-	for _, test := range []struct {
-		name, argument string
-		refused        bool
-	}{
-		{"raw", "tx", true},
-		{"classed pool transaction", "classed", true},
-		{"adapter", "store.NewGenerated(tx)", false},
-		{"rebound adapter", "store.NewGenerated(tx).WithTx(classed)", false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			result := fixture.scan(t, `import "context"
-import "github.com/jackc/pgx/v5"
-import "github.com/sjawhar/envoy/internal/dispatch/store"
-type Queries struct { db pgx.Tx }
-func New(tx pgx.Tx) *Queries { return &Queries{db:tx} }
-func (q *Queries) WithTx(tx pgx.Tx) *Queries { return &Queries{db:tx} }
-func Make(ctx context.Context, pool *store.Pool, tx pgx.Tx) { classed, _ := pool.Begin(ctx); _ = classed; q := New(`+test.argument+`); q.WithTx(`+test.argument+`) }`)
-			count := 0
-			for _, site := range result.Sites {
-				if site.Key.Rule == "untyped" && strings.Contains(site.Detail, "Generated") {
-					count++
-				}
-			}
-			if test.refused && count != 2 || !test.refused && count != 0 {
-				t.Fatalf("generated refusals=%d, refused=%v: %+v", count, test.refused, result.Sites)
-			}
-		})
-	}
-}
-
 func TestInventorySeparatesSQLPiecesFromCompleteExecutionText(t *testing.T) {
 	fixture := newTypedFixture(t)
 	result := fixture.scan(t, `import "context"
@@ -271,7 +239,6 @@ func TestTypedForwardingKeepsNestedSQLAndFixedDeclarations(t *testing.T) {
 	fixture := newTypedFixture(t)
 	result := fixture.scanPackage(t, storePath, "store", `import "context"
 import "github.com/jackc/pgx/v5"
-import "github.com/jackc/pgx/v5/pgconn"
 type Statement struct { sql string }
 func NewStatement(name,sql string,class int) Statement { return Statement{sql:sql} }
 var timeout = NewStatement("timeout", "select 1", 0)
@@ -285,9 +252,6 @@ func (s Statement) ExecLockWait(ctx context.Context,tx pgx.Tx,args ...any) { s.E
 func (s Statement) ExecLockWaitTag(ctx context.Context,tx pgx.Tx,args ...any) { var batch Batch; batch.Queue(timeout); batch.Queue(s,args...); tx.Exec(ctx,"select 2") }
 func (s Statement) QueueLockWait(batch *Batch,what string,args ...any) { batch.Queue(s,args...) }
 func (s Statement) QueueWriteLockWait(batch *WriteBatch,what string,args ...any) { s.QueueWrite(batch,what,args...) }
-type Generated struct { tx pgx.Tx }
-func (g *Generated) statement(sql string) (Statement,error) { return Statement{},nil }
-func (g *Generated) Exec(ctx context.Context,sql string,args ...any) (pgconn.CommandTag,error) { statement,err:=g.statement(sql); if err!=nil { return pgconn.CommandTag{},err }; statement.Exec(ctx,g.tx,args...); return pgconn.CommandTag{},nil }
 func unrelated(ctx context.Context,tx pgx.Tx,statement Statement) { statement.Exec(ctx,tx) }
 `)
 	if len(result.Inventory) != 4 {

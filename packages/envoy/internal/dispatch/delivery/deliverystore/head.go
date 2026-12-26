@@ -30,8 +30,53 @@ var rekeyFormerHeadsStatement = store.NewStatement("delivery.rekeyFormerHeads", 
 var dropHeadStatement = store.NewStatement("delivery.dropHead", `delete from pull_request_heads where repo = $1 and number = $2`, store.Write)
 var droppedHeadCreditsStatement = store.NewStatement("delivery.droppedHeadCredits", `select repo, issue_key, attribution_source, url from pull_request_heads where number = $1 and repo in ($2, $3) order by repo collate "C" for no key update`, store.Lock)
 var unreadHeadsStatement = store.NewStatement("delivery.unreadHeads", `select repo, number from pull_request_heads where read_via is null and ((state = 'open' and checked_at is null) or (state = 'merged' and checked_at is null)) order by repo, number limit $1`, store.Read)
-var rejudgedHeadsStatement = store.NewStatement("delivery.rejudgedHeads", `select repo, number from pull_request_heads where read_via is null and ((state = 'open' and attribution_rule < $1 and checked_at is not null) or (state = 'merged' and attribution_rule < $1 and checked_at is not null)) order by state <> 'open', checked_at, repo, number limit $2`, store.Read)
+var rejudgedHeadsStatement = store.NewStatement("delivery.rejudgedHeads", `select repo, number from pull_request_heads where read_via is null and ((state = 'open' and attribution_rule < $1 and checked_at is not null) or (state = 'open' and attribution_rule = $1 and checked_at is not null and attribution_complete and read_inputs_digest is null) or (state = 'merged' and attribution_rule < $1 and checked_at is not null)) order by state <> 'open', checked_at, repo, number limit $2`, store.Read)
 var leaveClosedHeadsUnreadStatement = store.NewStatement("delivery.leaveClosedHeadsUnread", `update pull_request_heads set checked_at = null where lower(repo) = lower($1) and state = 'open' and checked_at is not null and ((number = $2 and base_ref = $3) or ($4 and head_ref = $3))`, store.Write)
+
+// ReadKeptHead locks a complete read whose attribution inputs still stand for the event.
+func ReadKeptHead(ctx context.Context, db any, repo string, number int, head, base string, rule int, digest string, named bool) (*deliverydata.KeptAttribution, error) {
+	kept, err := WithTx(ctx, db, func(tx pgx.Tx) (*deliverydata.KeptAttribution, error) {
+		var kept deliverydata.KeptAttribution
+		err := keptHeadReadStatement.QueryRow(ctx, tx, repo, number, head, base, rule, digest, named).
+			Scan(&kept.IssueKey, &kept.Source, &kept.Complete, &kept.CheckedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return &kept, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read whether the row of %s#%d keeps its read at %s: %w", repo, number, head, err)
+	}
+	return kept, nil
+}
+
+// StoredCommitKeys reads keys only at the head, base and parser version that produced them.
+func StoredCommitKeys(ctx context.Context, db any, repo string, number int, head, base string, version int) (*deliverydata.CommitKeys, error) {
+	keys, err := WithTx(ctx, db, func(tx pgx.Tx) (*deliverydata.CommitKeys, error) {
+		var keys deliverydata.CommitKeys
+		err := storedCommitKeysStatement.QueryRow(ctx, tx, repo, number, head, base, version).Scan(&keys.Keys, &keys.TrailerKeys)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return &keys, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the stored commit keys of %s#%d at %s: %w", repo, number, head, err)
+	}
+	return keys, nil
+}
+
+// StoreCommitKeys files keys only while the accepted head still has their head and base.
+func StoreCommitKeys(ctx context.Context, tx pgx.Tx, repo string, number int, head, base string, keys, trailers []string, version int) error {
+	_, err := storeCommitKeysStatement.Exec(ctx, tx, repo, number, head, base, keys, trailers, version)
+	return err
+}
+
+// StoreReadInputs retains the distinction between an unread input, an unusable digest and a usable digest.
+func StoreReadInputs(ctx context.Context, tx pgx.Tx, repo string, number int, digest *string) error {
+	_, err := storeReadInputsStatement.Exec(ctx, tx, repo, number, digest)
+	return err
+}
 
 // StoredHeadSpelling returns an existing repository spelling or the supplied spelling.
 func StoredHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int) (string, error) {
@@ -200,11 +245,13 @@ func DroppedHeadCredits(ctx context.Context, tx pgx.Tx, dropped, surviving strin
 }
 
 // HeadsAttributedTo reads the stored or request-local effective heads in one statement.
-func HeadsAttributedTo(ctx context.Context, db any, issue string, answers []any, proposed bool, repo *string, links *[]string) ([]deliverydata.AttributedHead, error) {
+func HeadsAttributedTo(ctx context.Context, db any, issue string, answers []any, proposed bool, repo *string, links *[]string, sharedCommits *[2]string) ([]deliverydata.AttributedHead, error) {
 	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.AttributedHead, error) {
 		var rows pgx.Rows
 		var err error
 		switch {
+		case sharedCommits != nil:
+			rows, err = sharedAttributedHeadStatement.Query(ctx, tx, issue, sharedCommits[0], sharedCommits[1])
 		case proposed:
 			var urls []string
 			if links != nil {

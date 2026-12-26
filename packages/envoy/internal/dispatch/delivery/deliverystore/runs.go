@@ -33,6 +33,22 @@ var storedRunAttempt = store.NewStatement("delivery.storedRunAttempt", `select r
 var markRunJobsUnfetchable = store.NewStatement("delivery.markRunJobsUnfetchable", `update delivery_runs set jobs_unfetchable_at = now(), jobs_unfetchable_reason = $3 where repo = $1 and run_id = $2 and not exists (select 1 from delivery_run_jobs where repo = $1 and run_id = $2)`, store.Write)
 var listRuns = store.NewStatement("delivery.listRuns", `select `+RunColumns+` from delivery_runs r where r.repo = $1 and r.kind = $2 and `+runCreatedAt+` >= $3 and ($4 = '' or r.head_branch = $4) order by `+runCreatedAt+`, r.run_id limit $5`, store.Read)
 var listRunsStartedIn = store.NewStatement("delivery.listRunsStartedIn", `select `+RunColumns+` from delivery_runs where repo = $1 and kind = $2 and started_at >= $3 and started_at < $4 and ($5 = '' or head_branch = $5) and ($6 = '' or event = $6) order by started_at, run_id limit $7`, store.Read)
+var recordRunWarning = store.NewStatement("delivery.recordRunWarning", `
+	insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values ($1, $2, $3, $4)
+	on conflict do nothing
+	returning true`, store.Write)
+
+// RecordRunWarning claims a configuration warning across all processes.
+func RecordRunWarning(ctx context.Context, db *store.Pool, repo string, runID int64, jobNames []string, applyStep string) (bool, error) {
+	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
+		var written bool
+		err := recordRunWarning.QueryRow(ctx, tx, repo, runID, jobNames, applyStep).Scan(&written)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return written, err
+	})
+}
 
 const deployRunsOnMain = `from delivery_runs where repo = $1 and kind = 'deploy' and head_branch = 'main'`
 

@@ -154,8 +154,6 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-# Put one empty file named for each top-level Go test in test_membership/<group>/.
-# The shard exclusions and dedicated parts use the same names.
 _TEST_MEMBERSHIP = {
     group: [
         path.removeprefix("test_membership/" + group + "/")

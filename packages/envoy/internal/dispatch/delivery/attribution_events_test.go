@@ -77,6 +77,14 @@ func attributedHeadRow(number int, issue *string, source deliverydata.Attributio
 	return head
 }
 
+func withReadInputs(head PullRequestHead) PullRequestHead {
+	digest := readInputsDigest(attributionInputsFrom(attributionFacts{
+		Repo: head.Repo, URL: head.URL, Title: head.Title, HeadRef: head.HeadRef,
+	}))
+	head.readInputs = &digest
+	return head
+}
+
 func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

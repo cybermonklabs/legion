@@ -194,62 +194,6 @@ func executionReceiver(info *types.Info, call *ast.CallExpr) ast.Expr {
 	return sel.X
 }
 
-func generatedQueries(typ types.Type) bool {
-	if typ == nil {
-		return false
-	}
-	typ = types.Unalias(typ)
-	if ptr, ok := typ.(*types.Pointer); ok {
-		typ = types.Unalias(ptr.Elem())
-	}
-	named, ok := typ.(*types.Named)
-	if !ok || named.Obj().Name() != "Queries" {
-		return false
-	}
-	structure, ok := named.Underlying().(*types.Struct)
-	if !ok {
-		return false
-	}
-	for i := range structure.NumFields() {
-		field := structure.Field(i)
-		if field.Name() != "db" {
-			continue
-		}
-		methods := types.NewMethodSet(field.Type())
-		for j := range methods.Len() {
-			fn, _ := methods.At(j).Obj().(*types.Func)
-			if _, ok := Execution(fn, field.Type()); ok {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func generatedBinding(info *types.Info, call *ast.CallExpr) (ast.Expr, bool) {
-	fn, _ := typeutil.Callee(info, call).(*types.Func)
-	if fn == nil {
-		return nil, false
-	}
-	sig := fn.Signature()
-	index := 0
-	switch {
-	case fn.Name() == "New" && sig.Recv() == nil && sig.Results().Len() == 1 && generatedQueries(sig.Results().At(0).Type()):
-	case fn.Name() == "WithTx" && sig.Recv() != nil && generatedQueries(sig.Recv().Type()):
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-			if selection := info.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
-				index++
-			}
-		}
-	default:
-		return nil, false
-	}
-	if index >= len(call.Args) {
-		return nil, false
-	}
-	return call.Args[index], true
-}
-
 func inlineSQLKind(expr ast.Expr) string {
 	switch ast.Unparen(expr).(type) {
 	case *ast.Ident, *ast.SelectorExpr:
@@ -340,34 +284,7 @@ func statementSQLOf(info *types.Info, expr ast.Expr, object types.Object) bool {
 		qualifiedType(selection.Recv()) == (typeName{storePath, "Statement"})
 }
 
-func generatedStatementLookup(info *types.Info, root ast.Node, expr ast.Expr, enclosing *types.Func) bool {
-	object := expressionObject(info, expr)
-	if object == nil {
-		return false
-	}
-	found := false
-	ast.Inspect(root, func(node ast.Node) bool {
-		assignment, ok := node.(*ast.AssignStmt)
-		if !ok || len(assignment.Lhs) == 0 || expressionObject(info, assignment.Lhs[0]) != object || len(assignment.Rhs) != 1 {
-			return true
-		}
-		call, ok := ast.Unparen(assignment.Rhs[0]).(*ast.CallExpr)
-		if !ok || len(call.Args) != 1 {
-			return true
-		}
-		callee, _ := typeutil.Callee(info, call).(*types.Func)
-		receiver, name := methodIdentity(callee)
-		if receiver == (typeName{storePath, "Generated"}) && name == "statement" &&
-			expressionObject(info, executionReceiver(info, call)) == enclosing.Signature().Recv() &&
-			expressionObject(info, call.Args[0]) == enclosing.Signature().Params().At(1) {
-			found = true
-		}
-		return true
-	})
-	return found
-}
-
-func typedForwarding(info *types.Info, root ast.Node, enclosing *types.Func, call *ast.CallExpr, argument ExecutionArgument) (ast.Expr, bool) {
+func typedForwarding(info *types.Info, enclosing *types.Func, call *ast.CallExpr, argument ExecutionArgument) (ast.Expr, bool) {
 	outerType, outerName := methodIdentity(enclosing)
 	if outerType.pkg != storePath {
 		return nil, false
@@ -404,11 +321,6 @@ func typedForwarding(info *types.Info, root ast.Node, enclosing *types.Func, cal
 	case "Batch":
 		if outerName == "Queue" && innerType == (typeName{pgxPath, "Batch"}) && innerName == "Queue" &&
 			outer.Params().Len() > 0 && statementSQLOf(info, input, outer.Params().At(0)) {
-			return input, true
-		}
-	case "Generated":
-		if (outerName == "Exec" || outerName == "Query" || outerName == "QueryRow") && outer.Params().Len() > 1 &&
-			innerType == (typeName{storePath, "Statement"}) && innerName == outerName && generatedStatementLookup(info, root, input, enclosing) {
 			return input, true
 		}
 	}

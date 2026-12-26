@@ -50,7 +50,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
+	approvalCandidate       int
 	approvedDocumentVersion int
 }
 
@@ -216,7 +216,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if request.input.CarriedFrom != nil {
-		if _, err := prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+		if _, err := s.prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -522,7 +522,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	}
 	current := resolvedCheck{checkBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
-		resolved.commitRepo, err = prepareResultCarry(ctx, tx, current, &input)
+		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, current, &input)
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
 	}
@@ -963,8 +963,6 @@ func lockedCheckBasis(ctx context.Context, q queryer, check checkBlockRef, prior
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
-		// This immutable version already supplied the block's words. If its
-		// index is still absent, the stamp made from the stored text still stands.
 		indexed := prior
 		var blockID string
 		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).

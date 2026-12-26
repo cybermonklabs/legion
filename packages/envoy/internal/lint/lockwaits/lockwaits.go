@@ -331,6 +331,8 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/delivery/deliverystore/head.go": {
 		"droppedHeadCreditsStatement": {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
 		"headIssueBeforeStatement":    {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/deliverystore/head_sql.go": {
+		"keptHeadReadStatement": {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/deliverystore/jobs.go": {
 		"storeRunJobs": {{"with locked as materialized ( select repo, run_id, run_attempt, $12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/deliverystore/window_checks.go": {

@@ -32,8 +32,7 @@ const (
 
 // ExecutionArgument identifies an execution's SQL input.
 type ExecutionArgument struct {
-	Kind ArgumentKind
-	// Index excludes a method receiver; free functions count all explicit arguments.
+	Kind  ArgumentKind
 	Index int
 }
 

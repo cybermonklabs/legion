@@ -15,7 +15,6 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
-	"golang.org/x/tools/go/types/typeutil"
 )
 
 const envoyDir = "packages/envoy"
@@ -259,19 +258,6 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, declarations *tabl
 			return true
 		}
 		if call, ok := node.(*ast.CallExpr); ok {
-			if fn, ok := typeutil.Callee(info, call).(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == storePath &&
-				fn.Name() == "NewGenerated" && fn.Signature().Recv() == nil {
-				for _, statement := range call.Args[1:] {
-					s.typedStatement(fset, info, declarations, result, file, holder, statement, statement.Pos(), "execution")
-					if _, nested := ast.Unparen(statement).(*ast.CallExpr); !nested {
-						ast.Inspect(statement, inspect)
-					}
-				}
-				if len(call.Args) > 0 {
-					ast.Inspect(call.Args[0], inspect)
-				}
-				return false
-			}
 			if typedConstructor(info, call) {
 				kind := "execution"
 				if holder.Kind == "decl" && root == call {
@@ -280,16 +266,10 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, declarations *tabl
 				s.typedStatement(fset, info, declarations, result, file, holder, call, call.Pos(), kind)
 				return false
 			}
-			if argument, binding := generatedBinding(info, call); binding && qualifiedType(info.TypeOf(argument)) != (typeName{storePath, "Generated"}) {
-				if s.untypedRule {
-					s.add(fset, result, call.Pos(), tables.BaselineKey{Rule: "untyped", Holder: holder}, nil,
-						fmt.Sprintf("module %q: generated Queries construction and WithTx require store.Generated, not a raw or classed transaction", file.owner))
-				}
-			}
 			if arg, ok := watchedCall(info, call); ok && arg.Index >= 0 && arg.Index < len(call.Args) {
 				expr := call.Args[arg.Index]
 				var consumed ast.Expr
-				if forwarded, ok := typedForwarding(info, root, enclosing, call, arg); ok {
+				if forwarded, ok := typedForwarding(info, enclosing, call, arg); ok {
 					if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && sel.X != forwarded {
 						ast.Inspect(sel.X, inspect)
 					}

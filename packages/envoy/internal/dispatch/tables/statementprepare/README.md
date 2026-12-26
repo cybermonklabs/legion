@@ -5,8 +5,9 @@ The database contains the current migrated schema.
 The test fails if its PostgreSQL service is absent or uses another major version.
 
 The `statement_inventory` Bazel rule reads the same source scope and compiler exports as SQL lint.
-Its `go_source_tree` materializes that complete scope at repository-relative paths because the shared architecture-note reader accepts only regular files, not sandbox symlinks.
-Compiler exports stay execroot-relative and resolve independently of the materialized source root.
+Its `go_source_tree` holds that complete scope at repository-relative paths.
+The action copies the sandbox-staged tree with `cp -RL` into its private work directory because the shared architecture-note reader accepts only regular files, not sandbox symlinks.
+Compiler exports stay execroot-relative and resolve from the action's unchanged working directory, independently of the private source copy.
 It writes one content-addressed manifest for all preparation targets.
 No generated inventory is committed.
 The action declares every source input and compiler archive, and permits no network access.

@@ -212,12 +212,6 @@ An unknown local statement, runtime SQL builder or unresolved composition is not
 Multi-row owner-store reads use typed `Statement.Query` and hand-written `pgx.CollectRows` collectors.
 Storage operations return records; service code converts actor and display values without receiving database rows.
 
-`store.Generated` binds an exact set of statement SQL texts to a store transaction.
-Pass the adapter to generated query constructors and to their `WithTx` methods, never the underlying raw or classed transaction.
-`Generated.WithTx` returns an adapter with the same declarations for another store transaction.
-Execution refuses undeclared SQL, duplicate SQL declarations and raw underlying transactions.
-The caller still commits or rolls back the store transaction; generated code cannot prepare SQL or obtain its raw connection through the adapter.
-
 Delivery's deploys-owned SQL and collectors live in `delivery/deliverystore`.
 Project and issue seeding run through `access/accessstore` and `issuelist/issuestore`, and command composition injects `cireconcile/checkstore` for checks-owned debt writes so `deploys` adds no reverse dependency on `checks`.
 `delivery/deliverydata` holds delivery's shared records and pure rules.

@@ -2,6 +2,27 @@ package deliverystore
 
 import "github.com/sjawhar/envoy/internal/dispatch/store"
 
+var keptHeadReadStatement = store.NewStatement("delivery.keptHeadRead", `
+	select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads
+	where lower(repo) = lower($1) and number = $2 and head_sha = $3 and base_ref = $4
+		and checked_at is not null and attribution_rule = $5 and attribution_complete
+		and (read_inputs_digest = $6
+			or (read_inputs_digest is null and attribution_source = 'commit_message' and not $7::boolean))
+	order by repo limit 1 for no key update`, store.Lock)
+
+var storedCommitKeysStatement = store.NewStatement("delivery.storedCommitKeys", `
+	select commit_keys, commit_trailer_keys from pull_request_heads
+	where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
+	order by repo limit 1`, store.Read)
+
+var storeCommitKeysStatement = store.NewStatement("delivery.storeCommitKeys", `
+	update pull_request_heads set commit_keys_head = $3, commit_keys_base = $4, commit_keys = $5, commit_trailer_keys = $6,
+		commit_keys_version = $7
+	where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4`, store.Write)
+
+var storeReadInputsStatement = store.NewStatement("delivery.storeReadInputs",
+	`update pull_request_heads set read_inputs_digest = $3 where repo = $1 and number = $2`, store.Write)
+
 const storeWindowClaimSQL = `
 	with written as (
 		insert into merge_bot_pull_request_claims as claim (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
@@ -164,6 +185,23 @@ var headsAttributedWriterStatement = store.NewStatement("delivery.headsAttribute
 var headsAttributedAnsweredStatement = store.NewStatement("delivery.headsAttributedAnswered", "with recursive "+linkedPullRequestTerms+",\n\t"+answeredHeads2+"\n"+HeadsAttributedQuery, store.Read).Compose(allHeadAnswers)
 var headsAttributedAfterStatement = store.NewStatement("delivery.headsAttributedAfter", "with recursive "+proposedLinkedPullsTerm+",\n\t"+storedHeadsRelation+"\n"+HeadsAttributedQuery, store.Read)
 
+// SharedPullRequestHeadRepoQuery reads the full attributed head holding both commits in one snapshot.
+const SharedPullRequestHeadRepoQuery = "with attributed as (with recursive " + linkedPullRequestTerms + ",\n\t" + storedHeadsRelation + "\n" + HeadsAttributedQuery + `)
+	select h.* from attributed h
+	where (h.head_sha = $2 or exists (
+		select from pull_request_former_heads f
+		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+		  and f.number = h.number and f.head_sha = $2
+	)) and (h.head_sha = $3 or exists (
+		select from pull_request_former_heads f
+		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+		  and f.number = h.number and f.head_sha = $3
+	))
+	order by repo, number
+	limit 1`
+
+var sharedAttributedHeadStatement = store.NewStatement("delivery.sharedAttributedHead", SharedPullRequestHeadRepoQuery, store.Read)
+
 // NewestPullRequestHeadQuery selects the newest open or merged attributed head.
 const NewestPullRequestHeadQuery = `
 	select coalesce(read_via, repo), number, head_sha from pull_request_heads
@@ -185,7 +223,7 @@ var headStoredAtWriterStatement = store.NewStatement("delivery.headStoredAtStore
 var headStoredAtAnsweredStatement = store.NewStatement("delivery.headStoredAtAnswered", "with recursive "+answeredHeads4+"\n"+HeadStoredAtQuery, store.Read).Compose(relevantHeadAnswers)
 
 const stampPullRequestHeadCheckedSQL = `
-	update pull_request_heads set checked_at = $3, attribution_rule = $4
+	update pull_request_heads set checked_at = $3, attribution_rule = $4, read_inputs_digest = ''
 	where repo = $1 and number = $2`
 
 var stampHeadCheckedStatement = store.NewStatement("delivery.stampHeadChecked", stampPullRequestHeadCheckedSQL, store.Write)

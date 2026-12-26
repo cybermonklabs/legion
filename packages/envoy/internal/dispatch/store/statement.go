@@ -1,5 +1,5 @@
 // Package store owns Dispatch's migrated PostgreSQL schema and classed transaction boundary.
-// Named statements and typed batches preserve that boundary for owner stores and generated queries.
+// Named statements and typed batches preserve that boundary for owner stores.
 package store
 
 import (

@@ -1,16 +1,16 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
-	"net/url"
-	"regexp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
@@ -22,29 +22,15 @@ import (
 // Raising it offers previously judged open and merged heads to the reconcile again.
 // A policy change that changes stored input keys must also mark those inputs unread;
 // otherwise the stored-input pass can undo a newer head attribution with stale keys.
+// Parser-dependent commit keys, body inputs and read digests are fenced by attributiontext.Version.
 const AttributionRuleVersion = 18
 
-var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
-
-func trailerKeys(text string) []string {
-	keys := distinct.New()
-	addTrailerKeys(keys, text)
-	return keys.List()
-}
-
-func addTrailerKeys(keys *distinct.Strings, text string) {
-	for _, line := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
-		keys.Add(issueKeyCandidate.FindAllString(line[1], -1)...)
-	}
-}
-
 func commitTrailerKeys(messages []string) []string {
-	keys := distinct.New()
-	for _, message := range messages {
-		_, below, _ := strings.Cut(message, "\n")
-		addTrailerKeys(keys, below)
+	belows := make([]string, len(messages))
+	for i, message := range messages {
+		_, belows[i], _ = strings.Cut(message, "\n")
 	}
-	return keys.List()
+	return attributiontext.TrailerKeys(belows...)
 }
 
 type attributionFacts struct {
@@ -54,99 +40,55 @@ type attributionFacts struct {
 	Body           string
 	HeadRef        string
 	CommitMessages []string
+	body           *attributiontext.BodyInputs
+	commits        *commitKeys
 }
 
-var (
-	githubIssuePath     = regexp.MustCompile(`/([\w.-]+)/([\w.-]+)/issues/([1-9][0-9]*)\b`)
-	githubBareReference = regexp.MustCompile(`(?:^|[^\w&/#])#([1-9][0-9]{1,5})\b`)
-)
-
-const (
-	maxHostName   = 253
-	citationReach = 2*maxHostName + 1
-)
-
-func citesGitHubIssue(text string, pathAt int) bool {
-	host := authorityBefore(text, pathAt)
-	if host < 0 {
-		return false
-	}
-	parsed, err := url.Parse("//" + text[host:])
-	return err == nil && strings.EqualFold(parsed.Hostname(), "github.com") &&
-		parsed.EscapedPath() == text[pathAt:]
+type commitKeys struct {
+	keys, trailerKeys []string
 }
 
-func authorityBefore(body string, pathAt int) int {
-	at := pathAt
-	digits := at
-	for digits > 0 && at-digits < maxHostName && isDigitByte(body[digits-1]) {
-		digits--
+func (f *attributionFacts) bodyInputs() attributiontext.BodyInputs {
+	if f.body != nil {
+		return *f.body
 	}
-	if digits < at && digits > 0 && body[digits-1] == ':' {
-		at = digits - 1
-	}
-	start := at
-	for start > 0 && at-start < maxHostName && isHostByte(body[start-1]) {
-		start--
-	}
-	if start == at || at-start >= maxHostName {
-		return -1
-	}
-	return start
+	return attributiontext.ReadBody(f.Repo, f.Body)
 }
 
-func isDigitByte(b byte) bool { return b >= '0' && b <= '9' }
-
-func isHostByte(b byte) bool {
-	return isDigitByte(b) || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '.' || b == '-'
+func (f *attributionFacts) bodyTrailerLines() []string {
+	if f.body != nil {
+		return f.body.Trailers
+	}
+	return attributiontext.TrailerLines(f.Body)
 }
 
 func attributionInputsFrom(facts attributionFacts) deliverydata.AttributionInputs {
+	body := facts.bodyInputs()
 	titleAndBody := distinct.New()
-	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Title, -1)...)
-	titleOnly := titleAndBody.List()
-	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Body, -1)...)
-	return deliverydata.AttributionInputs{
-		TitleOnlyKeys:     titleOnly,
+	titleAndBody.Add(attributiontext.Keys(facts.Title)...)
+	titleAndBody.Add(body.Keys...)
+	inputs := deliverydata.AttributionInputs{
+		TitleOnlyKeys:     attributiontext.Keys(facts.Title),
 		TitleKeys:         titleAndBody.List(),
-		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
-		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
-		CommitKeys:        uniqueKeys(facts.CommitMessages...),
-		BodyTrailerKeys:   trailerKeys(facts.Body),
+		CitedIssues:       body.Cites,
+		BranchKeys:        attributiontext.Keys(strings.ToUpper(facts.HeadRef)),
+		CommitKeys:        attributiontext.Keys(facts.CommitMessages...),
+		BodyTrailerKeys:   attributiontext.TrailerKeys(body.Trailers...),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
 	}
+	if facts.commits != nil {
+		inputs.CommitKeys, inputs.CommitTrailerKeys = facts.commits.keys, facts.commits.trailerKeys
+	}
+	return inputs
 }
 
-func uniqueKeys(texts ...string) []string {
-	keys := distinct.New()
-	for _, text := range texts {
-		keys.Add(issueKeyCandidate.FindAllString(text, -1)...)
-	}
-	return keys.List()
-}
-
-func citedIssues(repo string, body citebody.Body) []string {
-	type citation struct {
-		at  int
-		url string
-	}
-	citations := []citation{}
-	for _, match := range body.Find(githubIssuePath) {
-		from := max(0, match[0]-citationReach)
-		if !citesGitHubIssue(body.Span(from, match[1]), match[0]-from) {
-			continue
-		}
-		citations = append(citations, citation{match[0], "https://github.com/" + body.Span(match[2], match[3]) + "/" + body.Span(match[4], match[5]) + "/issues/" + body.Span(match[6], match[7])})
-	}
-	for _, match := range body.Find(githubBareReference) {
-		citations = append(citations, citation{match[2], "https://github.com/" + repo + "/issues/" + body.Span(match[2], match[3])})
-	}
-	slices.SortStableFunc(citations, func(a, b citation) int { return cmp.Compare(a.at, b.at) })
-	urls := distinct.New()
-	for _, c := range citations {
-		urls.Add(c.url)
-	}
-	return urls.List()
+func readInputsDigest(inputs deliverydata.AttributionInputs) string {
+	encoded, _ := json.Marshal(struct {
+		Version                                                 int
+		TitleOnly, TitleAndBody, Cited, Branch, BodyTrailerKeys []string
+	}{attributiontext.Version, inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.BodyTrailerKeys})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 // Attributor attributes pull requests, orchestrates their head writes, and loads merge-window snapshots.
@@ -164,11 +106,8 @@ func NewAttributor() *Attributor {
 	return &Attributor{waits: clock.Real()}
 }
 
-// WithMergeWindow gives a the repositories the merge window runs for: the boot's
-// DISPATCH_MERGE_WINDOW_REPOS, each `owner/name` lowercased, where the window runs, and none where
-// it does not. They are the one list that says which open pull requests a link change owes the
-// window a read of (QueueLinkedReads), so the API's Attributor and the process's own are given the
-// same list (cmd/dispatch's main, api.NewDeps). It answers a.
+// WithMergeWindow sets the lowercased repositories served by the merge window.
+// The API and intake must share this list because issue-link edits owe reads by the same rule.
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
 	return a
@@ -184,23 +123,13 @@ func (a *Attributor) readsMergeBotClaims(repo string) bool {
 	return slices.ContainsFunc(a.mergeBotClaims, func(configured string) bool { return strings.EqualFold(configured, repo) })
 }
 
-// WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's
-// clock (ReadCommitPulls, ReadPullRequestHead, RefreshPullRequestHead and FreshPullRequestHead),
-// wait on waits rather than on the real clock NewAttributor gives a. Only a test gives it one, a
-// fake (clocktest.Fake) it moves past each wait, so a results read whose GitHub answers 502 spends
-// its tries rather than their seconds; the waits themselves are held by delivery's own tests
-// (askGitHubPage). waits is a clock, never nil. It answers a.
+// WithPageWaits sets the clock for reads that have no caller-supplied pass or intake clock.
 func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 	a.waits = waits
 	return a
 }
 
-// WithApprovalCheck gives a the merge window's approval check: the boot's
-// DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID where the window
-// runs, and none where it does not. The window's snapshot reads each pull request's approval by it
-// in a repository whose rules require it (LoadWindowSnapshot), and the intake asks the window's
-// reconcile for a read of it where a settlement names a run of it (Intake.route,
-// recordWindowChecks). It answers a.
+// WithApprovalCheck sets the approval check required by the merge window's repository rules.
 func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
 	a.approvalCheck = check
 	return a
@@ -237,8 +166,5 @@ func firstHeldCandidate(candidates []attributionCandidate) int {
 	return slices.IndexFunc(candidates, func(candidate attributionCandidate) bool { return candidate.held })
 }
 
-// AttributionResolveBatch is how many stored rows one reconcile pass resolves again
-// (AttributePullRequests): a 28-day population is about 4,000 rows, so a pass costs a bounded
-// few milliseconds however large the table grows, and the walk comes round to every row in a
-// handful of passes at today's size.
+// AttributionResolveBatch bounds the stored-attribution population resolved in one reconcile pass.
 const AttributionResolveBatch = 1000

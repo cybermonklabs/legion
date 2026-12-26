@@ -26,8 +26,6 @@ import (
 
 const stepFExpiredTTL = "3s"
 
-// stepFPastReceiptWindow is an age an hour past the receipt window, so a position or recovery that
-// old can no longer be proved from receipts.
 const stepFPastReceiptWindow = contracts.GitHubCIReceiptTTL + time.Hour
 
 type stepFRig struct {
@@ -250,7 +248,6 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	}
 	seed := runSeed{id: missed, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: at}
 	r.set(runRead(missed), http.StatusOK, seed.json())
-	// Shorten the real broker's age limit rather than waiting twelve hours.
 	config := stream.Config
 	config.MaxAge, config.Duplicates = time.Second, time.Second
 	if _, err := r.js.UpdateStream(&config); err != nil {
@@ -480,7 +477,6 @@ func TestStepFUnansweredExactBrokerReadCannotAuthorizeHTTP(t *testing.T) {
 	defer client.Close()
 	r.publisher.Bus = client
 	relay.Arm(10)
-	// The repair pass's deadline, not the client's default, bounds a broker read with no reply.
 	r.clock.set(r.stream().Now)
 	r.step.Run(t.Context(), time.Now().Add(5*time.Second))
 	r.settle()

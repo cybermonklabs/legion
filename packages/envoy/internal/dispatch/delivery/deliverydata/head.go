@@ -72,6 +72,20 @@ type HeadRecord struct {
 	Reopened            bool
 }
 
+// KeptAttribution is a complete read retained by an event with unchanged attribution inputs.
+type KeptAttribution struct {
+	IssueKey  *string
+	Source    string
+	Complete  bool
+	CheckedAt *time.Time
+}
+
+// CommitKeys contains parsed issue keys from one head's commit messages.
+type CommitKeys struct {
+	Keys        []string
+	TrailerKeys []string
+}
+
 // AttributedHead is a pull request head used as the basis of an issue's checks.
 // Repo names the head commit's repository; a parent's pull request uses the fork it was read through.
 // PullRepo names the pull request's own repository when that differs from Repo.

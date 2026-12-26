@@ -292,7 +292,6 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		}
 	}
 	if err := c.nats.CreateCIDurable(ctx, want); err != nil {
-		// Another creator can win even though we own this process's hold.
 		if !errors.Is(err, bus.ErrDurableExists) {
 			return err
 		}
@@ -615,8 +614,6 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 			return nil, err
 		}
 	}
-	// Receipt readiness and the backfill's repair barrier need contiguous positions.
-	// Their watchers record the broker's ACK floor after committed messages are acknowledged.
 	if c.replayer != nil {
 		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest); err != nil {
 			return nil, err
@@ -875,8 +872,6 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 	return nil
 }
 
-// readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
-// copies, so its retained head and the first unacknowledged delivery can supply age evidence.
 func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
 	stream, err := c.nats.CIStreamInfo(ctx, c.stream)
 	if err != nil {
