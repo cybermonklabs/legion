@@ -27,6 +27,12 @@ func TestCommentHydrationAccountingRejectsSeparatedSourceAndVisibilityReads(t *t
 	selected := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A selected ordinary comment."}, "alice")
 	offPage := createThreadComment(t, handler, issue.Key, map[string]any{"body": "An ordinary comment outside the selected page."}, "alice")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "An unrelated post."}, "alice")
+	document := createProjectDocument(t, handler, "READBOUND", "approval-notes.md", "The approval scope.\n")
+	approval := requestApproval(t, handler, document.ID)
+	discussion := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+		"body": "An approval reply outside the selected issue page.", "ask_id": approval.ID,
+	}, "alice")
+	wantStatus(t, "create the approval metadata's off-page reply", discussion, http.StatusCreated)
 	rig := newRecordedRig(t, database, testServerOptions{}, nil)
 	response, statements := rig.serve(t, newDispatchRequest(t, http.MethodGet,
 		"/api/v2/issues/"+issue.Key+"/comments?limit=1&offset=0", nil, "alice"))
@@ -43,13 +49,14 @@ func TestCommentHydrationAccountingRejectsSeparatedSourceAndVisibilityReads(t *t
 
 	for _, control := range []struct {
 		name, sql                       string
-		key                             string
+		key                             any
 		repeats, quoted, direct, legacy int
 	}{
 		{"source selected by a literal instead of C.id", `select page_legacy_reply.id from messages page_legacy_reply where page_legacy_reply.id = $1::uuid`, message.ID, 1, 1, 1, 1},
 		{"unclassified standalone visibility", `select extra_visibility.id from graph_nodes extra_visibility where extra_visibility.kind = 'message' and extra_visibility.id = $1`, message.ID, 1, 0, 0, 0},
 		{"standalone artifact reads", `select extra_document.id from artifacts extra_document where extra_document.id = $1::uuid`, issue.PrimaryArtifactID, 3, 0, 0, 0},
 		{"standalone off-page comment read", `select extra_comment.id from comments extra_comment where extra_comment.id = $1::uuid`, offPage.ID, 1, 0, 0, 0},
+		{"owner approval metadata reads an off-page reply", openApprovalAsksStatement, []string{document.ID}, 1, 0, 0, 0},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			sent := &storetest.SentStatements{}
@@ -67,6 +74,14 @@ func TestCommentHydrationAccountingRejectsSeparatedSourceAndVisibilityReads(t *t
 				}
 			}
 			extra := measureRequest(t, database, sent.Statements())
+			if control.sql == openApprovalAsksStatement {
+				for _, plan := range extra.plans() {
+					read := plan.reads[commentsTable]
+					if read == nil || read.heap == 0 && read.entries == 0 && read.scans == 0 {
+						t.Fatalf("approval metadata control on %s did not access comments: %s", plan.name, plan.reads)
+					}
+				}
+			}
 			for _, before := range []bool{false, true} {
 				mutated := requestReads{custom: planReads{}, generic: planReads{}}
 				mutated.statements = slices.Concat(reads.statements, extra.statements)
@@ -171,8 +186,11 @@ func requireCommentHydrationBudget(t testing.TB, reads requestReads, what string
 			}
 			if number < pageAt {
 				if boundary, held := boundaries[statement.sql]; held && !exempted[statement.sql] {
+					if read := measured[commentsTable]; read != nil {
+						addReads(hydration.of(commentsTable), read)
+					}
 					exempted[statement.sql] = true
-					t.Logf("%s on %s: pre-page %s excluded from hydration: %s", what, plan.name, boundary, measured)
+					t.Logf("%s on %s: pre-page %s excluded except comments accesses: %s", what, plan.name, boundary, measured)
 					continue
 				}
 				if !commentHydrationRelations(measured, nodes) {

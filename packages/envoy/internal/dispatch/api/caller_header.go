@@ -55,8 +55,6 @@ func (held *heldCaller) value(r *http.Request) (string, bool) {
 	return callerHeaderValue(meOf(r, actor, human)), true
 }
 
-// A 304 cannot remove caller fields cached by an earlier response (RFC 9111 section 4.3.4).
-// An unresolved credential therefore needs the full response to replace that metadata.
 func callerAllowsNotModified(r *http.Request) bool {
 	if r.Header.Get("Authorization") == "" && r.Header.Get("Cookie") == "" &&
 		r.Header.Get(identity.UserHeader) == "" && r.Header.Get(identity.IAPAssertionHeader) == "" {

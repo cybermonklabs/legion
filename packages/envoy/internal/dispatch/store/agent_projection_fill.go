@@ -15,7 +15,6 @@ const AgentActivityFillBatch = 1000
 // can remove a session's last event and ask without removing its projection row.
 // Each batch recounts under the same session-row locks as the triggers, so a concurrent write
 // cannot be replaced by an older count.
-// The persisted keyset cursor makes interrupted fills resumable and completed fills no-ops.
 func (s *Store) FillAgentProjection(ctx context.Context) (int64, error) {
 	var copied int64
 	if err := s.Pool.QueryRow(ctx, `select agent_roster_fill()`).Scan(&copied); err != nil {

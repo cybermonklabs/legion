@@ -87,7 +87,6 @@ func (rig *ancestryRig) stripe(t *testing.T, id string) int {
 	return stripe
 }
 
-// Publication identities must not hide the ancestry guard this schedule is meant to exercise.
 func (rig *ancestryRig) apart(t *testing.T, names ...string) {
 	t.Helper()
 	rig.mu.Lock()

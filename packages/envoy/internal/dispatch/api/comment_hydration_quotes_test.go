@@ -264,6 +264,15 @@ func TestColdDocumentCommentQuotePagesReuseOwnerMetadataAndKeepLivePostMarks(t *
 	if document.IssueKey != nil || document.Project != "DOCQUOTE" || document.Slug == "" {
 		t.Fatalf("the owner must be an addressed project document, not issue %s: %+v", issue.Key, document)
 	}
+	approval := requestApproval(t, handler, document.ID)
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+		"body": "An approval discussion outside the selected quote page.", "ask_id": approval.ID,
+	}, "alice")
+	wantStatus(t, "add an off-page reply to the owner's pending approval", response, http.StatusCreated)
+	discussion := decodeBody[model.Comment](t, response)
+	if discussion.AskID == nil || *discussion.AskID != approval.ID {
+		t.Fatalf("the off-page discussion lost its approval request: %+v", discussion)
+	}
 	editThreadComment(t, handler, sources[0].ID, "Source zero changed alpha and alpha.", "alice")
 	deleteThreadComment(t, handler, sources[1].ID, "alice")
 	target := fmt.Sprintf("/api/v2/artifacts/%s/comments?limit=%d&offset=%d", document.ID, limit, limit)
