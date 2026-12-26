@@ -286,7 +286,7 @@ func toolPlanned(s State, e ToolPlanned, reuseCalls bool) (State, []Effect) {
 	if !hasStatus(s.Calls, e.Call, Planning) {
 		return s, nil
 	}
-	run := s.Cancel == CancelNone && mayRun(s.Calls, e.Call)
+	run := !blocked(s) && s.Cancel == CancelNone && mayRun(s.Calls, e.Call)
 	s.Calls = mapCalls(s.Calls, reuseCalls, func(c Call) Call {
 		if c.ID == e.Call && c.Status == Planning {
 			c.Status = Planned
@@ -564,7 +564,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 			case c.Status == Started:
 				calls[i].Status = Marking
 				callEffects = append(callEffects, MarkMayHaveRun{Call: c.ID})
-			case s.Cancel == CancelNone && mayRun(s.Calls, c.ID):
+			case !blocked(s) && s.Cancel == CancelNone && mayRun(s.Calls, c.ID):
 				callEffects = append(callEffects, RunTool{Call: c.ID})
 			}
 		case Marking:
@@ -587,7 +587,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	}
 	effects = append(effects, callEffects...)
 	switch {
-	case s.Phase == Running && s.Calling:
+	case s.Phase == Running && s.Calling && !blocked(s):
 		effects = append(effects, CallModel{Turn: s.Turn, Step: s.Step})
 	case s.Phase == Ending:
 		effects = append(effects, EndTurn{Code: s.Code, Inputs: concatInts(s.Started, s.Taken),
@@ -606,11 +606,16 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	}
 	s.Asking = 0
 	if quiet(s) && len(s.AwaitingEvidence) == 0 {
-		for _, stop := range s.Stops {
+		stops := slices.Clone(s.Stops)
+		for i, stop := range stops {
 			if stop.Completing {
-				effects = append(effects, CompleteStop{Request: stop.Seq, Settled: stop.Settled})
+				settled, returned := splitInputs(stop.Seq, stop.Settled, nil)
+				stops[i].Settled = settled
+				s.Waiting = concatInts(s.Waiting, returned)
+				effects = append(effects, CompleteStop{Request: stop.Seq, Settled: settled})
 			}
 		}
+		s.Stops = stops
 	}
 	s, more := tryComplete(s)
 	return s, append(effects, more...)
@@ -857,21 +862,29 @@ func tryComplete(s State) (State, []Effect) {
 		if stop.Completing {
 			continue
 		}
-		var settled, waiting []int64
-		for _, q := range s.Waiting {
-			if q < stop.Seq {
+		settled, waiting := splitInputs(stop.Seq, stop.Settled, s.Waiting)
+		s.Waiting = waiting
+		stops[i].Completing = true
+		stops[i].Settled = settled
+		effects = append(effects, CompleteStop{Request: stop.Seq, Settled: settled})
+	}
+	s.Stops = stops
+	return s, effects
+}
+
+// splitInputs preserves occurrence order and multiplicity, including in decoded states whose
+// retained settlement contains inputs at or after its request.
+func splitInputs(request int64, prior, pending []int64) (settled, waiting []int64) {
+	for _, inputs := range [2][]int64{prior, pending} {
+		for _, q := range inputs {
+			if q < request {
 				settled = append(settled, q)
 			} else {
 				waiting = append(waiting, q)
 			}
 		}
-		s.Waiting = waiting
-		stops[i].Completing = true
-		stops[i].Settled = append(slices.Clip(stop.Settled), settled...)
-		effects = append(effects, CompleteStop{Request: stop.Seq, Settled: stops[i].Settled})
 	}
-	s.Stops = stops
-	return s, effects
+	return settled, waiting
 }
 
 func mapStop(stops []Stop, seq int64, f func(Stop) Stop) []Stop {
