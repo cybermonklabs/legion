@@ -314,37 +314,96 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}
 	}
-	for _, result := range check.Results {
-		switch standingCommit(result) {
-		case model.CommitUnknown:
-			return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "not_placed", Results: []string{result.ID}, Commit: result.CommitSHA}
-		case model.CommitAtBasis:
-			var pass, fail string
-			var roles passRoles
-			for _, at := range check.Results {
-				if at.CommitSHA != result.CommitSHA || standingCommit(at) != model.CommitAtBasis {
-					continue
-				}
-				if at.Verdict == "pass" {
-					if pass == "" {
-						pass = at.ID
-					}
-					roles.add(at.Role)
-				} else if fail == "" {
-					fail = at.ID
-				}
+	results := standingBranchResults(check.Results)
+	if len(results) == 0 {
+		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
+	}
+	first := results[0]
+	stands := displaymodel.CheckPassStands{Results: []string{first.ID}, Commit: first.CommitSHA}
+	if standingCommit(first) == model.CommitUnknown {
+		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonNotPlaced
+		return branchStandsWithTies(stands, results)
+	}
+	var pass, fail string
+	var roles passRoles
+	for _, result := range results {
+		if result.CommitSHA != first.CommitSHA || standingCommit(result) != model.CommitAtBasis {
+			continue
+		}
+		if result.Verdict == "pass" {
+			if pass == "" {
+				pass = result.ID
 			}
-			switch {
-			case pass != "" && fail != "":
-				return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "pass_and_fail", Results: []string{pass, fail}, Commit: result.CommitSHA}
-			case fail != "":
-				return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "fail", Results: []string{fail}, Commit: result.CommitSHA}
-			default:
-				return displaymodel.CheckPassStands{Answer: model.PassStandsYes, Roles: roles.roles, NoRole: roles.noRole, Results: []string{pass}, Commit: result.CommitSHA}
-			}
+			roles.add(result.Role)
+		} else if fail == "" {
+			fail = result.ID
 		}
 	}
-	return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}
+	switch {
+	case pass != "" && fail != "":
+		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonPassAndFail
+		stands.Results = []string{pass, fail}
+		return stands
+	case fail != "":
+		stands.Answer, stands.Reason = model.PassStandsNo, model.PassStandsReasonFail
+	default:
+		stands.Answer, stands.Roles, stands.NoRole = model.PassStandsYes, roles.roles, roles.noRole
+	}
+	return branchStandsWithTies(stands, results)
+}
+
+func standingBranchResults(results []displaymodel.CheckResult) []displaymodel.CheckResult {
+	type resultAtBranch struct{ id, branch string }
+	superseded := map[resultAtBranch]bool{}
+	for _, later := range results {
+		link := later.Supersession
+		if link == nil || standingCommit(later) != model.CommitAtBasis || later.CommitStands.Basis == nil ||
+			!independentSupersessionActor(link.Actor, later) {
+			continue
+		}
+		branch := later.CommitStands.Basis.Branch
+		attested := verifiedLegacyBranchAttestation(*link)
+		if branch != "" && branch == link.LaterContext.Branch && branch == link.EarlierContext.Branch &&
+			matchesSupersessionBranch(later, branch, attested) {
+			key := resultAtBranch{link.Supersedes, branch}
+			superseded[key] = superseded[key] || attested
+		}
+	}
+	var standing []displaymodel.CheckResult
+	for _, result := range results {
+		switch standingCommit(result) {
+		case model.CommitAtBasis:
+			if basis := result.CommitStands.Basis; basis != nil {
+				attested, linked := superseded[resultAtBranch{result.ID, basis.Branch}]
+				if linked && matchesSupersessionBranch(result, basis.Branch, attested) {
+					continue
+				}
+			}
+		case model.CommitUnknown:
+		default:
+			continue
+		}
+		standing = append(standing, result)
+	}
+	return standing
+}
+
+func branchStandsWithTies(stands displaymodel.CheckPassStands, results []displaymodel.CheckResult) displaymodel.CheckPassStands {
+	latest := results[0]
+	for _, tied := range results[1:] {
+		if !tied.OrderTime().Equal(latest.OrderTime()) {
+			break
+		}
+		stands.Results = append(stands.Results, tied.ID)
+		if tied.CommitSHA != latest.CommitSHA {
+			stands.Commit = ""
+		}
+	}
+	if len(stands.Results) > 1 {
+		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonSameRecordedTime
+		stands.Roles, stands.NoRole = nil, false
+	}
+	return stands
 }
 
 func liveResultStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {

@@ -310,7 +310,7 @@ func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer issueWriter,
 	if !workflow.OutsideGrantRecoverable(attempt) {
 		return workflowstore.TaskGrant{}, workflowstore.ErrTaskStale
 	}
-	if err := requireTaskSourceApproval(ctx, tx, workflow, attempt.Definition); err != nil {
+	if err := requireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
 	return workflowstore.TaskGrant{Task: slot.Key, Attempt: attempt.ID, TeamRun: attempt.TeamRun}, nil
@@ -602,7 +602,7 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 			return err
 		}
-		if err := requireTaskSourceApproval(ctx, tx, workflow, attempt.Definition); err != nil {
+		if err := requireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
 			return err
 		}
 		requested, err := taskLaunchCapabilityRepository(workflow, attempt, input.Repository)
@@ -679,7 +679,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 	if capability == nil {
 		return requested, nil
 	}
-	task := workflow.PlanTask(attempt.Task)
+	_, task := workflow.MatchTask(attempt.TaskKey)
 	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
 		!strings.EqualFold(taskSourceRepository(workflow, *task), capability.Repository) ||
 		requested != "" && !strings.EqualFold(requested, capability.Repository) {
@@ -698,6 +698,21 @@ func requireCurrentTaskLaunchTeam(ctx context.Context, tx pgx.Tx, workflow *work
 		return nil
 	}
 	return taskAttemptTeamCurrent(ctx, tx, workflow.Issue, attempt)
+}
+
+func requireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow,
+	slot *workflowstore.TaskSlot, attempt *workflowstore.TaskAttempt,
+) error {
+	approval := attempt.Definition
+	if !approval.RequiresSourceApproval() {
+		return nil
+	}
+	task := workflow.PlanTask(slot.ID)
+	if slot.Attempt != attempt.ID || task == nil || task.TaskKey() != attempt.TaskKey {
+		return errReportStale
+	}
+	approval.ID = task.ID
+	return requireTaskSourceApproval(ctx, tx, workflow, approval)
 }
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
@@ -730,7 +745,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	plan := workflow.Plan
 	changedPlan := plan != nil && (plan.ID != a.PlanID || plan.Document != nil && plan.Document.Version != a.PlanVersion)
 	if !hasBoundTaskSession(a, number) || changedPlan {
-		if err := requireTaskSourceApproval(ctx, write.tx, workflow, a.Definition); err != nil {
+		if err := requireTaskLaunchSourceApproval(ctx, write.tx, workflow, slot, a); err != nil {
 			return nil, err
 		}
 	}
@@ -1046,7 +1061,12 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 	}
 	receipt.ID = id
 	if task.decision == "fail" {
+		productionSource, _ := task.workflow.ProductionSource(task.attempt)
 		for _, id := range task.failed {
+			attested := slices.Contains(task.attempt.Inputs, workflowstore.AttemptInput{Attempt: id, Attests: true})
+			if !attested && (productionSource == nil || productionSource.ID != id) {
+				continue
+			}
 			if a := task.workflow.Attempt(id); a != nil && a.Delivered {
 				if _, err := write.tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt)
 					values ($1, $2, $3) on conflict do nothing`, write.issue, id, receipt.ID); err != nil {

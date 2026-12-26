@@ -255,11 +255,9 @@ func TestAnAfterMergeCheckCannotRuleOutAMergeWithoutTheLinkedDefaultBranch(t *te
 }
 
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An
-// `after_merge` check counts a result only at a commit of the branch that holds the merge, and the
-// newest that counts decides; a `default_branch` check of an issue with no merged pull request
-// counts any commit of the default branch. Case 1 records at C1 a fail and then a later pass, and
-// at C2, another commit of main that holds the merge, a pass and then a later fail: in either
-// order, a pass and a fail at one commit read as not known.
+// `after_merge` check counts results only at a commit of the branch that holds the merge.
+// Conflicting verdicts at the newest eligible commit need an explicit supersession.
+// A `default_branch` check of an issue with no merged pull request counts any commit of that branch.
 func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	t.Parallel()
 	rig := newAfterMergeRig(t)

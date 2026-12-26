@@ -145,12 +145,12 @@ func TestAHeldStalePluginRefreshKeepsOneNoticeForItsIssueAcrossRestart(t *testin
 		payload.HeldSince.Before(now) || payload.HeldSince.After(time.Now()) || !strings.Contains(payload.Reason, "turn") {
 		t.Fatalf("held-refresh payload = %+v, want the implementer's active turn and first hold time", payload)
 	}
-	if c := d.claim(worker); c.State != string(supervise.StateWorking) || c.Generation != 1 || len(resumesOf(rt, worker)) != 0 {
-		t.Fatalf("held worker = %+v, want generation 1 still working with no refresh launch", c)
+	if c := d.claim(worker); c.State != "running" || !c.InTurn || c.Generation != 1 || len(resumesOf(rt, worker)) != 0 {
+		t.Fatalf("held worker = %+v, want generation 1 running in its turn with no refresh launch", c)
 	}
-	for _, call := range rt.CallsOf("Suspend") {
+	for _, call := range rt.CallsOf("Stop") {
 		if call.Locator.Claim == worker {
-			t.Fatalf("the runtime suspended %s while the refresh was held", worker)
+			t.Fatalf("the runtime stopped %s while the refresh was held", worker)
 		}
 	}
 

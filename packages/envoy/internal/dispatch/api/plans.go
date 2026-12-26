@@ -194,7 +194,10 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.callerProject, tasks)
+		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.callerProject, tasks, func(preview []workflowstore.PlanTask) {
+			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
+			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
+		})
 		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks)
 	} else if !textEdit {
 		var ok bool

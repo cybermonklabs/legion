@@ -94,7 +94,8 @@ type DispatchIssue struct {
 
 	StatusMoveSeq int64
 
-	StatusChanged bool
+	StatusChanged   bool
+	VerifiedCloseAt *time.Time
 
 	LabelSetter string
 
@@ -564,12 +565,13 @@ type DispatchCheckState struct {
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
 
 type DispatchResultChanged struct {
-	Key      string
-	Seq      int64
-	ResultID string
-	Check    string
-	Verdict  string
-	Commit   string `json:",omitempty"`
+	Key        string
+	Seq        int64
+	ResultID   string
+	Check      string
+	Verdict    string
+	Commit     string    `json:",omitempty"`
+	RecordedAt time.Time `json:",omitzero"`
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }

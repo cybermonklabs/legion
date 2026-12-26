@@ -48,6 +48,7 @@ var shadows = [...]shadow{
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
 	{Table: "check_result_retractions", Definition: createdByTheCut("check_result_retractions")},
+	{Table: "check_result_supersessions", Definition: createdByTheCut("check_result_supersessions")},
 	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks
 	// shadow, which names no ask node (asksShadow's node_kind, which says why the tuples cannot
 	// give that state), so a statement that reads an ask's node behind its row's node_kind reads no

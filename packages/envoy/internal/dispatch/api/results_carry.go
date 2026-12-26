@@ -112,12 +112,10 @@ func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, inp
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256,
 		When: docs.CheckWhenBeforeMerge,
 	}
-	rows, err := q.Query(ctx, `
-		select `+checkResultColumns+`
-		from check_results
+	rows, err := q.Query(ctx, checkResultSelect+`
 		where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
 		  and not exists (select from check_result_retractions where result_id = check_results.id)
-		order by created_at desc, id desc`, check.ArtifactID, check.BlockID, from)
+		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, check.ArtifactID, check.BlockID, from)
 	if err != nil {
 		return nil, err
 	}

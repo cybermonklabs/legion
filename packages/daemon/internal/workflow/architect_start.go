@@ -34,7 +34,8 @@ type ArchitectStart struct {
 	ServedEntry   int64
 	MembersRun    bool
 	Decided       string
-	Requested     bool
+	Requested      bool
+	RetainedChecks []record.Defect
 }
 
 func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, renames ghrepo.Renames, steps []record.DesignStep,
@@ -52,8 +53,22 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, project, root.Tree); err != nil {
 		return ArchitectStart{}, err
 	}
-	if start.Requested, err = changeCarriesRequest(ctx, tx, store, root); err != nil {
-		return ArchitectStart{}, err
+	if record.OnNextChange(root) {
+		open, err := store.OpenDefects(ctx, tx, root.Key)
+		if err != nil {
+			return ArchitectStart{}, err
+		}
+		for _, defect := range open {
+			if defect.CarriedBy != root.Generation {
+				continue
+			}
+			if defect.Kind == record.DefectKindRequest {
+				start.Requested = true
+			}
+			if retainedClosedCheck(root, defect) {
+				start.RetainedChecks = append(start.RetainedChecks, defect)
+			}
+		}
 	}
 	if root.Phase == phase.Admitted {
 		if start.MembersRun, err = store.TreeMembersRun(ctx, tx, root.Tree); err != nil {
@@ -81,7 +96,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 
 func ArchitectStartTask(start ArchitectStart) string {
 	carried := start.Carried && start.Root.Phase != phase.Admitted
-	if !start.Requested && start.Root.Phase != phase.Admitted && !carried {
+	if !start.Requested && len(start.RetainedChecks) == 0 && start.Root.Phase != phase.Admitted && !carried {
 		return start.Decided
 	}
 	var task strings.Builder
@@ -90,6 +105,9 @@ func ArchitectStartTask(start ArchitectStart) string {
 		task.WriteString("\n\n")
 	}
 	switch {
+	case len(start.RetainedChecks) != 0:
+		fmt.Fprintf(&task, "%s has been reopened for the following check failures. Record the next change on this issue and leave completed tasks as they stand.", start.Root.Key)
+		task.WriteString(bulleted(reasonLines(start.RetainedChecks)))
 	case start.Requested:
 		task.WriteString(requestedTask(start.Root))
 		if carried {

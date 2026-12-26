@@ -35,6 +35,7 @@ type TaskIssueLifecycle struct {
 	RemovedLabel bool
 	Parked       bool
 	Resumed      bool
+	Reopened     bool
 }
 
 type taskLifecyclePayload struct {
@@ -60,25 +61,56 @@ func (p taskLifecyclePayload) canChangeWork() bool {
 		statusChanged("issue.updated", p.Changed) && (taskIssueParked(p.Status) || p.Status == "todo")
 }
 
-// ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
-func ReadTaskIssueLifecycle(ctx context.Context, read func(context.Context, string, int64) (json.RawMessage, bool, error), hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
-	if !hint.Lifecycle || hint.Kind != "issue.updated" {
-		return TaskIssueLifecycle{}, DispatchIssue{}, nil
-	}
+type taskIssueEventReader func(context.Context, string, int64) (json.RawMessage, bool, error)
+
+func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) (dispatchEvent, bool, error) {
 	raw, found, err := read(ctx, hint.Issue, hint.Event)
 	if err != nil || !found {
-		return TaskIssueLifecycle{}, DispatchIssue{}, err
+		return dispatchEvent{}, found, err
 	}
 	var event dispatchEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
-		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("decode Dispatch lifecycle event %d: %w", hint.Event, err)
+		return dispatchEvent{}, false, fmt.Errorf("decode Dispatch event %d: %w", hint.Event, err)
+	}
+	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind || event.IssueKey != hint.Issue {
+		return dispatchEvent{}, false, fmt.Errorf("Dispatch event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
+	}
+	return event, true, nil
+}
+
+// ReadTaskIssueFact reads an actionable event by its stored identity before applying it.
+func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint IssueHint) (Fact, error) {
+	event, found, err := readTaskIssueEvent(ctx, read, hint)
+	if err != nil || !found {
+		return nil, err
+	}
+	return taskCloseFactOf(event)
+}
+
+func taskCloseFactOf(event dispatchEvent) (Fact, error) {
+	var unread []string
+	fact, err := decodeDispatchEvent(event, &unread)
+	if result, ok := fact.(DispatchResultChanged); ok {
+		result.RecordedAt = event.CreatedAt
+		fact = result
+	}
+	return fact, err
+}
+
+// ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
+func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
+	if !hint.Lifecycle || hint.Kind != "issue.updated" {
+		return TaskIssueLifecycle{}, DispatchIssue{}, nil
+	}
+	event, found, err := readTaskIssueEvent(ctx, read, hint)
+	if err != nil || !found {
+		return TaskIssueLifecycle{}, DispatchIssue{}, err
 	}
 	payload, err := taskLifecyclePayloadOf(event)
 	if err != nil {
 		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("decode the issue of Dispatch lifecycle event %d: %w", hint.Event, err)
 	}
-	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind ||
-		event.IssueKey != hint.Issue || payload.Key != hint.Issue {
+	if payload.Key != hint.Issue {
 		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch lifecycle event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
 	}
 	var unread []string
@@ -98,9 +130,72 @@ func ReadTaskIssueLifecycle(ctx context.Context, read func(context.Context, stri
 	}
 	personOrController := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
 	return TaskIssueLifecycle{
-		Parked:  personOrController && taskIssueParked(payload.Status),
-		Resumed: personOrController && payload.Status == "todo",
+		Parked:   personOrController && taskIssueParked(payload.Status),
+		Resumed:  personOrController && payload.Status == "todo",
+		Reopened: personOrController && payload.Status == "todo" && slices.Contains(payload.Changed, "closed_at"),
 	}, issue, nil
+}
+
+// TaskCloseObservation is a stored close or check result in one issue's closed period.
+type TaskCloseObservation struct {
+	Event int64
+	Fact  Fact
+}
+
+// ReadTaskClosedPeriod reads only the final verified closed period through the requested revision.
+func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, closed bool) ([]TaskCloseObservation, error) {
+	var facts []TaskCloseObservation
+	for after < through {
+		page, err := read(ctx, issue, after)
+		if err != nil {
+			return nil, err
+		}
+		for _, raw := range page.Events {
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return nil, err
+			}
+			if event.Seq > through {
+				return facts, nil
+			}
+			if event.ID <= 0 || event.IssueKey != issue {
+				return nil, fmt.Errorf("Dispatch returned event %d of %s while reading the closed period of %s", event.ID, event.IssueKey, issue)
+			}
+			switch event.Type {
+			case "issue.closed", "issue.updated":
+				fact, err := taskCloseFactOf(event)
+				if err != nil {
+					return nil, err
+				}
+				status := fact.(DispatchIssue)
+				if status.StatusChanged && status.Status != record.DoneStatus {
+					facts, closed = nil, false
+				}
+				if event.Type == "issue.closed" {
+					facts, closed = nil, status.VerifiedCloseAt != nil
+					if closed {
+						facts = append(facts, TaskCloseObservation{Event: event.ID, Fact: fact})
+					}
+				}
+			case "result.recorded":
+				if !closed {
+					continue
+				}
+				fact, err := taskCloseFactOf(event)
+				if err != nil {
+					return nil, err
+				}
+				if fact.(DispatchResultChanged).Verdict == "fail" {
+					facts = append(facts, TaskCloseObservation{Event: event.ID, Fact: fact})
+				}
+			}
+		}
+		if !page.More {
+			break
+		}
+		after = page.Last
+	}
+	return facts, nil
 }
 
 func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(string) bool) (IssueHint, bool, error) {

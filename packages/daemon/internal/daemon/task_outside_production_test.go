@@ -28,11 +28,16 @@ import (
 func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"source reconcile", "team lifecycle", "operator"} {
-		t.Run(first, func(t *testing.T) { checkProductionOutsideTaskRelease(t, first) })
+		t.Run(first, func(t *testing.T) { checkProductionOutsideTaskRelease(t, first, "build") })
 	}
 }
 
-func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
+func TestOutsideTaskTransferKeepsLaunchAndRelease(t *testing.T) {
+	t.Parallel()
+	checkProductionOutsideTaskRelease(t, "team lifecycle", "generate-client")
+}
+
+func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) {
 	t.Helper()
 	const teamIssue = "LEGION-209"
 	const sourceIssue = "LEGION-210"
@@ -55,9 +60,9 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 		"plan_task":{"id":"@plan","key":"@plan","attempt":"plan-attempt","team_run":%[1]q},
 		"attempts":[{"id":"plan-attempt","task":"@plan","task_key":"@plan","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true}]}`, team.TeamRun)
 	sourceJSON := fmt.Sprintf(`{"issue":"LEGION-210","project":"LEGION","open":true,"status":"backlog","approval":{"required":true,"approved":false},
-		"repository":"example/project","plan":{"tasks":[{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}]},
-		"tasks":[{"id":"build","key":"build","role":"generator","attempt":%[2]q,"team_run":%[1]q,"readiness_revision":7,"launch_ready":true}],
-		"attempts":[{"id":%[2]q,"task":"build","task_key":"build","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true,"definition":{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}}]}`, team.TeamRun, attemptID)
+		"repository":"example/project","plan":{"tasks":[{"id":%[3]q,"role":"generator","type":"implementation","role_prompt":"Build the generated client."}]},
+		"tasks":[{"id":%[3]q,"key":"build","role":"generator","attempt":%[2]q,"team_run":%[1]q,"readiness_revision":7,"launch_ready":true}],
+		"attempts":[{"id":%[2]q,"task":"build","task_key":"build","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true,"definition":{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}}]}`, team.TeamRun, attemptID, slotID)
 	var source dispatch.WorkflowSnapshot
 	if err := json.Unmarshal([]byte(sourceJSON), &source); err != nil {
 		t.Fatal(err)

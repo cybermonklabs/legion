@@ -42,6 +42,7 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
 		t.Fatal(err)
 	}
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 
 	work := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), "work"))
 	implementer := f.worker(t, "session-generated-implementer")

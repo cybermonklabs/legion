@@ -327,7 +327,16 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		return (latest == nil || latest.Retired) &&
 			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))
 	}
-	return !a.PassStands && !a.Delivered && a.Decision != "waiting"
+	if a.PassStands {
+		return false
+	}
+	if slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
+		a.Definition.Testing() && !a.Definition.ProducesWork() && a.CheckSerial > 0 &&
+		a.storedDecision == "pass" && !w.testingInputsMatchPlan(a) {
+		_, selected := w.MatchTask(slot.Key)
+		return selected != nil && selected.Testing() && !selected.ProducesWork()
+	}
+	return !a.Delivered && a.Decision != "waiting"
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {

@@ -1,0 +1,70 @@
+package intake
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
+
+func TestTaskClosedPeriodReturnsOnlyFailuresBetweenVerifiedCloseAndReopen(t *testing.T) {
+	const issue = "ACME-1"
+	first := []json.RawMessage{
+		json.RawMessage(`{"id":101,"seq":1,"type":"result.recorded","issue_key":"ACME-1","payload":{"verdict":"fail","result_id":"before-close","check_block_id":"doc"}}`),
+		json.RawMessage(`{"id":102,"seq":2,"type":"issue.closed","issue_key":"ACME-1","payload":{"key":"ACME-1","status":"done","closed_at":"2026-12-10T12:00:00Z","close":{"disposition":"cancelled","request_id":"6bb8ade0-6c22-46a9-a4b2-e0291a1a5cdd"}}}`),
+		json.RawMessage(`{"id":103,"seq":3,"type":"result.recorded","issue_key":"ACME-1","payload":{"verdict":"fail","result_id":"after-cancel","check_block_id":"doc"}}`),
+		json.RawMessage(`{"id":104,"seq":4,"type":"issue.updated","issue_key":"ACME-1","payload":{"key":"ACME-1","status":"todo","changed":["status","closed_at"]}}`),
+		json.RawMessage(`{"id":105,"seq":5,"type":"issue.closed","issue_key":"ACME-1","payload":{"key":"ACME-1","status":"done","closed_at":"2026-12-10T12:05:00Z","close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}}`),
+	}
+	second := []json.RawMessage{
+		json.RawMessage(`{"id":106,"seq":6,"type":"result.recorded","issue_key":"ACME-1","payload":{"verdict":"pass","result_id":"late-pass","check_block_id":"doc"}}`),
+		json.RawMessage(`{"id":107,"seq":7,"type":"result.recorded","issue_key":"ACME-1","payload":{"verdict":"fail","result_id":"late-fail","check_block_id":"doc","commit_sha":"8d393bec13e211a3d9c8d00b5ea2fa543897ebea"}}`),
+		json.RawMessage(`{"id":108,"seq":8,"type":"issue.updated","issue_key":"ACME-1","payload":{"key":"ACME-1","status":"todo","changed":["status","closed_at"]}}`),
+		json.RawMessage(`{"id":109,"seq":9,"type":"result.recorded","issue_key":"ACME-1","payload":{"verdict":"fail","result_id":"after-reopen","check_block_id":"doc"}}`),
+	}
+	for _, tc := range []struct {
+		name    string
+		through int64
+		want    []int64
+	}{
+		{name: "cancelled close conveys no retained defect", through: 3},
+		{name: "before the authorized reopen", through: 7, want: []int64{105, 107}},
+		{name: "after the reopen", through: 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+				if key != issue {
+					t.Fatalf("read issue %s, want %s", key, issue)
+				}
+				switch after {
+				case 0:
+					return dispatch.EventPage{Events: first, Last: 5, More: true}, nil
+				case 5:
+					return dispatch.EventPage{Events: second, Last: 9}, nil
+				default:
+					t.Fatalf("unexpected page after revision %d", after)
+					return dispatch.EventPage{}, nil
+				}
+			}
+			got, err := ReadTaskClosedPeriod(t.Context(), read, issue, 0, tc.through, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []int64
+			for _, observation := range got {
+				ids = append(ids, observation.Event)
+			}
+			if !slices.Equal(ids, tc.want) {
+				t.Fatalf("recovered event IDs %v, want %v", ids, tc.want)
+			}
+			if len(got) == 2 {
+				failure, ok := got[1].Fact.(DispatchResultChanged)
+				if !ok || failure.Check != "doc" || failure.ResultID != "late-fail" || failure.Commit != "8d393bec13e211a3d9c8d00b5ea2fa543897ebea" {
+					t.Fatalf("recovered failure %#v omits its source", got[1].Fact)
+				}
+			}
+		})
+	}
+}

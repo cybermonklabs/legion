@@ -29,6 +29,39 @@ func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
 	}))
 }
 
+func (w *TaskWorkflow) testingInputsMatchPlan(a *TaskAttempt) bool {
+	slot := w.Slot(a.TaskKey)
+	if slot == nil {
+		return false
+	}
+	task := w.PlanTask(slot.ID)
+	if task == nil || task.TaskKey() != a.TaskKey || !task.Testing() {
+		return false
+	}
+	selected := make(map[string]bool, len(a.Inputs))
+	if !w.visitLocalTaskInputs(*task, func(input *PlanTask, attests bool) bool {
+		key := input.TaskKey()
+		if input.ChildIssue == "" && !w.completedWithoutCommitSatisfies(*task, *input, w.Slot(key), attests) {
+			selected[key] = selected[key] || attests
+		}
+		return true
+	}) || len(selected) != len(a.Inputs) {
+		return false
+	}
+	for _, edge := range a.Inputs {
+		input := w.Attempt(edge.Attempt)
+		if input == nil {
+			return false
+		}
+		attests, ok := selected[input.TaskKey]
+		if !ok || attests != edge.Attests {
+			return false
+		}
+		delete(selected, input.TaskKey)
+	}
+	return true
+}
+
 type protectedTestDelivery struct {
 	Repository, Head, Base, Merge string
 	Number                        int
@@ -171,7 +204,8 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 			continue
 		}
 		decision, serial := w.TestingDecision(placement, a.Report.Commit, false)
-		if decision == "waiting" || serial < a.CheckSerial || a.storedDecision == decision && serial == a.CheckSerial {
+		if decision == "waiting" || serial < a.CheckSerial || a.storedDecision == decision && serial == a.CheckSerial ||
+			!w.testingInputsMatchPlan(a) {
 			continue
 		}
 		failed, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
@@ -237,7 +271,7 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		if !source.Current {
 			return nil
 		}
-		task := w.PlanTask(source.Task)
+		task := w.PlanTask(slot.ID)
 		if task == nil {
 			return nil
 		}

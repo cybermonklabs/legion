@@ -73,6 +73,15 @@ const (
 )
 
 func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) (RequestRoute, error) {
+	if e.taskSynchronize && issue.Status == record.DoneStatus && issue.ClosedOnChecksAt != nil && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+		if err != nil {
+			return RequestRunsToday, err
+		}
+		if slices.ContainsFunc(open, func(defect record.Defect) bool { return retainedClosedCheck(issue, defect) }) {
+			return RequestStartsChange, nil
+		}
+	}
 	switch issue.Phase {
 	case phase.Verifying:
 		return RequestStartsChange, nil
@@ -201,6 +210,19 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
+	}
+	if e.taskSynchronize && issue.ClosedOnChecksAt != nil && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		var retained []record.Defect
+		for _, defect := range open {
+			if retainedClosedCheck(*issue, defect) {
+				retained = append(retained, defect)
+			}
+		}
+		if len(retained) != 0 {
+			issue.NextChange = 0
+			place.RetainedClosedChecks = true
+			return e.StartNextChange(ctx, tx, *issue, retained, place)
+		}
 	}
 	kept := slices.ContainsFunc(open, func(d record.Defect) bool {
 		return d.Open() && d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Text == request.Text

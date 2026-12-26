@@ -75,6 +75,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	if e.taskSynchronize && claim.IsTreeRoot(issue.Key, issue.Tree) && fact.Type == "issue.closed" &&
+		fact.Status == record.DoneStatus && (fact.VerifiedCloseAt != nil || issue.ClosedOnChecksAt != nil) {
+		issue.ClosedOnChecksAt = fact.VerifiedCloseAt
+		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
 	if fact.Status == issue.Status && !closedAgain {
