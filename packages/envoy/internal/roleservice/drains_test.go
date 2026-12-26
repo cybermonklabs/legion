@@ -91,6 +91,15 @@ func pendingTestPutRecord(t *testing.T, r *engineRig, record rolelease.SendRecor
 
 func newPendingTestRig(t *testing.T, refusal bool) *engineRig {
 	t.Helper()
+	reason := ""
+	if refusal {
+		reason = "unsupported_input"
+	}
+	return newPendingReasonTestRig(t, reason)
+}
+
+func newPendingReasonTestRig(t *testing.T, reason string) *engineRig {
+	t.Helper()
 	r := newEngineRig(t)
 	putEngineLease(t, r, rolelease.Lease{Generation: 1, Role: testRole, Active: &rolelease.Active{
 		Pair: rolelease.Pair{Generation: 1, Count: 4}, Side: rolelease.SideListener,
@@ -112,7 +121,7 @@ func newPendingTestRig(t *testing.T, refusal bool) *engineRig {
 		t.Fatal(err)
 	}
 	var batch *rolelease.Batch
-	if refusal {
+	if reason != "" {
 		scan, err := rolelease.NewPrefixScan(pendingTestLease(t, r), "INFRA", copy.Sequence)
 		if err != nil {
 			t.Fatal(err)
@@ -124,7 +133,7 @@ func newPendingTestRig(t *testing.T, refusal bool) *engineRig {
 		d, err := rolelease.DecideRefusal(read, rolelease.RefusalRequest{Receipt: rolelease.ReceiptRequest{
 			Session: "ses_holder", ClientInstanceID: "holder-process", Pair: rolelease.Pair{Generation: 1, Count: 4},
 			Scope: scope, Project: "INFRA", PublicationID: record.PublicationID, Sequence: copy.Sequence,
-		}, Reason: "unsupported_input"}, rolelease.CopyEvidence{Stored: &copy, Record: &record}, scan)
+		}, Reason: reason}, rolelease.CopyEvidence{Stored: &copy, Record: &record}, scan)
 		if err != nil || d.Outcome != rolelease.ReceiptRefusalInstalled || d.Credit {
 			t.Fatalf("install=%+v err=%v", d, err)
 		}
@@ -142,6 +151,12 @@ func newPendingTestRig(t *testing.T, refusal bool) *engineRig {
 	}
 	if _, err := r.store.Apply(t.Context(), *batch); err != nil {
 		t.Fatal(err)
+	}
+	if reason != "" {
+		pending := pendingTestLease(t, r).Active.Projects["INFRA"].Pending
+		if pending == nil || pending.Refusal == nil || pending.Refusal.Reason != reason {
+			t.Fatalf("committed refusal=%+v want reason=%q", pending, reason)
+		}
 	}
 	return r
 }
@@ -168,6 +183,15 @@ func pendingTestNotice(t *testing.T, r *engineRig) rolelease.MailboxCopy {
 
 func pendingTestComplete(t *testing.T, r *engineRig, refusal bool, original rolelease.SendRecord) {
 	t.Helper()
+	reason := native.DeadLetterReason{}
+	if refusal {
+		reason.Kind = "unsupported_input"
+	}
+	pendingTestCompleteReason(t, r, reason, original)
+}
+
+func pendingTestCompleteReason(t *testing.T, r *engineRig, reason native.DeadLetterReason, original rolelease.SendRecord) {
+	t.Helper()
 	state := pendingTestLease(t, r).Active.Projects["INFRA"]
 	if state.Pending != nil {
 		t.Fatalf("pending slot remains: %+v", state)
@@ -179,9 +203,38 @@ func pendingTestComplete(t *testing.T, r *engineRig, refusal bool, original role
 	if !record.CreatedAt.Equal(original.CreatedAt) || !record.AnsweredAt.Equal(original.AnsweredAt) || !reflect.DeepEqual(record.Answer, original.Answer) || !reflect.DeepEqual(record.Copy, original.Copy) {
 		t.Fatalf("immutable admission changed: before=%+v after=%+v", original, record)
 	}
-	if refusal {
+	if reason.Kind != "" {
 		if state.Handled != original.Copy.Sequence || state.Floor != 0 || len(r.journal.Of(rolelease.WriteDeadLetter)) != 1 || len(r.journal.Of(rolelease.WriteReceipt)) != 0 {
 			t.Fatalf("refusal state=%+v journal=%+v", state, r.journal.Landed())
+		}
+		subject, err := native.RoleDeadLetterSubject("INFRA", "reviewer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := native.DeadLetter{
+			Form:      native.DeadLetterFormRole,
+			Identity:  native.DeadLetterCopyIdentity{MailboxSubject: "notifications.envoy.mailbox.role.INFRA.reviewer", MailboxSeq: original.Copy.Sequence},
+			Recipient: native.DeadLetterRecipient{Project: "INFRA", Role: "reviewer"},
+			DeadLetterHolder: &native.DeadLetterHolder{
+				Holder: "ses_holder", HolderGeneration: 1, HolderEpoch: 4,
+			},
+			MailboxStreamID: original.Copy.StreamID,
+			Reason:          reason,
+			SenderRouting:   native.DeadLetterSenderRouting{SessionID: testSession, Subject: original.OriginSubject},
+		}
+		letters := 0
+		for _, copy := range r.notes.Stored() {
+			if copy.Subject != subject {
+				continue
+			}
+			stored, err := native.DecodeDeadLetter(copy.Body)
+			if err != nil || !reflect.DeepEqual(stored, want) {
+				t.Fatalf("dead letter=%+v want=%+v err=%v", stored, want, err)
+			}
+			letters++
+		}
+		if letters != 1 {
+			t.Fatalf("stored dead letters=%d want=1", letters)
 		}
 	} else if state.Handled != 0 || state.Floor != original.Copy.Sequence || len(r.journal.Markers()) != 1 {
 		t.Fatalf("expiry state=%+v journal=%+v", state, r.journal.Landed())
@@ -207,14 +260,23 @@ func pendingTestComplete(t *testing.T, r *engineRig, refusal bool, original role
 }
 
 func TestPendingDrainResumesAfterEveryDurableStage(t *testing.T) {
-	for _, refusal := range []bool{false, true} {
+	for _, reason := range []native.DeadLetterReason{
+		{},
+		{Kind: "unsupported_input"},
+		{Kind: native.AgentInputRefused, Case: native.AgentInputRefusalRoleMailbox},
+	} {
+		refusal := reason.Kind != ""
+		name := reason.Kind
+		if !refusal {
+			name = "expiry"
+		}
 		stages := []rolelease.WriteKind{rolelease.WriteExpiryMarker, rolelease.WriteSenderNotice, rolelease.WritePendingSlot, rolelease.WriteAdmissionTransition}
 		if refusal {
 			stages = []rolelease.WriteKind{rolelease.WriteDeadLetter, rolelease.WriteRefusalMove, rolelease.WriteSenderNotice, rolelease.WriteRefusalClear, rolelease.WriteAdmissionTransition}
 		}
 		for _, stage := range stages {
-			t.Run(fmt.Sprintf("refusal=%t/after-%s", refusal, stage), func(t *testing.T) {
-				r := newPendingTestRig(t, refusal)
+			t.Run(fmt.Sprintf("%s/after-%s", name, stage), func(t *testing.T) {
+				r := newPendingReasonTestRig(t, reason.Kind)
 				_, original := r.record(t)
 				crashed := false
 				stop := func(kind rolelease.WriteKind) error {
@@ -237,7 +299,7 @@ func TestPendingDrainResumesAfterEveryDurableStage(t *testing.T) {
 				}
 				r.e.cfg.Mailbox, r.e.cfg.Notifications = wrap(r.mail), wrap(r.notes)
 				if err := pendingTestRun(t, r); !errors.Is(err, errPendingCrash) || !crashed {
-					t.Fatalf("interruption=%v crashed=%t", err, crashed)
+					t.Fatalf("reason=%+v interruption=%v crashed=%t", reason, err, crashed)
 				}
 				state := pendingTestLease(t, r).Active.Projects["INFRA"]
 				if refusal && state.Handled > 0 && len(r.journal.Of(rolelease.WriteDeadLetter)) != 1 {
@@ -251,7 +313,7 @@ func TestPendingDrainResumesAfterEveryDurableStage(t *testing.T) {
 				if err := pendingTestRun(t, r); err != nil {
 					t.Fatal(err)
 				}
-				pendingTestComplete(t, r, refusal, original)
+				pendingTestCompleteReason(t, r, reason, original)
 				var order []rolelease.WriteKind
 				for _, landed := range r.journal.Landed() {
 					for _, kind := range landed.Kinds {
@@ -265,13 +327,6 @@ func TestPendingDrainResumesAfterEveryDurableStage(t *testing.T) {
 				}
 				if !slices.Equal(order, stages[:len(stages)-1]) {
 					t.Fatalf("durable order=%v want=%v", order, stages[:len(stages)-1])
-				}
-				if refusal {
-					for _, copy := range r.notes.Stored() {
-						if d, err := native.DecodeDeadLetter(copy.Body); err == nil && (d.Holder != "ses_holder" || d.HolderEpoch != 4 || d.MailboxStreamID != testStream || d.SenderRouting.SessionID != testSession || d.SenderRouting.Subject != original.OriginSubject) {
-							t.Fatalf("dead letter=%+v", d)
-						}
-					}
 				}
 			})
 		}
@@ -391,7 +446,7 @@ func TestPendingDrainDeadLetterConflictRereadsSubject(t *testing.T) {
 			var exact []rolelease.MailboxCopy
 			for _, copy := range r.notes.Stored() {
 				letter, err := native.DecodeDeadLetter(copy.Body)
-				if err == nil && copy.Subject == deadSubject && letter.MailboxStreamID == testStream && letter.Identity.MailboxSubject == refusal.Subject && letter.Identity.MailboxSeq == refusal.Sequence && letter.Holder == "ses_holder" && letter.HolderGeneration == 1 && letter.HolderEpoch == 4 && letter.Reason.Kind == "unsupported_input" {
+				if err == nil && copy.Subject == deadSubject && letter.MailboxStreamID == testStream && letter.Identity.MailboxSubject == refusal.Subject && letter.Identity.MailboxSeq == refusal.Sequence && letter.Holder == "ses_holder" && letter.HolderGeneration == 1 && letter.HolderEpoch == 4 && letter.Reason == (native.DeadLetterReason{Kind: "unsupported_input"}) {
 					exact = append(exact, copy)
 				}
 			}
@@ -1158,7 +1213,7 @@ func TestPendingDrainRestoredCopyKeepsOriginalDeadLetterIdentity(t *testing.T) {
 			var exact []rolelease.MailboxCopy
 			for _, copy := range r.notes.Stored() {
 				letter, err := native.DecodeDeadLetter(copy.Body)
-				if err == nil && copy.Subject == deadSubject && letter.MailboxStreamID == testStream && letter.Identity.MailboxSubject == refusal.Subject && letter.Identity.MailboxSeq == refusal.Sequence && letter.Holder == "ses_holder" && letter.HolderGeneration == 1 && letter.HolderEpoch == 4 && letter.Reason.Kind == "unsupported_input" {
+				if err == nil && copy.Subject == deadSubject && letter.MailboxStreamID == testStream && letter.Identity.MailboxSubject == refusal.Subject && letter.Identity.MailboxSeq == refusal.Sequence && letter.Holder == "ses_holder" && letter.HolderGeneration == 1 && letter.HolderEpoch == 4 && letter.Reason == (native.DeadLetterReason{Kind: "unsupported_input"}) {
 					exact = append(exact, copy)
 				}
 			}

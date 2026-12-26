@@ -96,6 +96,8 @@ Sender notices remain held until a later pass starts with an authoritative read 
 
 Receipt help resumes an installed recipient refusal without publishing a held sender notice or granting receipt credit.
 It rereads holder and epoch authority after durable progress.
+An installed `agent_input_refused` refusal produces the shared `role_mailbox` dead-letter case, including after a lost publication answer.
+Only a stored dead letter with the original copy, refusing holder pair and complete reason permits the position move; a refusal earns no delivery credit.
 Canonical copy lookup scans retained history one page at a time; a failed or malformed page supplies no absence evidence.
 Converted actions require the same leader-copy identity check as canonical records before settlement.
 
