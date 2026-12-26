@@ -18,9 +18,12 @@ var sliceRoundTripVersions = []int{
 	claimSuspensionRemovedVersion,
 	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion, endKeptTaskVersion,
 	claimsReleaseStoppedVersion, unownedReleaseRemovedVersion,
+	admissionSlotReservationsVersion,
 }
 
 const deliveryShimRecordVersion = 20261215202014
+
+const admissionSlotReservationsVersion = 20261226171259
 
 const (
 	suspensionRemovedVersion    = 20261225235259
@@ -66,6 +69,34 @@ func roundTrip(t *testing.T, store *Store, version int, block string) (backExtra
 	}
 	againExtra, againMissing = shapeDiff(databaseState(t, store), after)
 	return backExtra, backMissing, againExtra, againMissing
+}
+func TestTheAdmissionReservationWayBackKeepsPendingCapacity(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, admissionSlotReservationsVersion)
+	ctx := t.Context()
+	if _, err := st.pool.Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-1', 'LEGION-1', 'LEGION', 'Waiting for admission', 'admitted', 2, 'todo', 'A', 8)`); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := st.pool.QueryRow(ctx, `insert into admission_slot_reservations
+		(issue, tree, generation, dispatch_revision, slot_index, reserved_at)
+		values ('LEGION-1', 'LEGION-1', 2, 8, 0, now()) returning id::text`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	back, err := migrations.WayBack(admissionSlotReservationsVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runWayBack(t, st, back); err == nil || !strings.Contains(err.Error(), "admission slot reservations are still pending") {
+		t.Fatalf("rollback with a pending slot returned %v", err)
+	}
+	var persisted string
+	if err := st.pool.QueryRow(ctx, `select id::text from admission_slot_reservations where issue = 'LEGION-1'`).Scan(&persisted); err != nil || persisted != id {
+		t.Fatalf("pending reservation after refusal = %q (%v), want %q", persisted, err, id)
+	}
 }
 
 func TestEachWayBackRestoresTheDatabaseBeforeItsMigration(t *testing.T) {

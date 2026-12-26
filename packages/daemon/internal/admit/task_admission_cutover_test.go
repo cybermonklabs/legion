@@ -137,10 +137,16 @@ func testReturnedSlotAuthority(t *testing.T) {
 		wantSlot        bool
 		pastReview      bool
 		endedNativeWait bool
+		mirrorCatchesUp bool
+		localAdvances   bool
+		localNewer      bool
 	}{
 		{name: "ready work returns", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true},
 		{name: "ready native work returns from a retained merge with no positional slot binding", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, pastReview: true},
 		{name: "a released native wait ended before its queued deadline", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, endedNativeWait: true},
+		{name: "the local mirror catches up to the already checked revision", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, mirrorCatchesUp: true},
+		{name: "local work advances within the same checked revision", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, localAdvances: true},
+		{name: "a newer local revision invalidates the checked grant", parent: root, revision: 8, eligible: true, ready: true, localNewer: true},
 		{name: "no ready work", parent: root, revision: 8, eligible: true},
 		{name: "Dispatch blocks the issue", parent: root, revision: 8, ready: true},
 		{name: "the workflow result is stale", parent: root, revision: 7, eligible: true, ready: true},
@@ -161,6 +167,9 @@ func testReturnedSlotAuthority(t *testing.T) {
 			midPhaseChild(t, pool, root, member, at, "in_progress")
 			child := issue(t, pool, member)
 			child.LastDispatchSeq = 8
+			if tc.mirrorCatchesUp {
+				child.LastDispatchSeq = 7
+			}
 			putIssue(t, pool, child)
 			if tc.pastReview {
 				if child.LiveSlotBinding() != nil {
@@ -254,7 +263,7 @@ func testReturnedSlotAuthority(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantPending := tc.wantSlot || tc.dispatchChanged || tc.stopped
+			wantPending := tc.wantSlot || tc.dispatchChanged || tc.stopped || tc.localNewer
 			if (len(reservations) != 0) != wantPending || len(reservations) > 1 {
 				t.Fatalf("reservations = %+v, want one pending reservation = %t", reservations, wantPending)
 			}
@@ -268,6 +277,20 @@ func testReturnedSlotAuthority(t *testing.T) {
 			}
 			if tc.stopped {
 				if _, err := pool.Exec(t.Context(), `update issues set stopped_by = $1 where key = $2`, root, member); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch {
+			case tc.mirrorCatchesUp:
+				if _, err := pool.Exec(t.Context(), `update issues set last_dispatch_seq = 8 where key = $1`, member); err != nil {
+					t.Fatal(err)
+				}
+			case tc.localNewer:
+				if _, err := pool.Exec(t.Context(), `update issues set last_dispatch_seq = 9 where key = $1`, member); err != nil {
+					t.Fatal(err)
+				}
+			case tc.localAdvances:
+				if _, err := pool.Exec(t.Context(), `update issues set phase = $2 where key = $1`, member, string(phase.Reviewing)); err != nil {
 					t.Fatal(err)
 				}
 			}
