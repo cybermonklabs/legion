@@ -164,7 +164,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // unlabelled root from the line by itself. A root whose tree has run is stopped here: leaving that
 // one to the admission would leave its running agents going, which is what the stop exists to end.
 func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !issue.HandedOver || fact.HandedOver || !record.InWorkflow(issue) && !issue.Lingers() {
+	// Only a person or the project's controller can remove the label, and Dispatch refuses the
+	// rest, so a write by any other mover that carries no label is its own writer's status write
+	// and not a removal: reading it as one would stop a tree on an agent's own close.
+	if !stopHolds(fact) || !issue.HandedOver || fact.HandedOver || !record.InWorkflow(issue) && !issue.Lingers() {
 		return false, nil
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {

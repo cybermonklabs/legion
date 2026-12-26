@@ -95,6 +95,11 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	case "done", "icebox":
 		return false
 	}
+	// A child a stop holds is not open: its parent would otherwise wait children-first on work the
+	// stop ended, and nothing would start that work again until the child's own move.
+	if recorded != nil && recorded.StoppedBy != "" {
+		return false
+	}
 	if recorded != nil && recorded.Phase == phase.Verifying {
 		return false
 	}

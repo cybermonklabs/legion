@@ -88,6 +88,52 @@ func (r *stopRig) wantNoHandOver(key, why string) {
 	}
 }
 
+func TestOnlyAPersonsOrTheControllersParkHoldsTheMembersBeneathIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		names func(fact *intake.DispatchIssue)
+		holds bool
+	}{
+		{name: "a person's backlog of the root", holds: true,
+			names: func(fact *intake.DispatchIssue) { fact.PersonActor = "smoke" }},
+		{name: "the project's controller's backlog of the root", holds: true,
+			names: func(fact *intake.DispatchIssue) {
+				fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, fact.Seq, claim.RoleController
+			}},
+		{name: "a park Dispatch names no such writer for", names: func(*intake.DispatchIssue) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStopRig(t, phase.Implementing, "in_progress", true)
+			rig.claimOf(stopChild, claim.RoleImplementer)
+			fact := intake.DispatchIssue{Key: stopRoot, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
+				Status: "backlog", Title: "root", Rank: "U", HandedOver: true}
+			tc.names(&fact)
+			rig.apply("root-backlog", fact)
+			recordTheStatusAMoveShows(t, rig.pool, stopRoot, "backlog")
+
+			got := issueRecord(t, rig.pool, stopChild)
+			if tc.holds && (got.StoppedBy != stopRoot || record.InWorkflow(*got)) {
+				t.Fatalf("%s after the park = stopped by %q at %s with status %s; want %s's stop holding it out of the workflow",
+					stopChild, got.StoppedBy, got.Phase, got.Status, stopRoot)
+			}
+			if !tc.holds && (got.StoppedBy != "" || !record.InWorkflow(*got)) {
+				t.Fatalf("%s after a park no person or controller wrote = stopped by %q at %s with status %s; want its run kept for the root's return",
+					stopChild, got.StoppedBy, got.Phase, got.Status)
+			}
+			var released bool
+			for _, end := range superviseRowsOf(t, rig.pool, stopChild, "end_session") {
+				released = released || end.Role == claim.RoleImplementer && end.Release
+			}
+			if !released {
+				t.Fatalf("the ends of %s after the park = %+v, want its implementer's process released whoever wrote the park",
+					stopChild, superviseRowsOf(t, rig.pool, stopChild, "end_session"))
+			}
+		})
+	}
+}
+
 func TestAMemberAStopLeftIsNotHandedOverAtADoneRootsLingerEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

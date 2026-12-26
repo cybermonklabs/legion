@@ -410,18 +410,20 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 				r.apply("dispatch", childTodo(4, true))
 				r.apply("api", routeTodo(4, claim.RoleArchitect))
 			}, kept: true},
+		// R36: a person's stop of the root holds this member until its own move, so the done
+		// root's linger hands it over to nobody and the daemon's own todo of it starts nothing.
 		{name: "hand-over", key: ncwChild, setup: func(r *ncwRig) int64 {
 			r.childOnChange()
 			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
 			apply(r.t, r.pool, r.admission, "root-done", mnwMove(ncwRoot, "", record.DoneStatus, 3, "person"), r.admission.engine)
 			rcApply(r.t, r.pool, r.admission, "linger", intake.LingerExpired{Issue: ncwRoot, Generation: 1})
-			r.handOverWaits()
+			r.noHandOver()
 			return r.lastRow()
 		}, move: func(r *ncwRig) {
 			handover := mnwMove(ncwChild, ncwRoot, "todo", 10, "")
 			handover.DaemonActor = true
 			apply(r.t, r.pool, r.admission, "child-handed-over", handover, r.admission.engine)
-		}, want: readmittedRoot(ncwChild, 10, suspendsOf(ncwChild, 2)...)},
+		}, want: stoppedHandOver(ncwChild, 10, suspendsOf(ncwChild, 2)...)},
 		{name: "person-handover", key: ncwRoot, setup: func(r *ncwRig) int64 {
 			r.rootOnChange()
 			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
@@ -500,6 +502,37 @@ func (r *ncwRig) handOverWaits() {
 	if rows := r.nextChangeRows(ncwChild); rows != 1 {
 		r.t.Fatalf("%s holds %d next change todo rows, want its change's own unfinished", ncwChild, rows)
 	}
+}
+
+// noHandOver is handOverWaits' negative: the stop that holds this member decides when it runs
+// again, so its root's linger end gives it no tree of its own.
+func (r *ncwRig) noHandOver() {
+	r.t.Helper()
+	var fence *record.Handover
+	inTx(r.t, r.pool, func(tx pgx.Tx) {
+		var err error
+		if fence, err = record.NewStore().Handover(context.Background(), tx, ncwChild); err != nil {
+			r.t.Fatalf("read the hand-over fence of %s: %v", ncwChild, err)
+		}
+	})
+	if fence != nil && !fence.Cancelled {
+		r.t.Fatalf("the hand-over fence of %s = %+v, want none: %s's stop holds it", ncwChild, fence, ncwRoot)
+	}
+	if got := issue(r.t, r.pool, ncwChild); got.StoppedBy != ncwRoot {
+		r.t.Fatalf("%s is stopped by %q, want %s's stop holding it", ncwChild, got.StoppedBy, ncwRoot)
+	}
+}
+
+// stoppedHandOver is the outcome of the daemon's own todo of a member a person's stop holds. The
+// member takes a tree of its own and opens its change, and that is all: it is not readmitted, it
+// takes no slot and no agent is launched, because R36 gives that to its own person-authored move.
+func stoppedHandOver(key string, seq int64, suspended ...string) changeMoveOutcome {
+	reason := fmt.Sprintf("- 2 (request) person set %s to todo (issue.updated, Dispatch sequence %d)", key, seq)
+	return changeMoveOutcome{generation: 3, nextChange: 3, changes: 2, phase: phase.Admitted, status: "todo", shown: "todo", seq: seq,
+		tree: key, readmitted: "0@0", queued: append(suspended,
+			noticeRow(key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: reason}),
+			key+" design_gates_publish",
+		)}
 }
 
 func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {
