@@ -130,6 +130,9 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ke
 		}
 		state := held.Lease.Active.Projects[record.Project]
 		if state.Pending == nil {
+			if installed != nil {
+				return nil
+			}
 			if err := e.settlePending(ctx, started, key, entry, record, held.Lease); errors.Is(err, rolelease.ErrConditionFailed) || errors.Is(err, rolelease.ErrAnswerLost) {
 				continue
 			} else {
@@ -158,6 +161,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ke
 		if err != nil {
 			return err
 		}
+		decided := rolelease.DecidedRecord{Key: key, Read: entry, Stored: stored}
 		var batch *rolelease.Batch
 		slot := *state.Pending
 		if slot.Refusal != nil {
@@ -216,13 +220,13 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ke
 			case rolelease.RefusalMovePosition:
 				batch, err = rolelease.MoveRefusedPosition(read, record.Project, *slot.Refusal, dead)
 			case rolelease.RefusalClear:
-				batch, err = rolelease.ClearRefusal(read, record.Project, *slot.Refusal, progress)
+				batch, err = rolelease.ClearRefusal(read, record.Project, *slot.Refusal, progress, decided)
 			case rolelease.RefusalHold:
 				return nil
 			case rolelease.RefusalPublishNotice:
 				progress.Notice, batch, err = e.pendingSenderNotice(ctx, started, read, record, original, slot, digest)
 				if err == nil && batch == nil && progress.Notice != nil {
-					batch, err = rolelease.ClearRefusal(read, record.Project, *slot.Refusal, progress)
+					batch, err = rolelease.ClearRefusal(read, record.Project, *slot.Refusal, progress, decided)
 				}
 			default:
 				return nil
@@ -266,11 +270,11 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ke
 			case rolelease.NoticeHold:
 				return nil
 			case rolelease.NoticeClear:
-				batch, err = rolelease.ClearPendingNotice(read, record.Project, *slot.Notice, progress)
+				batch, err = rolelease.ClearPendingNotice(read, record.Project, *slot.Notice, progress, decided)
 			case rolelease.NoticePublish:
 				progress.Notice, batch, err = e.pendingSenderNotice(ctx, started, read, record, original, slot, digest)
 				if err == nil && batch == nil && progress.Notice != nil {
-					batch, err = rolelease.ClearPendingNotice(read, record.Project, *slot.Notice, progress)
+					batch, err = rolelease.ClearPendingNotice(read, record.Project, *slot.Notice, progress, decided)
 				}
 			default:
 				return nil

@@ -26,6 +26,8 @@ The three share one module, which pins their dependency versions, and one image;
   Accepted settling work shares one attempt-owned full-store hold per physical stream, across request continuations and start/minute passes.
   Capacity comes from a leader's finite byte limit and stored-byte count; only increased positive room releases the oldest waiting work, which rereads durable state before deciding again.
   An ended caller does not erase accepted work, but an ended serving attempt never transfers its connections or continuations to the replacement.
+  Clearing a pending expiry, loss or refusal and settling its stored SEND share one revision-guarded lease-bucket batch, so a crash cannot erase the pending decision before the SEND records completion.
+  For a stored SEND, a pending wake holds that batch even when the sender notice is already stored.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
