@@ -240,8 +240,10 @@ function merge(shell: Shell, branches: readonly Shell[]): void {
   });
   shell.cwdChanged = branches.some((branch) => branch.cwdChanged);
   shell.forgotten = branches.find((branch) => branch.forgotten !== undefined)?.forgotten;
-  const positional = branches.map((branch) => json(branch.positional));
-  if (!positional.every((each) => each === positional[0])) shell.positional = undefined;
+  const positional = branches[0]?.positional;
+  shell.positional = branches.every((branch) => json(branch.positional) === json(positional))
+    ? positional
+    : undefined;
   const functionNames = new Set<string>();
   for (const branch of branches)
     for (const name of branch.functions.keys()) functionNames.add(name);

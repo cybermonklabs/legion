@@ -177,6 +177,26 @@ describe("a variable holds at a source what the shell gives it there", () => {
     expect(both.read).toContain("scripts/e2e/demo.sh");
   });
 
+  test("arguments that every branch sets alike are the ones a source after them reads", () => {
+    const scanned = (second: string) =>
+      scan([
+        entry(
+          bindRoot,
+          'set -- "$root/scripts/e2e/lib/before.sh"',
+          `if [ -n "$x" ]; then set -- "$root/scripts/e2e/lib/after.sh"; else set -- "$root/scripts/e2e/lib/${second}.sh"; fi`,
+          '. "$1"'
+        ),
+        ...["before", "after", "other"].map((name) => library(`scripts/e2e/lib/${name}.sh`)),
+      ]);
+    expect(scanned("after")).toMatchObject({
+      read: ["scripts/e2e/entry.sh", "scripts/e2e/lib/after.sh"],
+      refused: [],
+    });
+    expect(scanned("other").refused).toEqual([
+      'scripts/e2e/entry.sh:5: . "$1": $1, an argument here, is not known',
+    ]);
+  });
+
   test("a variable bound in a function is bound once the function runs, and not before", () => {
     const uncalled = scan([
       entry(`set_dir() { ${bindDir}; }`, '. "$dir/demo.sh"'),
