@@ -13,6 +13,10 @@ body: |-
   HTTP response shape do not change.
   The failed-run notice fixture test compares its parsed value as unknown with the unchanged
   input payload, retaining the full equality and zero-run refusal checks under strict types.
+  `@legion/contracts/going` exports the existing Going words, bounds and event types without
+  loading the root contract barrel. `dispatch-api-constants` exports
+  `AGENT_INTERRUPT_NO_ANSWER_CAUSES` and `readAgentInterruptNoAnswerCause`, a synchronous reader
+  that returns a known Stop cause only from an `AGENT_NO_ANSWER` response with text in `error`.
 time: 2026-12-18T22:09:02Z
 custom:
   Issue: INFRA-9239

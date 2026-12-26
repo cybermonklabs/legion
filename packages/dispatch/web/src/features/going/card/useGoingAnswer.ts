@@ -9,7 +9,7 @@ import {
   GOING_EVENT_REPLACE,
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
-} from "@legion/contracts";
+} from "@legion/contracts/going";
 import { sleep } from "@legion/contracts/dispatch-api-constants";
 
 import { readEventStream } from "../../../api/event-stream";

@@ -23,6 +23,8 @@ body: |-
   Test tracing records actual batch completions, and stream timing waits for its real terminal
   frame before advancing the held clock. Stored-format answers include the document scope from
   the existing pinned-base capture without changing whole-answer comparison.
+  Dispatch's Going surfaces load their plain contract values from the Going leaf, and API errors
+  read Stop no-answer causes synchronously without loading the response schema barrel.
 time: 2026-12-18T22:25:00Z
 custom:
   Issue: INFRA-9239
