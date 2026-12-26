@@ -20,8 +20,9 @@ import (
 )
 
 type issueCloseInput struct {
-	RequestID        string `json:"request_id" required:"true" format:"uuid"`
-	ExpectedRevision *int64 `json:"expected_revision" required:"true" minimum:"0"`
+	RequestID        string  `json:"request_id" required:"true" format:"uuid"`
+	ExpectedRevision *int64  `json:"expected_revision" required:"true" minimum:"0"`
+	Reason           *string `json:"reason,omitempty"`
 }
 
 type issueCloseActor struct {
@@ -46,6 +47,7 @@ type issueCloseRecord struct {
 	Revision         int64           `json:"revision" minimum:"0"`
 	AnsweredAt       time.Time       `json:"answered_at"`
 	reasonDetails    []closeReasonDetail
+	requestReason    string
 }
 
 type closeReasonDetail struct {
@@ -82,7 +84,7 @@ type issueCloseState struct {
 	Revision    int64               `json:"revision" minimum:"0"`
 	State       string              `json:"state" enum:"open,closed"`
 	Blockers    []issueCloseBlocker `json:"blockers" nullable:"false"`
-	Disposition *string             `json:"disposition" enum:"verified,ordinary"`
+	Disposition *string             `json:"disposition" enum:"verified,ordinary,cancelled"`
 	Request     *issueCloseRecord   `json:"request"`
 }
 
@@ -115,12 +117,12 @@ func closeActorOf(actor model.Actor) issueCloseActor {
 	return issueCloseActor{Kind: actor.Kind, ID: actor.ID}
 }
 
-const closeRecordColumns = `issue_key, request_id::text, expected_revision, actor->>'kind', actor->>'id', outcome, code, reason, revision, answered_at, children`
+const closeRecordColumns = `issue_key, request_id::text, expected_revision, actor->>'kind', actor->>'id', outcome, code, reason, revision, answered_at, children, request_reason`
 
 func scanCloseRecord(row pgx.Row) (issueCloseRecord, error) {
 	var record issueCloseRecord
 	err := row.Scan(&record.Issue, &record.RequestID, &record.ExpectedRevision, &record.Actor.Kind, &record.Actor.ID,
-		&record.Outcome, &record.Code, &record.Reason, &record.Revision, &record.AnsweredAt, &record.reasonDetails)
+		&record.Outcome, &record.Code, &record.Reason, &record.Revision, &record.AnsweredAt, &record.reasonDetails, &record.requestReason)
 	return record, err
 }
 
@@ -148,8 +150,8 @@ func readNewestCloseRecord(ctx context.Context, q queryer, issue string) (*issue
 	return &record, nil
 }
 
-func refuseChangedCloseRequest(held issueCloseRecord, expected int64, actor issueCloseActor) error {
-	if held.ExpectedRevision == expected && held.Actor == actor {
+func (c *issueCloseRequest) refuseChangedRequest(held issueCloseRecord) error {
+	if held.ExpectedRevision == c.expected && held.Actor == c.actor && held.requestReason == c.reason {
 		return nil
 	}
 	return errorf(apicode.CloseRequestReused, "request_id %s already named a close of %s at revision %d by %s %s: "+
@@ -161,18 +163,27 @@ type issueCloseRequest struct {
 	requestID  string
 	expected   int64
 	actor      issueCloseActor
+	reason     string
+	parentOnly bool
+	cancelled  bool
 	checks     []displaymodel.CheckBlock
 	inclusions map[workflowstore.MergeInclusion]bool
 	sees       func(project string) bool
 	record     *issueCloseRecord
 }
 
+func (c *issueCloseRequest) needsManagingParent() bool {
+	return c != nil && c.parentOnly
+}
+
 func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 	if c == nil {
 		return &model.IssueCloseMark{Disposition: model.IssueCloseOrdinary, Actor: actor}
 	}
-	request := c.requestID
-	return &model.IssueCloseMark{Disposition: model.IssueCloseVerified, RequestID: &request, Actor: actor}
+	if c.cancelled {
+		return &model.IssueCloseMark{Disposition: model.IssueCloseCancelled, RequestID: &c.requestID, Actor: actor, Reason: c.reason}
+	}
+	return &model.IssueCloseMark{Disposition: model.IssueCloseVerified, RequestID: &c.requestID, Actor: actor}
 }
 
 func (c *issueCloseRequest) judge(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) {
@@ -181,26 +192,34 @@ func (c *issueCloseRequest) judge(ctx context.Context, tx pgx.Tx, before model.I
 		return false, err
 	}
 	if found {
-		if err := refuseChangedCloseRequest(held, c.expected, c.actor); err != nil {
+		if err := c.refuseChangedRequest(held); err != nil {
 			return false, err
 		}
 		c.record = &held
 		return true, nil
 	}
 	record := issueCloseRecord{Issue: before.Key, RequestID: c.requestID, ExpectedRevision: c.expected, Actor: c.actor,
-		Revision: int64(before.LastSeq)}
+		Revision: int64(before.LastSeq), requestReason: c.reason}
 	switch {
-	case before.Status == "done":
+	case before.Status == "done" && (c.reason == "" || c.expected == record.Revision):
 		record.Outcome = closeOutcomeAlreadyClosed
 	case c.expected != record.Revision:
-		record.refuse(apicode.CloseRevisionStale, fmt.Sprintf("%s stays open: its revision is %d, not the %d this close expected. "+
-			"Read the issue again and close it at its current revision under a new request_id.", before.Key, record.Revision, c.expected))
+		result := "stays open"
+		if before.Status == "done" {
+			result = "is already closed"
+		}
+		record.refuse(apicode.CloseRevisionStale, fmt.Sprintf("%s %s: its revision is %d, not the %d this close expected. "+
+			"Read the issue again and close it at its current revision under a new request_id.", before.Key, result, record.Revision, c.expected))
 	default:
 		blockers, err := closeBlockers(ctx, tx, before, c.checks, c.sees, c.inclusions)
 		if err != nil {
 			return false, err
 		}
 		if len(blockers) == 0 {
+			return false, nil
+		}
+		if c.reason != "" && blockers[0].code != apicode.CloseChildOpen {
+			c.cancelled = true
 			return false, nil
 		}
 		record.refuse(blockers[0].code, blockers[0].reason)
@@ -211,11 +230,11 @@ func (c *issueCloseRequest) judge(ctx context.Context, tx pgx.Tx, before model.I
 		details = []closeReasonDetail{}
 	}
 	if err := tx.QueryRow(ctx, `
-		insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, code, reason, revision, children)
-		values ($1, $2, $3, jsonb_build_object('kind', $4::text, 'id', $5::text), $6, $7, $8, $9, $10)
+		insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, code, reason, revision, children, request_reason)
+		values ($1, $2, $3, jsonb_build_object('kind', $4::text, 'id', $5::text), $6, $7, $8, $9, $10, $11)
 		returning answered_at
 	`, record.Issue, record.RequestID, record.ExpectedRevision, record.Actor.Kind, record.Actor.ID, record.Outcome,
-		record.Code, record.Reason, record.Revision, details).Scan(&record.AnsweredAt); err != nil {
+		record.Code, record.Reason, record.Revision, details, record.requestReason).Scan(&record.AnsweredAt); err != nil {
 		return false, fmt.Errorf("record close request %s of %s: %w", c.requestID, before.Key, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -231,12 +250,16 @@ func (record *issueCloseRecord) refuse(code apicode.Code, reason string) {
 }
 
 func (c *issueCloseRequest) queueClosed(b *store.WriteBatch, key string) {
-	record := issueCloseRecord{Issue: key, RequestID: c.requestID, ExpectedRevision: c.expected, Actor: c.actor, Outcome: closeOutcomeClosed}
+	record := issueCloseRecord{Issue: key, RequestID: c.requestID, ExpectedRevision: c.expected, Actor: c.actor,
+		Outcome: closeOutcomeClosed, requestReason: c.reason}
+	if c.cancelled {
+		record.Reason = c.reason
+	}
 	b.Queue("record the close request", `
-		insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, code, reason, revision)
-		select key, $2, $3, jsonb_build_object('kind', $4::text, 'id', $5::text), $6, null, '', last_seq from issues where key = $1
+		insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, code, reason, revision, request_reason)
+		select key, $2, $3, jsonb_build_object('kind', $4::text, 'id', $5::text), $6, null, $7, last_seq, $8 from issues where key = $1
 		returning revision, answered_at
-	`, key, c.requestID, c.expected, c.actor.Kind, c.actor.ID, closeOutcomeClosed).QueryRow(func(row pgx.Row) error {
+	`, key, c.requestID, c.expected, c.actor.Kind, c.actor.ID, closeOutcomeClosed, record.Reason, c.reason).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&record.Revision, &record.AnsweredAt); err != nil {
 			return err
 		}

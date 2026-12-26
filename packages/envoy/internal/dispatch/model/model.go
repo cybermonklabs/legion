@@ -2534,12 +2534,15 @@ type IssueEventPayload struct {
 const (
 	IssueCloseVerified = "verified"
 	IssueCloseOrdinary = "ordinary"
+	// IssueCloseCancelled identifies a reasoned close without verified delivery.
+	IssueCloseCancelled = "cancelled"
 )
 
 type IssueCloseMark struct {
 	Disposition string  `json:"disposition"`
 	RequestID   *string `json:"request_id"`
 	Actor       Actor   `json:"actor"`
+	Reason      string  `json:"reason,omitempty"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between

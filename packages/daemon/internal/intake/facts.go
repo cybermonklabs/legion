@@ -86,7 +86,8 @@ type DispatchIssue struct {
 
 	StatusMoveSeq int64
 
-	StatusChanged bool
+	StatusChanged     bool
+	CancelledCloseSeq int64
 
 	LabelSetter string
 

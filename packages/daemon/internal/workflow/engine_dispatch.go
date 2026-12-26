@@ -76,6 +76,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
+	if fact.Status == record.DoneStatus && issue.Parent != nil && fact.CancelledCloseSeq > 0 &&
+		fact.CancelledCloseSeq <= fact.Seq && !issue.Outdates(record.EventSeq, fact.CancelledCloseSeq) {
+		return intake.Result{}, e.leaveCancelledChild(ctx, tx, *issue, fact)
+	}
 	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}

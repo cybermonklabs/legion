@@ -72,28 +72,47 @@ var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
 `) + `, root as (
 	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 )
-select root.depth is not null, coalesce(holder.eligible, false), holder.unproven_issue
+select root.depth is not null, coalesce(holder.eligible, false), holder.unproven_issue, coalesce(holder.proven_parent, false)
 from root
 cross join lateral (
 	select bool_or(` + roleHolderEligibleSQL + `) as eligible,
-		(array_agg(c.key order by c.depth) filter (where not ` + roleHolderEligibleSQL + `))[1] as unproven_issue
+		(array_agg(c.key order by c.depth) filter (where not ` + roleHolderEligibleSQL + `))[1] as unproven_issue,
+		bool_or(c.depth = 1 and h.daemon_proven) as proven_parent
 	from chain c join issue_role_session_holders h on h.issue_key = c.key
 	join projects p on p.key = c.project_key
 	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5
 ) holder`
 
 type childStatusScope struct {
-	managed, architect     bool
-	unprovenArchitectIssue *string
+	managed, architect, provenParent bool
+	unprovenArchitectIssue           *string
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
 	var scope childStatusScope
 	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).
-		Scan(&scope.managed, &scope.architect, &scope.unprovenArchitectIssue); err != nil {
+		Scan(&scope.managed, &scope.architect, &scope.unprovenArchitectIssue, &scope.provenParent); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion status authority on %s: %w", key, err)
 	}
 	return scope, nil
+}
+
+func authorizeManagingParentClose(ctx context.Context, q queryer, writer issueWriter, key, project string, parent *string) error {
+	refuse := func() error {
+		return errorf(apicode.CloseCallerForbidden, "closing %s on behalf of its parent requires the current managing parent's proven architect session", key)
+	}
+	if parent == nil || !writer.actor.Proven || !credentialProvesSession(writer.actor) || writer.credential == nil ||
+		writer.credential.Session != writer.actor.ID || (writer.callerProject != "" && writer.callerProject != project) {
+		return refuse()
+	}
+	scope, err := readChildStatusScope(ctx, q, key, parent, nil, writer.actor.ID)
+	if err != nil {
+		return err
+	}
+	if !scope.provenParent {
+		return refuse()
+	}
+	return nil
 }
 
 func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, attribute bool) (statusAuthorization, error) {

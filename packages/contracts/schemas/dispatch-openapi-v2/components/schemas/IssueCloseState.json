@@ -11,6 +11,7 @@
       "enum": [
         "verified",
         "ordinary",
+        "cancelled",
         null
       ],
       "type": [
