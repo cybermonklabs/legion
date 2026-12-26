@@ -119,6 +119,10 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		candidates = append(candidates, prepared)
 	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
+	ctx, err = w.readTaskGrantChecks(ctx)
+	if err != nil {
+		return err
+	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
 			return err
@@ -133,6 +137,17 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
 	})
+}
+
+func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Context, error) {
+	if w.taskIssues == nil {
+		return ctx, nil
+	}
+	reservations, err := store.ReadOnly(ctx, w.pool, "read reserved admission slots before checking Dispatch", w.records.SlotReservations)
+	if err != nil {
+		return ctx, err
+	}
+	return w.admission.ReadTaskGrantChecks(ctx, reservations)
 }
 
 func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {

@@ -613,6 +613,10 @@ type Store interface {
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
+	SlotReservations(ctx context.Context, tx pgx.Tx) ([]SlotReservation, error)
+	ReserveAdmissionSlot(ctx context.Context, tx pgx.Tx, issue Issue, slot Slot, revision int64) (SlotReservation, error)
+	ReleaseAdmissionReservation(ctx context.Context, tx pgx.Tx, reservation SlotReservation) error
+	ReleaseStaleAdmissionReservations(ctx context.Context, tx pgx.Tx, project string) error
 
 	MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error
 

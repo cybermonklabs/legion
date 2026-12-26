@@ -14,12 +14,13 @@ import (
 )
 
 type passRead struct {
-	tx      pgx.Tx
-	writes  int64
-	counted bool
-	issues  []record.Issue
-	slots   []record.Slot
-	facts   record.LineFacts
+	tx           pgx.Tx
+	writes       int64
+	counted      bool
+	issues       []record.Issue
+	slots        []record.Slot
+	reservations slotReservations
+	facts        record.LineFacts
 }
 
 type passJudgement struct {
@@ -40,7 +41,11 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	if err != nil {
 		return passRead{}, err
 	}
-	return passRead{tx: tx, writes: writes, counted: counted, issues: issues, slots: slots, facts: facts}, nil
+	pending, err := a.readSlotReservations(ctx, tx)
+	if err != nil {
+		return passRead{}, err
+	}
+	return passRead{tx: tx, writes: writes, counted: counted, issues: issues, slots: slots, reservations: pending, facts: facts}, nil
 }
 
 func (a *operation) judged(read passRead, rows map[string]blockers.Row, facts record.LineFacts, line []record.LineEntry, dropped []record.HeldIssue) *passJudgement {

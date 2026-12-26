@@ -110,6 +110,7 @@ go_library(
         "step_starts.go",
         "stop.go",
         "store.go",
+        "store_admission_reservations.go",
         "store_assignments.go",
         "store_claim_readers.go",
         "store_design_gates.go",

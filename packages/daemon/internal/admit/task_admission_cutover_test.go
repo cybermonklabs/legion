@@ -237,16 +237,44 @@ func testReturnedSlotAuthority(t *testing.T) {
 			})
 			ctx := admission.ReadTaskAdmission(t.Context(), []string{root, member})
 			pastAdmissionRead = true
+			runPass := func(ctx context.Context) {
+				t.Helper()
+				if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runPass(ctx)
+			if holdsSlot(t, pool, member) || len(workerStartsOf(t, pool, member)) != 0 {
+				t.Fatal("reservation granted a slot or queued a worker before the Dispatch check")
+			}
+			reservations, err := store.ReadOnly(ctx, pool, "read the member's admission reservation", record.NewStore().SlotReservations)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantPending := tc.wantSlot || tc.dispatchChanged || tc.stopped
+			if (len(reservations) != 0) != wantPending || len(reservations) > 1 {
+				t.Fatalf("reservations = %+v, want one pending reservation = %t", reservations, wantPending)
+			}
+			if wantPending && (reservations[0].ID == "" || reservations[0].Issue != member ||
+				reservations[0].Revision != tc.revision || reservations[0].Index != 1) {
+				t.Fatalf("reserved the wrong issue, revision or index: %+v", reservations[0])
+			}
+			ctx, err = admission.ReadTaskGrantChecks(ctx, reservations)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if tc.stopped {
 				if _, err := pool.Exec(t.Context(), `update issues set stopped_by = $1 where key = $2`, root, member); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
-				return err
-			}); err != nil {
-				t.Fatal(err)
+			runPass(ctx)
+			pending, err := store.ReadOnly(ctx, pool, "read reservations after the grant or refusal", record.NewStore().SlotReservations)
+			if err != nil || len(pending) != 0 {
+				t.Fatalf("completed check still reserves a slot: %+v (%v)", pending, err)
 			}
 			if got := holdsSlot(t, pool, member); got != tc.wantSlot {
 				t.Fatalf("the returning member holds a slot = %t, want %t", got, tc.wantSlot)

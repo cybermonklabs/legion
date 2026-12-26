@@ -700,11 +700,14 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 		return false
 	}
 	issues, facts := judged.issues, judged.judgedFacts
-	own := record.OwnSlots(issues, judged.slots)
+	own := record.OwnSlots(issues, judged.reservations.withSlots(judged.slots))
 	rule := facts.Rule.OrMain()
 	held := record.HoldersOf(issues, own)
 	taking := 0
 	for _, candidate := range judged.line {
+		if _, pending := judged.reservations[candidate.Issue.Key]; pending {
+			continue
+		}
 		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
 			rule.StartsOutsideCap(candidate.Issue) {
 			continue
@@ -1984,7 +1987,15 @@ func (a *Admission) logSlot(ctx context.Context, change, issue string, inUse int
 }
 
 func (a *Admission) grantSlot(ctx context.Context, tx pgx.Tx, issue record.Issue, slots []record.Slot, now time.Time) (record.Slot, error) {
-	slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(slots), AdmittedAt: now}
+	pending, err := a.readSlotReservations(ctx, tx)
+	if err != nil {
+		return record.Slot{}, err
+	}
+	slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(pending.withSlots(slots)), AdmittedAt: now}
+	return a.putAdmissionSlot(ctx, tx, issue, slot)
+}
+
+func (a *Admission) putAdmissionSlot(ctx context.Context, tx pgx.Tx, issue record.Issue, slot record.Slot) (record.Slot, error) {
 	if err := a.store.PutSlot(ctx, tx, slot); err != nil {
 		return record.Slot{}, fmt.Errorf("put admission slot for %s: %w", issue.Key, err)
 	}
@@ -2006,6 +2017,13 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 	var now time.Time
 	for _, issue := range issues {
 		if b := issue.LiveSlotBinding(); b == nil || !b.Owed {
+			continue
+		}
+		pending, err := a.readSlotReservations(ctx, tx)
+		if err != nil {
+			return false, err
+		}
+		if _, reserved := pending[issue.Key]; reserved {
 			continue
 		}
 		if store.InAdmission(ctx) {
@@ -2173,6 +2191,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := store.LockAdmission(ctx, tx); err != nil {
 		return 0, nil, err
 	}
+	pending, refused, err := a.settleSlotReservations(ctx, tx)
+	if err != nil {
+		return 0, nil, err
+	}
+	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]bool)
 	if err := a.observePendingRank(ctx, tx); err != nil {
 		return 0, nil, err
 	}
@@ -2269,7 +2292,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			return 0, released, err
 		}
 		if !facts.RankFallback {
-			line = rankedAdmissionPrefix(line, facts.RankRanked)
+			line = pending.rankedPrefix(line, facts.RankRanked)
 		}
 	} else if facts.RankRefresh {
 		a.askRank(ctx, rankAskOf(a.project, judgement))
@@ -2279,18 +2302,19 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	waits := a.readWaits()
 	if !facts.RankCurrent && !facts.RankFallback {
-		waits.stop(judgement.line[len(line):])
+		waits.stop(judgement.line[len(rankedAdmissionPrefix(judgement.line, facts.RankRanked)):])
 	}
 	for {
 		stopped := false
 		rule := facts.Rule.OrMain()
-		held := record.HoldersOf(issues, slots)
+		held := record.HoldersOf(issues, pending.withSlots(slots))
 		opened, resumed := false, false
 		moves.round()
 		for at, candidate := range line {
 			issue := candidate.Issue
 			place := at + 1
-			if heldKeys(issue.Key) || facts.StoppedIssues[issue.Key] {
+			reservation, reserved := pending[issue.Key]
+			if refused[issue.Key] || heldKeys(issue.Key) || facts.StoppedIssues[issue.Key] {
 				moves.pass(candidate, place, record.PassedHeldKey)
 				waits.stop(line[at : at+1])
 				continue
@@ -2319,7 +2343,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			takes := slotFor(candidate, facts)
-			if reason := a.capHold(candidate, held, facts, gate); reason != "" {
+			if reason := a.capHold(candidate, held, facts, gate); !reserved && reason != "" {
 				if takes && rule.StartsOutsideCap(issue) {
 					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),
 						"other_holders", held.Capped, "cap", a.cap)
@@ -2380,18 +2404,31 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
-			if takes && canonical && a.taskGrantCurrent != nil {
+			if reserved {
+				read, known := knownTaskAdmission(ctx, issue)
+				if !takes || !canonical || !known || read.err != nil || read.revision != reservation.Revision || !checked[reservation.ID] {
+					moves.pass(candidate, place, record.PassedHeldKey)
+					continue
+				}
+			} else if takes && canonical && a.taskGrantCurrent != nil {
 				read, _ := knownTaskAdmission(ctx, issue)
-				if read.err == nil {
-					current, err := a.taskGrantCurrent(ctx, issue.Key, read.revision)
+				if read.err == nil && !(candidate.Kind == record.LineQueuedRoot && store.InAdmission(ctx) && issue.MembersOwed) {
+					stands, err := lockIssueForAdmission(ctx, tx, issue)
 					if err != nil {
-						return admitted, released, fmt.Errorf("check the Dispatch revision before granting a slot to %s: %w", issue.Key, err)
+						return admitted, released, err
 					}
-					if !current {
-						a.readTaskAfterCommit(ctx, issue.Key)
-						moves.pass(candidate, place, record.PassedHeldKey)
-						continue
+					if stands {
+						slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(pending.withSlots(slots)), AdmittedAt: a.now()}
+						r, err := a.store.ReserveAdmissionSlot(ctx, tx, issue, slot, read.revision)
+						if err != nil {
+							return admitted, released, err
+						}
+						pending[issue.Key] = r
+						held.Add(issue)
+						a.fact.owes, a.fact.wrote = true, true
 					}
+					moves.pass(candidate, place, record.PassedHeldKey)
+					continue
 				}
 			}
 			if candidate.Kind == record.LineQueuedRoot {
@@ -2479,12 +2516,22 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				return admitted, released, err
 			}
 			if takes {
-				slot, err := a.grantSlot(ctx, tx, issue, slots, now)
+				var slot record.Slot
+				var err error
+				if reserved {
+					if err = a.store.ReleaseAdmissionReservation(ctx, tx, reservation); err != nil {
+						return admitted, released, err
+					}
+					slot, err = a.putAdmissionSlot(ctx, tx, issue, reservation.Slot)
+					delete(pending, issue.Key)
+				} else {
+					slot, err = a.grantSlot(ctx, tx, issue, slots, now)
+					held.Add(issue)
+				}
 				if err != nil {
 					return admitted, released, err
 				}
 				slots = append(slots, slot)
-				held.Add(issue)
 				a.logSlot(ctx, "taken", issue.Key, held.Total())
 				moves.give(issue.Key, candidate.Kind, held.Total())
 				if rule.StartsOutsideCap(issue) {
@@ -2598,8 +2645,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				return admitted, released, err
 			}
 			if !facts.RankFallback {
-				line = rankedAdmissionPrefix(line, facts.RankRanked)
-				waits.stop(judgement.line[len(line):])
+				line = pending.rankedPrefix(line, facts.RankRanked)
+				waits.stop(judgement.line[len(rankedAdmissionPrefix(judgement.line, facts.RankRanked)):])
 			}
 		}
 	}
