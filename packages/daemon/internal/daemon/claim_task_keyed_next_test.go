@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -39,7 +38,7 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	var held api.OperatorClaim
 	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
 		held = r.d.claim(agent.token)
-		return (held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)) &&
+		return held.State == string(api.ClaimRunning) && !held.InTurn &&
 			held.Pending != nil && held.Pending.ID == prompt.DeliveryID && held.Pending.ConfirmedAt == nil
 	}) {
 		view, _ := json.Marshal(held)

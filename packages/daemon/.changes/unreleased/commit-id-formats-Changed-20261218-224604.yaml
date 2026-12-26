@@ -19,6 +19,8 @@ body: >-
   tmux host's older jj is refused.
   The keyed-agent delivery and running-task text tests give their waiting tasks the implementer
   step required to prepare a pull request.
+  The keyed-agent delivery test observes the public running state and requires no active turn
+  before asking for the same unconfirmed delivery.
 time: 2026-12-18T22:46:04Z
 custom:
     Issue: commit-id-formats
