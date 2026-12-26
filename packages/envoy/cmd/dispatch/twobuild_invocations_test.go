@@ -398,10 +398,11 @@ func mixedBuildRequireStateAcross(t *testing.T, builds *twoBuilds, older, curren
 	if closed != 1 || reasoned != 1 {
 		t.Fatalf("the older reader sees %d closes and %d reason-bearing updates, want one each", closed, reasoned)
 	}
+	openIssue, _ := older.createIssueIn(t, project, "An ordinary write after the reason events", "The spec.")
 	retitle := fmt.Sprintf(`{"title":%q}`, "The older build still writes after the reason-bearing events")
-	plain := asKeyed(dispatchTestLogin, "after-reason-"+issue)
-	written := older.send(t, http.MethodPatch, "/api/v2/issues/"+issue, retitle, plain)
-	repeated := current.send(t, http.MethodPatch, "/api/v2/issues/"+issue, retitle, plain)
+	plain := asKeyed(dispatchTestLogin, "after-reason-"+openIssue)
+	written := older.send(t, http.MethodPatch, "/api/v2/issues/"+openIssue, retitle, plain)
+	repeated := current.send(t, http.MethodPatch, "/api/v2/issues/"+openIssue, retitle, plain)
 	if written.status != http.StatusOK || repeated.status != http.StatusOK || repeated.header.Get("Idempotency-Replayed") != "?1" {
 		t.Fatalf("ordinary keyed writes no longer cross builds after reason events: first=%s repeated=%s", written, repeated)
 	}
