@@ -134,6 +134,20 @@ async function recovers(f: Fixture) {
   expect(after.values).toEqual(baseline);
 }
 
+test("the should-move card reads the same default checkpoint the check-in resolves, not the window start", async () => {
+  const f = await overviewFixture();
+  try {
+    const overview = overviewSchema.parse((await f.get("/api/overview")).body);
+    const checkin = checkinSchema.parse((await f.get("/api/overview/checkin")).body);
+    // The default checkpoint is the reader's last comment, so it is not the window start.
+    expect(checkin.checkpoint.at).toBe(iso(to - 16 * hour));
+    expect(checkin.checkpoint.at).not.toBe(iso(from));
+    expect(overview.work.shouldMove.checkpoint).toBe(checkin.checkpoint.at);
+  } finally {
+    f.close();
+  }
+});
+
 for (const [name, flip] of [
   ["stamped to another generation", "staleSessions"],
   ["with no periods at all", "noSessions"],
@@ -432,6 +446,7 @@ test("S5 still loading earlier days: the Pulls figures are partial and keep thei
     expect(loading.states).toEqual({
       ...complete,
       merged: "partial",
+      production: "partial",
       openPulls: "partial",
       doneThrough: "partial",
       notMergedThrough: "partial",
@@ -450,6 +465,7 @@ test("S5 complete only from a day before the window (probe F): the open list and
     expect(loading.states).toEqual({
       ...complete,
       openPulls: "partial",
+      production: "partial",
       notMergedThrough: "partial",
     });
     for (const figure of ["openPulls", "notMergedThrough"] as const)
@@ -471,6 +487,7 @@ test("S5 complete only from a day after the cut: every Pulls figure is partial a
     expect(loading.states).toEqual({
       ...complete,
       merged: "partial",
+      production: "partial",
       openPulls: "partial",
       doneThrough: "partial",
       notMergedThrough: "partial",
@@ -612,21 +629,11 @@ test("a checkpoint before the retained start makes Issues done, the records, the
 test("an experiment selection: every issue-record figure is unknown with one reason, never a zero", () =>
   withFixture(async (f) => {
     const experiments = await read(f, { root: null, experiment: "case-one" }, null);
-    const issueRecords = [
-      "merged",
-      "finished",
-      "doneThrough",
-      "openPulls",
-      "notMergedThrough",
-      "records",
-      "recordsThrough",
-      "checkpoint",
-      "counts",
-      "series",
-      "forecast",
-      "agentHours",
-      "workThrough",
-    ] as const;
+    // Every figure of the schema except the three that read no issue record, so a figure added
+    // later is covered here without anyone remembering to list it.
+    const readsNoIssueRecord: readonly Figure[] = ["issues", "sessions", "hosts"];
+    const issueRecords = figures.filter((figure) => !readsNoIssueRecord.includes(figure));
+    expect(issueRecords.length).toBeGreaterThan(readsNoIssueRecord.length);
     for (const figure of issueRecords)
       expect([figure, experiments.states[figure]]).toEqual([figure, "unknown"]);
     const reasons = new Set(issueRecords.map((figure) => experiments.claims[figure].detail));
@@ -830,4 +837,51 @@ test("claim properties: an unknown claim has a reason and no time, a partial one
         ]).toEqual([figure, shape.through, shape.detail]);
       }
     }
+});
+
+const current: SourceState = { state: "current", observed: to, completeFrom: null };
+const base: OverviewSources = {
+  sessions: current,
+  overview: current,
+  pulls: current,
+  deploys: current,
+  hours: current,
+  hosts: [],
+  refreshError: null,
+};
+const ctx: ClaimContext = { experiments: false, from, to };
+
+test("C1: the production claim reads the deploy records, so a missing deploys makes it unknown", () => {
+  const whenPresent = claimsFor(base, ctx).production;
+  expect(whenPresent.state).toBe("complete");
+  const missingDeploys = claimsFor(
+    { ...base, deploys: { state: "missing", reason: "the last refresh did not prepare it" } },
+    ctx
+  ).production;
+  // A claim that ignored the deploy tables would stay complete here.
+  expect(missingDeploys.state).toBe("unknown");
+  expect(missingDeploys.detail).toContain("the last refresh did not prepare it");
+});
+
+test("C2: the production claim keeps its not-placed gap, with the merges and each reason", () => {
+  const claim = claimsFor(
+    {
+      ...base,
+      productionNotKnown: {
+        merges: 3,
+        reasons: [
+          { reason: "the mirror does not hold the merge commit", merges: 2 },
+          { reason: "a changed path lies outside every program folder", merges: 1 },
+        ],
+      },
+    },
+    ctx
+  ).production;
+  expect(claim.state).toBe("partial");
+  const detail = claim.detail ?? expect.unreachable();
+  // The gap names the count and every reason, and says the answer is selection-shaped.
+  expect(detail).toContain("3 of this selection's merges are not known");
+  expect(detail).toContain("the mirror does not hold the merge commit (2)");
+  expect(detail).toContain("a changed path lies outside every program folder (1)");
+  expect(detail).toContain("not a count for a whole repository");
 });
