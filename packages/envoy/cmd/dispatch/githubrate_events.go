@@ -30,6 +30,8 @@ var dispatchGitHubCallers = []string{
 	api.GitHubCaller,
 	api.GitHubProxyCaller,
 	api.ResultsCaller,
+	delivery.ResultsRepairCaller,
+	resultsFillCaller,
 	accesslog.HistoryCaller,
 	string(githubreads.ArchitectureImport),
 	string(githubreads.DeliveryReconcile),

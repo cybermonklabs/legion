@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,10 +88,7 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 			handler, database, _, _ := newRegisteredTestServer(t, options)
 			issue := issueInRepository(t, handler, "RESCK", "acme/widgets", "The results read's GitHub calls")
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-				ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks+"\n"+parityDefaultBranchCheck)
-			if recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)); recorded.Code != http.StatusCreated {
-				t.Fatalf("record k1's pass at %s: status=%d body=%s", headCommit, recorded.Code, recorded.Body.String())
-			}
+				ciCheckBlock("c1", ciCheckKept)+"\n:::check{#k1 when=\"after_merge\"}\nThe branch carries the merge.\n:::\n")
 			writeHead(t, database, "acme/widgets", 7, newHeadCommit, "open", issue.Key)
 			deliverCIRuns(t, options.ciRecord, "acme/widgets", newHeadCommit, []map[string]any{completedRun(71, ciCheckRun, "success")})
 
@@ -105,15 +103,21 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 			}
 
 			keyless, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database})
-			recorded := recordStored(t, keyless, issue.Key, "d1", headCommit)
+			recorded := recordStored(t, keyless, issue.Key, "k1", headCommit)
 			writeKnownMergeOnBase(t, database, "acme/widgets", 8, newHeadCommit, issue.Key, "main", mergeCommit)
 			storeParityBranch(t, database, "acme/widgets", headCommit, true, time.Now())
-			before, sentBefore = kinds.count(), len(github.Requests())
-			d1 := route.checks(t, handler, issue.Key)["d1"]
-			if len(d1.Results) != 1 || d1.Results[0].ID != recorded.ID || d1.Results[0].CommitStands == nil ||
-				d1.Results[0].CommitStands.Answer != model.CommitAtBasis {
-				t.Fatalf("%s: fixed comparison did not place d1's pass %s at basis: %+v", route.name, recorded.ID, d1)
+			if _, found, err := delivery.StoredCommitHolds(t.Context(), database.Pool, "acme/widgets", headCommit, mergeCommit); err != nil || found {
+				t.Fatalf("the pair must start unstored: found=%t, err=%v", found, err)
 			}
+			wantPassAtBasis := func() {
+				k1 := route.checks(t, handler, issue.Key)["k1"]
+				if len(k1.Results) != 1 || k1.Results[0].ID != recorded.ID || k1.Results[0].CommitStands == nil ||
+					k1.Results[0].CommitStands.Answer != model.CommitAtBasis {
+					t.Fatalf("%s: fixed comparison did not place k1's pass %s at basis: %+v", route.name, recorded.ID, k1)
+				}
+			}
+			before, sentBefore = kinds.count(), len(github.Requests())
+			wantPassAtBasis()
 			wantPath := "/repos/acme/widgets/compare/" + headCommit + "..." + mergeCommit
 			sent := github.Requests()[sentBefore:]
 			compares := 0
@@ -138,6 +142,11 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 				if caller != ResultsCaller {
 					t.Errorf("%s: the read's calls to GitHub count under %q; want every one under %q", route.name, callers, ResultsCaller)
 				}
+			}
+			before, sentBefore = kinds.count(), len(github.Requests())
+			wantPassAtBasis()
+			if sent, counted := len(github.Requests())-sentBefore, kinds.count()-before; sent != 0 || counted != 0 {
+				t.Fatalf("%s: the second read sent GitHub %d requests and counted %d, want zero of each", route.name, sent, counted)
 			}
 		})
 	}

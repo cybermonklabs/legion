@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -30,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -40,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -89,7 +93,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		defer fake.mu.Unlock()
 		return fake.coreReset
 	})
-	var answered, requests, checkRunListings, workflowReads atomic.Int64
+	var answered, requests, workflowReads atomic.Int64
 	var repair ciRepairCensus
 	var pathsMu sync.Mutex
 	paths := map[string]int{}
@@ -99,9 +103,23 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return paths[path]
 	}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if !ciResults.serve(w, r) {
-			fake.serve(w, r)
+		if ciResults.serve(w, r) {
+			return
 		}
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") && r.Method == http.MethodGet {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/repos/acme/results/compare/"), strings.HasPrefix(r.URL.Path, "/repos/acme/push-pairs/compare/"):
+				_, _ = fmt.Fprint(w, `{"status":"behind"}`)
+				return
+			case r.URL.Path == "/repos/acme/results", r.URL.Path == "/repos/acme/results-repair":
+				_ = json.NewEncoder(w).Encode(map[string]any{"full_name": strings.TrimPrefix(r.URL.Path, "/repos/"), "default_branch": "main"})
+				return
+			case strings.HasPrefix(r.URL.Path, "/repos/acme/results/commits/") && !strings.HasSuffix(r.URL.Path, "/pulls"):
+				_ = json.NewEncoder(w).Encode(map[string]any{"sha": strings.TrimPrefix(r.URL.Path, "/repos/acme/results/commits/")})
+				return
+			}
+		}
+		fake.serve(w, r)
 	}, Record: func(r *http.Request) {
 		requests.Add(1)
 		if r.URL.Path != "/rate_limit" {
@@ -114,9 +132,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		pathsMu.Lock()
 		paths[r.URL.Path]++
 		pathsMu.Unlock()
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs") {
-			checkRunListings.Add(1)
-		}
 		repair.record(r)
 	}})
 	kinds := &gitHubCallKinds{row: map[string]int{}, seen: map[string]bool{}}
@@ -148,29 +163,14 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
-	t.Cleanup(func() {
-		testwait.Returns(t, "the router's background work to end once the test's lifetime ended", background.Wait)
-	})
-	call := func(t *testing.T, method, path, body string, want int) []byte {
-		t.Helper()
-		request := signedIn(t, httptest.NewRequest(method, "http://dispatch.test"+path, strings.NewReader(body)), dispatchTestLogin)
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Sec-Fetch-Site", "same-origin")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != want {
-			t.Fatalf("%s %s: status %d, want %d: %s", method, path, response.Code, want, response.Body.String())
-		}
-		return response.Body.Bytes()
-	}
+	call := censusAPI(t, appCtx)
 
 	var issue struct{ Key string }
 	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues", `{"project":"CALL","title":"Callers","spec":"A spec\n","repo":"acme/results"}`, http.StatusCreated), &issue); err != nil {
 		t.Fatalf("decode the issue: %v", err)
 	}
 	verification, err := json.Marshal(map[string]string{"name": "verification.md", "content": ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\n" +
-		"The server builds at the head.\n:::\n\n:::check{#c2 surface=\"cli\" run=\"go test ./...\"}\nThe server's tests pass.\n:::\n"})
+		"The server builds at the head.\n:::\n\n:::check{#c2 when=\"after_merge\"}\nThe branch carries the merge.\n:::\n"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,15 +182,36 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if created := call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", string(verification), http.StatusCreated); json.Unmarshal(created, &issueDocument) != nil || issueDocument.Artifact.ID == "" {
 		t.Fatalf("decode the results read's Verification document %s", created)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
-			attribution_whole_read_at)
-		values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now(), clock_timestamp())
-	`, fmt.Sprintf("%040d", 3), issue.Key); err != nil {
-		t.Fatalf("store the head of the issue's pull request: %v", err)
+	const resultsRepo = "acme/results"
+	resultsHead, mergeHead, merge := fmt.Sprintf("%040d", 3), fmt.Sprintf("%040d", 2), fmt.Sprintf("%040d", 12)
+	now := time.Now()
+	for _, head := range []delivery.PullRequestHead{
+		{Number: 3, HeadSHA: resultsHead, HeadRef: "legion/work", State: "open"},
+		{Number: 2, HeadSHA: mergeHead, HeadRef: "legion/merged", State: "merged", MergeCommitSHA: merge, MergedAt: &now},
+	} {
+		head.Repo, head.BaseRef, head.IssueKey = resultsRepo, "main", &issue.Key
+		head.AttributionSource, head.AttributionComplete = "title", true
+		head.Title = issue.Key + ": " + head.HeadRef
+		head.EventAt, head.CheckedAt = &now, &now
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, head); err != nil {
+			t.Fatalf("store the head of pull request %d: %v", head.Number, err)
+		}
+	}
+	if err := delivery.RecordDefaultBranch(t.Context(), database.Pool, resultsRepo, "main", now, "pull_request"); err != nil {
+		t.Fatal(err)
+	}
+	cieventstest.New(t, database.Pool).Head(cieventstest.Run{
+		Repo: resultsRepo, SHA: resultsHead, Name: "go-checks", ID: 9001, SuiteID: 9101, Conclusion: "success",
+	})
+	recordMembership := func(t *testing.T, commit string) {
+		t.Helper()
+		if err := delivery.RecordCommitOnBranch(t.Context(), database.Pool, resultsRepo, "main", commit, true, "", now); err != nil {
+			t.Fatalf("store that main carries %s: %v", commit, err)
+		}
 	}
 	storeResultsPass := func(t *testing.T, commit string) {
 		t.Helper()
+		recordMembership(t, commit)
 		if tag, err := database.Pool.Exec(t.Context(), `
 			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
 				check_sha256, role, commit_sha, verdict, failed, actor)
@@ -201,6 +222,50 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			t.Fatalf("store c2's pass at %s: %d rows, %v", commit, tag.RowsAffected(), err)
 		}
 	}
+	wantPair := func(t *testing.T, commit string, want bool) {
+		t.Helper()
+		answer, found, err := delivery.StoredCommitHolds(t.Context(), database.Pool, resultsRepo, commit, merge)
+		if err != nil || found != want || (want && answer != delivery.Holds) {
+			t.Fatalf("stored comparison %s...%s = %v, found=%t, error=%v; want a stored yes: %t", commit, merge, answer, found, err, want)
+		}
+	}
+	resultsPath := "/api/v1/issues/" + issue.Key + "/results"
+	checksPath := "/api/v2/issues/" + issue.Key + "/checks"
+	wantResults := func(t *testing.T, path, commit string) {
+		t.Helper()
+		raw := call(t, http.MethodGet, path, "", http.StatusOK)
+		var response struct {
+			Checks []displaymodel.CheckBlock `json:"checks"`
+			Items  []displaymodel.CheckBlock `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &response); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		checks := append(response.Checks, response.Items...)
+		c1 := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == "c1" })
+		c2 := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == "c2" })
+		if c1 < 0 || checks[c1].CI == nil || checks[c1].CI.State != model.CIStatePass || checks[c1].CI.Commit != resultsHead {
+			t.Fatalf("%s did not return the stored CI pass at %s: %s", path, resultsHead, raw)
+		}
+		if c2 < 0 || !slices.ContainsFunc(checks[c2].Results, func(result displaymodel.CheckResult) bool {
+			return result.CommitSHA == commit && result.CommitStands != nil && result.CommitStands.Answer == model.CommitAtBasis
+		}) {
+			t.Fatalf("%s did not place c2's pass at %s on the chosen basis: %s", path, commit, raw)
+		}
+	}
+	miss := func(t *testing.T, path, commit string) {
+		t.Helper()
+		storeResultsPass(t, commit)
+		wantPair(t, commit, false)
+		pair := "/repos/" + resultsRepo + "/compare/" + commit + "..." + merge
+		sent := sentTo(pair)
+		wantResults(t, path, commit)
+		if got := sentTo(pair) - sent; got != 1 {
+			t.Fatalf("%s sent %d comparisons of %s, want one", path, got, pair)
+		}
+		wantPair(t, commit, true)
+	}
+	v1Miss, v2Miss := fmt.Sprintf("%040d", 13), fmt.Sprintf("%040d", 15)
 	botHead, botResultCommit := fmt.Sprintf("%040d", 4), fmt.Sprintf("%040d", 14)
 	var botIssue struct{ Key string }
 	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues",
@@ -357,21 +422,18 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		name, caller, kind string
 		drive              func(t *testing.T)
 	}{
-		{"results_v1", "the results read of GET /api/v1/issues/{key}/results", "results", func(t *testing.T) {
-			storeResultsPass(t, fmt.Sprintf("%040d", 13))
-			listed := checkRunListings.Load()
-			call(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", "", http.StatusOK)
-			if listings := checkRunListings.Load() - listed; listings != 0 {
-				t.Errorf("the v1 results read listed check runs %d times; want none, the route reading CI from Dispatch's record", listings)
-			}
+		{"results_v1_comparison_miss", "the v1 results read's missing fixed comparison", "results", func(t *testing.T) {
+			miss(t, resultsPath, v1Miss)
 		}},
-		{"results_v2", "the results read of GET /api/v2/issues/{key}/checks", "results", func(t *testing.T) {
-			storeResultsPass(t, fmt.Sprintf("%040d", 15))
-			listed := checkRunListings.Load()
-			call(t, http.MethodGet, "/api/v2/issues/"+issue.Key+"/checks", "", http.StatusOK)
-			if listings := checkRunListings.Load() - listed; listings != 0 {
-				t.Errorf("the v2 checks read listed check runs %d times; want none, the route reading CI from Dispatch's record", listings)
-			}
+		{"results_v2_comparison_miss", "the v2 checks read's missing fixed comparison", "results", func(t *testing.T) {
+			miss(t, checksPath, v2Miss)
+		}},
+		{"result_record_settle", "the result write's settle of a missing fixed comparison", "api", func(t *testing.T) {
+			commit := fmt.Sprintf("%040d", 16)
+			recordMembership(t, commit)
+			wantPair(t, commit, false)
+			call(t, http.MethodPost, resultsPath, fmt.Sprintf(`{"check":"c2","verdict":"pass","commit":%q}`, commit), http.StatusCreated)
+			wantPair(t, commit, true)
 		}},
 		{"proxy", "the GitHub proxy, GET /api/github/rest/*", "proxy", func(t *testing.T) {
 			call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
@@ -448,6 +510,31 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
 			})
 		}},
+		{"github_intake_push_pairs", "the GitHub intake's comparison of a stored no at a pushed tip", "webhook_intake", func(t *testing.T) {
+			const repo, branch = "acme/push-pairs", "main"
+			before, after, commit := fmt.Sprintf("%040d", 91), fmt.Sprintf("%040d", 92), fmt.Sprintf("%040d", 93)
+			ctx := t.Context()
+			start := time.Now().Add(-time.Minute)
+			if _, _, err := delivery.RecordBranchTip(ctx, database.Pool, repo, branch, before, start); err != nil {
+				t.Fatal(err)
+			}
+			if err := delivery.RecordCommitOnBranch(ctx, database.Pool, repo, branch, commit, false, before, start); err != nil {
+				t.Fatal(err)
+			}
+			ack := consumer(bus.DispatchDeliveryDurable).AckFloor.Consumer
+			publishGitHubEvent(t, eventPublisher, contracts.GithubPushSubject("acme", "push-pairs", "branch", branch), map[string]string{
+				"kind": "push", "repo": repo, "ref": "refs/heads/" + branch, "before": before, "after": after,
+				contracts.GithubPushForcedField: "true",
+			})
+			testwait.Eventually(t, "the GitHub intake to acknowledge the push", func() bool {
+				events := consumer(bus.DispatchDeliveryDurable)
+				return events != nil && events.AckFloor.Consumer > ack && events.NumAckPending == 0
+			})
+			got, _, err := delivery.StoredOnBranch(ctx, database.Pool, repo, branch, commit)
+			if err != nil || got != delivery.OnBranchYes || sentTo("/repos/"+repo+"/compare/"+after+"..."+commit) != 1 {
+				t.Fatalf("the push did not compare %s at %s and store a yes: %v, %v", commit, after, got, err)
+			}
+		}},
 		{"job_intake", "the job intake's read of a tracked deploy run's jobs", "webhook_intake", func(t *testing.T) {
 			before := answered.Load()
 			publishGitHubEvent(t, eventPublisher, "notifications.github.acme.deploy.job.9001.completed", map[string]string{
@@ -492,6 +579,37 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(record).FirstPassAtStart().
 					Run(ctx, reconcileLeases)
 			})
+		}},
+		{"results_repair", "the delivery reconcile's repair of an unread results fact", "results_repair", func(t *testing.T) {
+			const repo = "acme/results-repair"
+			pool := storetest.Open(t).Pool
+			ctx := t.Context()
+			if err := delivery.StoreUnread(ctx, pool, delivery.MissingFact{Kind: delivery.FactDefaultBranch, Repo: repo},
+				delivery.UnreadReadFailed, "census", fmt.Errorf("a previous read failed")); err != nil {
+				t.Fatal(err)
+			}
+			repairCallers, err := pool.Leases()
+			if err != nil {
+				t.Fatal(err)
+			}
+			repairLeases, err := repairCallers.For("delivery reconcile")
+			if err != nil {
+				t.Fatal(err)
+			}
+			leasedPass(t, "the results repair", func(ctx context.Context, record githubreads.Recorder) {
+				delivery.NewReconcile(pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(record).FirstPassAtStart().Run(ctx, repairLeases)
+			})
+			branch, found, err := delivery.StoredDefaultBranch(ctx, pool, repo)
+			if err != nil || !found || branch.Branch != "main" {
+				t.Fatalf("the results repair did not replace the unread branch with main: %+v, found=%t, error=%v", branch, found, err)
+			}
+		}},
+		{"results_history_fill", "the history fill's read of a missing fixed comparison", "results_history_fill", func(t *testing.T) {
+			commit := fmt.Sprintf("%040d", 17)
+			storeResultsPass(t, commit)
+			wantPair(t, commit, false)
+			runCensusResultsFill(t, appCtx.APIDeps())
+			wantPair(t, commit, true)
 		}},
 		{"parent_pull_requests", "the delivery reconcile's read of a fork's parent's pull request (delivery.Reconcile.ReadParentPullRequests)", "parent_pull_requests", func(t *testing.T) {
 			const fork, parent = "acme/parent-pull-requests-fork", "acme-upstream/widgets"
@@ -624,6 +742,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			settle(t)
 			kinds.take()
+			before := requests.Load()
 			row.drive(t)
 			settle(t)
 			counted := kinds.take()
@@ -631,9 +750,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if len(counted) == 0 {
 				t.Fatalf("%s made no call to GitHub the counter recorded", row.caller)
 			}
+			if row.kind == "results" && requests.Load()-before != int64(counted["results"]) {
+				t.Errorf("%s sent %d requests, of which %d counted under results; want all of them", row.caller, requests.Load()-before, counted["results"])
+			}
 			others := 0
 			for kind := range counted {
-				if kind != row.kind && kind != historyKind {
+				if kind != row.kind && !(kind == historyKind && row.kind != "results") {
 					others++
 				}
 			}
@@ -649,6 +771,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		name  string
 		drive func(t *testing.T)
 	}{
+		{"results_v1", func(t *testing.T) {
+			wantResults(t, resultsPath, v1Miss)
+		}},
+		{"results_v2", func(t *testing.T) {
+			wantResults(t, checksPath, v2Miss)
+		}},
 		{"merge_bot_issue_results", func(t *testing.T) {
 			stepBot(t, "acme/bot-issue-results", false)
 		}},
@@ -692,6 +820,205 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Errorf("%s made %d GitHub requests, counted as %v; want none", row.name, calls, counted)
 			}
 		})
+	}
+}
+
+func censusAPI(t *testing.T, appCtx *routes.AppContext) func(*testing.T, string, string, string, int) []byte {
+	t.Helper()
+	handler, background := routes.New(appCtx)
+	t.Cleanup(func() {
+		testwait.Returns(t, "the router's background work to end once the test's lifetime ended", background.Wait)
+	})
+	return func(t *testing.T, method, path, body string, want int) []byte {
+		t.Helper()
+		request := signedIn(t, httptest.NewRequest(method, "http://dispatch.test"+path, strings.NewReader(body)), dispatchTestLogin)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Sec-Fetch-Site", "same-origin")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("%s %s: status %d, want %d: %s", method, path, response.Code, want, response.Body.String())
+		}
+		return response.Body.Bytes()
+	}
+}
+
+func TestResultsFillAsksGitHubEachKeyOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		size int
+	}{{"a complete pull request commit list", 2}, {"a pull request past the 250-commit list", 251}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testCensusFillHistory(t, row.size)
+		})
+	}
+}
+
+func testCensusFillHistory(t *testing.T, size int) {
+	t.Helper()
+	const repo, project = "acme/fill", "FILL"
+	ctx := t.Context()
+	database := storetest.Open(t)
+	cieventstest.ServeForTest(t, database.Pool)
+	if _, err := database.Pool.Exec(ctx, `insert into projects(key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
+		t.Fatal(err)
+	}
+	boot := resolveWith(t, nil)
+	keyless, err := appContextFor(t, boot, routes.AppContextOptions{Store: database, Lifetime: ctx})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := censusAPI(t, keyless)
+	var issue struct{ Key string }
+	if raw := seed(t, http.MethodPost, "/api/v1/issues", `{"project":"FILL","title":"Fill the merge history","spec":"A spec\n","repo":"acme/fill"}`, http.StatusCreated); json.Unmarshal(raw, &issue) != nil || issue.Key == "" {
+		t.Fatalf("decode the seeded issue: %s", raw)
+	}
+	path := "/api/v1/issues/" + issue.Key
+	verification := ":::check{#k1 run=\"test\"}\nThe first check reads the result commit.\n:::\n\n:::check{#k2 run=\"test\"}\nThe second check reads the same commit.\n:::\n"
+	seed(t, http.MethodPost, path+"/artifacts", fmt.Sprintf(`{"name":"verification.md","content":%q}`, verification), http.StatusCreated)
+	commit, head, base, merge := fmt.Sprintf("%040d", 1), fmt.Sprintf("%040d", size), fmt.Sprintf("%040d", 900), fmt.Sprintf("%040d", 901)
+	for _, check := range []string{"k1", "k2"} {
+		seed(t, http.MethodPost, path+"/results", fmt.Sprintf(`{"check":%q,"verdict":"pass","commit":%q,"negative_control":"The broken build failed."}`, check, commit), http.StatusCreated)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	earlier := now.Add(-time.Minute)
+	for _, pull := range []delivery.PullRequestHead{
+		{Number: 51, HeadSHA: fmt.Sprintf("%040d", 902), HeadRef: "legion/earlier", MergeCommitSHA: fmt.Sprintf("%040d", 903), MergedAt: &earlier},
+		{Number: 52, HeadSHA: head, HeadRef: "legion/tidy", MergeCommitSHA: merge},
+	} {
+		pull.Repo, pull.BaseRef, pull.State, pull.IssueKey = repo, "main", "merged", &issue.Key
+		pull.AttributionComplete, pull.AttributionSource = true, "title"
+		pull.Title, pull.URL = issue.Key+": earlier record", fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.Number)
+		pull.EventAt, pull.CheckedAt = &earlier, &earlier
+		if err := delivery.UpsertPullRequestHead(ctx, database.Pool, nil, pull); err != nil {
+			t.Fatalf("seed the stored merge #%d: %v", pull.Number, err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `update pull_request_heads set attribution_rule = 0 where repo = $1 and number = 52`, repo); err != nil {
+		t.Fatalf("give merge #52 the earlier attribution rule that left its merge time missing: %v", err)
+	}
+	prefix := "/repos/" + repo
+	pullPath, pullsPath := prefix+"/pulls/52", prefix+"/commits/"+commit+"/pulls"
+	listPath, historyPath := pullPath+"/commits", prefix+"/compare/"+base+"..."+head
+	repository := map[string]any{"full_name": repo}
+	pull := map[string]any{
+		"number": 52, "title": "Tidy the build", "state": "closed", "merged": true, "commits": size,
+		"html_url":   "https://github.com/" + repo + "/pull/52",
+		"updated_at": now, "merged_at": now, "merge_commit_sha": merge,
+		"base": map[string]any{"ref": "main", "sha": base, "repo": repository},
+		"head": map[string]any{"ref": "legion/tidy", "sha": head, "repo": repository},
+	}
+	commits := make([]map[string]any, size)
+	for i := range commits {
+		message := "A step of the work"
+		if i == 0 {
+			message = "Tidy the build\n\nDispatch: " + issue.Key
+		}
+		commits[i] = map[string]any{"sha": fmt.Sprintf("%040d", i+1), "commit": map[string]string{"message": message}}
+	}
+	fake := &serverRateGitHub{
+		coreReset: now.Add(time.Hour).Unix(), graphQLReset: now.Add(time.Hour).Unix(), coreResetReady: make(chan struct{}),
+	}
+	github := githubtest.NewCounter(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		encode := json.NewEncoder(w).Encode
+		switch r.URL.Path {
+		case prefix:
+			_ = encode(map[string]any{"full_name": repo, "default_branch": "main"})
+		case pullPath:
+			_ = encode(pull)
+		case pullsPath:
+			_ = encode([]map[string]any{pull})
+		case listPath:
+			_ = encode(censusHistoryPage(w, r, commits[max(0, size-250):], 100))
+		case historyPath:
+			_ = encode(map[string]any{"status": "ahead", "total_commits": size, "commits": censusHistoryPage(w, r, commits, 250)})
+		default:
+			fake.serve(w, r)
+		}
+	}})
+	_, pem := githubtest.Key(t)
+	boot = resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": github.URL()})
+	withApp, err := appContextFor(t, boot, routes.AppContextOptions{
+		Store: database, App: &auth.AppConfig{ID: 4242, ClientID: "Iv1.fill", PEM: pem}, Lifetime: ctx,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := censusAPI(t, withApp)
+	before := len(github.Requests())
+	var response struct{ Checks []displaymodel.CheckBlock }
+	if raw := read(t, http.MethodGet, path+"/results", "", http.StatusOK); json.Unmarshal(raw, &response) != nil || len(response.Checks) != 2 {
+		t.Fatalf("decode the unfilled results: %s", raw)
+	}
+	for _, check := range response.Checks {
+		if len(check.Results) != 1 || check.Results[0].CommitStands == nil || check.Results[0].CommitStands.Reason != model.ReasonNotRecorded {
+			t.Fatalf("the unfilled check %s did not report the unrecorded fact: %+v", check.BlockID, check.Results)
+		}
+	}
+	if took := github.Requests()[before:]; len(took) != 0 {
+		t.Fatalf("the unfilled results GET called GitHub: %+v", took)
+	}
+	held, found, err := delivery.MergedPullRequestOf(ctx, database.Pool, repo, 52, delivery.HeadAnswers{})
+	if err != nil || !found || held.HeadSHA != head || held.MergedAt != nil {
+		t.Fatalf("the GET did not leave the stored head and missing merge time as they were: %+v, found=%t, error=%v", held, found, err)
+	}
+
+	runCensusResultsFill(t, withApp.APIDeps())
+	sends := github.Requests()[before:]
+	asked := map[string]int{}
+	for _, request := range sends {
+		switch request.Method + " " + request.Path {
+		case "GET " + prefix + "/installation", "POST /app/installations/1/access_tokens":
+		default:
+			asked[request.Method+" "+request.Path+"?"+request.Query]++
+		}
+	}
+	want := map[string]int{"GET " + prefix + "?": 1, "GET " + pullPath + "?": 1, "GET " + pullsPath + "?page=1&per_page=30": 1}
+	for page := 1; page <= (min(size, 250)+99)/100; page++ {
+		want[fmt.Sprintf("GET %s?page=%d&per_page=100", listPath, page)] = 1
+	}
+	if size > 250 {
+		for page := 1; page <= (size+249)/250; page++ {
+			want[fmt.Sprintf("GET %s?page=%d&per_page=250", historyPath, page)] = 1
+		}
+	}
+	if !maps.Equal(asked, want) {
+		t.Errorf("the fill's fact reads at GitHub: got %v, want %v", asked, want)
+	}
+	held, found, err = delivery.MergedPullRequestOf(ctx, database.Pool, repo, 52, delivery.HeadAnswers{})
+	if err != nil || !found || held.MergedAt == nil || !held.MergedAt.Equal(now) {
+		t.Errorf("the fill did not store the merge time: %+v, found=%t, error=%v", held, found, err)
+	}
+	if branch, found, err := delivery.StoredDefaultBranch(ctx, database.Pool, repo); err != nil || !found || branch.Branch != "main" {
+		t.Errorf("the fill did not store main as the default branch: %+v, found=%t, error=%v", branch, found, err)
+	}
+	if missing, err := api.NewResultsFacts(withApp.APIDeps()).Missing(ctx, issue.Key, nil, true); err != nil || len(missing) != 0 {
+		t.Errorf("the fill left facts missing: %v, %v", missing, err)
+	}
+}
+
+func censusHistoryPage(w http.ResponseWriter, r *http.Request, commits []map[string]any, perPage int) []map[string]any {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	start := min((max(1, page)-1)*perPage, len(commits))
+	end := min(start+perPage, len(commits))
+	if end < len(commits) {
+		githubtest.LinkNextPage(w, r, page+1)
+	}
+	return commits[start:end]
+}
+
+func runCensusResultsFill(t *testing.T, deps api.Deps) {
+	t.Helper()
+	var output strings.Builder
+	run := &resultsFillRun{
+		pool: deps.Store.Pool, settler: api.NewResultsFacts(deps), clock: clock.Real(),
+		share: &delivery.SendAllowance{Pool: deps.Store.Pool, Name: delivery.ResultsRepairAllowance, PerHour: 240},
+		sends: func() map[string]int { return nil }, out: &output, errOut: &output,
+	}
+	if code := run.run(t.Context()); code != 0 {
+		t.Fatalf("the history fill exited %d: %s", code, output.String())
 	}
 }
 
