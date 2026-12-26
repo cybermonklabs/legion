@@ -531,9 +531,13 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 				}
 				return w.launchSelectedTask(ctx, snapshot, slot)
 			}
+			var repository *string
+			if !tc.taken {
+				repository = new("acme/widgets")
+			}
 			first := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, TeamIssue: teamIssue, Current: true,
 				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: agent, Workspace: &own}}
-			if err := launch(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{first}}, first); err != nil {
+			if err := launch(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Repository: repository, Open: true, Attempts: []dispatch.WorkflowAttempt{first}}, first); err != nil {
 				t.Fatal(err)
 			}
 			launched, found, err := st.LatestTaskLaunch(ctx, issue, "build", custodyTestAttempt)
@@ -557,7 +561,7 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 					t.Fatalf("initial process starts = %+v, want one in its pod", starts)
 				}
 				branch := starts[0].Spec.Place.Branch
-				if err := launch(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{first}}, first); err != nil {
+				if err := launch(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Repository: repository, Open: true, Attempts: []dispatch.WorkflowAttempt{first}}, first); err != nil {
 					t.Fatal(err)
 				}
 				if pending := m.View().Claim.Pending; pending == nil || !strings.Contains(pending.Task, "Working copy: your own, on branch "+branch+";") {
@@ -577,7 +581,7 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 			nextAttempt := dispatch.WorkflowAttempt{ID: nextPlacedAttempt, TaskKey: "build", TeamRun: take.TeamRun, TeamIssue: teamIssue, Current: true, Previous: custodyTestAttempt,
 				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: agent, Workspace: &workspace}}
 			slot.Attempt, slot.ReadinessRevision = nextPlacedAttempt, 7
-			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Repository: repository, Open: true,
 				Attempts: []dispatch.WorkflowAttempt{first, nextAttempt}}
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 			if tc.stopFailure != "" {
