@@ -17,7 +17,7 @@ func TestCensusKeysReachOnlyAnEnabledCensusViewAndNoKnownSessionReader(t *testin
 		t.Run(map[bool]string{true: "census on", false: "census off"}[enabled], func(t *testing.T) {
 			t.Parallel()
 			client := setupNATS(t)
-			known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1), WithKnownSessionCensusView(enabled))
+			known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionCensusView(enabled))...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -31,7 +31,7 @@ func TestCensusKeysReachOnlyAnEnabledCensusViewAndNoKnownSessionReader(t *testin
 					t.Fatalf("put %s: %v", key, err)
 				}
 			}
-			if observed, err := known.Observe(t.Context(), 5*time.Second); err != nil || !observed.CaughtUp {
+			if observed, err := known.Observe(t.Context(), untilGiveUp(t)); err != nil || !observed.CaughtUp {
 				t.Fatalf("the watcher did not apply the census rows: %+v, %v", observed, err)
 			}
 			viewed := func() map[string]string {
@@ -103,7 +103,7 @@ func TestTheSweepDropsACensusRowAsOldAsTheRetentionFromItsView(t *testing.T) {
 	if _, err := watchHandle(known).Put(key, []byte(censusRows[key])); err != nil {
 		t.Fatal(err)
 	}
-	if observed, err := known.Observe(t.Context(), 5*time.Second); err != nil || !observed.CaughtUp {
+	if observed, err := known.Observe(t.Context(), untilGiveUp(t)); err != nil || !observed.CaughtUp {
 		t.Fatalf("the watcher did not apply the census row: %+v, %v", observed, err)
 	}
 	held := func() int {

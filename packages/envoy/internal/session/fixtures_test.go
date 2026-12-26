@@ -36,7 +36,7 @@ func givenUpWallOptions(t testing.TB) []bus.ConnectOption {
 
 func givenUpClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	return setupNATS(t, append(givenUpOptions(t), options...)...)
+	return setupNATS(t, options...)
 }
 
 func givenUpStartClock(t testing.TB) envoyclock.Clock {

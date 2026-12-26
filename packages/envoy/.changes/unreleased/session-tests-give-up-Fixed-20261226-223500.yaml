@@ -1,12 +1,12 @@
 kind: Fixed
 body: |-
   The session reaper keeps the clock of a pass's 5 s stored-message read budget in a field of
-  `SessionReaper`, the real clock unless a test sets it, and a pass reads as before. Every bus
-  client the session package's tests open through `setupNATS` or `setupSessionBus` starts, and
-  opens its buckets, within the test's give-up instead of the bus's 36 s start guard. The tests of
-  registration metadata, the five-minute live window, a counted reap, a bucket's configured
-  maximum age, a failed newest-record read and a census row, and the listener's stale-copy list
-  test, wait for their bucket's answers until the give-up instead of a fixed 10 s.
+  `SessionReaper`, the real clock unless a test sets it, and a pass reads as before. The session
+  package's tests no longer fail when a healthy NATS server answers slowly: every bus client they
+  open through `setupNATS` starts and asks within the test's give-up instead of the bus's 36 s
+  start guard and 10 s request wait, and every registry and known-session store whose answers a
+  test needs waits until the give-up too. A test that checks one of the product's own limits keeps
+  that limit. The listener's stale session copy test waits the same way.
 time: 2026-12-26T22:35:00Z
 custom:
   Issue: INFRA-8445

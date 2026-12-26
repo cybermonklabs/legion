@@ -290,12 +290,7 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 	})
 	t.Run("this registry's own delete", func(t *testing.T) {
 		t.Parallel()
-		client := setupNATS(t)
-		r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl))
-		if err != nil {
-			t.Fatalf("open the registry: %v", err)
-		}
-		t.Cleanup(r.StopWatch)
+		r := givenUpRegistry(t, setupNATS(t))
 		if err := r.WaitForCacheReady(testwait.Context(t)); err != nil {
 			t.Fatalf("the registry's cache: %v", err)
 		}

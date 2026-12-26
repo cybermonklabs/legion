@@ -624,17 +624,9 @@ func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 func TestOpeningWithAMaximumAgeWritesItOnTheBucket(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	first, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open the session registry at a minute: %v", err)
-	}
-	first.StopWatch()
+	givenUpRegistry(t, client, WithSessionTTL(time.Minute)).StopWatch()
 
-	raised, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionMaxAge(90*time.Minute))
-	if err != nil {
-		t.Fatalf("open the session registry with a maximum age: %v", err)
-	}
-	t.Cleanup(raised.StopWatch)
+	raised := givenUpRegistry(t, client, WithSessionTTL(time.Minute), WithSessionMaxAge(90*time.Minute))
 	if got := raised.TTL(); got != 90*time.Minute {
 		t.Fatalf("the maximum age in use = %s, want the 90m the registry was opened with", got)
 	}

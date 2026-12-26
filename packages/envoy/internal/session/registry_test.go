@@ -16,7 +16,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -33,11 +32,7 @@ func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 
 func setupSessionBus(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	defaults := []bus.ConnectOption{
-		bus.WithReplicas(1),
-		bus.WithStartHangGuard(untilGiveUp(t)),
-		bus.WithClock(startClockAtGiveUp{Clock: envoyclock.Real(), t: t}),
-	}
+	defaults := append(givenUpOptions(t), bus.WithReplicas(1), bus.WithStartHangGuard(untilGiveUp(t)))
 	client, err := bus.ConnectOwningStream([]string{uri}, append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
@@ -232,11 +227,7 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistry_Delete(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t))
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
 	if err := reg.Put("ses_del", entry); err != nil {
@@ -247,8 +238,7 @@ func TestSessionRegistry_Delete(t *testing.T) {
 		t.Fatalf("delete failed: %v", err)
 	}
 
-	_, err = reg.Get("ses_del")
-	if err == nil {
+	if _, err := reg.Get("ses_del"); err == nil {
 		t.Fatal("expected error after delete")
 	}
 }
@@ -593,10 +583,7 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open: %v", err)
-	}
+	reg := givenUpRegistry(t, client)
 	if err := reg.Ping(); err != nil {
 		t.Fatalf("sanity: Ping before close: %v", err)
 	}
