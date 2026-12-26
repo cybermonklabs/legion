@@ -349,7 +349,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/projects":                                                noObject,
 	"POST /api/v1/priorities":                                              noObject,
 	"POST /api/v1/deploys":                                                 noObject,
-	"POST /api/v1/delivery/session-groups":                                 noObject,
 	"POST /api/v1/delivery-rank":                                           noObject,
 	"POST /api/v1/credential-requests/{id}/approve":                        noObject,
 	"POST /api/v1/credential-requests/{id}/deny":                           noObject,
