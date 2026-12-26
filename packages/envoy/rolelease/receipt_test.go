@@ -54,6 +54,7 @@ type s2Impl struct {
 	expire       func(w *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
 	noticeStep   func(slot *rolelease.PendingSlot, p rolelease.NoticeProgress) rolelease.NoticeStep
 	marker       func(role, project string, n rolelease.PendingNotice, digest native.PublicationDigest) (rolelease.Publish, error)
+	bindGap      func(p rolelease.Publish, predecessor uint64) (rolelease.Publish, error)
 	notice       func(slot rolelease.PendingSlot, subject string, headers native.Headers, body []byte) (rolelease.Publish, error)
 	noticeBody   func(form, id, original string, readState rolelease.ReadState) []byte
 	clearNotice  func(read rolelease.LeaseRead, project string, n rolelease.PendingNotice, p rolelease.NoticeProgress) (*rolelease.Batch, error)
@@ -99,6 +100,7 @@ func s2Real() s2Impl {
 		},
 		noticeStep:  rolelease.NextNoticeStep,
 		marker:      rolelease.GapMarker,
+		bindGap:     rolelease.BindRoleGapPredecessor,
 		notice:      rolelease.SenderNotice,
 		noticeBody:  s2NoticeBody,
 		clearNotice: rolelease.ClearPendingNotice,
@@ -326,7 +328,11 @@ func (w *s2World) markers(ctx context.Context, project string, n int) error {
 	for i := range n {
 		w.n++
 		headers := native.Headers{{Name: native.HeaderMarker, Value: native.MarkerGap}, {Name: native.HeaderGapKind, Value: native.GapKindExpired}}
-		if _, err := w.mailbox.Publish(ctx, rolelease.Publish{Subject: s2Subject(project), MsgID: fmt.Sprintf("gap-other-%d-%d", w.n, i), Headers: headers}); err != nil {
+		p, err := w.impl.bindGap(rolelease.Publish{Subject: s2Subject(project), MsgID: fmt.Sprintf("gap-other-%d-%d", w.n, i), Headers: headers}, w.lastOn(ctx, w.mailbox, s2Subject(project)))
+		if err != nil {
+			return err
+		}
+		if _, err := w.mailbox.Publish(ctx, p); err != nil {
 			return err
 		}
 	}
@@ -742,6 +748,13 @@ func (w *s2World) findNotice(slot rolelease.PendingSlot) *rolelease.MailboxCopy 
 func (w *s2World) publish(ctx context.Context, m *leasetest.Mailbox, p rolelease.Publish) (*rolelease.MailboxCopy, error) {
 	if err := w.step(); err != nil {
 		return nil, err
+	}
+	if p.Kind == rolelease.WriteExpiryMarker || p.Kind == rolelease.WriteLossMarker {
+		var err error
+		p, err = w.impl.bindGap(p, w.lastOn(ctx, m, p.Subject))
+		if err != nil {
+			return nil, err
+		}
 	}
 	published, err := m.Publish(ctx, p)
 	switch {

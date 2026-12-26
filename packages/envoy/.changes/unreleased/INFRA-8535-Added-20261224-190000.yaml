@@ -16,6 +16,8 @@ body: |-
   checkpoints. Only acknowledged writes supply age samples.
   Expiry and recovery gap markers carry `Nats-TTL: never`, so their evidence remains until safe
   cleanup rather than inheriting a message-expiry policy.
+  A pure gap-marker binding operation couples the store condition and predecessor headers to the
+  runtime's fresh subject observation, preserving templates and stored-marker identity on retry.
   Model holding cases run one focus each, and independent legacy replay traces use isolated
   accounts in parallel without changing their model bounds or test deadlines.
 time: 2026-12-24T19:00:00Z

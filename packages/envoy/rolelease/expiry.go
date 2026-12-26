@@ -218,7 +218,8 @@ type markerBody struct {
 // under MarkerMsgID of the publication's digest, with the evidence stream identity and the
 // notice's nonce in its body: an expiry marker naming the covered sequence, or a recovery-loss
 // marker for a lost notice, which names no sequence and covers its own stored one, as a role
-// frame's lost gap does. It carries no expected-sequence condition.
+// frame's lost gap does. BindRoleGapPredecessor binds the template to a fresh leader-observed
+// subject predecessor before storage.
 func GapMarker(role, project string, notice PendingNotice, digest native.PublicationDigest) (Publish, error) {
 	subject, err := roleMailbox(role, project)
 	if err != nil {

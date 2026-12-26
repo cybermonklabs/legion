@@ -3,6 +3,7 @@ package rolelease
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -424,6 +425,27 @@ func NewSendCopy(subject, msgID string, headers native.Headers, body []byte, cre
 func (p Publish) WithExpectedLastSubjectSequence(seq uint64) Publish {
 	p.ExpectLastSubjectSequence = &seq
 	return p
+}
+
+// BindRoleGapPredecessor binds a gap template to the target subject's fresh leader-observed
+// predecessor. It replaces both binding headers and the store condition without changing p.
+// A retry binds again after reading the subject; a stored duplicate keeps its original binding.
+func BindRoleGapPredecessor(p Publish, predecessor uint64) (Publish, error) {
+	if predecessor > MaxCounter {
+		return Publish{}, fmt.Errorf("%w: predecessor %d is above 2^53-1", ErrInvalidRequest, predecessor)
+	}
+	headers := make(native.Headers, 0, len(p.Headers)+2)
+	for _, field := range p.Headers {
+		if field.Name != native.HeaderNatsExpectedLastSubjectSequence && field.Name != native.HeaderRolePredecessor {
+			headers = append(headers, field)
+		}
+	}
+	value := native.FormatSequence(predecessor)
+	p.Headers = append(headers,
+		native.HeaderField{Name: native.HeaderNatsExpectedLastSubjectSequence, Value: value},
+		native.HeaderField{Name: native.HeaderRolePredecessor, Value: value},
+	)
+	return p.WithExpectedLastSubjectSequence(predecessor), nil
 }
 
 // Describe returns the publication's class and its one kind.

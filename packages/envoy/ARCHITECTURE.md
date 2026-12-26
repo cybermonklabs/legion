@@ -31,6 +31,9 @@ The three share one module, which pins their dependency versions, and one image;
   Retries preserve that horizon, and purge waits for both the horizon and settlement; missing answer-time evidence prevents purge, including for never-answered background-completed records.
   Each marker-collection pass obtains its age sample from an acknowledged conditional checkpoint write against fresh leader-observed stream history and bounds.
   The core selects the starting frontier; the runtime owns age samples, cancellation and purging.
+  Role-gap constructors return templates; the runtime supplies a fresh leader-observed subject predecessor immediately before storage.
+  The core binds the store condition and both predecessor headers together without changing the template or stable identity.
+  A duplicate acknowledgement still requires authoritative readback of the stored marker, whose original predecessor remains unchanged.
 
 ### The Dispatch server
 

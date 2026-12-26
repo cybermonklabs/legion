@@ -414,6 +414,10 @@ func (w *lrWorld) fixtureEntry(seq int64, e entry) error {
 	if err != nil {
 		return err
 	}
+	p, err = rolelease.BindRoleGapPredecessor(p, w.lastOn(w.mailbox, p.Subject))
+	if err != nil {
+		return err
+	}
 	w.mailbox.NextStoredAt(w.times.at[0])
 	published, err := w.mailbox.Publish(w.ctx, p)
 	w.cut()
@@ -583,6 +587,13 @@ func (w *lrWorld) apply(batch *rolelease.Batch) error {
 }
 
 func (w *lrWorld) publish(m *leasetest.Mailbox, p rolelease.Publish) (rolelease.MailboxCopy, error) {
+	if p.Kind == rolelease.WriteExpiryMarker || p.Kind == rolelease.WriteLossMarker {
+		bound, err := rolelease.BindRoleGapPredecessor(p, w.lastOn(m, p.Subject))
+		if err != nil {
+			return rolelease.MailboxCopy{}, err
+		}
+		p = bound
+	}
 	m.NextStoredAt(w.now())
 	published, err := m.Publish(w.ctx, p)
 	if err != nil {

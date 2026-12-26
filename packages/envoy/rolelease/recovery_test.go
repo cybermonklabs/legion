@@ -297,7 +297,11 @@ func (w *rcWorld) drive(ctx context.Context, decide func(rolelease.RecoveryInput
 				return err
 			}
 		case step.Publish != nil:
-			if _, err := w.mailbox.Publish(ctx, *step.Publish); err != nil && !errors.Is(err, rolelease.ErrAnswerLost) {
+			p, err := w.impl.bindGap(*step.Publish, w.lastOn(ctx, w.mailbox, step.Publish.Subject))
+			if err != nil {
+				return err
+			}
+			if _, err := w.mailbox.Publish(ctx, p); err != nil && !errors.Is(err, rolelease.ErrAnswerLost) {
 				return err
 			}
 		case step.Slot != nil:
@@ -1484,11 +1488,23 @@ func rcG11(impl rcImpl) error {
 }
 
 func rcAboveTail(impl rcImpl, crash bool) error {
+	return rcAboveTailWithIntervening(impl, crash, false)
+}
+
+func rcAboveTailWithIntervening(impl rcImpl, crash, intervening bool) error {
 	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
 		sent, err := rcPosts(ctx, w, recProject, 2)
 		if err != nil {
 			return err
 		}
+		if _, err := w.post(ctx, s2Bravo); err != nil {
+			return err
+		}
+		info, err := w.mailbox.Info(ctx)
+		if err != nil {
+			return err
+		}
+		tail := info.LastSequence
 		cut := w.mailbox.Cut()
 		old, err := rcCompact(ctx, w)
 		if err != nil {
@@ -1497,17 +1513,42 @@ func rcAboveTail(impl rcImpl, crash bool) error {
 		notices := len(w.notices(rolelease.WriteSenderNotice))
 		descriptors := len(w.journal.Descriptors())
 		w.mailbox.Restore(cut, rcNewStream)
+		var original *rolelease.MailboxCopy
 		if crash {
 			w.mailbox.LoseNextAnswer()
 			w.crash = func(step rolelease.RecoveryStep) bool { return step.Action == rolelease.RecoverRebase }
 			if err := w.recover(ctx, true); !errors.Is(err, errS3Crash) {
 				return fmt.Errorf("the recovery before its crash answers %v", err)
 			}
+			for _, c := range w.mailbox.Stored() {
+				if c.Subject == s2Subject(recProject) && s2Header(c, native.HeaderGapKind) == native.GapKindLost {
+					original = &c
+				}
+			}
+			if original == nil {
+				return errors.New("the lost acknowledgement stored no descriptor marker")
+			}
+			if intervening {
+				if err := w.markers(ctx, recProject, 1); err != nil {
+					return err
+				}
+			}
+			ranges := w.actions(rolelease.RecoverRange)
+			if len(ranges) != 1 || ranges[0].Publish == nil {
+				return fmt.Errorf("the crashed recovery made %d range publications, want one", len(ranges))
+			}
+			retry, err := w.impl.bindGap(*ranges[0].Publish, w.lastOn(ctx, w.mailbox, original.Subject))
+			if err != nil {
+				return err
+			}
+			published, err := w.mailbox.Publish(ctx, retry)
+			if err != nil || !published.Duplicate || published.Sequence != original.Sequence {
+				return fmt.Errorf("the rebound descriptor marker retry answers %+v %v, want the original sequence %d", published, err, original.Sequence)
+			}
 		}
 		if err := w.recover(ctx, true); err != nil {
 			return err
 		}
-		tail := sent[1].seq
 		ranges := rcCount(w.mailbox.Stored(), func(c rolelease.MailboxCopy) bool {
 			return c.Subject == s2Subject(recProject) && s2Header(c, native.HeaderGapKind) == native.GapKindLost
 		})
@@ -1527,10 +1568,20 @@ func rcAboveTail(impl rcImpl, crash bool) error {
 			return err
 		}
 		var problems []error
+		problems = append(problems, s2GapFrame(*marker, sent[1].seq, native.GapKindLost, marker.Sequence))
+		if original != nil {
+			problems = append(problems, s2Expect(reflect.DeepEqual(*original, *marker),
+				"the retried marker changed from %+v to %+v", *original, *marker))
+			if intervening {
+				problems = append(problems, s2Expect(w.basis.Tail > marker.Sequence && d != nil && d.Through == marker.Sequence,
+					"the descriptor is %+v after the retry tail %d passed marker %d", d, w.basis.Tail, marker.Sequence))
+			}
+		}
 		for _, m := range sent {
 			delivery, err := rolelease.DeliverCopy(w.lease(), m.copy)
 			problems = append(problems, err, s2Expect(!delivery.Data, "the restored original %d inside the descriptor is delivered as data", m.seq))
 		}
+		predecessor := w.lastOn(ctx, w.mailbox, s2Subject(recProject))
 		next, err := w.post(ctx, recProject)
 		if err != nil {
 			return err
@@ -1544,8 +1595,9 @@ func rcAboveTail(impl rcImpl, crash bool) error {
 				"the descriptor is %+v, want (%d, %d] under %s with range id %s", d, from, marker.Sequence, rcNewStream, want),
 			s2Expect(len(w.journal.Descriptors()) == descriptors+1, "%d descriptor writes landed in the recovery, want one", len(w.journal.Descriptors())-descriptors),
 			s2Expect(len(w.notices(rolelease.WriteSenderNotice)) == notices, "the recovery sent a sender notice for compacted messages"),
-			s2Expect(s2Header(next.copy, native.HeaderRolePredecessor) == fmt.Sprint(marker.Sequence) && delivery.Data && delivery.Gap != nil,
-				"the new copy follows %s with delivery %+v, want it after the marker %d and its gap", s2Header(next.copy, native.HeaderRolePredecessor), delivery, marker.Sequence),
+			s2Expect(s2Header(next.copy, native.HeaderRolePredecessor) == native.FormatSequence(predecessor) && delivery.Data &&
+				(intervening || predecessor == marker.Sequence && delivery.Gap != nil),
+				"the new copy follows %s with delivery %+v, want predecessor %d and the descriptor gap immediately after its marker", s2Header(next.copy, native.HeaderRolePredecessor), delivery, predecessor),
 		)...)
 	})
 }
@@ -2293,6 +2345,7 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		{"G11", rcG11},
 		{"G12", func(impl rcImpl) error { return rcAboveTail(impl, false) }},
 		{"G13", func(impl rcImpl) error { return rcAboveTail(impl, true) }},
+		{"G13-intervening-subject-write", func(impl rcImpl) error { return rcAboveTailWithIntervening(impl, true, true) }},
 		{"G15", rcG15},
 		{"ICV8", rcICV8},
 		{"moved-bucket", rcMovedBucket},
@@ -2556,6 +2609,18 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 			return plan, nil
 		}
 	})
+	retryTailAsMarker := rcStepWith(func(in rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
+		if step.Action != rolelease.RecoverRebase {
+			return step, nil
+		}
+		var changeErr error
+		step.Write, changeErr = rcRewriteLease(step.Write, func(l *rolelease.Lease) {
+			d := l.Active.Projects[step.Project].Retention
+			d.Through = in.Basis.Tail
+			d.RangeID, changeErr = native.GapRangeDigest(s2Subject(step.Project), d.StreamID, d.From, d.Through)
+		})
+		return step, changeErr
+	})
 	serveBeforeMarker := rcStepWith(func(_ rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
 		if step.Action == rolelease.RecoverLossMarker || step.Action == rolelease.RecoverRange || step.Action == rolelease.RecoverEvidence {
 			return rcReady(), nil
@@ -2714,6 +2779,7 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		{"silently-skip-a-malformed-wrapper", "G10", skipMalformed},
 		{"reuse-old-coordinates-beyond-t", "G2", oldCoordinates},
 		{"reuse-old-coordinates-beyond-t", "G12", oldCoordinates},
+		{"rebase-to-the-retry-tail-instead-of-the-stored-marker", "G13-intervening-subject-write", retryTailAsMarker},
 		{"serve-before-actual-marker-storage", "G1", serveBeforeMarker},
 		{"serve-before-actual-marker-storage", "G12", serveBeforeMarker},
 		{"replay-the-lost-answer-from-the-stale-epoch", "G15", replayLost},
