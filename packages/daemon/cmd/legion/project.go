@@ -24,6 +24,7 @@ func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
 			projectSetP0Bound, stdout, stderr),
 		projectCommand("clear-p0-bound", "return the P0 bound to legion.yaml's admission_p0_bound", projectClearP0Bound, stdout, stderr),
+		projectCommand("reschedule-check", "move a production check's next wake earlier between looks", projectRescheduleCheck, stdout, stderr),
 	)
 }
 

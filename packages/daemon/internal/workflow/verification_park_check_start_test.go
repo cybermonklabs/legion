@@ -148,6 +148,67 @@ func TestAControllersParkOfAVerifyingIssueStartsNoChecker(t *testing.T) {
 	}
 }
 
+func TestAResumedVerificationKeepsTheCheckRetry(t *testing.T) {
+	t.Parallel()
+	t.Run("failed look whose retry falls past the bound", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		rig.controllerMoves("backlog", 2)
+		initial := rig.check(waitChild)
+		rig.now = initial.BoundAt.Add(-90 * time.Minute)
+		checkerClaimFails(rig, initial)
+		failed := rig.check(waitChild)
+		if failed.LookOpen || failed.FailedLooks != 1 || failed.WakeAt != nil ||
+			failed.RetryNotBefore == nil || !failed.RetryNotBefore.After(failed.BoundAt) {
+			t.Fatalf("failed look with its retry past the bound = %+v", failed)
+		}
+		wakes, looks := rig.rows(waitChild, "check_wake"), len(rig.lookStarts(waitChild))
+		rig.now = rig.now.Add(10 * time.Minute)
+		rig.controllerMoves("todo", 3)
+		rig.stands(waitChild, phase.Verifying, "testing")
+		if got := rig.check(waitChild); got.WakeAt != nil || got.LookOpen || got.Looks != failed.Looks ||
+			rig.rows(waitChild, "check_wake") != wakes || len(rig.lookStarts(waitChild)) != looks {
+			t.Fatalf("resuming before the failed retry floor and bound queued or started an ordinary wake: %+v", got)
+		}
+		rig.now = failed.BoundAt
+		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: failed.OpenedAt})
+		if got := rig.check(waitChild); !got.LookOpen || !got.Last || got.Looks != failed.Looks+1 ||
+			got.LastWakeKind != wakeBound || len(rig.lookStarts(waitChild)) != looks+1 {
+			t.Fatalf("the final bound should open one last look: %+v", got)
+		}
+	})
+
+	t.Run("queued start-hold retry", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		rig.controllerMoves("backlog", 2)
+		initial := rig.check(waitChild)
+		checkerStartHeld(rig, initial)
+		rows := checkWakeRows(t, rig.pool, waitChild)
+		if len(rows) != 1 {
+			t.Fatalf("the held look queued %d wake rows, want exactly one", len(rows))
+		}
+		held := decodeWake(t, rows[0])
+		if !held.RecheckHold || held.Look != initial.Looks || !held.OpenedAt.Equal(initial.OpenedAt) {
+			t.Fatalf("queued retry = %+v, want a hold recheck for the same look", held)
+		}
+		looks := len(rig.lookStarts(waitChild))
+		rig.controllerMoves("todo", 3)
+		rig.stands(waitChild, phase.Verifying, "testing")
+		got := rig.check(waitChild)
+		if got.WakeAt != nil || got.LookOpen || got.Looks != initial.Looks ||
+			rig.rows(waitChild, "check_wake") != 1 || len(rig.lookStarts(waitChild)) != looks {
+			t.Fatalf("resuming replaced the queued hold retry: %+v", got)
+		}
+		rig.now = rows[0].nextAt
+		rig.fact(intake.CheckWakeOf(waitChild, held))
+		if got := rig.check(waitChild); !got.LookOpen || got.Last || got.Looks != initial.Looks+1 ||
+			len(rig.lookStarts(waitChild)) != looks+1 {
+			t.Fatalf("the queued recheck should open one ordinary look: %+v", got)
+		}
+	})
+}
+
 func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 	t.Parallel()
 	t.Run("a wake that came due while parked", func(t *testing.T) {

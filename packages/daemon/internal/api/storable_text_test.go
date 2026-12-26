@@ -170,6 +170,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/project/resume":                         reads("grantId"),
 		"POST /legion/v1/project/p0-bound":                       reads("reason"),
 		"POST /legion/v1/project/p0-bound/clear":                 reads("reason"),
+		"POST " + checkRescheduleRoute:                           reads("issue"),
 		"POST /legion/v1/gates/register":                         reads("artifactId"),
 		"POST /legion/v1/plans/register":                         reads("artifactId"),
 		"POST /legion/v1/tasks/stop":                             reads("task"),
@@ -206,6 +207,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"GET /legion/v1/operator/project/release":                noBody,
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
+		"POST " + OperatorCheckRescheduleRoute:                   reads("issue"),
 
 		"POST /legion/v1/issues/pod-release-confirmation":          reads("podUid"),
 		"GET /legion/v1/issues/pod-release-records":                noBody,

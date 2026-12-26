@@ -1538,6 +1538,10 @@ type CheckWakeDue struct {
 	WakeAt      time.Time
 	Reason      string
 	RecheckHold bool `json:",omitempty"`
+
+	// The outbox sets these for wakes without a timestamp, which cannot fence on WakeAt.
+	LegacyRowID      int64  `json:"-"`
+	LegacyLeaseToken string `json:"-"`
 }
 
 func (f CheckWakeDue) namedIssue() (string, bool) { return f.Issue, true }
@@ -1546,6 +1550,15 @@ func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
 	return CheckWakeDue{Issue: issue, Look: wake.Look, OpenedAt: wake.OpenedAt, WakeAt: wake.WakeAt,
 		Reason: wake.Reason, RecheckHold: wake.RecheckHold}
 }
+
+type CheckWakeRescheduled struct {
+	Issue    string
+	OpenedAt time.Time
+	Looks    int
+	WakeAt   time.Time
+}
+
+func (f CheckWakeRescheduled) namedIssue() (string, bool) { return f.Issue, true }
 
 type CheckLookEnded struct {
 	Issue     string

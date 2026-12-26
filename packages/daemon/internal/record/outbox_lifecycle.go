@@ -137,6 +137,9 @@ type CheckWakeDue struct {
 
 func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }
 
+// CheckWakeEventPrefix identifies processed outbox wake events before their rows settle.
+const CheckWakeEventPrefix = "check-wake:"
+
 type CheckLook struct {
 	Look     int       `json:"look"`
 	OpenedAt time.Time `json:"openedAt,omitzero"`
