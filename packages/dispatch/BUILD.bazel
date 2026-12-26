@@ -1339,7 +1339,10 @@ _CROSS_BUILD_PARTITIONS = [
     bun_script_test(
         name = "e2e_cross_build_previous_" + partition.replace("-", "_"),
         size = "small",
-        command = _BUILT + ["e2e/cross-build-run.sh", partition],
+        command = _BUILT + [
+            "e2e/cross-build-run.sh",
+            partition,
+        ],
         data = _MULTIPROCESS_DATA + [
             "e2e/cross-build.multiprocess.e2e.ts",
             "e2e/cross-build-run.sh",
