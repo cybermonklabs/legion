@@ -339,7 +339,7 @@ Each run writes these tables:
   The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back.
 
 - The scheduled run tests no pair of open pull requests against each other, and writes no `events.git_pair_conflicts` row.
-  Whether two pull requests conflict is answered on demand from their recorded heads with `git merge-tree`, not by an hourly test of every pair under a tree root.
+  Comparing two pull requests on demand, from their recorded heads with `git merge-tree`, is a separate change that is not in place yet.
 
 - `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
   The lines fall in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).

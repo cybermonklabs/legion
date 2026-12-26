@@ -848,9 +848,13 @@ func TestAScheduledGitFactsRunTestsNoPairOfPullRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := filepath.Join(t.TempDir(), "git-calls")
-	wrapper := filepath.Join(t.TempDir(), "git")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + calls + "'\nexec '" + real + "' \"$@\"\n"
+	// Both files sit in a directory whose name holds a single quote, so the script's quoting is tested on every run.
+	dir := filepath.Join(t.TempDir(), "it's")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls, wrapper := filepath.Join(dir, "git-calls"), filepath.Join(dir, "git")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellQuote(calls) + "\nexec " + shellQuote(real) + " \"$@\"\n"
 	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -893,6 +897,12 @@ func TestAScheduledGitFactsRunTestsNoPairOfPullRequests(t *testing.T) {
 	if len(h.store.runs) != 1 || h.store.runs[0].OK != 1 || h.store.runs[0].RunAt != stamp {
 		t.Fatalf("git_runs = %+v, want one ok run at %s", h.store.runs, stamp)
 	}
+}
+
+// shellQuote quotes s as one POSIX shell word: inside single quotes, each single quote of s closes the quote,
+// adds an escaped quote and opens a new one.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func TestGitFactsWritesNoPullRequestRunWhenItsMergesAreRefused(t *testing.T) {
