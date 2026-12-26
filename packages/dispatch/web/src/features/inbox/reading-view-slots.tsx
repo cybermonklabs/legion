@@ -27,7 +27,7 @@ export function StripMark({ children }: { children: ReactNode }): ReactNode {
 export function PaneHead({ children }: { children: ReactNode }): ReactNode {
   const slots = useContext(ReadingViewSlotsContext);
   if (slots === null) {
-    return <header className="flex flex-wrap items-center gap-x-2 gap-y-1">{children}</header>;
+    return <header className="relative flex flex-wrap items-center gap-x-2 gap-y-1">{children}</header>;
   }
   return slots.menu === null
     ? null
