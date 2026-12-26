@@ -441,6 +441,8 @@ type Store interface {
 	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
 
 	PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error
+	PutTaskSteps(ctx context.Context, tx pgx.Tx, task TaskID, steps []PlanStep) error
+	TaskRan(ctx context.Context, tx pgx.Tx, task TaskID) (bool, error)
 
 	PutPlanRoles(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, roles []PlanRole) error
 
