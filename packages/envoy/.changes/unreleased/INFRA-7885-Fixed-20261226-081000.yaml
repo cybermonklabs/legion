@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  API regression tests bind the streaming successor route's path and wake pending block-index
+  reconciliation, so repeated ask-block lifecycle checks do not wait for the production timer.
+  Their response-header, reference, lifecycle and time-cap assertions are unchanged.
+time: 2026-12-26T08:10:00Z
+custom:
+    Issue: INFRA-7885
