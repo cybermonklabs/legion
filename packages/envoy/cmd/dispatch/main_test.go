@@ -131,6 +131,7 @@ func iapBoot(t *testing.T, keys *oidctest.Issuer, overrides map[string]string) b
 		t.Fatalf("resolve an IAP boot: %v", err)
 	}
 	boot.IAPKeySetURL = keys.URL() + "/keys"
+	boot.OIDCGiveUp = clock.DeadlineAt(testwait.GiveUpAt(t))
 	return boot
 }
 
