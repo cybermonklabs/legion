@@ -57,4 +57,7 @@ func TestTheDuplicateWindowHoldsAcrossASnapshotRestore(t *testing.T) {
 		t.Fatalf("nats-server %s answered a new id after the restore with %d (duplicate %v), want it stored at %d",
 			conn.ConnectedServerVersion(), fresh.Sequence, fresh.Duplicate, held.Sequence+1)
 	}
+	if err := js.DeleteStream(ctx, stream); err != nil {
+		t.Fatalf("delete the fixture stream before stopping its cluster: %v", err)
+	}
 }

@@ -1,0 +1,539 @@
+package auditreader
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/jsaudit"
+)
+
+var noon = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+func at(clock string) time.Time {
+	d, err := time.ParseDuration(clock)
+	if err != nil {
+		panic(err)
+	}
+	return noon.Add(d)
+}
+
+type written struct {
+	bytes.Buffer
+}
+
+func (w *written) lines(t *testing.T, kind string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for text := range strings.Lines(w.String()) {
+		var line map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &line), "%s", text)
+		require.Equal(t, Schema, line["schema"])
+		require.Equal(t, "reader-0", line["replica"])
+		if line["kind"] == kind {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func (w *written) heartbeats(t *testing.T) []string {
+	t.Helper()
+	var beats []string
+	for _, line := range w.lines(t, "heartbeat") {
+		beats = append(beats, fmt.Sprintf("%s to %s read %v dropped %v", clockOf(line["start"]), clockOf(line["end"]), line["events_read"], line["events_dropped"]))
+	}
+	return beats
+}
+
+func (w *written) gaps(t *testing.T) []string {
+	t.Helper()
+	var gaps []string
+	for _, line := range w.lines(t, "gap") {
+		gap := fmt.Sprintf("%s %s to %s", line["cause"], clockOf(line["start"]), clockOf(line["end"]))
+		if dropped, known := line["events_dropped"]; known {
+			gap += fmt.Sprintf(" dropped %v", dropped)
+		}
+		gaps = append(gaps, gap)
+	}
+	return gaps
+}
+
+func clockOf(value any) string {
+	moment, err := time.Parse(time.RFC3339Nano, value.(string))
+	if err != nil {
+		return err.Error()
+	}
+	return moment.Format("15:04:05")
+}
+
+func newLedger(t *testing.T) (*ledger, *written) {
+	t.Helper()
+	out := &written{}
+	makers, err := NewMakers([]string{"dispatch/example"})
+	require.NoError(t, err)
+	return &ledger{out: out, replica: "reader-0", makers: makers, minute: time.Minute}, out
+}
+
+var events atomic.Uint64
+
+func anEvent() jsaudit.Event {
+	event, err := jsaudit.Read(fmt.Appendf(nil, `{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"event-%d","subject":"$JS.API.INFO","response":"{\"type\":\"io.nats.jetstream.api.v1.account_info_response\"}"}`, events.Add(1)))
+	if err != nil {
+		panic(err)
+	}
+	return event
+}
+
+func (l *ledger) readsAt(clock string) {
+	l.roll(at(clock))
+	l.event(at(clock), anEvent(), jsaudit.StreamWrite{}, false, nil)
+}
+
+func TestAReaderStartedMidMinuteWritesNoHeartbeatForThatMinute(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("32s"))
+	l.event(at("40s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+	l.roll(at("60s"))
+	require.Empty(t, out.heartbeats(t))
+	l.event(at("61s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+	l.event(at("62s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+	l.roll(at("120s"))
+	require.Equal(t, []string{"12:01:00 to 12:02:00 read 2 dropped 0"}, out.heartbeats(t))
+}
+
+func TestAMinuteWithNoConnectionHasItsHeartbeatToo(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("52s"))
+	l.readsAt("70s")
+	l.lost(at("80s"))
+	l.roll(at("240s"))
+	l.reading(at("250s"))
+	l.readsAt("251s")
+	l.roll(at("300s"))
+	require.Equal(t, []string{
+		"12:01:00 to 12:02:00 read 1 dropped 0",
+		"12:02:00 to 12:03:00 read 0 dropped 0",
+		"12:03:00 to 12:04:00 read 0 dropped 0",
+		"12:04:00 to 12:05:00 read 1 dropped 0",
+	}, out.heartbeats(t))
+	require.Equal(t, []string{
+		"disconnect 12:01:20 to 12:02:00", "disconnect 12:02:00 to 12:03:00", "disconnect 12:03:00 to 12:04:00", "disconnect 12:04:00 to 12:04:10",
+	}, out.gaps(t), "the lines of one gap, each of which starts where the last one ended")
+	require.Regexp(t, `(?s)"kind":"gap"[^\n]*"end":"2026-12-25T12:02:00Z"[^\n]*\n[^\n]*"kind":"heartbeat"[^\n]*"end":"2026-12-25T12:02:00Z"`, out.String(), "a minute's gap goes before its heartbeat")
+	for _, line := range out.lines(t, "heartbeat") {
+		require.Equal(t, l.makers.Digest(), line["makers_digest"])
+	}
+}
+
+func TestReadinessFollowsTheHeartbeats(t *testing.T) {
+	t.Parallel()
+	l, _ := newLedger(t)
+	unready := func(when, why string) {
+		t.Helper()
+		l.roll(at(when))
+		require.ErrorContains(t, l.ready(at(when)), why, "at %s", when)
+	}
+	ready := func(when string) {
+		t.Helper()
+		l.roll(at(when))
+		require.NoError(t, l.ready(at(when)), "at %s", when)
+	}
+	unready("0s", "not reading")
+	l.readsAt("10s")
+	unready("65s", "not reading")
+
+	l.reading(at("70s"))
+	l.readsAt("70s")
+	unready("71s", "whole minute")
+	l.readsAt("119s")
+	unready("121s", "whole minute")
+	l.readsAt("130s")
+	ready("180s")
+	unready("191s", "no audit event")
+	l.readsAt("192s")
+	ready("193s")
+	l.readsAt("239s")
+	ready("299s")
+	unready("300s", "no audit event")
+	l.readsAt("301s")
+	unready("302s", "whole minute")
+	l.readsAt("359s")
+	ready("360s")
+
+	l.lost(at("370s"))
+	unready("371s", "not reading")
+	l.reading(at("380s"))
+	l.readsAt("381s")
+	unready("421s", "whole minute")
+	l.readsAt("430s")
+	ready("480s")
+
+	l.dropped(at("481s"), at("482s"), 4)
+	l.readsAt("483s")
+	unready("484s", "whole minute")
+	l.readsAt("541s")
+	unready("542s", "whole minute")
+	ready("600s")
+}
+
+func TestTheDropsOfAMinuteGiveOneGapAndItsHeartbeatCountsThem(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("0s"))
+	l.event(at("5s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+	l.dropped(at("6s"), at("7s"), 3)
+	l.dropped(at("8s"), at("9s"), 2)
+	l.dropped(at("59s"), at("61s"), 4)
+	l.roll(at("120s"))
+	require.Equal(t, []string{"drop 12:00:06 to 12:01:00 dropped 7", "drop 12:01:00 to 12:01:01 dropped 2"}, out.gaps(t))
+	require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 7", "12:01:00 to 12:02:00 read 0 dropped 2"}, out.heartbeats(t))
+}
+
+func TestEachMinuteThatMayHaveLostAnEventCountsOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		events int
+		want   []string
+	}{
+		{1, []string{"read 1 dropped 1", "read 0 dropped 1", "read 0 dropped 1"}},
+		{8, []string{"read 1 dropped 3", "read 0 dropped 3", "read 0 dropped 2"}},
+	} {
+		l, out := newLedger(t)
+		l.reading(at("0s"))
+		l.event(at("5s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+		l.dropped(at("59s"), at("121s"), row.events)
+		l.roll(at("121s"))
+		l.event(at("122s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+		l.roll(at("180s"))
+		beats := out.heartbeats(t)
+		require.Len(t, beats, 3)
+		row.want[2] = strings.Replace(row.want[2], "read 0", "read 1", 1)
+		for i, want := range row.want {
+			require.True(t, strings.HasSuffix(beats[i], want), "%d events lost at some time from 12:00:59 to 12:02:01: minute %d says %q, want %q", row.events, i, beats[i], want)
+		}
+	}
+}
+
+func TestDropsSinceAMinuteThatIsClosedCountInThisOne(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("0s"))
+	l.event(at("5s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+	l.roll(at("61s"))
+	l.dropped(at("59s"), at("62s"), 5)
+	l.roll(at("120s"))
+	require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0", "12:01:00 to 12:02:00 read 0 dropped 5"}, out.heartbeats(t))
+}
+
+func TestAGapThatStartsInAnEarlierMinuteIsWrittenAtOnceUpToThisOne(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("0s"))
+	l.event(at("57s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+	l.roll(at("62s"))
+	l.lost(at("57s"))
+	require.Equal(t, []string{"disconnect 12:00:57 to 12:01:00"}, out.gaps(t), "the heartbeat of the minute that the gap starts in is written")
+	l.roll(at("120s"))
+	l.reading(at("130s"))
+	require.Equal(t, []string{"disconnect 12:00:57 to 12:01:00", "disconnect 12:01:00 to 12:02:00", "disconnect 12:02:00 to 12:02:10"}, out.gaps(t))
+}
+
+func TestAGapThatStartsAfterTheMinuteBeingClosedIsNotPartOfIt(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("0s"))
+	l.event(at("50s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+	l.lost(at("61s"))
+	l.roll(at("62s"))
+	require.Empty(t, out.gaps(t))
+	l.reading(at("70s"))
+	require.Equal(t, []string{"disconnect 12:01:01 to 12:01:10"}, out.gaps(t))
+}
+
+func TestAnUndecodedEventIsADrop(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"cut sho`,
+		`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"x","subject":"$JS.API.STREAM.CREATE.ONE","response":"cut sho"}`,
+		`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"x","subject":"$JS.API.STREAM.CREATE.ONE","response":"{}"}`,
+		`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"x","subject":"$JS.API.STREAM.DELETE.ONE","response":"null"}`,
+		`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"x","subject":"$JS.API.INFO","response":"cut sho"}`,
+		`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"x","subject":"$JS.API.STREAM.INFO.ONE","response":"{\"type\":null}"}`,
+		`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"x","subject":"$JS.API.CONSUMER.INFO.ONE.two","response":{"type":"not an encoded answer"}}`,
+	} {
+		l, out := newLedger(t)
+		l.reading(at("0s"))
+		l.event(at("4s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+		l.message(at("5s"), []byte(raw))
+		l.roll(at("60s"))
+		require.Equal(t, []string{"undecoded 12:00:04 to 12:00:05 dropped 1"}, out.gaps(t), "%s", raw)
+		require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 1"}, out.heartbeats(t), "%s", raw)
+	}
+}
+
+func TestAnEventReadOnTwoConnectionsIsWrittenAndCountedOnce(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("0s"))
+	raw := []byte(`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"twice","subject":"$JS.API.STREAM.DELETE.ONE","response":"{\"type\":\"io.nats.jetstream.api.v1.stream_delete_response\",\"success\":true}"}`)
+	l.message(at("59s"), raw)
+	l.message(at("61s"), raw)
+	l.roll(at("120s"))
+	require.Len(t, out.lines(t, "write"), 1)
+	require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0", "12:01:00 to 12:02:00 read 0 dropped 0"}, out.heartbeats(t))
+}
+
+func TestAReaderThatStopsWritesItsGapsAndNoHeartbeatForTheMinute(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.reading(at("0s"))
+	l.event(at("5s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+	l.dropped(at("6s"), at("7s"), 1)
+	l.lost(at("20s"))
+	l.stopped(at("30s"))
+	require.Equal(t, []string{"drop 12:00:06 to 12:00:07 dropped 1", "disconnect 12:00:20 to 12:00:30"}, out.gaps(t))
+	require.Empty(t, out.heartbeats(t), "the reader writes a heartbeat for a minute that it did not end")
+	t.Run("the stop has one time", func(t *testing.T) {
+		d := drive(t)
+		d.current = d.link(t, "0s")
+		d.reads(d.current, "10s", "first")
+		d.tends(t, "60s")
+		d.reads(d.current, "119s", "read in the last whole minute")
+		d.current.events <- audited("waiting at the stop", "$JS.API.STREAM.DELETE.ONE")
+		d.ledger.out = advancingOutput{written: d.out, before: func() { d.at = at("121s") }}
+		require.NoError(t, d.stop())
+		require.Empty(t, d.out.heartbeats(t), "the minute to 12:02:00 ended after the stop")
+		require.Len(t, d.out.lines(t, "write"), 1)
+	})
+	t.Run("a close waits before the stop", func(t *testing.T) {
+		d := drive(t)
+		d.current = d.link(t, "0s")
+		d.reads(d.current, "10s", "first")
+		d.reads(d.current, "17s", "last")
+		d.current.closed = make(chan closure, 1)
+		d.current.closed <- closure{at: at("19s"), err: io.EOF}
+		d.at = at("30s")
+		require.NoError(t, d.stop())
+		require.Equal(t, []string{"disconnect 12:00:19 to 12:00:30"}, d.out.gaps(t))
+		require.Empty(t, d.out.heartbeats(t))
+	})
+}
+
+func TestAWriteLineNamesTheAnswerAndTheRequesterAndNoBody(t *testing.T) {
+	t.Parallel()
+	const event = `{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"e-1","timestamp":"2026-12-25T12:00:01.5Z","server":"hub-0",` +
+		`"client":{"start":"2026-12-25T13:59:00.25+02:00","host":"192.0.2.7","id":9,"acc":"$G","user":%q,"name":"envoy <a> 1","rtt":3},` +
+		`"subject":"$JS.API.STREAM.%s.ONE","request":"{\"description\":\"BODY\"}","response":%q}`
+	l, out := newLedger(t)
+	l.message(noon, fmt.Appendf(nil, event, "dispatch/example", "CREATE", `{"type":"io.nats.jetstream.api.v1.stream_create_response","config":{"name":"ONE","description":"BODY"}}`))
+	refused := strings.Replace(fmt.Sprintf(event, "Dispatch/example", "UPDATE", `{"type":"io.nats.jetstream.api.v1.stream_create_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`), "e-1", "e-2", 1)
+	l.message(noon, []byte(refused))
+	require.NotContains(t, out.String(), "BODY")
+	client := func(user string) map[string]any {
+		return map[string]any{"user": user, "host": "192.0.2.7", "name": "envoy <a> 1", "start": "2026-12-25T11:59:00.25Z"}
+	}
+	require.Equal(t, []map[string]any{
+		{
+			"schema": "envoy.audit-reader.v1", "kind": "write", "replica": "reader-0", "event_id": "e-1", "event_time": "2026-12-25T12:00:01.5Z",
+			"subject": "$JS.API.STREAM.CREATE.ONE", "server": "hub-0", "verb": "create", "stream_name": "ONE", "answer": "success",
+			"client": client("dispatch/example"), "maker": true,
+		},
+		{
+			"schema": "envoy.audit-reader.v1", "kind": "write", "replica": "reader-0", "event_id": "e-2", "event_time": "2026-12-25T12:00:01.5Z",
+			"subject": "$JS.API.STREAM.UPDATE.ONE", "server": "hub-0", "verb": "update", "stream_name": "ONE", "answer": "error",
+			"error_code": 10059.0, "error_description": "stream not found", "client": client("Dispatch/example"), "maker": false,
+		},
+	}, out.lines(t, "write"))
+}
+
+func TestALongClientNameIsCutAndMarked(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		what, name string
+		cut        bool
+	}{
+		{"a name as long as a line keeps", strings.Repeat("n", nameBytes-2), false},
+		{"one byte more", strings.Repeat("n", nameBytes-1), true},
+		{"a name of control characters", strings.Repeat("\x01", 60<<10), true},
+		{"a name of quotes", strings.Repeat(`"`, 60<<10), true},
+		{"a name of three-byte runes", strings.Repeat("é…", 30<<10), true},
+		{"replacement runes below the name bound", strings.Repeat("\ufffd", 2000), false},
+		{"replacement runes at the name bound", strings.Repeat("\ufffd", 2730), false},
+		{"replacement runes beyond the name bound", strings.Repeat("\ufffd", 2731), true},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			l, out := newLedger(t)
+			long, user := strings.Repeat(`"`, 60<<10), "audit-drill/system:serviceaccount:"+strings.Repeat("n", textBytes)
+			answer, err := json.Marshal(map[string]any{"type": "io.nats.jetstream.api.v1.stream_restore_response", "error": map[string]any{"err_code": 65535, "description": long}})
+			require.NoError(t, err)
+			body := map[string]any{
+				"type": "io.nats.jetstream.advisory.v1.api_audit", "id": long, "server": long, "subject": "$JS.API.STREAM.RESTORE." + long, "response": string(answer),
+				"timestamp": "2026-12-25T12:00:00.123456789Z",
+				"client":    map[string]any{"user": user, "host": long, "name": row.name, "start": "2026-12-25T11:59:59.123456789Z"},
+			}
+			var errs bytes.Buffer
+			given, err := (Command{Stdout: &errs, Stderr: &errs}).parse([]string{
+				"--servers", "nats://hub.example:4222", "--service-token-file", "unused",
+				"--replica", strings.Repeat(`"`, (replicaBytes-2)/2), "--maker", "dispatch/example",
+			})
+			require.NoError(t, err)
+			for _, identity := range []string{
+				user,
+				"webhook-listener/" + strings.Repeat(`"`, 246),
+				"webhook-listener/" + strings.Repeat("\ufffd", 246),
+				"session/" + strings.Repeat(`"`, 200),
+				"audit-drill-control/system:serviceaccount:" + strings.Repeat("n", 63) + ":" + strings.Repeat("a", 253),
+			} {
+				body["client"].(map[string]any)["user"] = identity
+				raw, err := json.Marshal(body)
+				require.NoError(t, err)
+				l.replica = given.replica
+				l.message(noon, raw)
+				require.Less(t, out.Len(), 16<<10, "%s with the largest accepted replica and %d-byte user: containerd splits the line", row.what, len(identity))
+				require.Equal(t, 1, strings.Count(out.String(), "\n"))
+				var line map[string]any
+				require.NoError(t, json.Unmarshal(out.Bytes(), &line))
+				require.Equal(t, given.replica, line["replica"])
+				require.Equal(t, identity, line["client"].(map[string]any)["user"])
+				l, out = newLedger(t)
+			}
+			body["client"].(map[string]any)["user"] = user
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+			l.message(noon, raw)
+			require.Less(t, out.Len(), 16<<10, "%s: containerd splits the line", row.what)
+			client := out.lines(t, "write")[0]["client"].(map[string]any)
+			require.Equal(t, user, client["user"], "a set of makers and an alert's label match the whole user")
+			require.True(t, strings.HasPrefix(row.name, client["name"].(string)), row.what)
+			if row.cut {
+				require.Equal(t, true, client["name_cut"], row.what)
+				quoted, err := json.Marshal(client["name"])
+				require.NoError(t, err)
+				require.InDelta(t, nameBytes, len(quoted), 6, row.what)
+				return
+			}
+			require.Equal(t, row.name, client["name"], row.what)
+			require.NotContains(t, client, "name_cut", row.what)
+		})
+	}
+}
+
+var forms = map[string]string{
+	"envoy.audit-reader.v1": `
+write: schema string, kind string, replica string, event_id string, event_time time, subject string, server string, verb string, stream_name string, answer string, error_code number?, error_description string?, client {user string, host string, name string, name_cut bool?, start time?}, maker bool
+heartbeat: schema string, kind string, replica string, start time, end time, events_read number, events_dropped number, makers_digest string
+gap: schema string, kind string, replica string, cause string, start time, end time, events_dropped number?`,
+}
+
+func TestAChangeOfALinesKeysChangesTheSchemaName(t *testing.T) {
+	t.Parallel()
+	form := ""
+	for _, line := range []struct {
+		kind string
+		of   any
+	}{{kindWrite, writeLine{}}, {kindHeartbeat, heartbeatLine{}}, {kindGap, gapLine{}}} {
+		form += "\n" + line.kind + ": " + keysOf(reflect.TypeOf(line.of))
+	}
+	require.Equal(t, forms[Schema], form, "the lines of %s have another form than the one its name was released with: give the new form a new schema name", Schema)
+}
+
+func keysOf(of reflect.Type) string {
+	var keys []string
+	for i := range of.NumField() {
+		field := of.Field(i)
+		if field.Anonymous {
+			keys = append(keys, keysOf(field.Type))
+			continue
+		}
+		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+		kind, elem := "", field.Type
+		if elem.Kind() == reflect.Pointer {
+			elem = elem.Elem()
+		}
+		switch {
+		case elem == reflect.TypeFor[time.Time]():
+			kind = "time"
+		case elem.Kind() == reflect.Struct:
+			kind = "{" + keysOf(elem) + "}"
+		case elem.Kind() == reflect.Int:
+			kind = "number"
+		default:
+			kind = elem.Kind().String()
+		}
+		if strings.Contains(options, "omitempty") {
+			kind += "?"
+		}
+		keys = append(keys, name+" "+kind)
+	}
+	return strings.Join(keys, ", ")
+}
+
+func TestTheDigestIsOfTheSetWhateverItsOrder(t *testing.T) {
+	t.Parallel()
+	digest := func(names ...string) string {
+		makers, err := NewMakers(names)
+		require.NoError(t, err)
+		return makers.Digest()
+	}
+	require.Regexp(t, "^sha256:[0-9a-f]{64}$", digest("a", "b"))
+	require.Equal(t, digest("a", "b"), digest("b", "a", "b"))
+	require.NotEqual(t, digest("a", "b"), digest("a"))
+	require.NotEqual(t, digest("a", "b"), digest("ab"))
+	require.NotEqual(t, digest("a", "A"), digest("a"), "two makers that differ in letter case are two")
+	for _, refused := range [][]string{nil, {""}, {"a", " "}, {"a b"}, {"a\nb"}} {
+		_, err := NewMakers(refused)
+		require.Error(t, err, "%q", refused)
+	}
+}
+
+func TestAStreamsNameKeepsTheLineOneObject(t *testing.T) {
+	t.Parallel()
+	const name = "a \"quoted\"\n<name>\\"
+	raw, err := json.Marshal(map[string]any{
+		"type": "io.nats.jetstream.advisory.v1.api_audit", "id": "e-1", "subject": "$JS.API.STREAM.DELETE." + name, "response": `{"type":"io.nats.jetstream.api.v1.stream_delete_response","success":true}`,
+	})
+	require.NoError(t, err)
+	l, out := newLedger(t)
+	l.message(noon, raw)
+	require.Equal(t, 1, strings.Count(out.String(), "\n"))
+	require.Equal(t, name, out.lines(t, "write")[0]["stream_name"])
+	wholeText := strings.Repeat("\ufffd", 340) + "ab"
+	for _, row := range []struct {
+		name, input, want string
+	}{
+		{"at the 1 KiB text bound", wholeText, wholeText},
+		{"beyond the 1 KiB text bound", wholeText + "\ufffd", wholeText},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{
+				"type": "io.nats.jetstream.advisory.v1.api_audit", "id": "e-" + row.name, "subject": "$JS.API.STREAM.DELETE." + row.input, "response": `{"type":"io.nats.jetstream.api.v1.stream_delete_response","success":true}`,
+			})
+			require.NoError(t, err)
+			l, out := newLedger(t)
+			l.message(noon, raw)
+			require.Equal(t, row.want, out.lines(t, "write")[0]["stream_name"], row.name)
+		})
+	}
+}
+
+func TestAnAccountPurgesDeleteIsNoMakersWrite(t *testing.T) {
+	t.Parallel()
+	l, out := newLedger(t)
+	l.message(noon, []byte(`{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"e-1","client":{"user":"dispatch/example"},"subject":"$JS.API.ACCOUNT.PURGE.$G",`+
+		`"response":"{\"type\":\"io.nats.jetstream.api.v1.stream_delete_response\",\"success\":true}"}`))
+	lines := out.lines(t, "write")
+	require.Len(t, lines, 1)
+	require.Equal(t, "delete", lines[0]["verb"])
+	require.Equal(t, false, lines[0]["maker"], "the event's client is the stream's last writer, not the one that asked for the purge")
+}

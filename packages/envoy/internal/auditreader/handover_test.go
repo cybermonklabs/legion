@@ -1,0 +1,541 @@
+package auditreader
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type driven struct {
+	*Reader
+	out *written
+	url string
+	at  time.Time
+}
+
+func drive(t *testing.T) *driven {
+	t.Helper()
+	makers, err := NewMakers([]string{"dispatch/example"})
+	require.NoError(t, err)
+	_, url := testnats.Start(t)
+	d := &driven{out: &written{}, url: url, at: noon}
+	d.Reader = New(Config{Out: d.out, Replica: "reader-0", Makers: makers, Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
+	d.now, d.dialNext = func() time.Time { return d.at }, at("24h")
+	return d
+}
+
+func (d *driven) link(t *testing.T, confirmed string) *link {
+	t.Helper()
+	conn := testnats.Connect(t, d.url)
+	events := make(chan *nats.Msg, 8)
+	sub, err := conn.ChanSubscribe(nats.NewInbox(), events)
+	require.NoError(t, err)
+	require.NoError(t, conn.FlushTimeout(2*time.Second))
+	return &link{
+		conn: conn, sub: sub, events: events, closed: make(chan closure, 1), lame: make(chan struct{}, 1),
+		started: at(confirmed), confirmed: at(confirmed), checked: at(confirmed), ids: map[string]struct{}{}, missing: map[string]struct{}{},
+	}
+}
+
+func audited(id, subject string) *nats.Msg {
+	kind := "io.nats.jetstream.api.v1.account_info_response"
+	if strings.HasPrefix(subject, "$JS.API.STREAM.") {
+		verb, _, _ := strings.Cut(strings.TrimPrefix(subject, "$JS.API.STREAM."), ".")
+		kind = "io.nats.jetstream.api.v1.stream_" + strings.ToLower(verb) + "_response"
+	}
+	return &nats.Msg{Data: fmt.Appendf(nil, `{"type":"io.nats.jetstream.advisory.v1.api_audit","id":%q,"subject":%q,"response":%q}`,
+		id, subject, fmt.Sprintf(`{"type":%q}`, kind))}
+}
+
+func (d *driven) runs(clock string) {
+	for end := at(clock); d.at.Before(end); {
+		d.at = d.at.Add(min(time.Second, end.Sub(d.at)))
+		d.ledger.roll(d.now())
+	}
+}
+
+func (d *driven) reads(l *link, clock string, ids ...string) {
+	d.runs(clock)
+	for _, id := range ids {
+		d.read(l, audited(id, "$JS.API.INFO"))
+		d.resume()
+	}
+}
+
+func (d *driven) tends(t *testing.T, clock string) {
+	t.Helper()
+	d.runs(clock)
+	d.tend(t.Context())
+}
+
+func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
+	t.Parallel()
+	d := drive(t)
+	before, after := d.link(t, "0s"), d.link(t, "60s")
+	d.current = before
+	d.reads(before, "10s", "first")
+	d.adopt(dialled{link: after})
+	require.Same(t, before, d.current, "the reader closed its old connection before the new one read an event")
+
+	stays := func(clock, why string) {
+		t.Helper()
+		d.tends(t, clock)
+		require.Same(t, before, d.current, "%s, the reader closed its old connection: %s", clock, why)
+	}
+	d.reads(after, "60.1s", "one")
+	d.reads(before, "60.1s", "one", "sent before a server knew of the new connection")
+	stays("60.2s", "the new one read one event, and no time has passed")
+	d.reads(before, "63s", "two", "three")
+	d.reads(after, "63s", "two")
+	stays("65s", "the new one lacks an event that the old one read")
+	d.reads(after, "65.1s", "four")
+	stays("65.2s", "the new one read a later event and still lacks one")
+	d.reads(after, "65.3s", "three")
+	d.tends(t, "65.4s")
+	require.Same(t, after, d.current, "the reader keeps its old connection once the new one read each of its events")
+	require.Nil(t, d.next)
+	require.Empty(t, d.out.gaps(t))
+	t.Run("a closed replacement preserves the healthy current connection", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "3s", "INITIAL")
+		before := d.current
+		after, nextPeer := newFenceLink(t, 8)
+		after.started, after.confirmed = at("20s"), at("20s")
+		d.adopt(dialled{link: after})
+		d.at = at("28s")
+		nextPeer.send("SHARED")
+		d.read(after, testwait.Receive(t, "the replacement's comparison event", after.events))
+		d.receives(t, peer, "28s", "SHARED")
+		nextPeer.send("FINAL")
+		require.NoError(t, after.flush())
+		nextPeer.mu.Lock()
+		err := nextPeer.conn.Close()
+		nextPeer.mu.Unlock()
+		require.NoError(t, err)
+		closed := testwait.Receive(t, "the replacement's independent close", after.closed)
+		after.closed <- closed
+		d.at = at("31s")
+		d.tend(t.Context())
+		require.Same(t, before, d.current)
+		require.Nil(t, d.next)
+		require.False(t, before.conn.IsClosed())
+		require.Len(t, d.out.lines(t, "write"), 3, "discarding the replacement keeps its final event")
+		d.receives(t, peer, "59s", "STILL_READING")
+		d.at = at("60s")
+		d.tend(t.Context())
+		require.Equal(t, []string{"12:00:00 to 12:01:00 read 4 dropped 0"}, d.out.heartbeats(t))
+		require.NoError(t, d.ledger.ready(d.at))
+		require.Empty(t, d.out.gaps(t))
+		require.NotContains(t, log.String(), `"minute_end"`)
+	})
+	t.Run("a delayed duplicate survives overlap and catchup", func(t *testing.T) {
+		for _, mode := range []string{"unadopted dial", "outstanding replacement", "catchup after handover"} {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				after, nextPeer := newFenceLink(t, 8)
+				after.started, after.confirmed = at("58s"), at("58s")
+				d.dialling = mode == "unadopted dial"
+				d.dialOverlap = d.dialling
+				if d.dialOverlap {
+					d.ledger.startOverlap()
+				}
+				if !d.dialling {
+					d.adopt(dialled{link: after})
+				}
+				nextPeer.send("DUPLICATE")
+				require.NoError(t, after.flush())
+				d.receives(t, peer, "59s", "DUPLICATE")
+				if mode == "catchup after handover" {
+					d.handOver()
+					d.ledger.out = advancingOutput{written: d.out, before: func() { d.at = at("130s") }}
+					d.at = at("121s")
+					d.tend(t.Context())
+					d.ledger.out = d.out
+				} else {
+					d.at = at("60s")
+					d.tend(t.Context())
+					d.at = at("121s")
+					d.tend(t.Context())
+				}
+				if d.dialling {
+					d.dialling = false
+					d.adopt(dialled{link: after})
+					d.read(after, testwait.Receive(t, "the dialled connection's queued duplicate", after.events))
+				}
+				nextPeer.send("DUPLICATE")
+				require.NoError(t, after.flush())
+				d.read(after, testwait.Receive(t, "the replacement's delayed duplicate", after.events))
+				require.Len(t, d.out.lines(t, "write"), 1)
+				if d.next != nil {
+					d.handOver()
+				}
+				d.receives(t, nextPeer, "130s", "LATER")
+				d.at = at("180s")
+				d.tend(t.Context())
+				require.Equal(t, []string{
+					"12:00:00 to 12:01:00 read 1 dropped 0",
+					"12:01:00 to 12:02:00 read 0 dropped 0",
+					"12:02:00 to 12:03:00 read 1 dropped 0",
+				}, d.out.heartbeats(t))
+				require.Len(t, d.out.lines(t, "write"), 2)
+				require.NoError(t, d.ledger.ready(d.at))
+				d.at = at("240s")
+				d.tend(t.Context())
+				require.False(t, d.ledger.has("DUPLICATE"), "deduplication ends after the overlap's IDs age out")
+				require.Empty(t, d.out.gaps(t))
+				require.NotContains(t, log.String(), `"minute_end"`)
+			})
+		}
+		for _, release := range []string{"successful prefix", "independent close"} {
+			t.Run("failed surviving fences then "+release, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				after, nextPeer := newFenceLink(t, 8)
+				after.started, after.confirmed = at("58s"), at("58s")
+				d.adopt(dialled{link: after})
+				d.receives(t, peer, "59s", "DELAYED_PREFIX")
+				d.handOver()
+				require.Same(t, after, d.current)
+				nextPeer.block()
+				for _, clock := range []string{"60s", "120s"} {
+					d.at = at(clock)
+					d.ledger.roll(d.at)
+					require.Error(t, d.ledger.ready(d.at))
+				}
+				assert.True(t, d.ledger.has("DELAYED_PREFIX"), "failed fences cannot release the surviving connection's duplicate prefix")
+				d.at = at("121s")
+				nextPeer.send("DELAYED_PREFIX")
+				d.read(after, testwait.Receive(t, "the surviving connection's delayed socket prefix", after.events))
+				d.resume()
+				assert.Len(t, d.out.lines(t, "write"), 1)
+				assert.Zero(t, d.ledger.eventsRead, "the delayed duplicate cannot count in another minute")
+				requireFenceDiagnostic(t, log, after, []time.Time{at("60s"), at("120s")}, "minute", "timeout")
+				if release == "independent close" {
+					nextPeer.mu.Lock()
+					err := nextPeer.conn.Close()
+					nextPeer.mu.Unlock()
+					require.NoError(t, err)
+					closed := testwait.Receive(t, "the surviving connection's independent close", after.closed)
+					closed.at = at("124s")
+					d.at = closed.at
+					d.lose(closed)
+					assert.False(t, d.ledger.has("DELAYED_PREFIX"))
+					d.at = at("180s")
+					d.ledger.roll(d.at)
+					assert.Equal(t, []string{
+						"12:01:00 to 12:02:00 read 0 dropped 0",
+						"12:02:00 to 12:03:00 read 0 dropped 0",
+					}, d.out.heartbeats(t))
+					assert.Equal(t, []string{"disconnect 12:02:04 to 12:03:00"}, d.out.gaps(t))
+					return
+				}
+				nextPeer.unblock()
+				d.receives(t, nextPeer, "130s", "LATER_PREFIX")
+				d.at = at("180s")
+				d.ledger.roll(d.at)
+				assert.Equal(t, []string{
+					"12:01:00 to 12:02:00 read 0 dropped 0",
+					"12:02:00 to 12:03:00 read 1 dropped 0",
+				}, d.out.heartbeats(t))
+				assert.NoError(t, d.ledger.ready(d.at))
+				assert.Len(t, d.out.lines(t, "write"), 2)
+				for _, clock := range []string{"240s", "300s"} {
+					d.at = at(clock)
+					d.ledger.roll(d.at)
+				}
+				assert.False(t, d.ledger.has("DELAYED_PREFIX"), "the successful finite prefix releases completed overlap IDs")
+				assert.Empty(t, d.out.gaps(t))
+			})
+		}
+		t.Run("later overlap cannot release or extend an unresolved prefix", func(t *testing.T) {
+			t.Parallel()
+			d, peer, log := fenceDriven(t)
+			survivor, survivingPeer := newFenceLink(t, 8)
+			survivor.started, survivor.confirmed = at("58s"), at("58s")
+			d.adopt(dialled{link: survivor})
+			d.receives(t, peer, "59s", "FROZEN_PREFIX")
+			d.handOver()
+			survivingPeer.block()
+			for _, clock := range []string{"60s", "120s"} {
+				d.at = at(clock)
+				d.ledger.roll(d.at)
+			}
+			rejected, rejectedPeer := newFenceLink(t, 8)
+			rejected.started, rejected.confirmed = at("121s"), at("121s")
+			d.at = at("122s")
+			d.adopt(dialled{link: rejected})
+			rejectedPeer.send("LATER_OVERLAP")
+			d.read(rejected, testwait.Receive(t, "the later replacement's unique event", rejected.events))
+			rejected.missing["NEVER_SHARED"] = struct{}{}
+			rejected.comparing = at("116s")
+			d.at = at("123s")
+			d.tend(t.Context())
+			require.Nil(t, d.next)
+			require.Same(t, survivor, d.current)
+			require.True(t, rejected.conn.IsClosed())
+			d.receives(t, survivingPeer, "131s", "FUTURE_UNIQUE")
+			for _, clock := range []string{"180s", "240s"} {
+				d.at = at(clock)
+				d.ledger.roll(d.at)
+			}
+			assert.True(t, d.ledger.has("FROZEN_PREFIX"), "the rejected generation's successful terminal prefix cannot certify the survivor")
+			assert.False(t, d.ledger.has("FUTURE_UNIQUE"), "frozen history cannot collect later nonoverlap IDs")
+			d.receives(t, survivingPeer, "241s", "FROZEN_PREFIX")
+			assert.Len(t, d.out.lines(t, "write"), 3)
+			assert.Zero(t, d.ledger.eventsRead)
+			survivingPeer.unblock()
+			d.receives(t, survivingPeer, "250s", "RECOVERY")
+			d.at = at("300s")
+			d.ledger.roll(d.at)
+			assert.Equal(t, []string{
+				"12:01:00 to 12:02:00 read 0 dropped 0",
+				"12:03:00 to 12:04:00 read 0 dropped 0",
+				"12:04:00 to 12:05:00 read 1 dropped 0",
+			}, d.out.heartbeats(t))
+			assert.NoError(t, d.ledger.ready(d.at))
+			assert.Empty(t, d.out.gaps(t))
+			requireFenceDiagnostic(t, log, survivor, []time.Time{at("60s"), at("120s"), at("180s"), at("240s")}, "minute", "timeout")
+		})
+	})
+	t.Run("nonoverlapping reconnects cross every minute end without keeping old IDs", func(t *testing.T) {
+		t.Parallel()
+		d := drive(t)
+		d.config.Servers, d.config.Token = []string{d.url}, tokenText("test-token")
+		d.current = d.link(t, "0s")
+		d.reads(d.current, "3s", "FIRST_GENERATION")
+		for generation := 1; generation <= 6; generation++ {
+			boundary := time.Duration(generation) * time.Minute
+			d.at = noon.Add(boundary - 2*time.Second)
+			old := d.current
+			d.lose(closure{at: d.at, err: io.EOF})
+			old.close()
+			d.tend(t.Context())
+			made := testwait.Receive(t, "the nonoverlapping reconnect", d.dialled)
+			require.NoError(t, made.err)
+			t.Cleanup(made.link.close)
+			made.link.started, made.link.confirmed, made.link.checked = noon.Add(boundary+time.Second), noon.Add(boundary+time.Second), noon.Add(boundary+time.Second)
+			d.at = noon.Add(boundary)
+			d.tend(t.Context())
+			d.at = noon.Add(boundary + time.Second)
+			d.dialling = false
+			d.adopt(made)
+			d.at = noon.Add(boundary + 4*time.Second)
+			d.read(d.current, audited(fmt.Sprintf("GENERATION_%d", generation), "$JS.API.STREAM.DELETE.RECONNECTED"))
+			d.resume()
+			if generation >= 2 {
+				assert.False(t, d.ledger.has("FIRST_GENERATION"), "completed generations must age without an overlap-free minute boundary")
+			}
+		}
+		require.Len(t, d.out.lines(t, "write"), 6)
+		require.NoError(t, d.ledger.err)
+	})
+	t.Run("a renewal dial keeps its duplicate prefix after the current connection closes", func(t *testing.T) {
+		t.Parallel()
+		d := drive(t)
+		d.config.Servers, d.config.Token = []string{d.url}, tokenText("test-token")
+		d.current = d.link(t, "0s")
+		d.reads(d.current, "3s", "EARLY")
+		d.at = at("58s")
+		d.dialNext = time.Time{}
+		d.current.lameDuck = true
+		d.tend(t.Context())
+		made := testwait.Receive(t, "the subscribed renewal awaiting adoption", d.dialled)
+		require.NoError(t, made.err)
+		t.Cleanup(made.link.close)
+		made.link.started, made.link.confirmed, made.link.checked = at("58s"), at("58s"), at("58s")
+		d.at = at("59s")
+		made.link.events <- audited("DELAYED_RENEWAL", "$JS.API.STREAM.DELETE.SHARED")
+		d.read(d.current, audited("DELAYED_RENEWAL", "$JS.API.STREAM.DELETE.SHARED"))
+		old := d.current
+		d.lose(closure{at: at("59s"), err: io.EOF})
+		old.close()
+		for _, clock := range []string{"60s", "120s"} {
+			d.at = at(clock)
+			d.tend(t.Context())
+		}
+		require.True(t, d.dialling, "the real subscribed renewal is still awaiting adoption")
+		require.True(t, d.dialOverlap)
+		require.False(t, d.ledger.has("EARLY"), "IDs from before the renewal prefix age during the pending dial")
+		require.True(t, d.ledger.has("DELAYED_RENEWAL"), "the subscribed dial can still deliver this duplicate")
+		d.at = at("121s")
+		d.dialling = false
+		d.adopt(made)
+		d.read(d.current, <-d.current.messages())
+		d.resume()
+		require.Len(t, d.out.lines(t, "write"), 1)
+		d.at = at("130s")
+		d.read(d.current, audited("AFTER_PROMOTION", "$JS.API.STREAM.DELETE.LATER"))
+		d.at = at("180s")
+		d.tend(t.Context())
+		require.Equal(t, []string{
+			"12:01:00 to 12:02:00 read 0 dropped 0",
+			"12:02:00 to 12:03:00 read 1 dropped 0",
+		}, d.out.heartbeats(t))
+		require.Len(t, d.out.lines(t, "write"), 2)
+		d.at = at("240s")
+		d.tend(t.Context())
+		require.False(t, d.ledger.has("DELAYED_RENEWAL"))
+	})
+}
+
+func TestAConnectionThatWentSilentBeforeTheNewOneWasConfirmedLeavesAGap(t *testing.T) {
+	t.Parallel()
+	d := drive(t)
+	before, after := d.link(t, "0s"), d.link(t, "60s")
+	d.current = before
+	d.reads(before, "10s", "first")
+	d.reads(before, "59s", "the last before the silence")
+	d.adopt(dialled{link: after})
+	d.reads(after, "61s", "one")
+	d.reads(after, "63s", "two")
+	d.reads(after, "64.5s", "three")
+	d.tends(t, "64.6s")
+	require.Same(t, before, d.current, "the reader closed its old connection, which read nothing since the new one, with no gap")
+
+	d.at = at("65s")
+	d.lose(closure{at: at("65s"), err: nats.ErrStaleConnection})
+	require.Same(t, after, d.current)
+	d.reads(after, "65.1s", "four")
+	d.tends(t, "120s")
+	require.Equal(t, []string{"disconnect 12:00:59 to 12:01:00", "disconnect 12:01:00 to 12:01:05"}, d.out.gaps(t))
+}
+
+func TestAMinuteClosesOnceTheEventsThatWaitedAtItsEndAreRead(t *testing.T) {
+	t.Parallel()
+	d := drive(t)
+	current, next := d.link(t, "0s"), d.link(t, "119s")
+	d.current = current
+	d.reads(current, "10s", "first")
+	d.tends(t, "60s")
+	require.Empty(t, d.out.heartbeats(t), "the reader started in this minute")
+	d.tends(t, "119s")
+	d.adopt(dialled{link: next})
+
+	current.events <- audited("waits on the old connection", "$JS.API.STREAM.DELETE.OLD")
+	current.events <- audited("waits on both", "$JS.API.STREAM.DELETE.BOTH")
+	next.events <- audited("waits on both", "$JS.API.STREAM.DELETE.BOTH")
+	next.events <- audited("waits on the new connection", "$JS.API.STREAM.DELETE.NEW")
+	d.tends(t, "120s")
+	require.Equal(t, []string{"12:01:00 to 12:02:00 read 3 dropped 0"}, d.out.heartbeats(t))
+	var kinds []any
+	for line := range strings.Lines(d.out.String()) {
+		var read map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &read))
+		kinds = append(kinds, read["kind"])
+	}
+	require.Equal(t, []any{"write", "write", "write", "heartbeat"}, kinds, "a reader killed at its heartbeat has written the line of each event that waited")
+}
+
+func TestAGapStartsAtTheLastEventOnceItIsFiveSecondsOldOrTheConnectionWasSilent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		sent, read string
+		err        error
+		want       string
+	}{
+		{"an ordinary close", "57s", "57s", io.EOF, "60s"},
+		{"a close of a reader the hub found slow", "53s", "53s", io.EOF, "53s"},
+		{"a slow reader that read its last event just before the close", "53s", "59s", io.EOF, "53s"},
+		{"a silent connection", "57s", "57s", nats.ErrStaleConnection, "57s"},
+	} {
+		l := &link{confirmed: at("0s")}
+		l.read(at(row.read), at(row.sent))
+		require.Equal(t, at(row.want), l.lostFrom(closure{at: at("60s"), err: row.err}), row.name)
+	}
+}
+
+type closedOutput struct{}
+
+func (closedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestALineThatCannotBeWrittenEndsTheReader(t *testing.T) {
+	t.Parallel()
+	makers, err := NewMakers([]string{"dispatch/example"})
+	require.NoError(t, err)
+	r := New(Config{Out: closedOutput{}, Replica: "reader-0", Makers: makers, Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
+	_, url := testnats.Start(t)
+	r.current = &link{conn: testnats.Connect(t, url), events: make(chan *nats.Msg, 1), started: time.Now(), confirmed: time.Now()}
+	r.current.events <- audited("e-1", "$JS.API.STREAM.DELETE.ONE")
+	ctx := testwait.Context(t)
+	require.ErrorIs(t, r.Run(ctx), io.ErrClosedPipe)
+	require.NoError(t, ctx.Err(), "the reader read on after a line that it could not write")
+}
+
+type tokenText string
+
+func (text tokenText) Read() (string, error) { return string(text), nil }
+
+func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
+	t.Parallel()
+	token := func(end string) tokenText {
+		return tokenText("e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, at(end).Unix())) + ".c2ln")
+	}
+	for held, want := range map[string]bool{"420s": false, "400s": false, "421s": true} {
+		r := New(Config{Out: &written{}, Token: token(held), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
+		r.current = &link{started: at("0s"), confirmed: at("0s"), tokenExpiry: at("420s")}
+		require.False(t, r.wantsConnection(at("119s")), "more than the margin before the token's end")
+		require.Equal(t, want, r.wantsConnection(at("121s")), "the file holds a token that ends at %s", held)
+	}
+}
+
+type advancingOutput struct {
+	*written
+	before func()
+}
+
+func (out advancingOutput) Write(line []byte) (int, error) {
+	out.before()
+	return out.written.Write(line)
+}
+
+func TestAQuietHandoverWaitsForAnEventSharedByBothConnections(t *testing.T) {
+	t.Parallel()
+	d := drive(t)
+	before, after := d.link(t, "0s"), d.link(t, "60s")
+	d.current = before
+	d.reads(before, "10s", "first")
+	d.adopt(dialled{link: after})
+	d.reads(after, "63s", "only on the new connection")
+	d.tends(t, "80s")
+	require.Same(t, before, d.current)
+	require.Same(t, after, d.next, "a quiet hub need not replace a connection that lacks no event")
+	d.reads(before, "81s", "a shared event")
+	d.tends(t, "81.1s")
+	require.Same(t, before, d.current, "the new connection has not read the old one's event")
+	d.reads(after, "81.2s", "a shared event")
+	d.tends(t, "83.3s")
+	require.Same(t, after, d.current)
+	require.Nil(t, d.next)
+	require.Empty(t, d.out.gaps(t))
+}
+
+func TestANewConnectionThatLacksAnEventIsReplacedAfterItsWait(t *testing.T) {
+	t.Parallel()
+	d := drive(t)
+	before, after := d.link(t, "0s"), d.link(t, "60s")
+	d.current = before
+	d.reads(before, "10s", "first")
+	d.adopt(dialled{link: after})
+	d.reads(before, "63s", "never on the new connection")
+	d.tends(t, "69.9s")
+	require.Same(t, after, d.next, "the wait of 5 seconds after the comparison has not ended")
+	d.tends(t, "70s")
+	require.Nil(t, d.next, "the new connection still lacks an event that the old one read")
+	require.Same(t, before, d.current)
+	require.Empty(t, d.out.gaps(t))
+}

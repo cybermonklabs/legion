@@ -26,6 +26,9 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
 		"CaptureRead()":       CaptureRead(),
+		"AuditRead()":         AuditRead(),
+		"AuditDrill()":        AuditDrill(),
+		"AuditDrillControl()": AuditDrillControl(),
 		"HoldProbe()":         HoldProbe(),
 	}
 	grants["Session("+sessionID+")"] = session

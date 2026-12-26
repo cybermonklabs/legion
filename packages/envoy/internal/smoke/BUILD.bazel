@@ -13,6 +13,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "archive_test.go",
+        "auditreader_test.go",
         "envoyinfra_test.go",
         "listener_test.go",
         "rdsbundle_test.go",

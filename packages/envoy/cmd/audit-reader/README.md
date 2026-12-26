@@ -1,0 +1,183 @@
+# The audit reader
+
+`envoy-audit-reader` records each write of a stream on the Envoy hub.
+nats-server publishes an audit event on `$JS.EVENT.ADVISORY.API` for each answer of its JetStream API, a success or an error, in the account of the client that asked.
+The reader subscribes to that subject and writes one JSON object for each line of its standard output.
+A deployment's alert policies read those lines.
+The reader's own log goes to standard error, and none of its lines holds the `schema` key.
+
+It runs as two replicas or more, each of which reads every event.
+A reader that is away misses what the hub publishes then, because the hub keeps no audit event.
+
+## Run it
+
+```sh
+envoy-audit-reader \
+  --servers nats://hub.example:4222 \
+  --service-token-file /var/run/secrets/envoy-nats/token \
+  --replica "$POD_NAME" \
+  --listen :8080 \
+  --maker dispatch/dispatch \
+  --maker UAEXAMPLEPUBLICKEYOFASTATICUSER
+```
+
+- `--servers`: the hub's URLs, separated by commas.
+  At least one server URL with a hostname is required, and no URL may carry userinfo (credentials): the reader always connects with its own service token.
+  The reader tries them in the order given at each connect.
+
+- `--service-token-file`: the platform token that the hub's auth callout admits the reader by, as the service `audit-read` (`packages/envoy/infra/docs/nats-permissions.md`, "Audit reader and drills").
+  The reader reads the file again at each connect, and waits for a file that is missing or empty.
+
+- `--replica`: the name that each line gives this reader.
+  It must fit within 512 bytes of JSON, including quotes, or the reader does not start.
+
+- `--maker`: an identity that may write a stream, exactly as the hub names it in `client.user`: `<kind>/<machine id>` or `<kind>/<account>` for a service of the callout, or the public key of a static user.
+  Repeat it for each one.
+  A reader with no maker does not start.
+
+- `--listen`: the address of `GET /readyz`, `:8080` by default.
+
+- `--digest`: print the digest of the makers given and exit, without a connection.
+  The digest is `sha256:` and the SHA-256 of the makers, each once, sorted by their bytes, each followed by a line feed.
+
+`/readyz` answers 200 while the reader reads and its latest heartbeat counts a whole minute since its start or its latest gap, and 503 with the reason otherwise.
+A reader whose output takes no line answers 503 too.
+
+## The lines
+
+This is the one description of the lines' form.
+Every line holds `"schema":"envoy.audit-reader.v1"`, its `kind`, and `replica`, the `--replica` of the reader that wrote it.
+A change of any line's keys changes the schema name, so a policy that matches the old name sees no heartbeat and its alert opens.
+`TestAChangeOfALinesKeysChangesTheSchemaName` in `internal/auditreader` holds each schema name to its keys.
+Times are RFC 3339 in UTC.
+No line reaches 16 KiB, at which containerd splits one.
+
+### `write`
+
+One for each audit event that answers a stream's create, update, delete or restore, from any client.
+One request can give several events: a cluster answers a restore at its start and at its end, and more than one server can answer a create that is sent twice.
+The hub also answers for itself, when it moves a stream to another server or when a user of its system account purges the account.
+Such an answer names the stream's last writer, with that client's `client.start`, or nobody, with an empty `client.user` and no `client.start`.
+It names nobody once the hub's meta layer has restarted from a snapshot.
+
+| Key | Value |
+| --- | --- |
+| `event_id` | the event's id; two replicas that read one event write the same id |
+| `event_time` | when the server published the event |
+| `subject` | the request's subject; empty where the event has none, as in the first answer to a restore and in the hub's own answer that names nobody |
+| `server` | the name of the server that answered |
+| `verb` | `create`, `update`, `delete` or `restore` |
+| `stream_name` | the stream; empty where neither the subject nor the answer names it |
+| `answer` | `success` or `error` |
+| `error_code`, `error_description` | JetStream's error code and its words; absent on a success |
+| `client.user` | who asked, as the hub admitted it: the callout's name for a service, or a static user's public key |
+| `client.host`, `client.name` | the client's address, and the name that the client chose for its connection |
+| `client.name_cut` | `true` where `client.name` is over 8 KiB of JSON and is cut there; absent otherwise |
+| `client.start` | when the client's connection started; absent only where `client.user` is empty |
+| `maker` | whether `client.user` is one of the makers, by an exact match; always `false` for an answer on `$JS.API.ACCOUNT.`, such as each delete of an account's purge, whose event names the stream's last writer instead of the client that asked |
+
+The line holds no request and no answer.
+`client.user` is always whole: only the hub sets it.
+Each of the other texts is cut at 1 KiB of JSON.
+
+### `heartbeat`
+
+One for each clock minute, from the first that the reader reads whole, also for a minute without a connection.
+A minute that would count as read is omitted if the reader cannot establish its connection's progress as described below.
+
+| Key | Value |
+| --- | --- |
+| `start`, `end` | the minute |
+| `events_read` | how many audit events of every kind the reader read in it |
+| `events_dropped` | how many events reached the reader and were lost there: those that a full buffer dropped and those that it could not decode; it can be above the true count, as below |
+| `makers_digest` | the digest of the reader's makers |
+
+A minute counts as read when `events_read` is above 0 and `events_dropped` is 0.
+An event is counted in the oldest minute not yet decided when the reader takes it from the channel, not by its `event_time`, also during catch-up or on a replacement connection.
+The first settled event with a readable answer uses the connection's liveness at consumption, before clock sampling or decoding, to establish its reading epoch.
+An event whose answer cannot be read never starts reading, but the event ID still counts for delivery comparison and duplicate protection.
+An overlapping replacement must have read such a readable answer before a handover, and starts its epoch no earlier than its promotion to the current connection.
+An independent close or a terminal drain after live consumption preserves the reading interval already earned; an event first consumed from a closed connection earns none.
+
+The reader reads its buffer's count of drops several times a second.
+Where it could not, as while its output takes no line, it cannot tell which of the minutes since its last look lost the events.
+Then it shares them out over those minutes, at least one to each, so none of them counts as read.
+
+Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
+For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
+A replacement that is not yet current has no coverage obligation, so a failed or rejected replacement withholds nothing.
+A connection that the reader retires stops its subscription, waits at most 2 seconds for a matching PONG, and accounts its queued events and drops before it closes.
+A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; the failure stands for each minute until the reader has accounted the connection's events and closed it, and retirement writes no disconnect gap.
+When the hub or the client closes the current connection before retirement starts, the reader writes its disconnect gap and still writes the heartbeat, with any gap part that starts before the minute's end written before the heartbeat.
+A live flush that finds such an independent close follows the same rule, and an earlier gap does not excuse a failed flush of the connection that is current at the minute's end.
+
+The fence accounts for the connection's messages ordered before its matching PONG.
+It does not fence events still awaiting server publication or route delivery.
+No server-to-reader clock synchronization is assumed.
+
+Overlapping connections share event-ID protection until each surviving connection proves and accounts for its duplicate-bearing prefix, or closes and has its remaining prefix accounted.
+Failed fences and later overlaps do not release that protection, and later unique IDs do not join the completed overlap's frozen set.
+
+If the fence fails, a zero-read or dropped-event heartbeat still reports its actual counts.
+Only a heartbeat that would claim positive, zero-drop coverage is withheld.
+The reader logs the affected minute, connection and failed fence on stderr and clears readiness.
+Quiet traffic alone creates neither a disconnect nor a dropped event.
+Readiness returns after a subsequent whole reading minute has successful fence evidence, actual events and no drops.
+
+Both replicas can withhold the same minute, even when the hub is healthy.
+The stop alert can therefore mean that coverage is not established, rather than that a reader stopped.
+Both replicas can remain not ready and prevent the reader rollout and its dependent deployments from completing.
+A disruption policy with `AlwaysAllow` can evict such an unready replica while it is still receiving events.
+An omitted minute is not coverage, and a later healthy minute does not repair an earlier observation window.
+
+### `gap`
+
+One or more for each disconnect, and one for each minute and cause in which events were lost.
+
+| Key | Value |
+| --- | --- |
+| `cause` | `disconnect`: no connection counted as reading; `drop`: the reader was slower than the events came; `undecoded`: an event had a form that the reader does not know |
+| `start`, `end` | the span |
+| `events_dropped` | how many events were lost; absent on a disconnect, whose count nobody knows |
+
+Every audit answer must carry a nonempty string `type`, even for a request that does not write a stream.
+A missing or unreadable type counts as an undecoded event; an unfamiliar readable type alone does not.
+Once the type is readable, the request subject decides whether it is a stream write.
+
+A disconnect's gap starts when the connection closed.
+Where the connection had gone silent, or the last event read was sent more than 5 seconds before the close, the gap starts at that event's time.
+It ends at the first event with a readable answer read 2 seconds or more after the hub confirmed the new subscription, which gives the hub's other servers time to learn of it.
+Where a replacement already counts as reading when the old connection closes independently, the gap ends no earlier than that close.
+
+A gap that lasts over a minute's end has a line for each part.
+The reader writes the part up to a minute's end before that minute's heartbeat, and the next part starts at the time at which that one ends.
+Where a gap starts in an earlier minute than the one in which the reader notices it, the part up to this minute's start is written at once.
+An already-known backdated loss still precedes its affected heartbeat when the connection's promotion epoch is waiting for a later minute.
+So lines of the cause `disconnect` in which one's `end` is the next one's `start` are one gap, and a reader that is killed in a gap has already shown the minutes that it closed.
+
+A connection that the reader replaces before its user ends, or because its server shuts down for an update, gives no gap.
+
+Shutdown takes its cutoff before accounting for closed connections.
+It applies no reading epoch after that cutoff and ends an open disconnect there, while retaining terminal writes and all pending drop records.
+
+### Losses that no line shows
+
+A deployment runs two readers or more, so that one covers losses within these limits: a running reader loses only seconds at a gap's start, after a new subscription or at a handover, and a killed or stopped reader loses at most the 10 seconds at the end of its last counted minute.
+
+1. A connection is silent for less than 5 seconds and then closes, whatever closed it.
+   Those seconds come before the gap's start.
+
+2. The hub cuts a reader that is too slow, whose last event is at most 5 seconds old.
+   Up to 5 seconds come before the gap's start.
+
+3. A server of the hub learns of the new subscription more than 2 seconds after the hub confirmed it.
+   Its answers from then until it does are lost after the gap's end, or after the first heartbeat's start.
+
+4. The same happens at a renewal, and that server answers nothing in the compared 2 seconds in which both connections stand, so the reader does not see that the new one lacks its events.
+
+The minute in which a reader dies has no heartbeat, and neither has a minute in which no process runs.
+A route that breaks between two servers of the hub hides each one's events from the readers on the other.
+
+## Test it against a hub
+
+[The harness](../../internal/auditreader/cmd/harness/README.md) runs two readers on a hub of three servers with the broker's own auth callout, does writes and server stops, and keeps each reader's lines beside its own steps.
