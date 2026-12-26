@@ -7,6 +7,7 @@ import { DispatchClient } from "../dispatch-http";
 
 const SERVER = "https://dispatch.example";
 const CREDENTIAL = bearerCredential("token");
+const BRIEF_ID = "00000000-0000-4000-8000-000000000005";
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -31,7 +32,7 @@ const issue = {
   primary_artifact_id: "doc-spec",
   artifacts: [
     artifact("doc-spec", "spec", "spec.md", true),
-    artifact("doc-brief", "brief-md", "brief.md"),
+    artifact(BRIEF_ID, "brief-md", "brief.md"),
     artifact("doc-plan", "plan", "plan.md"),
     artifact("doc-plan-file", "plan-2", "plan"),
   ],
@@ -57,7 +58,7 @@ const documents: Record<string, { markdown: string; blocks: ArtifactBlock[] }> =
       block("p-2", "paragraph", 43, 56),
     ],
   },
-  "doc-brief": { markdown: "The brief.\n", blocks: [block("b-1", "paragraph", 0, 10)] },
+  [BRIEF_ID]: { markdown: "The brief.\n", blocks: [block("b-1", "paragraph", 0, 10)] },
   "doc-plan": { markdown: "The plan.\n", blocks: [block("plan-1", "paragraph", 0, 9)] },
   "doc-plan-file": { markdown: "A file.\n", blocks: [block("file-1", "paragraph", 0, 7)] },
 };
@@ -151,17 +152,44 @@ describe("readDocumentBlocks", () => {
     expect(await readDocumentBlocks(client, { issue: "DSP-1", artifact: "new.md" }, context)).toBe(
       "not-found"
     );
-    expect(requests).toEqual([ISSUE_READ, "/api/v1/issues/DSP-1/artifacts?include_deleted=true"]);
+    expect(requests).toEqual([
+      ISSUE_READ,
+      "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+    ]);
+  });
+
+  test("two missing document selectors let the block reader report not-found", async () => {
+    const id = "ca24f538-8c7e-4185-9936-a92b52c92959";
+    const { fetchImpl, requests } = dispatch();
+    const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
+    const target = { ref: `dispatch://DSP-1/artifact/${id}`, artifact: id };
+
+    await expect(readDocumentBlocks(client, target, context)).resolves.toBe("not-found");
+    expect(requests).toContain(ISSUE_READ);
+    expect(requests.filter((path) => /\/(?:text|blocks)(?:\?|$)/.test(path))).toEqual([]);
   });
 
   test("a project with no document of that name has none: a first upload", async () => {
-    const { fetchImpl } = dispatch((path) =>
-      path === "/api/v1/projects/CORE/artifacts?unlinked=true" ? json([]) : undefined
-    );
+    const inventory = "/api/v1/projects/CORE/artifacts?unlinked=true&include_deleted=true";
+    const { fetchImpl, requests } = dispatch((path) => (path === inventory ? json([]) : undefined));
     const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
     expect(await readDocumentBlocks(client, { project: "CORE", artifact: "new.md" }, context)).toBe(
       "not-found"
     );
+    expect(requests).toEqual([inventory]);
+  });
+
+  test("a failed project inventory preserves the service error instead of reporting a first upload", async () => {
+    const inventory = "/api/v1/projects/CORE/artifacts?unlinked=true&include_deleted=true";
+    const { fetchImpl, requests } = dispatch((path) =>
+      path === inventory ? json({ code: "BAD_REQUEST", error: "the list failed" }, 400) : undefined
+    );
+    const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
+
+    await expect(
+      readDocumentBlocks(client, { project: "CORE", artifact: "new.md" }, context)
+    ).rejects.toMatchObject({ status: 400, code: "BAD_REQUEST", message: "the list failed" });
+    expect(requests).toEqual([inventory]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -177,19 +205,19 @@ describe("readDocumentBlocks", () => {
     ).rejects.toThrow();
   });
 
-  test("a reference that is one document's slug and another's filename reads the slug's document", async () => {
-    const { fetchImpl } = dispatch();
+  test("a bare selector that names a slug and a different filename refuses before reading any blocks", async () => {
+    const { fetchImpl, requests } = dispatch();
     const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
-    const read = await readDocumentBlocks(client, { issue: "DSP-1", artifact: "plan" }, context);
-    expect(read === "not-found" ? read : [read.name, read.slug, read.blocks[0]?.id]).toEqual([
-      "plan.md",
-      "plan",
-      "plan-1",
-    ]);
+    await expect(
+      readDocumentBlocks(client, { issue: "DSP-1", artifact: "plan" }, context)
+    ).rejects.toThrow(
+      /"plan" names 2 documents on issue DSP-1: (?=.*\(doc-plan\))(?=.*\(doc-plan-file\)).*Use a full document ID or a dispatch:\/\/ document reference/
+    );
+    expect(requests).toEqual([ISSUE_READ, "/api/v1/issues/DSP-1/artifacts?include_deleted=true"]);
   });
 
   for (const [name, target, document, first] of [
-    ["an id", { issue: "DSP-1", artifact: "doc-brief" }, "brief.md", "b-1"],
+    ["an id", { issue: "DSP-1", artifact: BRIEF_ID }, "brief.md", "b-1"],
     ["a filename", { issue: "DSP-1", artifact: "brief.md" }, "brief.md", "b-1"],
     ["a slug", { issue: "DSP-1", artifact: "brief-md" }, "brief.md", "b-1"],
     ["a dispatch:// reference", { ref: "dispatch://DSP-1/artifact/brief-md" }, "brief.md", "b-1"],
@@ -220,7 +248,7 @@ describe("readDocumentBlocks", () => {
 
   test("a project document, by the project route's slug", async () => {
     const notes = {
-      ...artifact("doc-brief", "notes", "notes.md"),
+      ...artifact(BRIEF_ID, "notes", "notes.md"),
       issue_key: null,
       project: "CORE",
     };

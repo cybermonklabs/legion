@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -44,7 +43,7 @@ func removalAt(t *testing.T, handler http.Handler, version, artifactID string) *
 	return dispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+artifactID, nil, "alice")
 }
 
-func assertRemovalRefused(t *testing.T, handler http.Handler, database *store.Store, what string, document model.Artifact, status int, code, sentence string) {
+func assertRemovalRefused(t *testing.T, handler http.Handler, database *store.Store, what string, document model.Artifact, status int, code, reason, excludedProject string) {
 	t.Helper()
 	before, err := json.Marshal(readDocument(t, handler, document.ID))
 	if err != nil {
@@ -53,9 +52,14 @@ func assertRemovalRefused(t *testing.T, handler http.Handler, database *store.St
 	for _, version := range []string{"v1", "v2"} {
 		response := removalAt(t, handler, version, document.ID)
 		gotCode, gotText := refusalOf(t, response)
-		if response.Code != status || gotCode != code || gotText != sentence {
-			t.Fatalf("remove %s at /api/%s: status=%d body=%s, want %d %s %q", what, version, response.Code, response.Body.String(), status, code, sentence)
+		if response.Code != status || gotCode != code {
+			t.Fatalf("remove %s at /api/%s: status=%d body=%s, want %d %s", what, version, response.Code, response.Body.String(), status, code)
 		}
+		_, restriction, _ := strings.Cut(gotText, ": ")
+		if !strings.Contains(gotText, document.Name) || (reason != "" && !strings.Contains(restriction, reason)) {
+			t.Errorf("remove %s at /api/%s: error = %q, want document %q and reason %q", what, version, gotText, document.Name, reason)
+		}
+		checkDocumentFlagInRefusal(t, what+" at /api/"+version, gotText, excludedProject)
 	}
 	after, err := json.Marshal(readDocument(t, handler, document.ID))
 	if err != nil {
@@ -77,11 +81,6 @@ func requireNoDeletionRow(t *testing.T, database *store.Store, artifactID string
 	if held {
 		t.Fatalf("artifact_deletions holds a row for %s, want none: no route writes a delete mark", artifactID)
 	}
-}
-
-func notUntouchedSentence(document model.Artifact, reason string) string {
-	return fmt.Sprintf("artifact %s (%s) is not untouched: %s; a document is removed only while it holds nothing",
-		document.Slug, document.Name, reason)
 }
 
 func assertCitedFromAnAskPartAlone(t *testing.T, database *store.Store, document model.Artifact) {
@@ -352,33 +351,38 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		versionless := readDocument(t, handler, versionlessID)
 
 		for _, refused := range []struct {
-			what     string
-			document model.Artifact
-			reason   string
+			what              string
+			document          model.Artifact
+			reason            string
+			independentOfFlag bool
 		}{
-			{what: "a document whose version holds words", document: written, reason: "its first version is not empty"},
-			{what: "a document that holds a named version as well", document: named, reason: "it holds more than one version"},
-			{what: "a document row that holds no version", document: versionless, reason: "it holds no version at all"},
-			{what: "a document whose edit has not settled", document: typed, reason: "an edit of it has not settled"},
-			{what: "a document a comment points at", document: commented, reason: "a comment points at it"},
-			{what: "a document an ask points at", document: asked, reason: "an ask points at it"},
-			{what: "a document an approval request points at", document: approved, reason: "an approval request points at it"},
-			{what: "a document a review points at", document: reviewed, reason: "a review points at it"},
-			{what: "a document a check result points at", document: checked, reason: "a check result points at it"},
-			{what: "a document a person has read", document: read, reason: "a person has read it"},
-			{what: "a document a comment cites", document: cited, reason: "something in Dispatch links to it"},
-			{what: "a document another document's block cites", document: blockCited, reason: "something in Dispatch links to it"},
-			{what: "a document an ask's option cites", document: askCited, reason: "something in Dispatch links to it"},
-			{what: "a document that plays a role", document: plan, reason: "it plays the " + model.ArtifactRolePlan + " role"},
-			{what: "a picture", document: picture, reason: "it is a " + picture.Kind + " and not a document"},
+			{what: "a document whose version holds words", document: written, reason: "first version"},
+			{what: "a document that holds a named version as well", document: named, reason: "more than one version"},
+			{what: "a document row that holds no version", document: versionless, reason: "no version"},
+			{what: "a document whose edit has not settled", document: typed, reason: "not settled"},
+			{what: "a document a comment points at", document: commented, reason: "comment"},
+			{what: "a document an ask points at", document: asked, reason: "ask"},
+			{what: "a document an approval request points at", document: approved, reason: "approval request"},
+			{what: "a document a review points at", document: reviewed, reason: "review"},
+			{what: "a document a check result points at", document: checked, reason: "check result"},
+			{what: "a document a person has read", document: read, reason: "has read"},
+			{what: "a document a comment cites", document: cited, reason: "links"},
+			{what: "a document another document's block cites", document: blockCited, reason: "links"},
+			{what: "a document an ask's option cites", document: askCited, reason: "links"},
+			{what: "a document that plays a role", document: plan, reason: "plan role", independentOfFlag: true},
+			{what: "a picture", document: picture, reason: "image", independentOfFlag: true},
 		} {
+			excludedProject := refused.document.Project
+			if refused.independentOfFlag {
+				excludedProject = ""
+			}
 			assertRemovalRefused(t, handler, database, refused.what, refused.document, http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED",
-				notUntouchedSentence(refused.document, refused.reason))
+				refused.reason, excludedProject)
 		}
 
 		specDocument := readDocument(t, handler, spec.PrimaryArtifactID)
 		assertRemovalRefused(t, handler, database, "the issue's spec", specDocument,
-			http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED", notUntouchedSentence(specDocument, "it is the issue's spec"))
+			http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED", "spec", "")
 	})
 
 	t.Run("an append in flight while the removal runs refuses it", func(t *testing.T) {
@@ -420,11 +424,11 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		}
 		response := awaitResponse(t, removals)
 		code, text := refusalOf(t, response)
-		sentence := notUntouchedSentence(document, "an edit of it has not settled")
-		if response.Code != http.StatusConflict || code != "ARTIFACT_NOT_UNTOUCHED" || text != sentence {
-			t.Fatalf("the removal after the append committed: status=%d body=%s, want 409 ARTIFACT_NOT_UNTOUCHED %q",
-				response.Code, response.Body.String(), sentence)
+		if response.Code != http.StatusConflict || code != "ARTIFACT_NOT_UNTOUCHED" || !strings.Contains(text, "not settled") {
+			t.Fatalf("the removal after the append committed: status=%d body=%s, want 409 ARTIFACT_NOT_UNTOUCHED explaining the unsettled edit",
+				response.Code, response.Body.String())
 		}
+		checkDocumentFlagInRefusal(t, "remove with an unsettled edit", text, document.Project)
 		if held := readDocument(t, handler, document.ID); held.ID != document.ID {
 			t.Fatalf("the document after the refused removal = %#v, want %s", held, document.ID)
 		}
@@ -434,8 +438,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	t.Run("a project's document is not removed", func(t *testing.T) {
 		document := createProjectDocument(t, handler, "TEST", "A project runbook", "# Runbook\n")
 		assertRemovalRefused(t, handler, database, "a project's document", document, http.StatusBadRequest, "ARTIFACT_PROJECT_DOCUMENT",
-			fmt.Sprintf("artifact %s (%s) belongs to project %s; a project's document is not removed",
-				document.Slug, document.Name, document.Project))
+			"", "TEST")
 	})
 
 	t.Run("the owner's refusals and the person scope come first", func(t *testing.T) {

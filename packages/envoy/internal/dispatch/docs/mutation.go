@@ -647,10 +647,11 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if !owes {
 		appendCtx = withUnowedAppend(ctx)
 	}
-	if _, err := s.persistence.AppendUpdateTx(appendCtx, tx, artifactID, update, true); err != nil {
+	version, err := s.persistence.AppendUpdateTx(appendCtx, tx, artifactID, update, true)
+	if err != nil {
 		return Stored{}, fmt.Errorf("seed live document: %w", err)
 	}
-	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
+	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes, version)
 	ledgerFrom(ctx).wroteReadBack(artifactID, read)
 	ledgerFrom(ctx).wroteWholeText(artifactID, seeded.markdown, seeded.tree, false)
 	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil

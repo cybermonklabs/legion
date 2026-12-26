@@ -3,17 +3,18 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -179,5 +180,77 @@ func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWr
 				},
 			}
 		},
+	}
+}
+
+func TestDocumentDeleteAndRestoreTakeTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		restore, closed bool
+	}{
+		{name: "delete withdraws the open ask"},
+		{name: "restore opens the withdrawn ask", restore: true},
+		{name: "restore rewrites the withdrawn ask on a closed issue", restore: true, closed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStoreWriterRigWithDeleteFile(t, documentDeleteOn(t))
+			var issue, document string
+			room := storeStep{
+				name: "the document's room lock", order: roomStep, at: "select pg_advisory_xact_lock(hashtext($1))",
+				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
+					t.Helper()
+					if err := docs.LockDocumentRoom(ctx, holder, document); err != nil {
+						t.Fatalf("hold the room lock of %s: %v", document, err)
+					}
+				},
+			}
+			mark := storeStep{
+				name: "the delete mark", order: projectionStep, at: "insert into artifact_deletions",
+				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
+					t.Helper()
+					holdRow(t, ctx, holder, `insert into artifact_deletions (artifact_id) values ($1::uuid)
+						on conflict (artifact_id) do update set delete_count = artifact_deletions.delete_count`, document)
+				},
+				takes: []tableLock{{"artifact_deletions", rowExclusiveMode}},
+			}
+			if row.restore {
+				mark.at = "update artifact_deletions"
+			}
+			steps := []storeStep{runOwnerLockStep(&issue), room, askRowWrittenStep(), eventAppendStep(), plainTupleAppendStep(), mark}
+			if row.restore {
+				steps = []storeStep{runOwnerLockStep(&issue), room, mark, askRowWrittenStep(), eventAppendStep(), plainTupleAppendStep()}
+			}
+			writer := storeWriter{
+				name: row.name, steps: steps, projectKeyShare: true,
+				ready: func(t *testing.T, ctx context.Context) storeWriterRun {
+					issue = issueIn(t, rig.handler, rig.project, rig.fresh("The lock steps of a document ask"))
+					document = uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "notes.md", documentOf("Notes",
+						askBlockText("doc_q", "Does the delete withdraw this?"))).Artifact.ID
+					if err := rig.direct.deps.Docs.SettleIssueDocuments(ctx, issue); err != nil {
+						t.Fatalf("settle the documents of %s: %v", issue, err)
+					}
+					requireBlockAsk(t, rig.handler, issue, document, "doc_q")
+					if row.closed {
+						closeArtifactIssue(t, rig.handler, issue)
+					}
+					path := "/api/v1/artifacts/" + document
+					method, status := http.MethodDelete, http.StatusNoContent
+					if row.restore {
+						removedDocument(t, rig.handler, document)
+						method, path, status = http.MethodPost, path+"/restores", http.StatusOK
+					}
+					request := newDispatchRequest(t, method, path, nil, "alice")
+					return storeWriterRun{write: func() error {
+						response := httptest.NewRecorder()
+						rig.call.ServeHTTP(response, request)
+						return statusOrError(response, status)
+					}}
+				},
+			}
+			requireTheWrittenOrderAdmits(t, writer)
+			requireEachStepIsWaitedAtInTurn(t, t.Context(), rig, writer)
+		})
 	}
 }

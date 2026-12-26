@@ -5,10 +5,14 @@ import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/con
 import { runningPage } from "../__tests__/running-page";
 import {
   ApiError,
+  ArtifactDeleteCheckChanged,
+  type ArtifactDeleteWireGuard,
   createApiClient,
   type FetchImplementation,
   isNoRoute,
+  isNotOfferedYet,
   type UploadImplementation,
+  WriteRetryCheckError,
 } from "./client";
 
 function noRoute(method: string, path: string): Response {
@@ -47,6 +51,410 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
     waits,
   };
 }
+
+test.each(["v1", "v2"])(
+  "a raw %s artifact DELETE cannot reach fetch without a guard",
+  async (version) => {
+    const stub = scriptedFetch([() => new Response(null, { status: 204 })]);
+    const api = createApiClient(stub.fetch);
+    const result = await api
+      .send(
+        { method: "DELETE", path: `/api/${version}/artifacts/notes-1?source=restored` },
+        { key: "delete-1" }
+      )
+      .catch((error: unknown) => error);
+    expect(stub.requests).toEqual([]);
+    expect(result).toBeInstanceOf(WriteRetryCheckError);
+  }
+);
+
+const equivalentDeletePaths = ["v1", "v2"].flatMap((version) =>
+  ["artifacts/unused/..", "%61rtifacts", "artifacts/"].map((prefix) => ({
+    version,
+    prefix,
+  }))
+);
+
+test.each(equivalentDeletePaths)(
+  "an unguarded equivalent $version artifact DELETE ($prefix) cannot reach fetch",
+  async ({ version, prefix }) => {
+    const received: string[] = [];
+    const client = createApiClient(async (input, init) => {
+      const request = new Request(new URL(String(input), "https://dispatch.example"), init);
+      received.push(`${request.method} ${new URL(request.url).pathname}`);
+      return new Response(null, { status: 204 });
+    });
+    await client.send(
+      { method: "DELETE", path: "/api/v1/delivery/session-groups/unused/../control" },
+      { key: "other-write" }
+    );
+    expect(received).toEqual(["DELETE /api/v1/delivery/session-groups/control"]);
+    const result = await client
+      .send(
+        { method: "DELETE", path: `/api/${version}/${prefix}/notes-1?source=restored` },
+        { key: "delete-1" }
+      )
+      .catch((error: unknown) => error);
+    expect(received).toEqual(["DELETE /api/v1/delivery/session-groups/control"]);
+    expect(result).toBeInstanceOf(WriteRetryCheckError);
+  }
+);
+
+test.each(["send callback", "retry delay"])(
+  "a relative DELETE keeps its resolved destination across a base change in the %s",
+  async (when) => {
+    const base = document.createElement("base");
+    const initialPath = when === "send callback" ? "/issues/CORE-1" : "/api/v2/";
+    base.href = `https://dispatch.example${initialPath}`;
+    document.head.prepend(base);
+    try {
+      const path = "api/v1/artifacts/test-notes";
+      const destinations: string[] = [];
+      const beforePath =
+        when === "send callback"
+          ? "/issues/api/v1/artifacts/test-notes"
+          : "/api/v2/api/v1/artifacts/test-notes";
+      const before = `https://dispatch.example${beforePath}`;
+      const moveBase = () => {
+        base.href = "https://dispatch.example/";
+      };
+      const client = createApiClient(
+        async (input) => {
+          destinations.push(new URL(String(input), document.baseURI).href);
+          return when === "retry delay" && destinations.length === 1
+            ? noRoute("DELETE", beforePath)
+            : new Response(null, { status: 204 });
+        },
+        undefined,
+        async () => moveBase()
+      );
+      await client.send(
+        { method: "DELETE", path },
+        {
+          key: "relative-request",
+          ...(when === "send callback" ? { sent: moveBase } : {}),
+        }
+      );
+      expect(document.baseURI).toBe("https://dispatch.example/");
+      expect(destinations).toEqual(when === "retry delay" ? [before, before] : [before]);
+      await expect(
+        client.send({ method: "DELETE", path }, { key: "no-permit" })
+      ).rejects.toBeInstanceOf(WriteRetryCheckError);
+      expect(destinations).toHaveLength(when === "retry delay" ? 2 : 1);
+    } finally {
+      base.remove();
+    }
+  }
+);
+
+test("a delete-mode check gets a fresh by-ID answer without asking for trees or asks", async () => {
+  const text = { markdown: "# Notes", token: "sha256:notes", unsettled: false, version: 1 };
+  const stub = scriptedFetch([
+    () => Response.json({ ...text, document_delete: false, delete_count: 4 }),
+    () => Response.json({ ...text, document_delete: true, delete_count: 5 }),
+    () => Response.json({ ...text, document_delete: true }),
+    () => Response.json(text),
+  ]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+  const { signal } = new AbortController();
+
+  expect(await api.getArtifactDeleteMode("notes-1", signal)).toEqual({
+    recoverable: false,
+    deleteCount: 4,
+  });
+  expect(await api.getArtifactDeleteMode("notes-1", signal)).toEqual({
+    recoverable: true,
+    deleteCount: 5,
+  });
+  for (let missing = 0; missing < 2; ++missing) {
+    expect(await api.getArtifactDeleteMode("notes-1", signal)).toBeUndefined();
+  }
+  expect(stub.requests).toHaveLength(4);
+  for (const { path, init } of stub.requests) {
+    const headers = new Headers(init?.headers);
+    expect(path).toBe("/api/v1/artifacts/notes-1/text");
+    expect(init?.cache).toBe("no-store");
+    expect(headers.has("Dispatch-Asks")).toBe(false);
+    expect(headers.has("Dispatch-Trees")).toBe(false);
+  }
+});
+
+test.each([false, true])(
+  "a document DELETE checks each wire attempt in order (retry allowed: %s)",
+  async (allowed) => {
+    const path = "/api/v1/artifacts/notes-1";
+    const stub = scriptedFetch([
+      () => noRoute("DELETE", path),
+      () => new Response(null, { status: 204 }),
+    ]);
+    const order: string[] = [];
+    const api = createApiClient(
+      (input, init) => {
+        order.push("fetch");
+        return stub.fetch(input, init);
+      },
+      undefined,
+      async () => {
+        order.push("delay");
+      }
+    );
+    const refused = new Error("The delete setting changed.");
+    const guard: ArtifactDeleteWireGuard = {
+      prepare: async (reason) => {
+        order.push(`prepare:${reason}`);
+        return () => {
+          order.push("commit");
+          if (reason === "no-route" && !allowed) throw refused;
+          queueMicrotask(() => order.push("microtask after commit"));
+          return {
+            started: () => {
+              order.push("started");
+            },
+            routeNotOffered: (error) => {
+              order.push(`${error.status} ${error.code}: ${error.message}`);
+            },
+          };
+        };
+      },
+    };
+
+    const error = await api
+      .deleteArtifact("notes-1", { key: "delete-1" }, guard)
+      .catch((cause: unknown) => cause);
+    expect(order).toEqual([
+      "prepare:first",
+      "commit",
+      "fetch",
+      "started",
+      "microtask after commit",
+      `404 NOT_FOUND: no route for DELETE ${path}`,
+      "delay",
+      "prepare:no-route",
+      "commit",
+      ...(allowed ? ["fetch", "started", "microtask after commit"] : []),
+    ]);
+    const sent = stub.requests.map((request) => [request.init?.method, request.path]);
+    expect(sent).toEqual(
+      Array.from({ length: allowed ? 2 : 1 }, () => ["DELETE", `${location.origin}${path}`])
+    );
+
+    if (allowed) {
+      expect(error).toBeUndefined();
+    } else {
+      expect(error).toBeInstanceOf(WriteRetryCheckError);
+      expect((error as Error).cause).toBe(refused);
+    }
+  }
+);
+
+test.each([false, true])(
+  "a document DELETE prepares again after its commit fence changes (Stop: %s)",
+  async (stopAfterChange) => {
+    const changed = new ArtifactDeleteCheckChanged();
+    const path = "/api/v1/artifacts/notes-1";
+    const order: string[] = [];
+    const signals: (AbortSignal | undefined)[] = [];
+    const wait = recordedSleep();
+    const stop = new AbortController();
+    const stub = scriptedFetch([() => new Response(null, { status: 204 })]);
+    const api = createApiClient(
+      (input, init) => {
+        order.push("fetch");
+        return stub.fetch(input, init);
+      },
+      undefined,
+      wait.sleep
+    );
+    const error = await api
+      .deleteArtifact(
+        "notes-1",
+        { key: "delete-1", stopSignal: stop.signal },
+        {
+          prepare: async (reason, signal) => {
+            order.push(`prepare:${reason}`);
+            signals.push(signal);
+            const first = signals.length === 1;
+            if (!first && stopAfterChange) stop.abort();
+            return () => {
+              order.push("commit");
+              if (first) throw changed;
+              return {
+                started: () => {
+                  order.push("started");
+                },
+                routeNotOffered: () => {
+                  order.push("route receipt");
+                },
+              };
+            };
+          },
+        }
+      )
+      .catch((cause: unknown) => cause);
+
+    expect(order).toEqual([
+      "prepare:first",
+      "commit",
+      "prepare:first",
+      ...(stopAfterChange ? [] : ["commit", "fetch", "started"]),
+    ]);
+    expect(signals[0]).toBeDefined();
+    expect(signals[1]).toBe(signals[0]);
+    expect(wait.waits).toEqual([]);
+    expect(stub.requests.map((request) => request.path)).toEqual(
+      stopAfterChange ? [] : [`${location.origin}${path}`]
+    );
+    if (stopAfterChange) {
+      expect(error).toBeInstanceOf(WriteRetryCheckError);
+      expect((error as Error).cause).toBe(stop.signal.reason);
+    } else {
+      expect(error).toBeUndefined();
+    }
+  }
+);
+
+test("a changed-check marker thrown by prepare does not recheck or send a document DELETE", async () => {
+  const stub = scriptedFetch([() => new Response(null, { status: 204 })]);
+  const api = createApiClient(stub.fetch);
+  const changed = new ArtifactDeleteCheckChanged();
+  let prepares = 0;
+
+  await expect(
+    api.deleteArtifact(
+      "notes-1",
+      { key: "delete-1" },
+      {
+        prepare: async () => {
+          if (++prepares === 1) throw changed;
+          return () => ({ started() {}, routeNotOffered() {} });
+        },
+      }
+    )
+  ).rejects.toBe(changed);
+  expect(prepares).toBe(1);
+  expect(stub.requests).toEqual([]);
+});
+
+test("a recheck paused between document DELETE attempts keeps the four-attempt limit", async () => {
+  const path = "/api/v1/artifacts/notes-1";
+  const routeNotOffered = () =>
+    Response.json({ code: "NO_ROUTE", error: `no route for DELETE ${path}` }, { status: 404 });
+  const stub = scriptedFetch(Array.from({ length: 4 }, () => routeNotOffered));
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
+  const preparing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let checks = 0;
+  const receipts: ApiError[] = [];
+  const result = api
+    .deleteArtifact(
+      "notes-1",
+      { key: "delete-1" },
+      {
+        prepare: async () => {
+          if (++checks === 2) {
+            preparing.resolve();
+            await release.promise;
+          }
+          return () => ({
+            started() {},
+            routeNotOffered: (error) => {
+              receipts.push(error);
+            },
+          });
+        },
+      }
+    )
+    .catch((error: unknown) => error);
+
+  await Promise.race([preparing.promise, result]);
+  try {
+    expect(checks).toBe(2);
+    expect(stub.requests).toHaveLength(1);
+    expect(receipts).toHaveLength(1);
+  } finally {
+    release.resolve();
+  }
+  const failure = await result;
+  expect(isNotOfferedYet(failure)).toBe(true);
+  expect(failure).toMatchObject({
+    message: expect.stringMatching(/release.*in progress.*try again/iu),
+  });
+  expect(checks).toBe(4);
+  expect(stub.requests).toHaveLength(4);
+  expect(wait.waits).toHaveLength(3);
+  expect(receipts.map(({ code, status }) => [code, status])).toEqual([
+    ["NO_ROUTE", 404],
+    ["NO_ROUTE", 404],
+    ["NO_ROUTE", 404],
+    ["NO_ROUTE", 404],
+  ]);
+  expect(new Set(receipts).size).toBe(4);
+});
+
+test("a document DELETE whose route receipt rejects never enters the retry wait", async () => {
+  const path = "/api/v1/artifacts/notes-1";
+  const stub = scriptedFetch([
+    () => noRoute("DELETE", path),
+    () => new Response(null, { status: 204 }),
+  ]);
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
+  const denied = new WriteRetryCheckError(new Error("This turn no longer owns the reply."));
+
+  await expect(
+    api.deleteArtifact(
+      "notes-1",
+      { key: "delete-1" },
+      {
+        prepare: async () => () => ({
+          started() {},
+          routeNotOffered: () => {
+            throw denied;
+          },
+        }),
+      }
+    )
+  ).rejects.toBe(denied);
+  expect(stub.requests).toHaveLength(1);
+  expect(wait.waits).toEqual([]);
+});
+
+test("Stop during document DELETE backoff keeps the route receipt and prevents another fetch", async () => {
+  const path = "/api/v1/artifacts/notes-1";
+  const stub = scriptedFetch([
+    () => noRoute("DELETE", path),
+    () => new Response(null, { status: 204 }),
+  ]);
+  const stop = new AbortController();
+  const waiting = Promise.withResolvers<void>();
+  const api = createApiClient(stub.fetch, undefined, (ms, signal) => {
+    waiting.resolve();
+    return sleep(ms, signal);
+  });
+  const receipts: ApiError[] = [];
+  const deleting = api
+    .deleteArtifact(
+      "notes-1",
+      { key: "delete-1", stopSignal: stop.signal },
+      {
+        prepare: async () => () => ({
+          started() {},
+          routeNotOffered: (error) => {
+            receipts.push(error);
+          },
+        }),
+      }
+    )
+    .catch((error: unknown) => error);
+
+  await Promise.race([waiting.promise, deleting]);
+  stop.abort();
+  expect(await deleting).toBe(stop.signal.reason);
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]).toMatchObject({ status: 404, message: `no route for DELETE ${path}` });
+  expect(stub.requests).toHaveLength(1);
+});
 
 test("a no-route answer is sent again, and the next answer resolves the request", async () => {
   const stub = scriptedFetch([

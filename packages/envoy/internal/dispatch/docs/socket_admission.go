@@ -175,6 +175,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	admission := &schemaAdmission{key: schemaAdmissionKey{room: room}, canWrite: checkWrite, cancel: cancel, end: newSocketEnd(ctx, r.Context())}
+	if r.Header.Get(UpdateReceiptsHeader) == "1" {
+		admission.end.receipts = newSocketReceipts(room)
+	}
 	s.schemaAdmissions.admit(admission)
 	defer s.schemaAdmissions.remove(admission)
 	query := r.URL.Query()
@@ -202,6 +205,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	admission.openFlagOff = s.openFlagOffSwitch(r.Context(), room)
 	admission.joining.Store(true)
 	if !s.reserveConnection() {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
@@ -456,7 +460,8 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 	s.socketPause(ctx, room, SocketPauseBeforeToken)
 	deletes, err := readLiveDeletes(ctx, s.queryFrom(ctx), room)
 	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
-	if cause := admission.countClose(deletes, err); cause != nil && s.safeDeleteHooks.DeleteCountFenceOn() {
+	if cause := admission.countClose(deletes, err); cause != nil && s.safeDeleteHooks.DeleteCountFenceOn() &&
+		(err != nil || !admission.skipDeleteCount()) {
 		admission.closeFor(cause)
 		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}

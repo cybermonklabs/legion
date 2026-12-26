@@ -282,7 +282,8 @@ func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
 		}
 		return readOnlyScope
 	}
-	if writer.page.creatable <= min(fleet.minVersion, fleet.maxCreatable) &&
+	if writer.page.creatable >= 1 &&
+		writer.page.creatable <= min(fleet.minVersion, fleet.maxCreatable) &&
 		writer.page.version >= max(fleet.maxCreatable, writer.manifest.Version) {
 		return writableScope
 	}
@@ -1632,13 +1633,9 @@ func pageDeleteHeader(capabilities ...string) http.Header {
 // delete-mark test hook stands in for that earlier delete and restore, since this build serves no
 // delete that marks. Each document is deleted at /api/v1 and /api/v2 by a person who names no
 // page, as the CLI does, by a page that names its build and the document-delete capability, and by
-// an earlier page, which names its build alone. The deletes run through this build, and through
-// the previous build too where it answers a restore of a live document 409
-// RESTORE_NOT_AVAILABLE, as a build that serves no restore does: where this build serves the
-// marked delete behind a flag that is off, that leg is the only one that judges the build a
-// rollback lands on. Beside a release of the marked delete, which answers that restore 200, and
-// beside a build before the restore route, whose router answers it 404 NOT_FOUND (no route), they
-// run through this build alone; any other answer fails the row, so that leg never drops out unseen.
+// an earlier page, which names its build alone. Require the previous build to refuse a restore
+// of a live document with 409 RESTORE_NOT_AVAILABLE before running the deletes against both
+// builds. A previous build that does not give this answer is not the S1 rollback comparison.
 // The row fails at a build whose delete writes or raises a mark.
 func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
 	t.Parallel()
@@ -1679,18 +1676,12 @@ func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
 				header: caller.header, status: http.StatusConflict, code: "ARTIFACT_NOT_UNTOUCHED"})
 		}
 	}
-	servers := []*dispatchProcess{current}
-	switch answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); {
-	case answer.status == http.StatusConflict && answer.code() == "RESTORE_NOT_AVAILABLE":
-		servers = append(servers, previous)
-	case answer.status == http.StatusOK, answer.status == http.StatusNotFound && answer.code() == "NOT_FOUND":
-		t.Logf("the %s answers the restore of a live document with %s: a release of the marked delete, or a build before the restore route, so the deletes run through the %s alone",
-			builds.previousName(), answer, builds.currentName())
-	default:
-		t.Fatalf("the %s answers the restore of a live document with %s, which no build answers that serves no restore (409 RESTORE_NOT_AVAILABLE), serves the marked delete (200) or predates the restore route (404 NOT_FOUND)",
+	answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin))
+	if answer.status != http.StatusConflict || answer.code() != "RESTORE_NOT_AVAILABLE" {
+		t.Fatalf("the %s answers the restore of a live document with %s, want 409 RESTORE_NOT_AVAILABLE before checking that S1 writes no delete mark",
 			builds.previousName(), answer)
 	}
-	for _, server := range servers {
+	for _, server := range []*dispatchProcess{current, previous} {
 		for _, version := range []string{"v1", "v2"} {
 			requireRemovalAnswers(t, builds, server, version, cases)
 		}

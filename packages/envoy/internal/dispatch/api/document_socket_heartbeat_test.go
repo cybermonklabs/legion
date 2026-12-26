@@ -368,6 +368,9 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 	case <-bound.Done():
 		t.Fatal("the bearer socket stayed open after the first credential check after revocation")
 	}
+	if got := rig.logins.looked.Load() - lookups; got != 0 {
+		t.Errorf("the bearer socket read the cookie %d times through the revoked bearer's final check, want none", got)
+	}
 }
 
 // re-checks that cookie, and the broker is never asked about anything.

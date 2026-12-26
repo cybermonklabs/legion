@@ -65,7 +65,6 @@ stamp="$(printf '%04X' "$(($(date +%s) % 65536))")"
 readonly stamp
 
 readonly removed_text="This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
-readonly no_restore="this Dispatch does not restore documents yet"
 
 work_dir
 cli_env
@@ -461,15 +460,40 @@ removed_whole() {
   pass "$row" "one artifact.removed of the removed $4 names $person"
 }
 
+# The flag can appear in /healthz before the server uses project-specific refusals.
+read_restore_contract() {
+  local what="read document_delete for $project"
+  get "/api/v1/artifacts/$1/text"
+  want_status 200 "$row" "$what"
+  text_delete_setting="$(jq -er '
+    select(type == "object" and (.markdown | type) == "string")
+    | if has("document_delete") then (.document_delete | tojson) else "absent" end
+    ' "$work/body")" || fail "$row" "$what" "not a document text response: $(body)"
+  case "$text_delete_setting" in
+    false | absent) pass "$row" "$what: document_delete is $text_delete_setting" ;;
+    *) fail "$row" "$what" "document_delete is $text_delete_setting. Expected false or an absent field." ;;
+  esac
+}
+
+expect_restore_off() {
+  if [[ "$text_delete_setting" == absent ]]; then
+    expect "$row" "$1 gives the baseline reason" true \
+      '.error | endswith("this Dispatch does not restore documents yet")'
+  else
+    expect "$row" "$1 names document_delete and says it is off for project $project" '[true,true]' --arg p "$project" \
+      '.error | [test("\\bdocument_delete\\b"), test("\\boff for project " + $p + "\\b")]'
+  fi
+}
+
 restore_refused() {
   if [[ "$1" == agent ]]; then
     request agent POST "/api/$2/artifacts/$3/restores" "$(actor_body)"
   else
     request "$1" POST "/api/$2/artifacts/$3/restores"
   fi
-  want_status 409 "$row" "POST /api/$2/artifacts/{id}/restores of $4 as $1 is refused 409"
-  expect "$row" "POST /api/$2/artifacts/{id}/restores of $4 as $1 is refused RESTORE_NOT_AVAILABLE, saying why" \
-    '["RESTORE_NOT_AVAILABLE",true]' --arg n "$no_restore" '[.code, (.error | endswith($n))]'
+  local what="POST /api/$2/artifacts/{id}/restores of $4 as $1"
+  answers 409 RESTORE_NOT_AVAILABLE "$what is refused 409 RESTORE_NOT_AVAILABLE"
+  expect_restore_off "$what"
 }
 
 no_restored() {
@@ -659,6 +683,7 @@ row_read_mark() {
 row_marked() {
   tree
   upload "issue:$key" design.md "$(printf '# The design of %s\n\nWritten.\n' "$row")"
+  read_restore_contract "$doc_id"
   mark "$doc_id"
   before "$doc_id"
   marks "$doc_id"
@@ -684,15 +709,17 @@ row_marked() {
   for path in "/api/v1/artifacts/$doc_id" "/api/v2/artifacts/$doc_id" "/api/v1/artifacts/$doc_id/text"; do
     get "$path"
     want_status 410 "$row" "GET $path of the marked document answers 410"
-    expect "$row" "GET $path answers ARTIFACT_DELETED naming bob, saying no restore and naming no command" \
-      '["ARTIFACT_DELETED","user","bob",true,false]' --arg n "$no_restore" \
-      '[.code, .deleted_by.kind, .deleted_by.id, (.error | endswith($n)), (.error | contains("artifact-restore"))]'
+    expect "$row" "GET $path answers ARTIFACT_DELETED, names bob and gives no restore command" \
+      '["ARTIFACT_DELETED","user","bob",false]' \
+      '[.code, .deleted_by.kind, .deleted_by.id, (.error | contains("artifact-restore"))]'
+    expect_restore_off "GET $path"
   done
 }
 
 row_restore_live() {
   tree
   upload "issue:$key" design.md "$(printf '# The design of %s\n\nWritten.\n' "$row")"
+  read_restore_contract "$doc_id"
   before "$doc_id"
   checks
   local version as
@@ -710,6 +737,7 @@ row_restore_live() {
 row_restore_marked() {
   tree
   upload "issue:$key" design.md "$(printf '# The design of %s\n\nWritten.\n' "$row")"
+  read_restore_contract "$doc_id"
   mark "$doc_id"
   marks "$doc_id"
   local mark="$answer"
@@ -744,12 +772,12 @@ by_id=bob
 
 deleted_answer() {
   want_status 410 "$row" "$1 answers 410"
-  expect "$row" "$1 answers 410 ARTIFACT_DELETED naming $by_id and the time, and no restore" \
-    "$(jq -cn --arg k "$by_kind" --arg i "$by_id" '["ARTIFACT_DELETED", $k, $i, true, true, false]')" \
-    --arg n "$no_restore" \
+  expect "$row" "$1 answers ARTIFACT_DELETED, names $by_id and the time, and gives no restore command" \
+    "$(jq -cn --arg k "$by_kind" --arg i "$by_id" '["ARTIFACT_DELETED", $k, $i, true, false]')" \
     '[.code, .deleted_by.kind, .deleted_by.id,
       (.deleted_at | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")),
-      (.error | type == "string" and endswith($n)), (.error | contains("artifact-restore"))]'
+      (.error | contains("artifact-restore"))]'
+  expect_restore_off "$1"
 }
 
 clock() {
@@ -1193,6 +1221,7 @@ walk_fixture() {
 row_route_table() {
   tree
   walk_fixture
+  read_restore_contract "$doc_id"
   checks
   mark "$doc_id"
   mark "$pdoc_id"
@@ -1265,6 +1294,7 @@ row_meaning_search() {
 row_as_of() {
   tree
   written "issue:$key" design.md
+  read_restore_contract "$doc_id"
   clock
   local before="$cut"
   sleep 1

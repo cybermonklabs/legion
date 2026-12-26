@@ -37,21 +37,25 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -4108,6 +4112,336 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	a = replace(a, b, "A", c2)
 	waitForFleetCommit(t, fleetBuildC2, a, b)
 	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1, fleetBuildC2)
+}
+
+func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := newPair(t)
+	ctx := testwait.Context(t)
+	const (
+		heartbeat  = 2 * time.Second
+		liveWindow = 3 * heartbeat
+		poll       = 50 * time.Millisecond
+	)
+	type pod struct {
+		Pod            string `json:"pod"`
+		Commit         string `json:"commit"`
+		DocumentDelete string `json:"document_delete"`
+	}
+	wantA := pod{Pod: "dispatch-healthz-a", Commit: fleetBuildC1, DocumentDelete: "on"}
+	wantB := pod{Pod: "dispatch-healthz-b", Commit: fleetBuildC2, DocumentDelete: "project:SDCHECK"}
+	start := func(name string, want pod) (*dispatchProcess, string) {
+		t.Helper()
+		flag := writeFile(t, "document-delete", want.DocumentDelete+"\n")
+		binary := cmdtest.BuildStamped(t, name, want.Commit, serverTag)
+		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
+			NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary,
+			Env: map[string]string{
+				"DISPATCH_TEST_FLEET_POD_NAME":    want.Pod,
+				"DISPATCH_DOCUMENT_DELETE_FILE":   flag,
+				"DISPATCH_TEST_PROCESS_HEARTBEAT": heartbeat.String(),
+			},
+		})
+		return process, flag
+	}
+	a, _ := start("envoy-dispatch-c1", wantA)
+	b, flagB := start("envoy-dispatch-c2", wantB)
+	a.waitHealthy(t)
+	b.waitHealthy(t)
+
+	type health struct {
+		Commit         string          `json:"commit"`
+		DocumentDelete string          `json:"document_delete"`
+		FleetPods      json.RawMessage `json:"fleet_pods"`
+	}
+	read := func(ctx context.Context, url string, local pod) (health, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return health{}, err
+		}
+		response, err := healthClient.Do(request)
+		if err != nil {
+			return health{}, err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return health{}, fmt.Errorf("HTTP %d, want %d", response.StatusCode, http.StatusOK)
+		}
+		var report health
+		if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+			return report, err
+		}
+		if report.Commit != local.Commit || report.DocumentDelete != local.DocumentDelete {
+			return report, fmt.Errorf("local commit %q and flag %q, want %q and %q",
+				report.Commit, report.DocumentDelete, local.Commit, local.DocumentDelete)
+		}
+		return report, nil
+	}
+	confirmLocal := func(process *dispatchProcess, local pod) {
+		t.Helper()
+		url := process.url("/healthz")
+		report, err := read(ctx, url, local)
+		if err != nil {
+			t.Fatalf("GET %s for %s: %v", url, local.Pod, err)
+		}
+		t.Logf("GET %s for %s returned HTTP 200, commit %s, flag %s", url, local.Pod, report.Commit, report.DocumentDelete)
+	}
+	confirmLocal(a, wantA)
+	confirmLocal(b, wantB)
+
+	waitForFleet := func(process *dispatchProcess, local pod, within time.Duration, want ...pod) {
+		t.Helper()
+		bounded, cancel := context.WithTimeout(ctx, within)
+		defer cancel()
+		url := process.url("/healthz")
+		var report health
+		var err error
+		if !testwait.Holds(within, poll, func() bool {
+			if bounded.Err() != nil {
+				return false
+			}
+			report, err = read(bounded, url, local)
+			if err != nil {
+				return false
+			}
+			if len(report.FleetPods) == 0 {
+				t.Fatalf("GET %s returned HTTP 200 for %s but fleet_pods is missing", url, local.Pod)
+			}
+			var fleet []pod
+			if err := json.Unmarshal(report.FleetPods, &fleet); err != nil {
+				t.Fatalf("GET %s returned an invalid fleet_pods: %v", url, err)
+			}
+			if len(fleet) != len(want) {
+				return false
+			}
+			for _, expected := range want {
+				if !slices.Contains(fleet, expected) {
+					return false
+				}
+			}
+			return bounded.Err() == nil
+		}) {
+			t.Fatalf("GET %s did not list %+v within %v: last fleet_pods = %s, read error = %v\n%s",
+				url, want, within, report.FleetPods, err, process.Output.String())
+		}
+		t.Logf("GET %s fleet_pods = %s", url, report.FleetPods)
+	}
+	waitForFleet(a, wantA, 2*liveWindow, wantA, wantB)
+	waitForFleet(b, wantB, 2*liveWindow, wantA, wantB)
+
+	if err := os.WriteFile(flagB+".next", []byte("not-a-flag\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(flagB+".next", flagB); err != nil {
+		t.Fatal(err)
+	}
+	wantB.DocumentDelete = "invalid"
+	waitForFleet(a, wantA, liveWindow, wantA, wantB)
+
+	midway, cancel := context.WithTimeout(ctx, liveWindow)
+	defer cancel()
+	testwait.WithinPolling(t, liveWindow, poll, "B's heartbeat to be between one quarter and one half of a beat old", func() bool {
+		var ready bool
+		if err := pair.database.Pool.QueryRow(midway, `
+			select clock_timestamp() - heartbeat_at between make_interval(secs => $2) and make_interval(secs => $3)
+			from server_processes where commit = $1`, wantB.Commit, heartbeat.Seconds()/4, heartbeat.Seconds()/2).Scan(&ready); err != nil {
+			t.Fatalf("read the age of B's heartbeat: %v", err)
+		}
+		return ready
+	})
+	b.kill(t)
+	stopped := time.Now()
+	waitForFleet(a, wantA, liveWindow, wantA)
+	observed := time.Since(stopped)
+
+	var expired bool
+	if err := pair.database.Pool.QueryRow(ctx, `
+		select heartbeat_at <= clock_timestamp() - make_interval(secs => $2)
+		from server_processes where commit = $1`, wantB.Commit, liveWindow.Seconds()).Scan(&expired); err != nil {
+		t.Fatalf("read B's registry row after expiry (it must not be deleted): %v", err)
+	}
+	if !expired {
+		t.Fatal("B disappeared from fleet_pods while its heartbeat still counted as live")
+	}
+	t.Logf("A stopped listing B %v after SIGKILL exit (registry live window %v)", observed.Round(time.Millisecond), liveWindow)
+}
+
+type heldFleetPublication struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (*heldFleetPublication) Connected() bool { return true }
+
+func (p *heldFleetPublication) PublishReportingDuplicateWithin(ctx context.Context, _ contracts.Envelope) (bool, error) {
+	p.once.Do(func() { close(p.entered) })
+	<-p.release
+	return false, ctx.Err()
+}
+
+type heldFleetFileProbe struct {
+	files.Store
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *heldFleetFileProbe) Healthy(ctx context.Context) error {
+	close(p.entered)
+	select {
+	case <-p.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	keys := auth.SingleSigningKey("rollout-test-key")
+	register := func(commit string) *processes.Registration {
+		t.Helper()
+		r, err := processes.Register(ctx, database.Pool, processes.Instance{
+			Commit: commit, SigningKeys: keys.Fingerprints(),
+			Clock: clocktest.New(time.Now()),
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := r.Deregister(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() + interval '1 hour' where instance = $1`, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	a, b := register(fleetBuildC1), register(fleetBuildC2)
+	if _, err := database.Pool.Exec(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, '{}')`, fleetBuildC1); err != nil {
+		t.Fatal(err)
+	}
+	publisher := &heldFleetPublication{entered: make(chan struct{}), release: make(chan struct{})}
+	announcerDB := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns = 2
+		config.MinConns = 0
+		config.MinIdleConns = 0
+	})
+	announcer := startup.New(startup.Deps{
+		Pool: announcerDB.Pool, Publisher: publisher, Commit: fleetBuildC1,
+		PodReports: &startup.PodReportConfig{RegistrationID: func() string { return a.ID }, SigningKeys: keys},
+	})
+	runCtx, cancel := context.WithCancel(ctx)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		announcer.Run(runCtx)
+	}()
+	defer func() {
+		cancel()
+		close(publisher.release)
+		<-finished
+	}()
+	testwait.Receive(t, "the announcer to start publishing", publisher.entered)
+
+	type identity struct {
+		Pod    string `json:"pod"`
+		Commit string `json:"commit"`
+	}
+	type display struct {
+		Rows []identity `json:"fleet_pods"`
+		Age  *int64     `json:"fleet_pods_age_ms"`
+	}
+	deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
+	handler := healthzHandler(database, clock.Real(), deadline, natsHealth{}, nil, nil, fleetBuildC1, announcer, nil, issuers{}, nil, "")
+	request := func(handler http.Handler) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, "/healthz", nil))
+		return recorder
+	}
+	decode := func(recorder *httptest.ResponseRecorder) display {
+		t.Helper()
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("GET /healthz answered %d: %s", recorder.Code, recorder.Body)
+		}
+		var response display
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	check := func(response display, second *processes.Registration) {
+		t.Helper()
+		wantA := identity{a.ID, fleetBuildC1}
+		wantSecond := identity{second.ID, fleetBuildC2}
+		if len(response.Rows) != 2 || !slices.Contains(response.Rows, wantA) || !slices.Contains(response.Rows, wantSecond) {
+			t.Fatalf("GET /healthz listed %+v, want only registrations %s and %s", response.Rows, a.ID, second.ID)
+		}
+	}
+	check(decode(request(handler)), b)
+	started := time.Now()
+	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	c := register(fleetBuildC2)
+	live, err := processes.Live(ctx, database.Pool)
+	if err != nil || len(live) != 2 || !slices.ContainsFunc(live, func(p processes.Process) bool { return p.ID == c.ID }) {
+		t.Fatalf("after replacement the registry holds %+v (%v), want A and C", live, err)
+	}
+	response := decode(request(handler))
+	check(response, c)
+	if response.Age == nil || *response.Age < 0 || time.Duration(*response.Age)*time.Millisecond >= time.Since(started) {
+		t.Fatalf("the replacement response has roster age %v, want a nonnegative age from this read", response.Age)
+	}
+	t.Logf("first roster after replacing %s with %s: %+v, after %s, age %d ms", b.ID, c.ID, response.Rows, time.Since(started).Round(time.Millisecond), *response.Age)
+	var rosterPID uint32
+	if err := announcerDB.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&rosterPID); err != nil {
+		t.Fatal(err)
+	}
+
+	hold, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	if _, err := hold.Exec(ctx, `lock table server_processes in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	bucket := &heldFleetFileProbe{entered: make(chan struct{}), release: make(chan struct{})}
+	releaseFileProbe := sync.OnceFunc(func() { close(bucket.release) })
+	defer releaseFileProbe()
+	delayedHandler := healthzHandler(database, clock.Real(), deadline, natsHealth{}, nil, bucket, fleetBuildC1, announcer, nil, issuers{}, nil, "")
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- request(delayedHandler) }()
+	testwait.Receive(t, "the separate file probe to block", bucket.entered)
+	if early, answered := storetest.WaitForQueuedBehind(t, hold, rosterPID, answer); answered {
+		t.Fatalf("health answered %d before its roster query reached the registry lock", early.Code)
+	}
+	releaseFileProbe()
+	const minimumAge = 50 * time.Millisecond
+	timer := time.NewTimer(minimumAge)
+	defer timer.Stop()
+	select {
+	case <-answer:
+		t.Fatal("health returned a roster without reading the locked registry")
+	case <-timer.C:
+	}
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	delayed := decode(testwait.Receive(t, "the roster reply after the registry lock clears", answer))
+	check(delayed, c)
+	if delayed.Age == nil {
+		t.Fatal("the delayed roster has no age")
+	}
+	if *delayed.Age < minimumAge.Milliseconds() {
+		t.Fatalf("the delayed roster has age %d ms, want at least %s", *delayed.Age, minimumAge)
+	}
+	t.Logf("roster age after a deliberately held registry read: %d ms", *delayed.Age)
 }
 
 func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...string) {

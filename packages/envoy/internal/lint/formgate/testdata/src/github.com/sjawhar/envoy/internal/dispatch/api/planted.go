@@ -53,7 +53,7 @@ func plantedLedgerApprove(ledger *docs.Ledger) error {
 }
 
 func plantedRestoreAll(ids []string) {
-	docs.WriteRestoredAsks(ids) // want `^formgate: the calls the form gate's census rests on moved: docs\.WriteRestoredAsks is called from openRestoredRequests, plantedRestoreAll, prepareRestoration; formgate\.ApprovalCallers says openRestoredRequests, prepareRestoration`
+	docs.WriteRestoredAsks(ids) // want `^formgate: the calls the form gate's census rests on moved: docs\.WriteRestoredAsks is called from openRestoredRequests, plantedRestoreAll, prepareRestoration, restoreDocumentAsks; formgate\.ApprovalCallers says openRestoredRequests, prepareRestoration, restoreDocumentAsks`
 }
 
 func plantedPlanReview() error {

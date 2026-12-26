@@ -169,11 +169,11 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted delet
 		}
 		return &status, open, nil
 	}
-	var slug, name string
+	var slug, name, project string
 	var deletedAt *time.Time
 	var deletedBy []byte
 	if err := refuseMissingArtifact(read(ctx, store.ArtifactOwner(*owner.ArtifactID), unlinkedArtifactRead,
-		[]any{*owner.ArtifactID}, &slug, &name, &deletedAt, &deletedBy)); err != nil {
+		[]any{*owner.ArtifactID}, &slug, &name, &project, &deletedAt, &deletedBy)); err != nil {
 		return nil, false, err
 	}
 	if deleted == refusesDeleted {
@@ -181,14 +181,14 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted delet
 		if err != nil {
 			return nil, false, fmt.Errorf("decode deleted mark of artifact %s: %w", *owner.ArtifactID, err)
 		}
-		if refusal := artifactDeletedError(model.Artifact{Slug: slug, Name: name, DeletedAt: at, DeletedBy: by}); refusal != nil {
+		if refusal := artifactDeletedError(model.Artifact{Slug: slug, Name: name, Project: project, DeletedAt: at, DeletedBy: by}); refusal != nil {
 			return nil, false, refusal
 		}
 	}
 	return nil, true, nil
 }
 
-const unlinkedArtifactRead = `select a.slug, a.name, d.deleted_at, d.deleted_by
+const unlinkedArtifactRead = `select a.slug, a.name, coalesce(a.project_key, ''), d.deleted_at, d.deleted_by
 	from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1 and a.issue_key is null`
 
 // refuseMissingArtifact is the refusal of unlinkedArtifactRead's answer err: a document that does

@@ -544,10 +544,11 @@ check the release prerequisites again, and neither NATS nor the file store decid
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
-fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
+fields below. `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers.
+This example has no live roster available:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"fleet_pods":null,"fleet_pods_age_ms":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"document_delete":"off"}
 ```
 
 - `ok` is whether this server can serve requests, the same as `db`.
@@ -573,6 +574,18 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 - `fleet_commit` is the commit every running server was last found serving, the latest announced
   build, or `null` before any was found. It is read from the database, so it is reported while NATS
   is down too. It can trail by a few seconds.
+- `fleet_pods` lists the latest live registration for each reported pod name, with its `pod` name,
+  `commit`, and `document_delete` value. It can include more than one commit.
+  The server reads live membership for each response and takes the name and flag from its latest report.
+  The registry counts a pod as live until its last heartbeat expires (15 seconds by default).
+  If the roster read fails, the list is `null`, not `[]`.
+  An entry uses the process registration ID if its pod report is missing or expired.
+  An unstamped build has an empty `commit` in its entry.
+  A missing or stale flag report reads `null`, not `off`.
+- `fleet_pods_age_ms` is the number of milliseconds from the start of the roster read to the
+  response. It is `null` when the read fails and does not measure the age of the flag reports.
+- `document_delete` is the answering process's document-delete flag. It reads `off`, `on`,
+  `project:<KEY>`, or `invalid`.
 - `schema_version` is the newest database migration applied.
 - `outbox_publisher` is whether this server is the one publishing notifications to NATS now. One
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is

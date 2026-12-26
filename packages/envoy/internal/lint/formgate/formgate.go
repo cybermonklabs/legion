@@ -42,7 +42,7 @@ var ApprovalCallers = map[string][]string{
 	"openApprovalAsk":           {"requestApproval"},
 	"renewApprovalAsk":          {"requestApproval"},
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
-	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration"},
+	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration", "restoreDocumentAsks"},
 	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
 	"refuseSpecForm":            {"approvalDocuments", "requestApproval", "takeParentApproval"},
 	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},

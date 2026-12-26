@@ -104,9 +104,11 @@ export function replyBlockProblem(
   kind: ItemKind,
   value: string
 ): string | undefined {
-  if (!/^dispatch:\/\/[^#]*#b-/.test(value)) return undefined;
-  const form = `dispatch://KEY/${kind}/<id>#b-<block id>`;
+  if (!value.startsWith("dispatch://")) return undefined;
+  if (field === "in_reply_to" && !/^dispatch:\/\/[^#]*#b-/.test(value)) return undefined;
   const ref = parseDispatchRef(value);
+  if (ref?.kind === kind) return undefined;
+  const form = `dispatch://KEY/${kind}/<id>#b-<block id>`;
   if (ref?.kind !== "block") {
     return `${field} ${value} names no block; a block of ${article(kind)} reads ${form}`;
   }
@@ -167,9 +169,8 @@ export async function refuseItemOffRef(
         item.block_artifact?.id,
         item.approval?.artifact_id,
       ].includes(id)
-    ) {
+    )
       return;
-    }
   }
   const where =
     item.issue_key === null
@@ -233,11 +234,15 @@ export function messageInReplyTo(args: ToolArguments): ReplyTarget | undefined {
 export function itemReplyTo(
   args: ToolArguments,
   field: "reply_to" | "reply_to_ask"
-): ReplyTarget | undefined {
+): (ReplyTarget & { readonly ref?: ParsedDispatchRef }) | undefined {
   const replyTo = optionalString(args, field);
   if (replyTo === undefined) return undefined;
-  const block = itemBlockOf(replyTo);
-  return block === undefined ? { id: replyTo } : { id: block.item.id, block: block.block };
+  const ref = parseDispatchRef(replyTo);
+  if (ref?.item !== undefined && ref.block !== undefined) {
+    return { id: ref.item.id, block: ref.block, ref };
+  }
+  if (ref !== null) return { id: ref.id, ref };
+  return { id: replyTo };
 }
 export function innerRefProblem(
   tool: string,

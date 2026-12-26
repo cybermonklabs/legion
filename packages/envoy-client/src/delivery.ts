@@ -538,7 +538,8 @@ function dispatchCommentReplyWith(
     thread,
     threadID,
     comment.project_key,
-    comment.artifact_slug
+    comment.artifact_slug,
+    comment.artifact_id
   );
 }
 
@@ -548,7 +549,8 @@ function threadReplyWith(
   thread: "reply_to" | "reply_to_ask",
   threadID: string,
   project: string | undefined,
-  artifact: string | undefined
+  slug: string | undefined,
+  artifactId?: string | null
 ): ReplyHint | undefined {
   if (event.issue_key !== null) {
     return {
@@ -560,19 +562,20 @@ function threadReplyWith(
     };
   }
 
-  if (project === undefined || project === "" || artifact === undefined || artifact === "") {
-    const document = topicDocument(topic);
-    [project, artifact] =
-      document === undefined
-        ? [event.project, event.artifact_id ?? undefined]
-        : [document.project, document.slug];
-  }
-  if (project === undefined || project === "" || artifact === undefined || artifact === "")
-    return undefined;
+  const document = topicDocument(topic);
+  const projectKey = project || document?.project || event.project;
+  if (!projectKey) return undefined;
+  const id = event.artifact_id || artifactId;
+  const documentSlug = slug || document?.slug;
+  const target = id
+    ? { project: projectKey, artifact: id }
+    : documentSlug
+      ? { ref: dispatchDocumentRef(projectKey, documentSlug) }
+      : undefined;
+  if (target === undefined) return undefined;
   return {
     command: commandLine("dispatch_comment", {
-      project,
-      artifact,
+      ...target,
       [thread]: threadID,
       body: "...",
     }),

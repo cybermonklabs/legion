@@ -984,12 +984,19 @@ func (s *server) storeArtifact(
 		)
 	}
 	var responsePayload any
+	var storedReceipt string
+	if kind == "doc" && r.Header.Get(docs.UpdateReceiptsHeader) == "1" {
+		storedReceipt = ledger.UpdateReceipt(artifact.ID)
+	}
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		responsePayload, err = answer(ctx, tx, artifact, version)
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if storedReceipt != "" {
+		w.Header().Set(docs.UpdateReceiptHeader, storedReceipt)
 	}
 	if input.filePicker && target.Session != "" {
 		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
@@ -1049,15 +1056,18 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 type artifactText struct {
-	Asks         []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
-	DeleteCount  *int64                          `json:"delete_count,omitempty"`
-	Markdown     string                          `json:"markdown"`
-	MarkdownTree displaymodel.DisplayTree        `json:"markdown_tree,omitempty"`
-	Token        string                          `json:"token"`
-	Unsettled    bool                            `json:"unsettled"`
-	Version      *int                            `json:"version"`
-	Blocks       *[]model.ArtifactBlock          `json:"blocks,omitempty"`
+	Asks           []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
+	DeleteCount    *int64                          `json:"delete_count,omitempty"`
+	DocumentDelete *bool                           `json:"document_delete,omitempty"`
+	Markdown       string                          `json:"markdown"`
+	MarkdownTree   displaymodel.DisplayTree        `json:"markdown_tree,omitempty"`
+	Token          string                          `json:"token"`
+	Unsettled      bool                            `json:"unsettled"`
+	Version        *int                            `json:"version"`
+	Blocks         *[]model.ArtifactBlock          `json:"blocks,omitempty"`
 }
+
+var documentDeleteAnswers = [...]bool{false, true}
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactText(w, r, func(err error) error { return err })
@@ -1077,7 +1087,8 @@ func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	withBlocks := r.URL.Query().Get("blocks") == "true"
+	query := r.URL.Query()
+	withBlocks := query.Get("blocks") == "true"
 	var shape readShape
 	shape.flag("blocks", withBlocks)
 	noteReadShape(r.Context(), shape)
@@ -1103,6 +1114,10 @@ func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	if answer.DeleteCount, err = s.documentDeleteCount(r.Context(), artifact.ID); err != nil {
 		s.writeHandlerError(w, r, notFound(err))
 		return
+	}
+	answer.DocumentDelete = &documentDeleteAnswers[0]
+	if s.documentDeleteFlag().Allows(artifact.Project) {
+		answer.DocumentDelete = &documentDeleteAnswers[1]
 	}
 	if wantsDisplayTrees(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
@@ -1945,9 +1960,16 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 			return mutation.keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
+	var storedReceipt string
+	if r.Header.Get(docs.UpdateReceiptsHeader) == "1" {
+		storedReceipt = ledger.UpdateReceipt(artifact.ID)
+	}
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if storedReceipt != "" {
+		w.Header().Set(docs.UpdateReceiptHeader, storedReceipt)
 	}
 	release()
 	if edit.Applied > 0 {
@@ -2902,12 +2924,16 @@ func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx
 }
 
 func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markWrite bool) (pgx.Tx, model.Artifact, artifactTarget, bool, bool) {
-	ctx := r.Context()
-	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
+	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, model.Artifact{}, artifactTarget{}, false, false
 	}
+	return s.lockArtifactWrite(w, r, artifact, markWrite)
+}
+
+func (s *server) lockArtifactWrite(w http.ResponseWriter, r *http.Request, artifact model.Artifact, markWrite bool) (pgx.Tx, model.Artifact, artifactTarget, bool, bool) {
+	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

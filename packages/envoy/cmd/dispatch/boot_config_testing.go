@@ -21,6 +21,7 @@ import (
 )
 
 const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
+const testFleetPodNameSetting = "DISPATCH_TEST_FLEET_POD_NAME"
 
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.TestHooksEnabled {
@@ -69,6 +70,13 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_POOL_IDLE", &boot.PoolIdle},
 	} {
 		problems.invalid(setting.name, testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target))
+	}
+	if name := strings.TrimSpace(env.get(testFleetPodNameSetting)); name != "" {
+		if !boot.TestHooksEnabled {
+			problems.invalid(testFleetPodNameSetting, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", testFleetPodNameSetting))
+		} else {
+			boot.TestFleetPodName = name
+		}
 	}
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",

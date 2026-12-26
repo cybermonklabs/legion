@@ -132,7 +132,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	unlock := holdDocumentLock(t, service.store, artifactID)
 	service.failRoom(artifactID, errors.New("test: fail the room"))
 	waitFor(t, 10*time.Second, "the failed room's compaction to wait for the document's lock", func() bool {
-		return lockWaits(t, ctx, service.store, "select pg_advisory_lock(%") > 0
+		return documentRoomLockWaiting(t, ctx, service.store, artifactID)
 	})
 	requireRowsAsStored(t, service.store, artifactID, before)
 	unlock()
@@ -545,6 +545,37 @@ func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *
 	}
 }
 
+func TestAWaitingCompactionStopsWhenItsInProcessLockWaitIsCanceled(t *testing.T) {
+	t.Parallel()
+	database, versioned, artifactID := newHeldCompactionDocument(t)
+	before := storedRows(t, database, artifactID)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err := versioned.withRoomLock(context.Background(), artifactID, func(*pgxpool.Conn) error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := versioned.compactRoom(ctx, artifactID, tailRule, true)
+			done <- err
+		}()
+		waitForRoomLockUsers(t, versioned, artifactID, 2)
+		cancel()
+		if err, returned := testwait.Within(done, time.Second); !returned {
+			t.Error("compaction did not return after cancellation while the room lock was held")
+		} else if !errors.Is(err, context.Canceled) {
+			t.Errorf("compaction returned %v, want context cancellation", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("hold the room lock: %v", err)
+	}
+	requireRowsAsStored(t, database, artifactID, before)
+	if result := compactUnderTail(t, versioned, artifactID); result.outcome != compactCompacted {
+		t.Fatalf("the later compaction = %+v, want it compacted", result)
+	}
+}
+
 func TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)
@@ -806,6 +837,22 @@ func setSettlementCursor(t *testing.T, database *store.Store, artifactID string,
 	`, artifactID, version); err != nil {
 		t.Fatalf("set the settlement cursor: %v", err)
 	}
+}
+
+func documentRoomLockWaiting(t testing.TB, ctx context.Context, database *store.Store, room string) bool {
+	t.Helper()
+	var waiting bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (
+			select from pg_locks
+			where locktype = 'advisory' and objsubid = 1 and not granted and mode = 'ExclusiveLock'
+			  and database = (select oid from pg_database where datname = current_database())
+			  and ((classid::bigint << 32) | objid::bigint) = hashtext($1)::bigint
+		)
+	`, room).Scan(&waiting); err != nil {
+		t.Fatalf("read advisory lock waiters for room %s: %v", room, err)
+	}
+	return waiting
 }
 
 func holdDocumentLock(t testing.TB, database *store.Store, artifactID string) (unlock func()) {

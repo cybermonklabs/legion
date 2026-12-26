@@ -2,6 +2,7 @@
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "composite": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
     "emitDeclarationOnly": true,
     "rootDir": ".",
     "outDir": "../.tsbuild/e2e"

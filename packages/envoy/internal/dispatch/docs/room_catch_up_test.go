@@ -178,6 +178,71 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 3)
 }
 
+func TestACatchUpCanceledDuringApplyStillReachesTheBrowser(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	service, room := pair.taskA, pair.artifactID
+	browser := connectWriter(t, pair.serverA.URL, room, "alice")
+	testwait.Receive(t, "the browser's initial document", browser.Answers)
+
+	live := service.srv.GetDoc(room)
+	if live == nil {
+		t.Fatal("the browser has no resident room")
+	}
+	cursor := service.cursorOf(live)
+	if cursor == nil {
+		t.Fatal("the resident room has no catch-up cursor")
+	}
+	const paragraph = "Bob writes on the other process before catch-up."
+	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, paragraph+"\n")
+	head := storedHead(t, pair.database, room)
+	want := storedMarkdown(t, pair.database, room)
+	if !strings.Contains(want, paragraph) || strings.Contains(peerMarkdown(browser), paragraph) {
+		t.Fatal("the other process's paragraph must be stored and absent from the browser before catch-up")
+	}
+
+	turn, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	unsubscribe := live.OnUpdate(func(_ []byte, origin any) {
+		if _, remote := origin.(*remoteUpdateOrigin); remote {
+			cancel()
+		}
+	})
+	defer unsubscribe()
+	outcome, err := service.catchUpRoom(turn, pair.database.Pool, room, live)
+	if !errors.Is(turn.Err(), context.Canceled) {
+		t.Fatal("applying the stored update did not cancel the catch-up turn")
+	}
+	if through, above := cursor.held(); through != head || len(above) != 0 {
+		t.Fatalf("the room cursor holds %d and %v after applying the stored update, want the stored head %d and nothing above", through, above, head)
+	}
+	tree, readErr := service.liveTree(live)
+	if readErr != nil {
+		t.Fatalf("read the live document after catch-up: %v", readErr)
+	}
+	if got, renderErr := renderTree(tree); renderErr != nil || got != want {
+		t.Fatalf("the live document after catch-up renders %q (%v), want %q", got, renderErr, want)
+	}
+	if err != nil || outcome != catchUpApplied {
+		t.Fatalf("catch-up canceled during apply = %v, %v; want catchUpApplied and no error", outcome, err)
+	}
+	if err := service.roomFailure(room); err != nil {
+		t.Fatalf("the room failed after applying the stored update: %v", err)
+	}
+	if service.srv.GetDoc(room) != live {
+		t.Fatal("the room was replaced rather than caught up")
+	}
+	testwait.Until(t, "the browser to receive the catch-up broadcast", func() (string, bool) {
+		select {
+		case <-browser.Ended:
+			t.Fatal("the browser's socket closed during catch-up")
+		default:
+		}
+		got := peerMarkdown(browser)
+		return got, got == want
+	})
+}
+
 func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -369,6 +434,107 @@ func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 	}
 	if markdown := peerMarkdown(again); !strings.Contains(markdown, "Rebuilt elsewhere.") {
 		t.Fatalf("the reloaded room serves %q, want the rebuilt document", markdown)
+	}
+}
+
+func TestAReplacedHistoryCatchUpReleasesItsTransactionAndLaneAtTheBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pair := newResidentProcessPair(t)
+	service, room := pair.taskA, pair.artifactID
+	if err := service.warmLiveDocument(ctx, room); err != nil {
+		t.Fatalf("load the room whose history will be replaced: %v", err)
+	}
+	waitForLandedAppends(t, service, room)
+	replaceStoredHistory(t, pair.database, room, "Rebuilt elsewhere.\n")
+
+	// The session lock outlives the transaction being timed. Read from this
+	// connection too, so the probe cannot borrow the waiter from the pool.
+	holder, err := pair.database.Pool.Dedicated(ctx, "test catch-up lock holder")
+	if err != nil {
+		t.Fatalf("open the room lock holder: %v", err)
+	}
+	defer holder.Close(ctx)
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
+		t.Fatalf("hold the room lock: %v", err)
+	}
+
+	catchUps := service.catchUps
+	now := time.Now()
+	catchUps.now = func() time.Time { return now } // Keep the first retry armed while we observe it.
+	listening, _ := startRoomSync(t, newListenerHub(service), newRoomSync(service))
+	type confirmationWait struct {
+		pid                            int32
+		started, databaseNow, localNow time.Time
+	}
+	waiter := testwait.UntilBeforeAnswer(t, "the confirmation transaction to wait for the held room lock", "the connected sweep", listening, func() (confirmationWait, bool) {
+		var w confirmationWait
+		err := holder.QueryRow(ctx, `
+			select waiting.pid, a.xact_start, clock_timestamp()
+			from pg_locks waiting
+			join pg_locks held using (locktype, database, classid, objid, objsubid)
+			join pg_stat_activity a on a.pid = waiting.pid and a.datid = waiting.database
+			where waiting.locktype = 'advisory' and waiting.objsubid = 1
+			  and not waiting.granted and held.granted and held.pid = pg_backend_pid()
+			  and a.xact_start is not null
+		`).Scan(&w.pid, &w.started, &w.databaseNow)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return w, false
+		}
+		if err != nil {
+			t.Fatalf("read the backend waiting for the room lock: %v", err)
+		}
+		w.localNow = time.Now()
+		return w, true
+	})
+
+	const bound, slack = 5 * time.Second, 1500 * time.Millisecond
+	started := waiter.localNow.Add(waiter.started.Sub(waiter.databaseNow))
+	type laneProgress struct {
+		at    time.Time
+		retry time.Duration
+	}
+	marker := make(chan laneProgress, 1)
+	catchUps.lane.push(func(context.Context) {
+		catchUps.mu.Lock()
+		retry := catchUps.deferred[room].Sub(catchUps.now())
+		catchUps.mu.Unlock()
+		marker <- laneProgress{at: time.Now(), retry: retry}
+	})
+
+	// Keep the holder locked until the assertion, even if the lane advances
+	// early. This timer never cancels the lane or the waiting transaction.
+	deadline := time.NewTimer(time.Until(started.Add(bound + slack)))
+	defer deadline.Stop()
+	<-deadline.C
+	var state string
+	var openSince *time.Time
+	var waiterLocked, holderLocked bool
+	if err := holder.QueryRow(ctx, `
+		select coalesce(a.state, 'absent'), a.xact_start,
+		       exists (select from pg_locks where pid = $1 and locktype = 'advisory'),
+		       exists (select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted)
+		from (select 1) probe left join pg_stat_activity a on a.pid = $1
+	`, waiter.pid).Scan(&state, &openSince, &waiterLocked, &holderLocked); err != nil {
+		t.Fatalf("read the confirmation backend %d after the bound: %v", waiter.pid, err)
+	}
+	if !holderLocked {
+		t.Fatal("the holder released the room lock before the bound was checked")
+	}
+	if (state != "idle" && state != "absent") || openSince != nil || waiterLocked {
+		t.Errorf("confirmation backend %d did not release its transaction and advisory lock within %s: state=%s, transaction open=%t, advisory lock present=%t",
+			waiter.pid, bound+slack, state, openSince != nil, waiterLocked)
+	}
+	select {
+	case got := <-marker:
+		if elapsed := got.at.Sub(started); elapsed < bound-slack || elapsed > bound+slack {
+			t.Errorf("the queued callback ran after %s, want within %s of the %s transaction bound", elapsed, slack, bound)
+		}
+		if got.retry <= 0 {
+			t.Errorf("the blocked room's retry delay at the queued callback was %s, want a positive delay", got.retry)
+		}
+	default:
+		t.Errorf("the queued callback could not run within %s while the room lock was still held", bound+slack)
 	}
 }
 
@@ -602,6 +768,84 @@ func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testi
 	}
 	if pair.taskA.srv.GetDoc(pair.artifactID) != room {
 		t.Fatal("task A's room was replaced rather than caught up")
+	}
+}
+
+func TestADueCatchUpYieldsToAQueuedNoticeBeforeTheNextRoom(t *testing.T) {
+	t.Parallel()
+	for _, trigger := range []string{"due wake", "reconnect sweep"} {
+		t.Run(trigger, func(t *testing.T) {
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			database := storetest.Open(t)
+			service, _ := newTestServiceInstance(t, database)
+			holdRoomsResident(t, service)
+			rooms := []string{createDocument(t, database, "First."), createDocument(t, database, "Second.")}
+			for _, room := range rooms {
+				if err := service.warmLiveDocument(ctx, room); err != nil {
+					t.Fatalf("load room %s: %v", room, err)
+				}
+				waitForLandedAppends(t, service, room)
+			}
+
+			notes := watchCatchUps(t, service)
+			catchUps := service.catchUps
+			noticeRoom := rooms[0]
+			atNotice := make(chan int, 1)
+			catchUps.decided = func(room string) {
+				if room == noticeRoom {
+					atNotice <- len(notes.reads)
+				}
+			}
+			atListening := make(chan int, 1)
+			rs := newRoomSync(service)
+			rs.listening = func() { atListening <- len(notes.reads) }
+			// Queue work before starting the lanes; no listener can add work
+			// between these two entries or before the first wake.
+			run := rs.register(newListenerHub(service))
+			lane := catchUps.lane
+			if trigger == "due wake" {
+				now := catchUps.now()
+				catchUps.now = func() time.Time { return now }
+				catchUps.deferred[rooms[0]] = now.Add(-time.Second)
+				catchUps.deferred[rooms[1]] = now.Add(time.Hour)
+			} else {
+				lane.push(rs.connected)
+			}
+			payload := fmt.Sprintf(`{"r":%q,"p":%q}`, noticeRoom, service.processID)
+			lane.push(func(ctx context.Context) {
+				catchUps.headNotified(ctx, payload)
+				if trigger == "due wake" {
+					catchUps.mu.Lock()
+					catchUps.deferred[rooms[1]] = catchUps.now()
+					catchUps.mu.Unlock()
+				}
+			})
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				run(ctx)
+			}()
+			testcleanup.Add(t, func() { testwait.Receive(t, "the room sync to stop", stopped) })
+
+			if got := testwait.Receive(t, "the queued head notice to run", atNotice); got != 1 {
+				t.Fatalf("%d catch-up reads had run at the queued notice, want one", got)
+			}
+			if trigger == "reconnect sweep" {
+				if got := testwait.Receive(t, "the reconnect to finish its sweep", atListening); got != len(rooms) {
+					t.Fatalf("the listening callback ran after %d reads, want %d", got, len(rooms))
+				}
+			}
+			got := []string{
+				testwait.Receive(t, "the first catch-up read", notes.reads),
+				testwait.Receive(t, "the second catch-up read", notes.reads),
+			}
+			slices.Sort(got)
+			slices.Sort(rooms)
+			if !slices.Equal(got, rooms) {
+				t.Fatalf("catch-up read rooms %v, want one read of each of %v", got, rooms)
+			}
+		})
 	}
 }
 

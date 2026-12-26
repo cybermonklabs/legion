@@ -63,12 +63,7 @@ import {
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "./CreateDocument";
-import {
-  ARTIFACTS_NOT_LOADED,
-  CLOSED_ISSUE_DELETE_REFUSAL,
-  RemoveDocument,
-  removalIsOffered,
-} from "./DocumentWayBack";
+import { ARTIFACTS_NOT_LOADED, canDeleteDocument, RemoveDocument } from "./DocumentWayBack";
 import { formatArtifactBytes } from "./file-words";
 import { artifactVersionUrl } from "./version-address";
 
@@ -524,11 +519,8 @@ function ArtifactRow({
           </a>
         )}
         {}
-        {removalIsOffered(artifact) ? (
-          <RemoveDocument
-            artifact={artifact}
-            refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
-          />
+        {canDeleteDocument(artifact) ? (
+          <RemoveDocument artifact={artifact} documentDelete={undefined} isClosed={isClosed} />
         ) : null}
       </div>
     </li>

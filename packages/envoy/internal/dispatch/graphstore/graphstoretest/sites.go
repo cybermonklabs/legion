@@ -292,6 +292,8 @@ func StoreWriteCallSites() map[string]string {
 		"api/ask_transitions.go#closeAskTx":                  "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 		"api/issue_ask_lifecycle.go#queueRestoredAskEvents":  "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 		"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":   "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
+		"api/issue_ask_lifecycle.go#restoreDocumentAsks":     "api#TestDocumentDeleteAndRestoreTakeTheStoreLockOrder",
+		"api/issue_ask_lifecycle.go#withdrawDocumentAsks":    "api#TestDocumentDeleteAndRestoreTakeTheStoreLockOrder",
 		"asks/followers.go#CatchUpFollower":                  "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 		"asks/invalid.go#PlanInvalidReasons":                 "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"asks/settle.go#Queue":                               "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",

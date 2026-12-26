@@ -111,11 +111,15 @@ type scopeRule uint8
 const (
 	noScopeRule scopeRule = iota
 	controllerRule
+	documentDeleteRule
 )
 
 func (rule scopeRule) String() string {
-	if rule == controllerRule {
+	switch rule {
+	case controllerRule:
 		return "controller"
+	case documentDeleteRule:
+		return "document-delete"
 	}
 	return ""
 }
@@ -132,7 +136,8 @@ type routeDecl struct {
 
 	Successor successor
 
-	TestHook bool
+	TestHook     bool
+	NoRequestKey bool
 
 	WriteClass writeScope
 

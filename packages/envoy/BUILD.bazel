@@ -437,6 +437,12 @@ static_binaries(
 )
 
 static_binaries(
+    name = "dispatch_staging_smoke_binary",
+    binaries = {"//packages/envoy/cmd/dispatch:dispatch_test_c1": "dispatch"},
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+static_binaries(
     name = "envoy_stack_binaries",
     binaries = {
         "//packages/envoy/cmd/ci-report": "ci-report",

@@ -21,6 +21,8 @@ import (
 
 const withdrawnAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` + model.AskResolutionWithdrawn + `'`
 
+const documentDeletedAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` + model.AskResolutionDocumentDeleted + `'`
+
 const askOfLiveDocument = `not exists (
 		select from artifact_deletions d
 		where d.deleted_at is not null and d.artifact_id = coalesce(a.block_artifact_id,
@@ -30,6 +32,10 @@ const restorableAsk = withdrawnAsk + ` and ` + askOfLiveDocument
 
 func WithdrawnReason(issueKey string) string {
 	return fmt.Sprintf("Withdrawn by the close of %s.", issueKey)
+}
+
+func deleteWithdrawnReason(name string) string {
+	return fmt.Sprintf("Withdrawn by the delete of %s.", name)
 }
 
 func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
@@ -281,6 +287,117 @@ func (s *server) queueRestoredAskEvents(ctx context.Context, tx pgx.Tx, ledger *
 		appended = append(appended, event)
 	}
 	return appended, nil
+}
+
+const documentAsksOf = `
+		where (a.block_artifact_id = $1::uuid or (a.kind = 'approval' and a.approval->>'artifact_id' = $1::text))
+			and `
+
+func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact, actor model.Actor) ([]*model.Event, error) {
+	closing, err := s.readIssueAsksWithScope(ctx, tx, documentAsksOf+`(a.state = 'open' or `+withdrawnAsk+`)
+		order by a.id
+	`, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	var copied []model.Ask
+	for _, read := range closing {
+		if read.ask.State == "open" && read.ask.BlockID != nil {
+			copied = append(copied, read.ask)
+		}
+	}
+	if err := s.deps.Docs.SettleCopiesOfWithdrawn(ctx, copied...); err != nil {
+		return nil, err
+	}
+	reason := deleteWithdrawnReason(artifact.Name)
+	eventOwner := ownerForArtifact(artifact)
+	appended := make([]*model.Event, 0, len(closing))
+	for _, read := range closing {
+		ask := read.ask
+		var held graphstore.Uncaused
+		withdrawn, err := docs.WriteAskResolution(ctx, tx, ask, model.AskResolutionDocumentDeleted, reason, actor, &held)
+		if err != nil {
+			return nil, err
+		}
+		payload := model.NewAskEventPayload(withdrawn, model.ReferenceChanges{}, read.scope)
+		var logins *events.Logins
+		if ask.State == "open" {
+			logins = events.ThreadLoginsOf(withdrawn.ID)
+		} else {
+			payload.Quiet = true
+			payload.ThreadLogins = []string{}
+		}
+		event, err := s.queueLoggedEvent(ledger, eventOwner.event("ask.resolved", actor, payload), logins, "", "")
+		if err != nil {
+			return nil, err
+		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueCaused(b, held, graphstore.LatestEvent)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		appended = append(appended, event)
+	}
+	return appended, nil
+}
+
+func (s *server) restoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact, open bool, actor model.Actor) ([]*model.Event, error) {
+	withdrawn, err := s.readIssueAsksWithScope(ctx, tx, documentAsksOf+documentDeletedAsk+`
+		order by a.id
+	`, artifact.ID)
+	if err != nil || len(withdrawn) == 0 {
+		return nil, err
+	}
+	if !open {
+		reason := WithdrawnReason(*artifact.IssueKey)
+		closed := make([]model.Ask, len(withdrawn))
+		closedHeld := make([]graphstore.Uncaused, len(withdrawn))
+		for index, read := range withdrawn {
+			ask, err := docs.WriteAskResolution(ctx, tx, read.ask, model.AskResolutionWithdrawn, reason, actor, &closedHeld[index])
+			if err != nil {
+				return nil, err
+			}
+			closed[index] = ask
+		}
+		if err := s.deps.Docs.WriteDocumentAskStates(ctx, artifact.ID, closed, actor); err != nil {
+			return nil, err
+		}
+		eventOwner := ownerForArtifact(artifact)
+		appended := make([]*model.Event, 0, len(closed))
+		for index, ask := range closed {
+			payload := model.NewAskEventPayload(ask, model.ReferenceChanges{}, withdrawn[index].scope)
+			payload.Quiet = true
+			payload.ThreadLogins = []string{}
+			event, err := s.queueEvent(ledger, eventOwner.event("ask.resolved", actor, payload))
+			if err != nil {
+				return nil, err
+			}
+			held := closedHeld[index]
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				graphstore.QueueCaused(b, held, graphstore.LatestEvent)
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+			appended = append(appended, event)
+		}
+		return appended, nil
+	}
+	restore := restoration{at: time.Now().UTC()}
+	requests, others := splitRestoredAsks(withdrawn)
+	othersHeld := make([]graphstore.Uncaused, len(others))
+	if err := docs.WriteRestoredAsks(ctx, tx, others, actor, restore.at, othersHeld); err != nil {
+		return nil, err
+	}
+	if err := s.deps.Docs.WriteDocumentAskStates(ctx, artifact.ID, others, actor); err != nil {
+		return nil, err
+	}
+	restore, err = s.openRestoredRequests(ctx, tx, restore, withdrawn, requests, others, othersHeld, actor)
+	if err != nil {
+		return nil, err
+	}
+	return s.queueRestoredAskEvents(ctx, tx, ledger, ownerForArtifact(artifact), restore, actor)
 }
 
 func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {

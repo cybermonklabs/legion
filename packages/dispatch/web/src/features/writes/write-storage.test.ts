@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
 import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
@@ -42,6 +42,92 @@ const kept = (key: string, fields: Partial<KeptWrite> = {}): KeptWrite => ({
   sent: true,
   target: null,
   ...fields,
+});
+
+test("loading and signing out Alice preserves Bob's managed Delete bytes verbatim", () => {
+  const tab = keptTab();
+  const name = "dispatch.write:bob-delete";
+  const raw = JSON.stringify({
+    version: 2,
+    kind: "document-delete",
+    key: "bob-delete",
+    login: "bob",
+    id: "notes",
+    label: "Delete notes",
+    pressedAt: PRESSED_AT,
+    approval: { recoverable: true, deleteCount: 0 },
+    phase: "S",
+    revision: 2,
+    turn: 1,
+    wireRevision: 1,
+    attempts: 1,
+    priorPossible: false,
+  });
+  try {
+    tab.storage.setItem(name, raw);
+    const alice = tab.page();
+    expect(alice.load("alice")).toEqual([]);
+    alice.dropManagedLogin("alice");
+    alice.clearOrdinary();
+    expect(tab.storage.getItem(name)).toBe(raw);
+    expect(tab.page().readManaged("bob-delete", "bob")?.record).toMatchObject({ phase: "S" });
+  } finally {
+    tab.close();
+  }
+});
+
+test("a rejected managed save or removal leaves the old bytes; stale bytes cannot remove the new revision", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  const name = "dispatch.write:notes-delete";
+  const raw = JSON.stringify({
+    version: 2,
+    kind: "document-delete",
+    key: "notes-delete",
+    login: "alice",
+    id: "notes",
+    label: "Delete notes",
+    pressedAt: PRESSED_AT,
+    approval: { recoverable: true, deleteCount: 0 },
+    phase: "P",
+    revision: 3,
+    turn: 2,
+    wireRevision: 1,
+    attempts: 0,
+    priorPossible: true,
+  });
+  try {
+    tab.storage.setItem(name, raw);
+    const old = page.readManaged("notes-delete", "alice");
+    if (old === undefined) throw new Error("The fixture did not load.");
+    const next = { ...old.record, phase: "A", revoked: "cancel", revision: 4 } as const;
+    const denySave = spyOn(tab.storage, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage full.", "QuotaExceededError");
+    });
+    try {
+      expect(page.replaceManaged(old, next)).toBeUndefined();
+      expect(tab.storage.getItem(name)).toBe(raw);
+    } finally {
+      denySave.mockRestore();
+    }
+    const denyRemove = spyOn(tab.storage, "removeItem").mockImplementation(() => {
+      throw new DOMException("Storage denied.", "SecurityError");
+    });
+    try {
+      expect(page.removeManaged(old)).toBe(false);
+      expect(tab.storage.getItem(name)).toBe(raw);
+    } finally {
+      denyRemove.mockRestore();
+    }
+    const saved = page.replaceManaged(old, next);
+    if (saved === undefined) throw new Error("The same checked save did not work after recovery.");
+    expect(page.removeManaged(old)).toBe(false);
+    expect(tab.storage.getItem(name)).toBe(saved.raw);
+    expect(page.removeManaged(saved)).toBe(true);
+    expect(page.readManaged("notes-delete", "alice")).toBeUndefined();
+  } finally {
+    tab.close();
+  }
 });
 
 test("one versioned format, every write method kept, and an entry that does not parse dropped", () => {

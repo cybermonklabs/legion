@@ -306,6 +306,12 @@ server_log=""
 if [ -n "${DISPATCH_E2E_SERVER_LOG_DIR:-}" ]; then
   server_log="$DISPATCH_E2E_SERVER_LOG_DIR/dispatch-${DISPATCH_E2E_PROCESS_NAME:-server}.log"
 fi
+release_log_env=()
+if [ -n "${DISPATCH_E2E_RELEASE_LOG_DIR:-}" ]; then
+  # The release smoke joins this launch's registry log to the PID whose executable it measured.
+  server_log="$DISPATCH_E2E_RELEASE_LOG_DIR/$$.log"
+  release_log_env=(DISPATCH_E2E_RELEASE_LOG="$server_log")
+fi
 
 if [ "$dev_embedder" = "1" ] || [ "$fake_embedder" = "1" ]; then
   embedder_off="${DISPATCH_TEST_EMBEDDER_OFF:-0}"
@@ -340,6 +346,13 @@ fi
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 
+document_delete_dir="$(cd -- "${DISPATCH_E2E_SERVER_TMPDIR:-${TMPDIR:-/tmp}}" && pwd)"
+document_delete_mode="${DISPATCH_E2E_DOCUMENT_DELETE_MODE:-off}"
+case "$document_delete_mode" in
+  off|on|project:*) ;;
+  *) printf 'run-server.sh: DISPATCH_E2E_DOCUMENT_DELETE_MODE must be off, on, or project:<KEY>\n' >&2; exit 2 ;;
+esac
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -365,6 +378,9 @@ if [ "$migrate_step" = "1" ]; then
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
 
+document_delete_file="$(mktemp "$document_delete_dir/document-delete.XXXXXXXX")"
+printf '%s\n' "$document_delete_mode" >"$document_delete_file"
+
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
 [ "${#github_link_secret_env[@]}" -eq 0 ] || export "${github_link_secret_env[@]}"
@@ -388,6 +404,7 @@ exec "${listen[@]}" env \
   "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
+  DISPATCH_DOCUMENT_DELETE_FILE="$document_delete_file" \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \
   "${github_link_env[@]}" \
   "${iap_env[@]}" \
@@ -401,6 +418,7 @@ exec "${listen[@]}" env \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \
+  "${release_log_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   DISPATCH_TEST_HOOKS=1 \

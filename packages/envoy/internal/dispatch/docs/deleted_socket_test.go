@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -208,4 +210,52 @@ func TestARoomWhoseLoadReadTheCountBeforeADeleteIsDroppedAndSendsNoSocketItsStat
 	again := docstest.Dial(t, countedSocketURL(server.URL, artifactID, "1"),
 		http.Header{"X-Dispatch-User": []string{"bob"}}, artifactID, crdt.New())
 	requireScopeAndText(t, again, "bob", "read-write", text)
+}
+
+func TestASocketAdmittedBeforeADeleteAndItsRestoreIsClosedWhenItsRoomLoadsAfterThem(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, query string
+		closeCode   int
+	}{
+		{"a capable page", "delete_count=0&web_capabilities=document-delete", 4410},
+		{"an earlier page", "delete_count=0", 4412},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			service, server := newTestServiceInstance(t, database)
+			artifactID := documentOfIssue(t, database, service, 1)
+			text := storedMarkdown(t, database, artifactID)
+			var first atomic.Bool
+			changed := make(chan error, 1)
+			service.afterSocketIssueRead = func(room string) {
+				if room != artifactID || !first.CompareAndSwap(false, true) {
+					return
+				}
+				if err := deleteDocument(t.Context(), database, "DOC-1", room); err != nil {
+					changed <- err
+					return
+				}
+				changed <- restoreDocument(t.Context(), database, "DOC-1", room)
+			}
+			version := strconv.Itoa(pmdoc.SchemaVersion())
+			url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID + "?schema_version=" + version + "&" + row.query
+			headers := http.Header{"X-Dispatch-User": {"alice"}}
+			peer := docstest.Dial(t, url, headers, artifactID, crdt.New())
+			if err := testwait.Receive(t, "the delete and restore between socket admission and room load", changed); err != nil {
+				t.Fatalf("change the mark between socket admission and room load: %v", err)
+			}
+			scope, err := peer.AwaitAuthentication(t, version)
+			if err == nil && scope != "readonly" {
+				t.Fatalf("the stale socket was granted %q, want read-only until close", scope)
+			}
+			requireEnds(t, peer, "the socket admitted before the delete")
+			if got := peer.CloseFrame(); got != row.closeCode {
+				t.Fatalf("close frame = %d, want %d", got, row.closeCode)
+			}
+			fresh := docstest.Dial(t, countedSocketURL(server.URL, artifactID, "1"), headers, artifactID, crdt.New())
+			requireScopeAndText(t, fresh, "alice", "read-write", text)
+		})
+	}
 }

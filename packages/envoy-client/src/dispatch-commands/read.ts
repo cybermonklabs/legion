@@ -86,12 +86,20 @@ export async function readCommand(
     hostSession: sessionId,
     documentOwner,
     resolveDocument,
+    checkDocumentSelectors,
     issue,
     configUrl,
     hostSession,
     reading: { cut },
   } = context;
   const message = optionalString(args, "message");
+  const ref = ownerArguments.ref;
+  if (
+    checkDocumentSelectors !== undefined &&
+    !(cut !== undefined && ref?.kind === "block" && ref.item === undefined)
+  ) {
+    await checkDocumentSelectors();
+  }
   const history = optionalBoolean(args, "history") === true;
   if (optionalString(args, "view") === "plan") return planViewRead(client, issue());
   const picturesOf = (texts: readonly DatedText[]) =>
@@ -145,6 +153,7 @@ export async function readCommand(
   };
   if (ownerArguments.ref?.kind === "ask") {
     const ref = ownerArguments.ref;
+    if (ref.owner.kind === "project") await documentIdOf(ref);
     const askRead = await readAskRef(
       input.tool,
       ref.id,
@@ -183,6 +192,7 @@ export async function readCommand(
   }
   if (ownerArguments.ref?.kind === "comment") {
     const ref = ownerArguments.ref;
+    if (ref.owner.kind === "project") await documentIdOf(ref);
     const id = await resolveIdPrefix(input.tool, "comment", ref.id, refOwnerName(ref), async () =>
       ref.owner.kind === "issue"
         ? client.getComments(ref.owner.issue, cut)
@@ -295,8 +305,27 @@ export async function readCommand(
     const blockRef = stringArg(args, "ref");
     const holder = blockRef.slice(0, blockRef.indexOf("#"));
     if (cut !== undefined) return blockAtCut(context, ref, holder, cut);
+    const document = ref.item === undefined ? await resolveDocument(ref.owner, ref.id) : undefined;
+    if (ref.owner.kind === "project" && ref.item !== undefined) await documentIdOf(ref);
     const askOfPart =
-      ref.item?.kind === "ask" ? client.getAsk(ref.item.id).catch(() => undefined) : undefined;
+      ref.item?.kind === "ask"
+        ? await client.getAsk(ref.item.id).catch((error: unknown) => {
+            if (ref.owner.kind === "project") throw error;
+            return undefined;
+          })
+        : undefined;
+    if (ref.owner.kind === "project" && ref.item !== undefined) {
+      if (ref.item.kind === "ask" && askOfPart !== undefined) {
+        await refuseItemOffRef(input.tool, "ask", ref, blockRef, askOfPart.ask, () =>
+          documentIdOf(ref)
+        );
+      } else if (ref.item.kind === "comment") {
+        const { comment } = await client.getComment(ref.item.id);
+        await refuseItemOffRef(input.tool, "comment", ref, blockRef, comment, () =>
+          documentIdOf(ref)
+        );
+      }
+    }
     const [incoming, outgoing, partOf, typed] = await Promise.all([
       client.getReferences({ to: blockRef }).catch(async (error: unknown) => {
         if (ref.pin === undefined && dispatchAnswered(error, 404)) {
@@ -306,7 +335,7 @@ export async function readCommand(
       }),
       graphReferences(client, { from: blockRef }),
       askOfPart,
-      typedBlockOf(client, ref),
+      document === undefined ? undefined : typedBlockOf(client, document.artifact.id, ref.block),
     ]);
     const blockID = incoming.node.block_id ?? ref.block ?? "";
     const noun =
@@ -448,14 +477,15 @@ async function blockAtCut(
   holder: string,
   cut: ReadCut
 ): Promise<DispatchToolResult> {
-  const { client, resolveDocument } = context;
+  const { client, resolveDocument, checkDocumentSelectors, input } = context;
   const blockID = ref.block ?? "";
   const missing = (clause = "") =>
     new Error(`No block ${blockID} in ${holder} at ${cut.asOf}.${clause}`);
   const orMissing = (error: unknown): never => {
-    throw dispatchAnswered(error, 404) || error instanceof DocumentNotFoundError
-      ? missing()
-      : error;
+    if (error instanceof DocumentNotFoundError) {
+      throw missing(checkDocumentSelectors === undefined ? "" : ` ${error.message}`);
+    }
+    throw dispatchAnswered(error, 404) ? missing() : error;
   };
   cut.leave(LEFT_OUT.blockChanged);
   if (ref.pin !== undefined) cut.leave(LEFT_OUT.blockPin);
@@ -466,6 +496,10 @@ async function blockAtCut(
     block: blockID,
   };
   const item = ref.item;
+  const parent =
+    ref.owner.kind === "project" && item !== undefined
+      ? await resolveDocument(ref.owner, ref.artifact).catch(orMissing)
+      : undefined;
   let lines: string[];
   if (item === undefined) {
     const document = await resolveDocument(ref.owner, ref.id).catch(orMissing);
@@ -476,6 +510,16 @@ async function blockAtCut(
     lines = blockLines({ block_id: blockID, text }, ref, block);
   } else if (item.kind === "ask") {
     const { ask } = await client.getAsk(item.id, cut).catch(orMissing);
+    if (parent !== undefined) {
+      await refuseItemOffRef(
+        input.tool,
+        "ask",
+        ref,
+        stringArg(context.args, "ref"),
+        ask,
+        async () => parent.artifact.id
+      );
+    }
     const noun = askPartNoun(ask, {}, blockID);
     const text = askPartText(ask, blockID, noun);
     lines = blockLines(
@@ -493,6 +537,16 @@ async function blockAtCut(
               .getMessage(ref.owner.kind === "issue" ? ref.owner.issue : "", item.id, cut)
               .catch(orMissing)
           ).message;
+    if (parent !== undefined && item.kind === "comment") {
+      await refuseItemOffRef(
+        input.tool,
+        "comment",
+        ref,
+        stringArg(context.args, "ref"),
+        post,
+        async () => parent.artifact.id
+      );
+    }
     if (post.deleted_at != null) throw missing(` This ${item.kind} is deleted.`);
     cut.leave(LEFT_OUT.postBlock);
     const body: string | undefined = post.body;

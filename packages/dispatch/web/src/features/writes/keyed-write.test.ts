@@ -6,7 +6,14 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
-import { ApiError, NetworkError, type WriteMethod, type WriteRequest } from "../../api/client";
+import { requestPath } from "../../__tests__/request-path";
+import {
+  ApiError,
+  createApiClient,
+  NetworkError,
+  type WriteMethod,
+  type WriteRequest,
+} from "../../api/client";
 import {
   keyExpired,
   keySpent,
@@ -246,6 +253,33 @@ test("a write whose route is gone after an attempt with no answer ends not confi
     first: first === alone,
     refused: refusedByDispatch(afterLost),
   }).toEqual({ afterLost: unkeyedStoppedError().message, first: true, refused: false });
+});
+
+test("a repeated session-group DELETE completes on an untyped 404 after a lost reply", async () => {
+  jest.useFakeTimers();
+  try {
+    const requests: string[] = [];
+    const client = createApiClient(async (input, init) => {
+      requests.push(`${init?.method} ${requestPath(input, init?.method)}`);
+      if (requests.length === 1) throw new TypeError("lost reply");
+      return new Response("unknown route body", { status: 404 });
+    });
+    const result = writeUnderKey(
+      (bounds) => client.deleteDeliverySessionGroup("group-1", bounds),
+      keyMinted(Date.now()),
+      { carried: null }
+    ).catch((error: unknown) => error);
+    await settle();
+    jest.advanceTimersByTime(MAX_BACKOFF_MS);
+    const answer = await result;
+    expect(requests).toEqual([
+      "DELETE /api/v1/delivery/session-groups/group-1",
+      "DELETE /api/v1/delivery/session-groups/group-1",
+    ]);
+    expect(answer).toBeNull();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("an attempt that names another If-Match than the write's first is refused at once", async () => {

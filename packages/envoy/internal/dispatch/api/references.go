@@ -526,7 +526,8 @@ func answerQuestionMap(kind, id string, scope refs.ScopeMeta, mapMeta refs.Quest
 	}
 	if mapMeta.Visible {
 		if err := artifactDeletedError(model.Artifact{
-			Slug: mapMeta.Slug, Name: mapMeta.Name, DeletedAt: mapMeta.DeletedAt, DeletedBy: mapMeta.DeletedBy,
+			Slug: mapMeta.Slug, Name: mapMeta.Name, Project: mapMeta.ProjectKey,
+			DeletedAt: mapMeta.DeletedAt, DeletedBy: mapMeta.DeletedBy,
 		}); err != nil {
 			return referenceQuestions{}, err
 		}

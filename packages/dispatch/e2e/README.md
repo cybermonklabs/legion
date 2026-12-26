@@ -487,6 +487,9 @@ pid. A caller that needs the port before the server starts (the broker docs rig
 names it in the broker's settings) starts `scripts/e2e/lib/held-port.py keep`
 first and sets `DISPATCH_E2E_LISTEN_FROM` to the keeper's unix socket: the
 server serves on the keeper's port.
+Each server gets a separate document-delete flag file, initialized to `off`.
+For a direct shell launch, set `DISPATCH_E2E_SERVER_TMPDIR` to the run's own directory, or let the launcher use `TMPDIR`.
+Remove that directory after stopping the server.
 
 Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once:
 
@@ -596,6 +599,28 @@ That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
 The Bazel comparison runs in the test sandbox. Chromium preloads `e2e/chromium-netlink.c` so
 address changes do not interrupt page requests.
+
+The `safe delete: rollback` and `safe delete: pages` rows require the commit of the release a revert would restore in `DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE`.
+The Bazel target supplies it; for a direct run, use the selected release build's `COMMIT`.
+To check that an older executable refuses the migrated database, set `DISPATCH_E2E_VERSIONS_BINARY` to its absolute path and select only `safe delete: rollback`.
+The row runs both executables' `versions` against the same database before any process restarts.
+
+A rollback result needs the per-row outcome of Rollback, Pages, and Unknown type. An exit code of
+zero alone does not establish that a row ran. A skipped or missing required row is not a pass.
+
+For the safe-delete fault controls, run the named row with its real earlier build and set only the
+variable for that control:
+
+| Variable | Row and fault |
+| --- | --- |
+| `DISPATCH_E2E_EARLIER_INPUT_CONTROL=replay` | `safe delete: earlier page keeps its rows`, with v44.1.0. Disable both earlier-socket admission checks. |
+| `DISPATCH_E2E_EARLIER_INPUT_CONTROL=4410` | The same row. Close the earlier page with `4410` on delete. |
+| `DISPATCH_E2E_RESTORE_REPLAY_CONTROL=1` | `safe delete: three texts`, with v44.1.0. Admit its count-zero replay. |
+| `DISPATCH_E2E_GENERATION_CONTROL=1` | `safe delete: flag and capability: returning tab` or `safe delete: pages`. Allow the queued count-zero edit after restore. |
+| `DISPATCH_E2E_OPEN_FLAG_CONTROL=1` | `safe delete: flag and capability: already open`. Skip the count check for a socket opened before the flag changed. |
+
+A fault control counts only if the row reaches the assertion for that fault. In particular, an
+absent replay, missing earlier page, or failed stack setup is not a successful control.
 
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
 served by this tree's server. To supply B's web app outside Bazel:

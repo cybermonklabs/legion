@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -695,6 +696,7 @@ type ledgerSeed struct {
 	actor       model.Actor
 	rendered    renderedTree
 	owesNothing bool
+	update      persistence.Version
 }
 
 type ledgerContextKey struct{}
@@ -1122,11 +1124,32 @@ func (l *Ledger) creditRooms() {
 	}
 }
 
-func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
+func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool, update persistence.Version) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}
-	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes}
+	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes, update: update}
+}
+
+const UpdateReceiptsHeader = "Dispatch-Update-Receipts"
+const UpdateReceiptHeader = "Dispatch-Update-Receipt"
+
+// UpdateReceipt lists only the request's own writes, not another editor's queued updates
+// the transaction may also flush. Publish it only after this ledger commits.
+func (l *Ledger) UpdateReceipt(artifactID string) string {
+	var receipt []byte
+	if seeded := l.seeds[artifactID].update; seeded > 0 {
+		receipt = strconv.AppendInt(receipt, int64(seeded), 10)
+	}
+	if write := l.live[artifactID]; write != nil {
+		for _, version := range write.versions {
+			if len(receipt) != 0 {
+				receipt = append(receipt, ',')
+			}
+			receipt = strconv.AppendInt(receipt, int64(version), 10)
+		}
+	}
+	return string(receipt)
 }
 
 func (l *Ledger) seedOwes(artifactID string) bool {

@@ -167,7 +167,8 @@ fake_github_port=$(report_port "$work/logs/fake_github.log" 'fake github listene
 export FAKE_ENVOY_PORT=$fake_envoy_port FAKE_GITHUB_PORT=$fake_github_port
 export DISPATCH_E2E_AGENT_SECRETS_URL="$broker_url" DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-account-token"
 note "starting Dispatch at $dispatch_url"
-DISPATCH_E2E_LISTEN_FROM="$work/dispatch_keeper.sock" start_process dispatch bash "$root/packages/dispatch/e2e/run-server.sh"
+DISPATCH_E2E_LISTEN_FROM="$work/dispatch_keeper.sock" DISPATCH_E2E_SERVER_TMPDIR="$work" \
+  start_process dispatch bash "$root/packages/dispatch/e2e/run-server.sh"
 await_start dispatch "$dispatch_pid" 600 "Dispatch" curl -sf --max-time 5 "$dispatch_url/"
 export DISPATCH_E2E_PORT=$dispatch_port
 note "emptying the Dispatch database"

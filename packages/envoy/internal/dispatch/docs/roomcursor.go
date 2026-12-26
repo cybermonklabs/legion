@@ -10,12 +10,13 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"golang.org/x/sync/semaphore"
 )
 
 type roomInstance struct {
 	hold      roomHold
 	cursor    roomCursor
-	catchUp   sync.Mutex
+	catchUp   *semaphore.Weighted
 	resident  *residentLoad
 	retired   map[crdt.ClientID]struct{}
 	refusedMu sync.Mutex
@@ -98,7 +99,11 @@ func (load *roomLoad) took(version persistence.Version) {
 func (load *roomLoad) start(deletes int64) *roomInstance {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	load.instance = &roomInstance{hold: roomHold{loaded: load.head}, cursor: roomCursor{through: load.head, deletes: deletes}}
+	load.instance = &roomInstance{
+		hold:    roomHold{loaded: load.head},
+		cursor:  roomCursor{through: load.head, deletes: deletes},
+		catchUp: semaphore.NewWeighted(1),
+	}
 	for _, version := range load.appended {
 		advanceRoomCursor(&load.instance.cursor, persistence.Version(version))
 	}

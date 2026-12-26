@@ -725,12 +725,13 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 type askDocument struct {
 	found      bool
 	slug, name *string
+	project    string
 	deletedAt  *time.Time
 	deletedBy  []byte
 }
 
 func (document *askDocument) targets() []any {
-	return []any{&document.found, &document.slug, &document.name, &document.deletedAt, &document.deletedBy}
+	return []any{&document.found, &document.slug, &document.name, &document.project, &document.deletedAt, &document.deletedBy}
 }
 
 func (document *askDocument) deletedError() error {
@@ -740,7 +741,7 @@ func (document *askDocument) deletedError() error {
 	case !document.found:
 		return errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
-	artifact := model.Artifact{Slug: *document.slug, Name: *document.name}
+	artifact := model.Artifact{Slug: *document.slug, Name: *document.name, Project: document.project}
 	var err error
 	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(document.deletedAt, document.deletedBy); err != nil {
 		return fmt.Errorf("decode the actor that deleted the artifact: %w", err)
@@ -1386,8 +1387,8 @@ func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string)
 var (
 	askForTransitionSelect = `
 		select ` + inboxsql.AskRowColumns + `,
-			ba.id is not null, ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
-			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
+			ba.id is not null, ba.slug, ba.name, coalesce(ba.project_key, ''), ba_deletion.deleted_at, ba_deletion.deleted_by,
+			pa.id is not null, pa.slug, pa.name, coalesce(pa.project_key, ''), pa_deletion.deleted_at, pa_deletion.deleted_by,
 			` + askScopeColumn
 	askForTransitionFrom = `
 		` + inboxsql.AskRowFrom + askScopeJoin + `

@@ -170,17 +170,16 @@ var (
 	IssueCloseBasisMoves = Condition{"closing the issue and changing the pull requests that decide its Verification checks in the same write"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
-	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
-	// marked, or that writes under the name or the slug such a document holds.
-	DocumentDeleted = Condition{"document deleted"}
+	// DocumentDeleted also covers an upload under the name or slug the marked document keeps.
+	DocumentDeleted      = Condition{"document deleted"}
+	DocumentNotDeletable = Condition{"document not deletable"}
 	// ArtifactTouched is the removal of an issue document that holds writing, a later version, an
 	// unsettled edit or anything that names it, or of the spec, a role document or an artifact that
 	// is no document.
 	ArtifactTouched = Condition{"document touched"}
 	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
 	ProjectDocumentRemoved = Condition{"removal of a project document"}
-	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
-	RestoreWithheld = Condition{"restore withheld"}
+	RestoreWithheld        = Condition{"restore withheld"}
 	// EarlierPageWrite is a write of document text from an earlier page, one that names its build
 	// and not the document-delete capability, to a document whose count of deletes is above 0: the
 	// page cannot see the delete, so its text can predate it.
@@ -363,6 +362,7 @@ var (
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
+	ArtifactRemovalWithoutPersonScope   = Condition{"removal with marked deletion disabled and no person scope"}
 	// PriorityZeroWithoutP0Scope is an issue write, a create or a change, that makes the issue's own
 	// priority 0 from a credential that does not hold the p0 scope (refuseP0WithoutScope).
 	PriorityZeroWithoutP0Scope = Condition{"issue priority 0 written without the p0 scope"}

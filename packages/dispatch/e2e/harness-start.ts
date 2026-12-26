@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -234,11 +235,16 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   options.signal?.addEventListener("abort", interrupt, { once: true });
   if (options.signal?.aborted) interrupt();
   let keeperDir: string | undefined;
+  let serverTmpDir: string | undefined;
   const stop = async () => {
     await supervisor.stop();
     if (keeperDir !== undefined) {
       rmSync(keeperDir, { force: true, recursive: true });
       stopReaping(directoryKey(keeperDir));
+    }
+    if (serverTmpDir !== undefined) {
+      rmSync(serverTmpDir, { force: true, recursive: true });
+      stopReaping(directoryKey(serverTmpDir));
     }
   };
   const env: Record<string, string> = {};
@@ -246,6 +252,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   const processes: Watched[] = [];
   const managedByTarget: Partial<Record<DispatchProcess, ManagedProcess>> = {};
   try {
+    serverTmpDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-server-"));
+    reapIfAbandoned(directoryKey(serverTmpDir), { commands: [["rm", "-rf", "--", serverTmpDir]] });
     for (const listener of listeners) {
       if (listener.heldAhead === undefined || given[listener.key].port !== 0) continue;
       if (keeperDir === undefined) {
@@ -278,6 +286,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           ...env,
           ...listener.env,
           ...heldInputs,
+          DISPATCH_E2E_SERVER_TMPDIR: serverTmpDir,
         };
         const running = supervisor.startPiped(
           listener.name,

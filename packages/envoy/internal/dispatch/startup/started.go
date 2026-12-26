@@ -15,6 +15,10 @@
 // The pass that finds the fleet agreeing on its own commit is also where a change that must wait
 // for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's delivery-rank
 // cutover, which commits with that agreement in the same transaction.
+//
+// The per-pod health census uses the same registry for membership and commits. Flag reports are
+// signed because a PostgreSQL login can send a notification without being a Dispatch process.
+// Reporting uses the shared listener and needs no durable rows or schema change.
 package startup
 
 import (
@@ -152,6 +156,8 @@ type Deps struct {
 	// and at the due times its passes ask for alone.
 	MembershipWake <-chan struct{}
 	AnnouncedWake  <-chan struct{}
+	// PodReports enables the live pod census and signed flag reports.
+	PodReports *PodReportConfig
 	// Lists is what this build emits (model.RecordEventTypes and model.RecordEventFields). The
 	// announcement stores each list in the statement that inserts its row, as emits and
 	// emits_fields, and its envelope carries both, so a reader that copies the Legion daemon's
@@ -177,6 +183,7 @@ type Deps struct {
 type Announcer struct {
 	deps  Deps
 	fleet atomic.Pointer[string]
+	pods  *podReports
 	// clock is what each publish's bound (defaultPublishTimeout) is armed on and what Run's due
 	// times and its timer run on: clock.Real() (New), or the clocktest.Fake a test of this
 	// package moves.
@@ -190,7 +197,11 @@ type Announcer struct {
 
 // New returns an Announcer over deps; nothing runs until Run.
 func New(deps Deps) *Announcer {
-	return &Announcer{deps: deps, clock: clock.Real()}
+	a := &Announcer{deps: deps, clock: clock.Real()}
+	if deps.PodReports != nil {
+		a.pods = &podReports{config: *deps.PodReports}
+	}
+	return a
 }
 
 // FleetCommit is the commit of the latest announcement as of this process's last pass, nil when
@@ -213,8 +224,8 @@ func (a *Announcer) FleetCommit() *string {
 // heartbeat lapses (processes.LiveWindow) and it stops counting as live. So a whole pass arms the
 // next pass at the earliest lapse of a live process's heartbeat, and that pass asks, in one read of
 // the index of heartbeat_at, whether a heartbeat the whole pass read live has lapsed since (lapsed):
-// it runs the whole pass where one has, and arms the next lapse where none has. While nothing
-// changes the announcer's cost is that one read a lapse, and nothing while no process is live.
+// it runs the whole pass where one has, and arms the next lapse where none has. With pod reports
+// enabled, the same timer also runs the flag report at the registry heartbeat interval.
 func (a *Announcer) Run(ctx context.Context) {
 	duty.RunWoken(ctx, a.loop(ctx, a.wake(ctx)))
 }
@@ -223,23 +234,41 @@ func (a *Announcer) wake(ctx context.Context) <-chan struct{} {
 	return duty.MergeWakes(ctx, a.deps.MembershipWake, a.deps.AnnouncedWake)
 }
 
-// loop is Run's woken loop on wake, so a test runs it on a wake it signals itself, and reads its
-// waits. A pass runs whole (pass) at the first pass, where a wake came since the pass before, and
-// where that pass left something to retry; otherwise it is a pass at a lapse, which runs whole
-// only where a heartbeat lapsed or its read failed. The goroutine that tells a wake apart
-// (duty.FlagOnWake) ends with ctx.
+// loop lets a test supply its own wakes and observe the announcer's waits. A build check runs
+// a whole pass at boot, on notification, or on retry. A lapse check runs a whole pass only if a
+// heartbeat expired or its read failed. A flag report alone does not run a build check.
 func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLoop {
 	var notified atomic.Bool
 	woken := duty.FlagOnWake(ctx, wake, &notified)
+	var nextBuild, nextPod time.Time
+	first := true
 	return duty.WokenLoop{Wake: woken, Clock: a.clock, Pass: func(ctx context.Context) time.Time {
-		if notified.Swap(false) || !a.settled {
-			return a.pass(ctx)
+		now := a.clock.Now()
+		if woke := notified.Swap(false); first || woke || !nextBuild.IsZero() && !now.Before(nextBuild) {
+			first = false
+			if woke || !a.settled {
+				nextBuild = a.pass(ctx)
+			} else {
+				lapsed, next, err := a.lapsed(ctx)
+				nextBuild = next
+				if err != nil || lapsed {
+					nextBuild = a.pass(ctx)
+				}
+			}
 		}
-		lapsed, next, err := a.lapsed(ctx)
-		if err != nil || lapsed {
-			return a.pass(ctx)
+		if a.pods != nil && ctx.Err() == nil {
+			now = a.clock.Now()
+			if !now.Before(nextPod) {
+				nextPod = now.Add(processes.HeartbeatInterval)
+				if err := a.reportPod(ctx); err != nil && ctx.Err() == nil {
+					slog.Warn("dispatch: publish the pod's document-delete flag report", "error", err)
+				}
+			}
+			if nextBuild.IsZero() || nextPod.Before(nextBuild) {
+				return nextPod
+			}
 		}
-		return next
+		return nextBuild
 	}}
 }
 

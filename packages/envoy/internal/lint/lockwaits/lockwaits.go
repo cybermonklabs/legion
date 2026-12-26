@@ -3,7 +3,7 @@
 // wait and keeps any bound its transaction set of its own (cmd/dispatch/doc.go, the lock-wait
 // section): it reaches Postgres through a lock-wait helper (helperNames), or by hand, as a Queue
 // after a Queue of store.LiftDefaultStatementTimeout or a store.QueueLiftDefaultStatementTimeout,
-// on a connection that holds no transaction (docs' lockRoom and stepConn.lock).
+// on a connection that holds no transaction (docs' withRoomLock and stepConn.lock).
 //
 // The rule reads every non-test Go file of a package under scopeRoots but test support (inScope),
 // with the lock functions of the server's migrations (LockFunctions). Its sites are the statements
@@ -207,11 +207,12 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/delivery/window_github_readiness_events.go":   {"lockReadinessChecks"},
 	"internal/dispatch/delivery/window_github_readiness_policy.go":   {"lockReadinessPolicy", "lockReadinessPolicyShared"},
 	"internal/dispatch/delivery/window_reconcile.go":                 {"lockParkableLinkReadsOf", "lockWindowFacts", "windowFactsLock"},
+	"internal/dispatch/docs/compaction.go":                           {"withCompactionRoomTx"},
 	"internal/dispatch/docs/conditional_edit_queue.go":               {"conditionalEditQueueLock", "lockConditionalEditQueue"},
 	"internal/dispatch/docs/copied_asks.go":                          {"lockProjectCopies", "projectCopiesLock"},
 	"internal/dispatch/docs/decision_step.go":                        {"lock"},
 	"internal/dispatch/docs/new_document.go":                         {"LockProjectArtifacts"},
-	"internal/dispatch/docs/persistence.go":                          {"lockDocumentRoom", "lockRoom"},
+	"internal/dispatch/docs/persistence.go":                          {"documentRoomLockSQL", "lockDocumentRoom", "withRoomLock"},
 	"internal/dispatch/docs/room_appends.go":                         {"appendRoomTx"},
 	"internal/dispatch/docs/settlement.go":                           {"lockSettlementFence"},
 	"internal/dispatch/embedqueue/counts.go":                         {"countsLock", "lockCounts"},
