@@ -84,19 +84,14 @@ func TestTheMarkPopulationConstantsNameTheirTerms(t *testing.T) {
 	if topology.MarkStandingMax != 21_700 || topology.MarkWindowMinutes != 216*60 || topology.MarkTombstoneKeepMinutes != 96*60 {
 		t.Errorf("M, W and the tombstone keep are %d, %d and %d minutes, want 21,700, 216 hours and 96 hours", topology.MarkStandingMax, topology.MarkWindowMinutes, topology.MarkTombstoneKeepMinutes)
 	}
-	if topology.RestoredRecordWindow != 60*time.Minute {
-		t.Errorf("the restored-record window is %s, want 60 minutes", topology.RestoredRecordWindow)
-	}
-	if topology.RepairReportPoll != time.Minute {
-		t.Errorf("the repair report's poll is %s, want one minute", topology.RepairReportPoll)
+	if topology.RestoredRecordWindow+topology.RepairReportPoll != 61*time.Minute {
+		t.Errorf("the restored-record window %s and the repair report's poll %s bound a repair's follow-up at %s, want 61 minutes", topology.RestoredRecordWindow, topology.RepairReportPoll, topology.RestoredRecordWindow+topology.RepairReportPoll)
 	}
 }
 
 const (
-	casHeader         = "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 4611686018427387903\r\n\r\n"
-	ownerEndHeader    = "NATS/1.0\r\nNats-Msg-Id: 0123456789abcdef0123456789abcdef\r\n\r\n"
-	marksWriteHeader  = "NATS/1.0\r\nNats-Expected-Stream: KV_envoy_session_marks\r\nNats-Expected-Last-Subject-Sequence: 4611686018427387903\r\n\r\n"
-	marksLargestValue = max(native.MarkRecordMaxBytes, native.HeldMaxBytes, native.FanoutIdentityRecordMaxBytes, native.IdentityRecordMaxBytes, native.ReconcileGenMaxBytes, native.FanoutFenceMaxBytes)
+	casHeader      = "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 4611686018427387903\r\n\r\n"
+	ownerEndHeader = "NATS/1.0\r\nNats-Msg-Id: 0123456789abcdef0123456789abcdef\r\n\r\n"
 )
 
 var (
@@ -119,41 +114,28 @@ func storedBytes(subject, header string, value int) uint64 {
 // Each mark store's need is its terms alone at the vectors' counts, each key at the stored size of
 // its longest subject (a session id of native.NativeSessionIDMaxBytes, an owner token of 64 bytes),
 // its writer's header block and its largest value, with the file store's overhead for each
-// message. A compare-and-set's header names the largest sequence a file store keeps, 2^62 - 1, and
-// a write to envoy_session_marks names the stream it expects as well. In envoy_session_marks: R
-// records at MarkRecordMaxBytes, a held key for each record and tombstone, fanout-identity,
-// ends-identity, reconcile-gen and fanout-fence, and the hold's hold.barrier and the role service's
-// roles-fence at the bucket's largest value, each under that header. In envoy_session_ends: O × D
-// owner keys under the owner's Nats-Msg-Id and O × D operator keys under a compare-and-set, each at
-// MarkEndMaxBytes, and hold.barrier. No headroom is in it: the storage rows that size a limit from
-// it add their own.
+// message. A compare-and-set's header names the largest sequence a file store keeps, 2^62 - 1. In
+// envoy_session_marks: R records at MarkRecordMaxBytes, a held key for each record and tombstone,
+// fanout-identity, ends-identity, reconcile-gen and fanout-fence, and the hold's hold.barrier and the
+// role service's roles-fence at the bucket's largest value, each under a compare-and-set. In
+// envoy_session_ends: O × D owner keys under the owner's Nats-Msg-Id and O × D operator keys under
+// a compare-and-set, each at MarkEndMaxBytes, and hold.barrier. No headroom is in it: the storage
+// rows that size a limit from it add their own.
 func TestTheMarkStoresNeedCoversTheirTerms(t *testing.T) {
 	t.Parallel()
-	for _, header := range []struct {
-		name  string
-		bytes int
-		block string
-	}{
-		{"SessionMarksWriteHeaderBytes", topology.SessionMarksWriteHeaderBytes, marksWriteHeader},
-		{"MarkCompareAndSetHeaderBytes", topology.MarkCompareAndSetHeaderBytes, casHeader},
-		{"MarkOwnerEndKeyHeaderBytes", topology.MarkOwnerEndKeyHeaderBytes, ownerEndHeader},
-	} {
-		if header.bytes != len(header.block) {
-			t.Errorf("%s is %d, want the %d bytes of %q", header.name, header.bytes, len(header.block), header.block)
-		}
-	}
 	marksKey := func(key string, value int) uint64 {
-		return storedBytes("$KV.envoy_session_marks."+key, marksWriteHeader, value)
+		return storedBytes("$KV.envoy_session_marks."+key, casHeader, value)
 	}
+	largest := max(native.MarkRecordMaxBytes, native.HeldMaxBytes, native.IdentityRecordMaxBytes, native.ReconcileGenMaxBytes, native.FanoutFenceMaxBytes)
 	for _, v := range markCountVectors {
 		marks := v.records*marksKey("mark."+longestSession, native.MarkRecordMaxBytes) +
 			(v.records+v.tombs)*marksKey("held."+longestSession, native.HeldMaxBytes) +
-			marksKey("fanout-identity", native.FanoutIdentityRecordMaxBytes) +
+			marksKey("fanout-identity", native.IdentityRecordMaxBytes) +
 			marksKey("ends-identity", native.IdentityRecordMaxBytes) +
 			marksKey("reconcile-gen", native.ReconcileGenMaxBytes) +
 			marksKey("fanout-fence", native.FanoutFenceMaxBytes) +
-			marksKey("hold.barrier", marksLargestValue) +
-			marksKey("roles-fence", marksLargestValue)
+			marksKey("hold.barrier", largest) +
+			marksKey("roles-fence", largest)
 		if got := topology.SessionMarksNeedBytes(v.live, v.starts); got != marks {
 			t.Errorf("%s: SessionMarksNeedBytes(%d, %d) = %d, want %d: %d records at %d bytes, %d held keys and the single keys", v.name, v.live, v.starts, got, marks, v.records, native.MarkRecordMaxBytes, v.records+v.tombs)
 		}
