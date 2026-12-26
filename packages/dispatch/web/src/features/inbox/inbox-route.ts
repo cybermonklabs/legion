@@ -21,6 +21,7 @@ import {
   INBOX_SORTS,
   type InboxAnsweredBy,
   type InboxGroupBy,
+  type InboxShow,
   type InboxSort,
   inboxFilterType,
 } from "../refs/routes";
@@ -32,7 +33,7 @@ export interface InboxRoute {
   section?: "needs-you";
   q?: string;
   assignees?: readonly string[];
-  show?: "done";
+  show?: InboxShow;
   answeredBy?: readonly InboxAnsweredBy[];
   sort?: InboxSort;
   group?: InboxGroupBy;
@@ -47,7 +48,6 @@ const SHOW_DISMISSED = "dismissed";
 
 const TEXT = textParam();
 const SECTION = choiceParam<"" | "needs-you">(["needs-you"], "");
-const SHOW = choiceParam(INBOX_SHOWS, "inbox");
 const REPEATED = repeatedParam();
 
 function chosenValues(params: URLSearchParams, field: InboxFilterField): string[] {
@@ -94,9 +94,13 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   if (assignees.length > 0 || everyone) {
     route.assignees = assignees;
   }
-  const show = params.get("show") === SHOW_DISMISSED ? "done" : SHOW.read(params, "show");
-  if (show !== "inbox") {
-    route.show = show;
+  const requestedView = params.get("show");
+  const show =
+    requestedView === SHOW_DISMISSED
+      ? "done"
+      : INBOX_SHOWS.find((choice) => choice === requestedView);
+  if (show !== undefined) route.show = show;
+  if (show === "done") {
     const answeredBy: InboxAnsweredBy[] = [];
     for (const list of REPEATED.read(params, "answered_by")) {
       for (const part of list.split(",")) {
@@ -142,7 +146,7 @@ export function buildInboxPath(route: InboxRoute = {}): string {
     const cleared = route.assignees.length === 0;
     REPEATED.write(query, "assignee", cleared ? [EVERYONE_FILTER_VALUE] : route.assignees);
   }
-  SHOW.write(query, "show", route.show ?? "inbox");
+  TEXT.write(query, "show", route.show ?? "");
   TEXT.write(query, "answered_by", route.show === "done" ? (route.answeredBy ?? []).join(",") : "");
   TEXT.write(query, "sort", route.sort ?? "");
   TEXT.write(query, "group", route.group ?? "");

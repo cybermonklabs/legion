@@ -2,7 +2,7 @@
 import type { Page } from "@playwright/test";
 
 import { openAgents, setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, devSignInPath, patchIssue } from "./api";
+import { createAsk, createIssue, createProject, devSignInPath, patchIssue, resolveAsk } from "./api";
 import { barAction, openFilterPanel, shutDisplayMenu } from "./filters";
 import { clearAssigneeFilter, closeAssigneeFilter } from "./inbox-filter";
 import { inboxRow } from "./inbox-pane";
@@ -354,6 +354,71 @@ test("Clear filters preserves the group and sort displayed by a shared Inbox lin
     await page.goto("/");
     await expect(inboxRow(page, low.id)).toHaveAttribute("data-inbox-group", "KEEP");
     await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): remove an explicitly opened question from another client before changing logins.
+test("a passive Inbox neighbor does not become the next login's explicit item", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Alice's work" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const first = await createAsk(issue.key, { question: "Is the first mirror ready?" }, asSession());
+  const second = await createAsk(issue.key, { question: "Is the second mirror ready?" }, asSession());
+  const context = await asUser(browser, "bob", { viewport: { width: 1440, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page).group).toBe("project");
+    await switchLogin(page, "alice", "/");
+    await page.goto(`/?item=${encodeURIComponent(first.id)}`);
+    await expect(inboxRow(page, first.id)).toHaveAttribute("aria-current", "true");
+    await resolveAsk(
+      first.id,
+      { kind: "retracted", reason: "Replaced by the second question." },
+      asSession()
+    );
+    await expect(inboxRow(page, first.id)).toHaveCount(0);
+    await expect(inboxRow(page, second.id)).toHaveAttribute("aria-current", "true");
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(second.id);
+    await switchLogin(page, "bob", "/");
+    await expect.poll(() => viewOf(page).group).toBe("project");
+    expect(new URL(page.url()).searchParams.get("item")).toBeNull();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): select a real row from an explicit Inbox address and follow the sign-in destination.
+test("an explicit show=inbox survives automatic selection and the next login", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Alice's work" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const ask = await createAsk(issue.key, { question: "Is the mirror ready?" }, asSession());
+  const context = await asUser(browser, "bob", { viewport: { width: 1440, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page).group).toBe("project");
+    await switchLogin(page, "alice", "/");
+    await page.goto("/?show=inbox");
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(ask.id);
+    await switchLogin(page, "bob", "/?show=inbox");
+    await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
+    expect(viewOf(page).group).toBeNull();
+    await page.goto("/");
+    await expect.poll(() => viewOf(page).group).toBe("project");
   } finally {
     await context.close();
   }

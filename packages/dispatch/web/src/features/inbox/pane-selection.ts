@@ -515,9 +515,11 @@ export function usePaneSelection({
     }
     if (paneSubject.current?.kept === true) return;
     const pressed = handedTo();
-    const next = pressed ?? movedSelected() ?? neighbourOfSelected();
+    const carried = pressed ?? movedSelected();
+    const next = carried ?? neighbourOfSelected();
     if (shown(visible, next)) {
-      select(next, entry.inboxDefaultPick === true ? "column-default" : "replace");
+      const automatic = carried === undefined || entry.inboxDefaultPick === true;
+      select(next, automatic ? "column-default" : "replace");
       revealNext.current = false;
       if (pressed !== undefined && next === pressed) selectedByHandOff.current = pressed;
       return;

@@ -104,9 +104,9 @@ test("the inbox's view and filters round-trip including explicit defaults", () =
   );
   expect(parseInboxSearch(path.slice(1))).toEqual(route);
 
-  const defaults = { group: "priority", sort: "newest" } as const;
-  expect(buildInboxPath(defaults)).toBe("/?sort=newest&group=priority");
-  expect(parseInboxSearch("?sort=newest&group=priority")).toEqual(defaults);
+  const defaults = { group: "priority", show: "inbox", sort: "newest" } as const;
+  expect(buildInboxPath(defaults)).toBe("/?show=inbox&sort=newest&group=priority");
+  expect(parseInboxSearch("?show=inbox&sort=newest&group=priority")).toEqual(defaults);
   expect(buildInboxPath({ filters: { urgency: [] } })).toBe("/");
 
   expect(buildInboxPath({ filters: { project: ["CORE", "OPS"], urgency: ["blocking"] } })).toBe(
