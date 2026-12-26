@@ -42,7 +42,13 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 			t.Fatalf("ApplyFact %s refused: %+v", eventID, *result.Refusal)
 		}
 	}
-	apply("changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headOne)})
+	observeReviewWithoutMoving(t, pool, engine, "changes-requested", intake.PullRequestReview{
+		Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne, HeadSHA: headOne,
+		Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headOne),
+	})
+	row := reviewerRow(t, pool)
+	row.Decision = &record.ReviewDecision{State: "changes_requested", Head: headOne, Body: "fix the widget", ReviewID: 1}
+	move(t, pool, engine, "LEGION-208", TriggerReviewRejected, record.TaskPlace{}, row)
 	assertPhase(t, pool, phase.Implementing)
 
 	apply("rework-push", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
@@ -185,8 +191,11 @@ func TestAFurtherCompletionOfALeftPhaseWhoseTakenCompletionNamedNoCommitIsRefuse
 	seedReviewOf(t, pool, headOne, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
+	observeAndContinueReview(t, pool, engine, "changes-requested", intake.PullRequestReview{
+		Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne, HeadSHA: headOne,
+		Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne),
+	})
 	assertPhase(t, pool, phase.Implementing)
 	taken := phaseRowOf(t, pool, claim.RoleReviewer)
 	if taken.HandoffRecord != "review-1" || taken.HandoffCommit != "" {
@@ -227,9 +236,13 @@ func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact approval: %v", err)
-	}
+	observeReviewWithoutMoving(t, pool, engine, "approved", intake.PullRequestReview{
+		Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, HeadSHA: headOne,
+		Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne),
+	})
+	row := reviewerRow(t, pool)
+	row.Decision = &record.ReviewDecision{State: "approved", Head: headOne, Body: "ship it", ReviewID: 1}
+	move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, row)
 	assertPhase(t, pool, phase.Accepting)
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "checks-green", intake.PullRequestChecks{
 		Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1, Snapshot: "green-1", Failing: []string{},
@@ -241,9 +254,16 @@ func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 
 func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
+	observeReviewWithoutMoving(t, pool, engine, "request-changes", intake.PullRequestReview{
+		Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne,
+		Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne),
+	})
 	applyRefusingNothing(t, pool, engine,
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)},
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
+	assertPhase(t, pool, phase.Reviewing)
+	continueWithRetainedReview(t, pool, engine, record.ReviewDecision{
+		State: "changes_requested", Head: headOne, Body: "rename the widget", ReviewID: 1,
+	})
 	assertPhase(t, pool, phase.Implementing)
 	applyRefusingNothing(t, pool, engine,
 		pushedFromTo(headOne, headTwo, "legion-implementer[bot]"),
@@ -280,8 +300,10 @@ func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	seedReviewOf(t, pool, headOne, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	toSecondReviewRound(t, pool, engine)
-	applyRefusingNothing(t, pool, engine,
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo, HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
+	observeReviewWithoutMoving(t, pool, engine, "approved-current-head", intake.PullRequestReview{
+		Repo: "sjawhar/legion", Number: 42, ID: 2, State: "approved", CommitID: headTwo, HeadSHA: headTwo,
+		Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo),
+	})
 	assertPhase(t, pool, phase.Reviewing)
 	applyRefusingNothing(t, pool, engine,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
@@ -292,6 +314,10 @@ func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	applyRefusingNothing(t, pool, engine,
 		intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	assertPhase(t, pool, phase.Reviewing)
+	continueWithRetainedReview(t, pool, engine, record.ReviewDecision{
+		State: "approved", Head: headTwo, Body: "ship it", ReviewID: 2,
+	})
 	assertPhase(t, pool, phase.Accepting)
 }
 

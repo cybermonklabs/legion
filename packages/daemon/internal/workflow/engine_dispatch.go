@@ -120,9 +120,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
 	if fact.Status == issue.Status && !closedAgain {
+		if parkedVerificationRoot(*issue) && fact.Status != issue.DispatchStatus {
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
 		return intake.Result{}, nil
 	}
-	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
+	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !(parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if staleOwnEcho(fact) {
@@ -225,6 +228,9 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		}
 		return true, e.everyClaim(ctx, tx, issue, "end_session", true, fmt.Sprintf("%s is %s", issue.Key, fact.Status))
 	case resumesPark(issue, fact):
+		if parkedVerificationRoot(issue) && !personMovesToTodo(issue, fact) {
+			return true, e.keepStatus(ctx, tx, issue, fact)
+		}
 		issue.Status = fact.Status
 		if fact.Status == "todo" {
 			issue.Status = PhaseStatus(phase.Verifying)
@@ -247,8 +253,16 @@ func resumesPark(issue record.Issue, fact intake.DispatchIssue) bool {
 	return record.VerificationParked(issue) && fact.Status != "" && !record.OutOfWorkflow(fact.Status)
 }
 
+func parkedVerificationRoot(issue record.Issue) bool {
+	return claim.IsTreeRoot(issue.Key, issue.Tree) && record.VerificationParked(issue)
+}
+
+func personMovesToTodo(issue record.Issue, fact intake.DispatchIssue) bool {
+	return fact.Status == "todo" && fact.DispatchUser() != "" && (fact.StatusChanged || statusMoved(&issue, fact))
+}
+
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) {
+	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) || parkedVerificationRoot(issue) {
 		return false, nil
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)

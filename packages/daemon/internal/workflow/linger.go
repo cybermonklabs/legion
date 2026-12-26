@@ -213,9 +213,12 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return fmt.Errorf("suspend issue %s: tree root %s is not recorded", issue.Key, issue.Tree)
 	}
 	if podFree {
-		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{
-			Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun(),
-		}); err != nil {
+		suspension := record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}
+		if status == record.DoneStatus && issue.ClosedOnChecksAt != nil && !record.OutOfWorkflow(issue.DispatchStatus) {
+			if err := e.replacePendingSuspension(ctx, tx, issue.Key, suspension); err != nil {
+				return err
+			}
+		} else if err := e.enqueue(ctx, tx, issue.Key, suspension); err != nil {
 			return err
 		}
 	}
@@ -256,6 +259,19 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	return e.openChecksIfMerged(ctx, tx, issue, merges, lingers)
+}
+
+func (e *Engine) replacePendingSuspension(ctx context.Context, tx pgx.Tx, issue string, suspension record.IssueSuspend) error {
+	row, err := record.NewOutboxRow(issue, suspension, e.now())
+	if err != nil {
+		return err
+	}
+	// The new suspension must follow this transition's stop rows.
+	id, err := e.store.EnqueueID(ctx, tx, row)
+	if err != nil {
+		return err
+	}
+	return e.store.DropOlderUnattemptedSuspensions(ctx, tx, row, id)
 }
 
 func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status string) error {

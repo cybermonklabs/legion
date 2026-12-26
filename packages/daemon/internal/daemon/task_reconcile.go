@@ -767,6 +767,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		ctx = intake.WithTaskRootReopen(ctx, fact.Key, fact.Seq)
 	}
+	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "")
 	event := intake.DispatchEventID(hint.Event)
 	var err error
 	var targets []string
@@ -785,7 +786,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			}
 			stoppedSources[target] = sources
 		}
-	} else {
+	} else if resumeStopped {
 		resumedSources, err = q.requireStopRelease(ctx, snapshot, event)
 		if err != nil {
 			return false, err
@@ -814,7 +815,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		if stop {
 			changed, err = records.MarkStopped(ctx, tx, targets, hint.Issue)
-		} else {
+		} else if resumeStopped {
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 		}
 		return err

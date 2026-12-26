@@ -32,7 +32,7 @@ func TestNoCountGatesTheWork(t *testing.T) {
 			testerFails(t, pool, engine, strconv.Itoa(move))
 		case 2:
 			kind, to = "a review's request for changes", phase.Implementing
-			reviewerRequestsChanges(t, pool, engine, strconv.Itoa(move), headOne)
+			returnsFromAcceptedReview(t, pool, engine, strconv.Itoa(move), headOne)
 		case 3:
 			kind, to = "the architect's move back to testing", phase.Testing
 			architectMovesBack(t, pool, engine, phase.Testing)

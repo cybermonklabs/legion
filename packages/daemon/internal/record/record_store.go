@@ -660,6 +660,8 @@ type Store interface {
 
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 
+	DropOlderUnattemptedSuspensions(ctx context.Context, tx pgx.Tx, row OutboxRow, newerID int64) error
+
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 
 	OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error)

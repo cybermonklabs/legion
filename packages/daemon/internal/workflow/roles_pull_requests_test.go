@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +32,60 @@ func reviewerReview(repo string, number int, head, state string, id int64) intak
 	return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: state, CommitID: head, HeadSHA: head,
 		Author: testReviewApp, Body: "review " + state, Submitted: reviewerSubmitted(head),
 		SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
+}
+
+func retainLinkedRoundReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, review intake.PullRequestReview) {
+	t.Helper()
+	before := storedPullRequest(t, pool, review.Repo, review.Number)
+	if before == nil {
+		t.Fatalf("the pull request %s#%d is missing before its review", review.Repo, review.Number)
+	}
+	observeReviewWithoutMoving(t, pool, engine, id, review)
+	after := storedPullRequest(t, pool, review.Repo, review.Number)
+	if !reflect.DeepEqual(after.ReviewDecision, before.ReviewDecision) {
+		t.Fatalf("the observed review changed the decision on %s#%d: before %+v, after %+v",
+			review.Repo, review.Number, before.ReviewDecision, after.ReviewDecision)
+	}
+	decision := &record.ReviewDecision{State: review.State, Head: review.CommitID, Body: review.Body, ReviewID: review.ID}
+	if !after.Linked {
+		row := reviewerRow(t, pool)
+		row.Decision = decision
+		seedPhase(t, pool, row)
+		return
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return engine.PutLinkedDecision(t.Context(), tx, review.Repo, review.Number, decision)
+	})
+}
+
+func evaluateRetainedLinkedRound(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, want roundOutcome) {
+	t.Helper()
+	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		s, err := engine.mergingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		row, err := engine.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		own, err := engine.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		pulls, err := engine.roundPullsOn(ctx, tx, s, own)
+		if err != nil {
+			return err
+		}
+		got := engine.reviewRound(s.roundAt(), row, pulls)
+		if got.outcome != want {
+			t.Fatalf("the retained decisions give outcome %+v, want %d", got, want)
+		}
+		if got.outcome == roundApproved {
+			return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, own, "")
+		}
+		return nil
+	})
 }
 
 func resumeOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) string {
@@ -111,8 +167,11 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		read.HeadSHA = linkedHeadSHA
 		mustSpend(t, "the read of "+linkedPR, apply("read", read))
 		cleanMergeState(t, pool, deployLink.Repo, deployLink.Number)
-		mustSpend(t, "approve own", apply("approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)))
-		mustSpend(t, "approve linked", apply("approve-linked", reviewerReview(deployLink.Repo, deployLink.Number, linkedHeadSHA, "approved", 2)))
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewClaim})
+		retainLinkedRoundReview(t, pool, engine, "approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 1))
+		evaluateRetainedLinkedRound(t, pool, engine, root.Key, roundOpen)
+		retainLinkedRoundReview(t, pool, engine, "approve-linked", reviewerReview(deployLink.Repo, deployLink.Number, linkedHeadSHA, "approved", 2))
+		evaluateRetainedLinkedRound(t, pool, engine, root.Key, roundApproved)
 		stillOpen(t, pool, root.Key, phase.Accepting, "both approvals")
 		finished := noticesOf(t, pool, root.Key, "phase-finished")
 		if len(finished) == 0 {
@@ -195,8 +254,9 @@ func TestLinkedReviewApprovalCarriesIntoTheMergerTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine, apply, root := reviewingWithLink(t)
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewClaim})
 			repo, number := deployLink.Repo, deployLink.Number
-			mustSpend(t, "approve linked", apply("approve-linked", reviewerReview(repo, number, reviewLinkedHead, "approved", 1)))
+			retainLinkedRoundReview(t, pool, engine, "approve-linked", reviewerReview(repo, number, reviewLinkedHead, "approved", 1))
 			mustSpend(t, "push linked", apply("push-linked", intake.Push{
 				Repo: repo, Branch: "fix/deploy", Before: reviewLinkedHead, After: reviewLinkedHeadNext,
 			}))
@@ -223,12 +283,13 @@ func TestLinkedReviewApprovalCarriesIntoTheMergerTask(t *testing.T) {
 					t.Fatalf("reopened read = %+v, want a new owed observation replacing %s", after, before.ID)
 				}
 			}
-			mustSpend(t, "approve own", apply("approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 2)))
+			retainLinkedRoundReview(t, pool, engine, "approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 2))
 			mustSpend(t, "read linked head", apply("read-linked-head", intake.PullRequestMergeability{
 				Repo: repo, Number: number, HeadSHA: reviewLinkedHeadNext, Base: "main",
 				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
 			}))
 			stillOpen(t, pool, root.Key, phase.Reviewing, "the pending forward read of the linked pull request")
+			evaluateRetainedLinkedRound(t, pool, engine, root.Key, roundOpen)
 			pr := storedPullRequest(t, pool, repo, number)
 			if pr.ForwardRead == nil || pr.ForwardRead.From != reviewLinkedHead || !forwardReadOwed(t, pool, pr.ForwardRead.ForwardMergeRead) {
 				t.Fatalf("linked forward read = %+v; want an owed observation from the linked approval", pr.ForwardRead)
@@ -239,10 +300,12 @@ func TestLinkedReviewApprovalCarriesIntoTheMergerTask(t *testing.T) {
 					ForwardMergeOnly: tc.clean, ConflictMerges: []string{}, BaseMergesOnly: new(tc.clean)},
 			}))
 			if !tc.clean {
+				evaluateRetainedLinkedRound(t, pool, engine, root.Key, roundOpen)
 				stillOpen(t, pool, root.Key, phase.Reviewing, "the linked author commit")
 				decisionOf(t, pool, repo, number, "", "", "the linked author commit")
 				return
 			}
+			evaluateRetainedLinkedRound(t, pool, engine, root.Key, roundApproved)
 			stillOpen(t, pool, root.Key, phase.Accepting, "the clean linked base merge")
 			decisionOf(t, pool, repo, number, "approved", reviewLinkedHead, "the clean linked base merge")
 			mustSpend(t, "sign-off", apply("sign-off", rootsSignOff(t, pool, engine, root.Key)))
