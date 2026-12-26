@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -318,5 +319,8 @@ func TestSocketJoiningAResidentOnlyLoadUnderAFenceGetsHTTP503(t *testing.T) {
 	}
 	if loadErr == nil || errors.Is(loadErr, websocket.ErrNoChanges) || server.GetDoc(room) != nil {
 		t.Fatalf("the resident-only caller loaded the fenced room: %v", loadErr)
+	}
+	if !strings.Contains(loadErr.Error(), "close") {
+		t.Fatalf("the background loader's error does not distinguish a room close from the room cap: %v", loadErr)
 	}
 }
