@@ -1,0 +1,12 @@
+{
+  "//packages/daemon/internal/daemon:notice_delivery_replay_test": [
+    "TestNoticeDeliveryDaemonModelReplay/deliveredOnRepublish",
+    "TestNoticeDeliveryDaemonModelReplay/maybeStored"
+  ],
+  "//packages/envoy/cmd/listener:notice_delivery_replay_test": [
+    "TestNoticeDeliveryModelReplay/keptCopyTaken",
+    "TestNoticeDeliveryModelReplay/receiptEndedIt",
+    "TestNoticeDeliveryModelReplay/storedFrameTakenOver",
+    "TestNoticeDeliveryModelReplay/keptCopyExpired"
+  ]
+}

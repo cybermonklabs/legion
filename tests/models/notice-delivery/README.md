@@ -5,10 +5,10 @@ The daemon's notice core decides the notice, and the outbox executor publishes e
 
 It states the notice core at `origin/infra-3570/notice-core` `5e58256c` (`Cores/Notice/Step.lean` and `State.lean`, and its executor in `internal/daemon/notice_core.go`), with the two rules changed that break the exactly-one pair there (see "Where the model differs from the core"). The core's own two rules are the planted fault `core-bound-from-sent`. The model started from the delivery part of the conflict-notice model of cybermonklabs/legion#9473.
 
-Each behaviour chooses one of two protocols at its start:
+Each model behavior chooses a publish protocol.
 
-- today's publish, which asks Envoy to keep nothing (`notify.HTTPPublisher.Publish`): a role with no live holder answers 404, and the core publishes again;
-- the keep-time publish of cybermonklabs/legion#10289 (merged 2026-12-18), where the daemon asks Envoy to keep the notice for the core's keep (`keep_for`) and Envoy answers 202.
+- A publish with `keep: false` asks Envoy to keep nothing. A role with no live holder answers 404, and the executor retries.
+- A timed publish sends `keep_for`. Envoy answers 202 when it keeps the notice for the next holder.
 
 ## Files
 
@@ -16,6 +16,8 @@ Each behaviour chooses one of two protocols at its start:
 | --- | --- |
 | `notice_delivery.qnt` | The model, with its environment budget as the constant `BUDGET`. |
 | `notice_delivery_checks.qnt` | The instances the checks run: `notice_delivery_ci` and `notice_delivery_deep`. |
+| `notice_delivery_replay.qnt` | The listener trace drivers. |
+| `notice_delivery_daemon_replay.qnt` | The daemon trace drivers for the no-keep notice path. |
 | `faults/` | The planted faults, each a patch of `notice_delivery.qnt` that breaks the one property the manifest names. |
 
 ## The bounds each depth checks
@@ -143,15 +145,33 @@ Simulation misses this trace at `ci` bounds, so TLC decides the fault.
 
 One notice, one role and the controller; upgrade notices, the issue write and the alert (R42's exception), which the Lean core proves; refusals (403), which keep nothing; a project pause as one event (NT-19); the outage item's own write.
 
+## Replay against the listener and daemon
+
+Quint generates four timed-publish traces for the listener.
+The replay drives the listener's publish and role-claim routes, reads the stored frame and its deadline from JetStream, and exercises delivery to the current or next holder.
+The replay checks that the listener stores the sender's receipt after the session answers `done` and before it acknowledges the JetStream message.
+At expiry, the listener advances the kept-lane cursor and writes the sender a dead letter for the original notice.
+
+The daemon replay starts an outbox notice in PostgreSQL and runs the current executor and HTTP publisher.
+A test endpoint returns Envoy's publish responses for the role state in the trace.
+The replay checks that a missing holder leaves the notice pending and that a later attempt keeps the same key and request body.
+The daemon sends a boolean `keep` field, and this path sets it to false.
+Quint models the historical daemon's timed retries, fallback to the controller on an expired copy, and receipt-driven completion.
+Issue comments use a separate outbox handler.
+
 ## Run it
 
 From the repository root, with the pinned tools on `PATH` (see [Tools](../README.md#tools)):
 
 ```sh
-go -C tools run ./models/cmd/models run notice-delivery --depth ci
+MODELS_JAVA=1 go -C tools run ./models/cmd/models run notice-delivery --depth ci --leg quint --enforce-limit
+go -C tools run ./models/cmd/models run notice-delivery --depth deep
 ```
 
-With `MODELS_JAVA=1`, the run checks each property and fault in TLC as well.
+The full `ci` model leg checks the two faults that need exhaustive search.
+The `deep` profile samples the wider bounds.
+Affected CI runs typecheck, simulation and the four simulation faults through `//tests/models:formal_model_notice_delivery`.
+The replay targets are `//packages/envoy/cmd/listener:notice_delivery_replay_test` and `//packages/daemon/internal/daemon:notice_delivery_replay_test`.
 
 ## Results
 

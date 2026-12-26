@@ -1,5 +1,7 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
@@ -142,6 +144,76 @@ exports_files(
         "notice-delivery",
     ]
 ]
+
+# keep
+filegroup(
+    name = "notice_delivery_inputs",
+    testonly = True,
+    srcs = glob(["notice-delivery/**"]) + [
+        "manifest.json",
+        "//tools/models/internal/runner:manifest_source_paths",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
+)
+
+# keep
+required_cases_check(
+    name = "notice_delivery_required_cases",
+    cases = "notice-delivery/replay-cases.json",
+)
+
+# keep
+sh_binary(
+    name = "notice_delivery_replay_cases",
+    testonly = True,
+    srcs = ["notice-delivery/check-replay-cases.sh"],
+    data = [":notice_delivery_required_cases"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "formal_model_notice_delivery",
+    size = "small",
+    args = [
+        "--",
+        "env",
+        "MODELS_JAVA=0",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "run",
+        "notice-delivery",
+        "--depth=ci",
+        "--stage=typecheck",
+        "--stage=simulate",
+        "--jobs=4",
+        "--enforce-limit",
+        "--report=$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models.jsonl",
+        "--summary=$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models-summary.md",
+    ],
+    data = _CATALOG_VALIDATION_READS + [
+        ":notice_delivery_inputs",
+        "//packages/daemon/internal/daemon:notice_delivery_replay_test.go",
+        "//packages/envoy/cmd/listener:notice_delivery_replay_test.go",
+    ],
+    deadline = 59,
+    tags = [
+        "block-network",
+        "cpu:4",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "quint",
+        "source_tree",
+    ],
+)
 
 # keep
 exports_files(
