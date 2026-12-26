@@ -66,6 +66,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 		{name: "forward_merge_ours", joinRunner: true, directOnly: true, headChange: "ours", wantCarries: 5},
 		{name: "forward_merge_theirs", joinRunner: true, directOnly: true, headChange: "theirs", wantCarries: 5},
 		{name: "forward_merge_extra_edit", joinRunner: true, directOnly: true, headChange: "extra edit", wantCarries: 5},
+		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, directOnly: true, headChange: "extra edit", wantCarries: 5},
 		{name: "ordinary_commit_after_approval", joinRunner: true, directOnly: true, headChange: "ordinary commit", wantCarries: 5},
 		{name: "forward_merge_with_replaced_runner_input", joinRunner: true, directOnly: true, wantCarries: 5},
 	}
@@ -941,6 +942,79 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 					}
 					currentFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure at the forward merge.")
 					assertVerification("with a failure at the current head and an earlier pass", []string{forwardManual}, nil, 0)
+					if tc.name == "forward_merge_keeps_intermediate_verification_failure" {
+						intermediate := next
+						const secondMainPath = "second-main-only-content.txt"
+						advanceMain(h.Origin.Commit(t, work, currentBase, "Advance protected main again",
+							map[string]string{secondMainPath: "second main advance\n"}))
+						git("checkout", "--quiet", "--detach", intermediate)
+						git("merge", "--quiet", "--no-ff", "-m", "Merge the second protected main head", currentBase)
+						next = git("rev-parse", "HEAD")
+						if parents, paths := git("show", "-s", "--format=%P", next), git("diff", "--name-only", intermediate, next); parents != intermediate+" "+currentBase || paths != secondMainPath {
+							t.Fatalf("second merge %s has parents %s and changes %q, want %s and %s and only %s changed", next, parents, paths, intermediate, currentBase, secondMainPath)
+						}
+						push(sinkBranch, next)
+						h.Push(joinPull, next)
+						verifyFixturePullRepository(t, f.database, repo, joinPull)
+						assertStanding("after observing the second forward head", next, f.workflow(t), false)
+						assertCarries("before checking the second forward head", next, wantTotal, nil)
+
+						pairs := []conflicts.ForwardMergePair{{From: joinHead, To: next}, {From: intermediate, To: next}}
+						proof, err := h.Evaluator.Worker.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+							Repo: repo, FetchToken: token, Base: currentBase, Pairs: pairs,
+						})
+						if err != nil || len(proof.Answers) != len(pairs) {
+							t.Fatalf("classify forward history through %s: %+v, err=%v", next, proof, err)
+						}
+						for i, answer := range proof.Answers {
+							if answer.Pair != pairs[i] || answer.Error != "" || !answer.BaseMergesOnly {
+								t.Fatalf("forward history for %+v must contain only protected base merges: %+v", pairs[i], answer)
+							}
+						}
+
+						checks, _, err := gate.s.readIssueChecks(t.Context(), f.issue.Key, next, &ciGate{}, nil, &gateOpenHeads{repo: repo, number: joinPull})
+						if err != nil {
+							t.Fatal(err)
+						}
+						var oldPass, intermediateFail bool
+						var observations int
+						for _, check := range checks.Checks {
+							if check.BlockID != forwardManual {
+								continue
+							}
+							observations += len(check.Results)
+							for _, observed := range check.Results {
+								switch observed.ID {
+								case originalManual:
+									oldPass = observed.CommitSHA == joinHead && observed.Verdict == "pass" && observed.Retracted == nil
+								case currentFailure:
+									intermediateFail = observed.CommitSHA == intermediate && observed.Verdict == "fail" && observed.Retracted == nil
+								}
+							}
+						}
+						if observations != 2 || !oldPass || !intermediateFail {
+							t.Fatalf("at %s want only the recorded pass %s at %s and failure %s at %s, got %d results (pass=%t failure=%t)",
+								next, originalManual, joinHead, currentFailure, intermediate, observations, oldPass, intermediateFail)
+						}
+						t.Logf("original Verification pass %s at %s, later failure %s at %s, no result at %s", originalManual, joinHead, currentFailure, intermediate, next)
+						h.Settle(joinPull, next)
+						assertVerification("second forward merge after an unretracted intermediate Verification failure", []string{forwardManual}, nil, 0)
+
+						retract(currentFailure)
+						wantTotal += len(forwardedReceipts)
+						assertVerification("after retracting the intermediate failure with the original pass still recorded", nil, forwardedReceipts, 1)
+
+						intermediatePass := recordJoinedVerification(t, f, forwardManual, intermediate, "pass", "A new Verification run passed at the first forward merge.")
+						retract(originalManual)
+						assertVerification("with only the intermediate pass standing", nil, forwardedReceipts, 1)
+						assertStanding("after carrying the intermediate pass", next, f.workflow(t), false)
+						if got := reports(); got != originalReports {
+							t.Fatalf("carrying the Verification pass wrote task report receipts: before %d, after %d", originalReports, got)
+						}
+						retract(intermediatePass)
+						assertVerification("after retracting the sole intermediate pass", []string{forwardManual}, nil, 0)
+						return
+					}
 					retract(currentFailure)
 					assertVerification("after retracting the current failure", nil, forwardedReceipts, 1)
 					retract(originalManual)
