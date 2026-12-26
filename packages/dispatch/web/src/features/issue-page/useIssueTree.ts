@@ -122,9 +122,9 @@ export const issueMessagesQuery = (key: string) =>
   });
 
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
+  const key = issue.key;
   useCoverageTrees();
   const coverageRead = useIssueCoverageRead(key);
-  const key = issue.key;
   const own = useQueries({
     combine: (
       answers
