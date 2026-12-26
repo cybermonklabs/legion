@@ -147,7 +147,7 @@ export function useAskRewrite({
   const failed = shownRewrite?.state === "failed";
   const settled =
     (shownRewrite?.state === "rewritten" && !showingOriginal) || failed ? ask.question : undefined;
-  const reveal = useDraftReveal(streamed, settled);
+  const reveal = useDraftReveal(streamed, settled, !inBlock);
   const draft = reveal.markdown;
   const ownWordsInBlock = inBlock && (original !== undefined || draft !== undefined);
   useLayoutEffect(() => {

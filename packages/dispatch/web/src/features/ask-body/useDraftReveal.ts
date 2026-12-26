@@ -9,10 +9,11 @@ export interface DraftReveal {
 
 export function useDraftReveal(
   frame: string | undefined,
-  settled: string | undefined
+  settled: string | undefined,
+  holds = true
 ): DraftReveal {
   const [shown, setShown] = useState<string | undefined>(undefined);
-  const target = frame ?? (shown === undefined ? undefined : settled);
+  const target = holds ? (frame ?? (shown === undefined ? undefined : settled)) : frame;
   const done = frame === undefined && shown !== undefined && shown === target;
   useEffect(() => {
     setShown(target);

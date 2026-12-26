@@ -310,9 +310,9 @@ export function AskBody({
         {shownRewrite.reason}
       </p>
     );
-  const ownWording = original?.body ?? draft;
-  const drafting = rewriting.running || rewriting.revealing;
-  const questionBox = useGrowingBox(drafting, ownWording !== undefined);
+  const ownWording = inBlock ? (draft ?? original?.body) : (original?.body ?? draft);
+  const drafting = !inBlock && (rewriting.running || rewriting.revealing);
+  const questionBox = useGrowingBox(drafting, !inBlock && ownWording !== undefined);
   const optionsBox = useGrowingBox(drafting, drafting);
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
@@ -754,7 +754,7 @@ export function AskBody({
             data-ask-wording={ownWording === undefined ? "saved" : "shown"}
             ref={questionBox}
           >
-            <div className="flow-root">
+            <div className={inBlock ? undefined : "flow-root"}>
               {renderText({
                 markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
                 source,
