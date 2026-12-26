@@ -501,13 +501,18 @@ func jsonTypeName(value any) string {
 }
 
 func alwaysWrittenFields(value any) []string {
-	structure := reflect.TypeOf(value)
 	var names []string
-	for index := range structure.NumField() {
-		tag := structure.Field(index).Tag.Get("json")
-		name, _, _ := strings.Cut(tag, ",")
-		if name == "-" || openAPIOmitsEmpty(tag) {
+	for _, field := range reflect.VisibleFields(reflect.TypeOf(value)) {
+		if !field.IsExported() {
 			continue
+		}
+		tag := field.Tag.Get("json")
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "-" || openAPIOmitsEmpty(tag) || field.Anonymous && name == "" {
+			continue
+		}
+		if name == "" {
+			name = field.Name
 		}
 		names = append(names, name)
 	}

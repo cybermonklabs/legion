@@ -1,6 +1,7 @@
 export {
   type Attrs,
   type DOMOutputSpec,
+  DOMParser,
   DOMSerializer,
   type Fragment,
   type Mark,

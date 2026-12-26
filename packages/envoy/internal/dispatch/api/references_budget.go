@@ -37,7 +37,7 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 }
 
 func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.Tx) error) error {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginReferenceRead(ctx)
 	if err != nil {
 		return err
 	}
@@ -46,6 +46,14 @@ func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.
 		return err
 	}
 	return read(tx)
+}
+
+func (s *server) beginReferenceRead(ctx context.Context) (pgx.Tx, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 }
 
 func rollbackReferenceRead(ctx context.Context, tx pgx.Tx) {

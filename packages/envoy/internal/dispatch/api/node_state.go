@@ -460,38 +460,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	pool, err := s.readyPool()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	rows, err := pool.Query(ctx, issueProposedQuery, key, refs.VisibilityArg(reader))
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the proposed nodes of %s: %w", key, err))
-		return
-	}
-	var targets []refs.Target
-	for rows.Next() {
-		var kind, id string
-		if err := rows.Scan(&kind, &id); err != nil {
-			rows.Close()
-			s.writeHandlerError(w, r, fmt.Errorf("scan a proposed node of %s: %w", key, err))
-			return
-		}
-		targets = append(targets, refs.Target{Kind: graphstore.AddressKind(kind, id), ID: id})
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the proposed nodes of %s: %w", key, err))
-		return
-	}
-	if len(targets) == 0 {
-		if err := s.requireIssueExists(ctx, key); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	resolved, err := refs.ExcerptedNodes(ctx, pool, reader, targets, s.deps.Origins)
+	targets, resolved, err := s.readIssueProposals(withRequestViewer(ctx, reader), reader, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -512,6 +481,43 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	WriteJSON(w, http.StatusOK, read)
+}
+
+func (s *server) readIssueProposals(ctx context.Context, reader model.Actor, key string) ([]refs.Target, map[refs.Target]refs.ExcerptedNode, error) {
+	tx, err := s.beginReferenceRead(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rollbackReferenceRead(ctx, tx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var seen bool
+	err = tx.QueryRow(ctx, sightIssueStatement, key, access.VisibilityArgument(viewer)).Scan(&seen)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !seen {
+		return nil, nil, errorf(apicode.NotFound, "issue not found")
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the issue of the proposed nodes of %s: %w", key, err)
+	}
+	reader.Viewer = &viewer
+	rows, err := tx.Query(ctx, issueProposedQuery, key, refs.VisibilityArg(reader))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the proposed nodes of %s: %w", key, err)
+	}
+	targets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (refs.Target, error) {
+		var kind, id string
+		if err := row.Scan(&kind, &id); err != nil {
+			return refs.Target{}, err
+		}
+		return refs.Target{Kind: graphstore.AddressKind(kind, id), ID: id}, nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the proposed nodes of %s: %w", key, err)
+	}
+	resolved, err := refs.ExcerptedNodes(ctx, tx, reader, targets, s.deps.Origins)
+	return targets, resolved, err
 }
 
 func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) map[refs.Target]blockTreeSource {

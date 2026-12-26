@@ -1,4 +1,5 @@
 import {
+  DISPATCH_LOGIN_CHANGED,
   IDEMPOTENCY_KEY_TTL_MS,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
@@ -283,6 +284,28 @@ export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T 
 
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {
   return waitingForPausedReads(client, () => client.invalidateQueries({ queryKey }));
+}
+
+export function isBoundLoginRefusal(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === DISPATCH_LOGIN_CHANGED;
+}
+
+export function boundLoginRefusalKey(login: string | undefined) {
+  return ["bound-login-refused", login] as const;
+}
+
+export async function refuseBoundLogin(
+  client: QueryClient,
+  login: string | undefined
+): Promise<void> {
+  const identity = client.getQueryState<{ login: string }>(["whoami"]);
+  if (login !== undefined && identity?.data?.login !== login) return;
+  if (login !== undefined && identity !== undefined) {
+    const key = boundLoginRefusalKey(login);
+    if (client.getQueryData(key) === identity.dataUpdatedAt) return;
+    client.setQueryData(key, identity.dataUpdatedAt);
+  }
+  await askSignInAgain(client);
 }
 
 export async function askSignInAgain(client: QueryClient): Promise<void> {

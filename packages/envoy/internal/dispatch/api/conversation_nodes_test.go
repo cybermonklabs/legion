@@ -332,6 +332,26 @@ func TestConversationSelectionMustMatchTheLockedAnswerRevision(t *testing.T) {
 	}
 }
 
+func TestConversationCollectionChecksBoundLoginBeforePrivateIssueSight(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	node := createConversationNode(t, r, r.asFirst, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	read := "/api/v2/issues/" + r.issue.Key + "/conversation-nodes"
+	alice, bob := "alice", "bob"
+	if before := pressedAs(t, r.handler, http.MethodGet, read, nil, alice, &alice, ""); before.Code != http.StatusOK || !strings.Contains(before.Body.String(), node.Address) {
+		t.Fatalf("Alice could not read the proposal with her own binding: %d %s", before.Code, before.Body)
+	}
+	makeConversationFixturePrivate(t, r.database)
+	own := pressedAs(t, r.handler, http.MethodGet, read, nil, bob, &bob, "")
+	requireRefusedNaming(t, "Bob cannot see the private issue", own, http.StatusNotFound, "ISSUE_NOT_FOUND")
+	changed := pressedAs(t, r.handler, http.MethodGet, read, nil, bob, &alice, "")
+	missing := pressedAs(t, r.handler, http.MethodGet, "/api/v2/issues/BRK-999999/conversation-nodes", nil, bob, &alice, "")
+	requireRefusedNaming(t, "the stale binding is refused before the private issue is read", changed, http.StatusConflict, "LOGIN_CHANGED")
+	if changed.Code != missing.Code || changed.Body.String() != missing.Body.String() {
+		t.Errorf("the binding refusal distinguishes a private issue from a missing issue: %d %s and %d %s", changed.Code, changed.Body, missing.Code, missing.Body)
+	}
+}
+
 func TestPrivateProjectRefusesReadingAndWritingConversationNodes(t *testing.T) {
 	t.Parallel()
 	r := newSettleRig(t)
@@ -1257,19 +1277,48 @@ func TestConversationOutgoingReferencesHideAPrivateAncestor(t *testing.T) {
 
 func TestConversationReferenceCannotMixAPublicNodeWithLaterPrivateFields(t *testing.T) {
 	t.Parallel()
-	for _, query := range []struct{ name, view string }{{"v1", "&view=node"}, {"v2", ""}} {
+	for _, query := range []struct {
+		name, version, view  string
+		throughAsk, proposed bool
+	}{
+		{"v1", "v1", "&view=node", false, false},
+		{"v2", "v2", "", false, false},
+		{"v1 through the ask", "v1", "&kind=part_of", true, false},
+		{"v2 through the ask", "v2", "&kind=part_of", true, false},
+		{"v1 proposed list", "v1", "", false, true},
+	} {
 		t.Run(query.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			gate := storetest.NewStatementGate()
 			r := newSettleRigOn(t, testServerOptions{store: storetest.TracedStore(t, database, gate)})
-			parent := conversationSource(t, r, true)
+			sourceRig := r
+			if query.throughAsk {
+				createDuplicateTestProject(t, r.handler, "PUB")
+				source := requireCreatedIssue(t, r.asAlice(http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": "PUB", "title": "A public conversation"}))
+				child := requireCreatedIssue(t, r.asAlice(http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": brokerTestProject, "parent": source.Key, "title": "A reviewable check"}))
+				sourceRig.issue.Key, r.issue.Key = source.Key, child.Key
+			}
+			parent := conversationSource(t, sourceRig, true)
 			requirement := createConversationNode(t, r, r.asAlice, requirementFrom(parent)).Nodes[0]
-			check := createConversationNode(t, r, r.asAlice, map[string]any{
+			checkAuthor := r.asAlice
+			if query.proposed {
+				checkAuthor = r.asFirst
+			}
+			check := createConversationNode(t, r, checkAuthor, map[string]any{
 				"op": "create", "kind": "check", "under": parent, "serves": []string{requirement.Address},
 				"text": "Count rows", "fields": map[string]any{"negative_control": "Public condition"},
 			}).Nodes[0]
 			const privateCondition = "Condition added after access was revoked"
-			path := "/api/" + query.name + "/references?to=" + url.QueryEscape(check.Address) + query.view
+			address := check.Address
+			if query.throughAsk {
+				address = "dispatch://" + sourceRig.issue.Key + "/ask/" + strings.TrimPrefix(parent, "dispatch://ask/")
+			}
+			path := "/api/" + query.version + "/references?to=" + url.QueryEscape(address) + query.view
+			if query.proposed {
+				path = "/api/v1/issues/" + r.issue.Key + "/proposed"
+			}
 			before := r.asAlice(http.MethodGet, path, nil)
 			if before.Code != http.StatusOK || !strings.Contains(before.Body.String(), "Public condition") {
 				t.Fatalf("the public fields were not returned: %d %s", before.Code, before.Body)
@@ -1300,8 +1349,17 @@ func TestConversationReferenceCannotMixAPublicNodeWithLaterPrivateFields(t *test
 				strings.Contains(read.Body.String(), privateCondition) {
 				t.Errorf("the admitted response did not use the original view: %d %s", read.Code, read.Body)
 			}
-			requireRefusedNaming(t, "a fresh request cannot read the private check",
-				r.asAlice(http.MethodGet, path, nil), http.StatusNotFound, "NOT_FOUND")
+			fresh := r.asAlice(http.MethodGet, path, nil)
+			if query.throughAsk {
+				if fresh.Code != http.StatusOK || strings.Contains(fresh.Body.String(), check.Address) ||
+					strings.Contains(fresh.Body.String(), privateCondition) {
+					t.Errorf("the public ask exposed a now-private check: %d %s", fresh.Code, fresh.Body)
+				}
+			} else if query.proposed {
+				requireRefusedNaming(t, "a fresh request cannot read the private proposal list", fresh, http.StatusNotFound, "ISSUE_NOT_FOUND")
+			} else {
+				requireRefusedNaming(t, "a fresh request cannot read the private check", fresh, http.StatusNotFound, "NOT_FOUND")
+			}
 		})
 	}
 }

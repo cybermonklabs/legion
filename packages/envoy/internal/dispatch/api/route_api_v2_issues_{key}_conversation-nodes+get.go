@@ -23,19 +23,15 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/conversation-nodes", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath, ProjectOf: projectPathIssue, Read: readNoHistory,
-		Description: "Read the requirement and check nodes authored on this issue with their states, sources, served requirements and revisions. Select one kind with kind. For requirements only, ancestors includes eligible ancestor issues the caller may read. Follow next as after for the next page.",
-		Handler:     s.readConversationNodes, Resource: "conversation-nodes", Kind: kindCollection,
+		ReadBoundLogin: true,
+		Description:    "Read the requirement and check nodes authored on this issue with their states, sources, served requirements and revisions. Select one kind with kind. For requirements only, ancestors includes eligible ancestor issues the caller may read. Follow next as after for the next page.",
+		Handler:        s.readConversationNodes, Resource: "conversation-nodes", Kind: kindCollection,
 		Query: conversationNodesQuery{}, Shape: routeShape{Status: http.StatusOK, Response: refs.ConversationPage{}},
 		Refusals: []apicode.Refusal{{Condition: apicode.ConversationOperationInvalid, Code: apicode.NodeOperationInput}},
 	}
 })
 
 func (s *server) readConversationNodes(w http.ResponseWriter, r *http.Request) {
-	bound, ok := s.requestWithBoundLogin(w, r)
-	if !ok {
-		return
-	}
-	r = bound
 	reader, ok := s.actingReader(w, r)
 	if !ok {
 		return

@@ -1,5 +1,5 @@
 /** @stack real */
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { devices, expect, type Locator, type Page, test } from "@playwright/test";
 
 import type { ConversationNodesPage } from "../web/src/api/client";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
@@ -26,7 +26,12 @@ function answerOf(page: Page, issue: string, id: string): Locator {
   return page.locator(`[data-conversation-answer-source="dispatch://${issue}/ask/${id}"]`);
 }
 
-async function dragWords(page: Page, answer: Locator, occurrence: number): Promise<void> {
+async function dragWords(
+  page: Page,
+  answer: Locator,
+  occurrence: number,
+  words = quote
+): Promise<void> {
   await answer.scrollIntoViewIfNeeded();
   const rect = await answer.evaluate(
     (root, input) => {
@@ -43,19 +48,20 @@ async function dragWords(page: Page, answer: Locator, occurrence: number): Promi
           const range = new Range();
           range.setStart(entry, at);
           range.setEnd(entry, at + input.quote.length);
-          return range.getBoundingClientRect().toJSON();
+          const { left, right, top, height } = range.getBoundingClientRect();
+          return { left, right, top, height };
         }
       }
       throw new Error(`The answer does not draw occurrence ${input.occurrence} of ${input.quote}`);
     },
-    { quote, occurrence }
+    { quote: words, occurrence }
   );
   const y = rect.top + rect.height / 2;
   await page.mouse.move(rect.left + 1, y);
   await page.mouse.down();
   await page.mouse.move(rect.right - 1, y, { steps: 12 });
   await page.mouse.up();
-  expect(await page.evaluate(() => getSelection()?.toString())).toBe(quote);
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe(words);
 }
 
 async function authored(page: Page, issue: string): Promise<ConversationNodesPage["nodes"]> {
@@ -297,6 +303,8 @@ for (const action of ["Create", "Edit", "Accept", "Reopen", "Reject"] as const) 
     const ask = await createAsk(issue.key, { question: "Which rows stay visible?" });
     await answerAsk(ask.id, { selected: [], text: `${quote} visible.`, expected_edited_at: null });
     const writer = await asUser(browser, "alice");
+    const releaseIdentity = Promise.withResolvers<void>();
+    const refreshStarted = Promise.withResolvers<void>();
     try {
       const page = await writer.newPage();
       const endpoint = `/api/v2/issues/${issue.key}/node-operations`;
@@ -341,6 +349,11 @@ for (const action of ["Create", "Edit", "Accept", "Reopen", "Reject"] as const) 
         await signIn(writer, "bob");
         const whoami = await writer.request.get("/auth/whoami");
         expect(await whoami.json()).toMatchObject({ login: "bob" });
+        await page.route("**/auth/whoami", async (refresh) => {
+          refreshStarted.resolve();
+          await releaseIdentity.promise;
+          await refresh.continue();
+        });
         const cookie = (await writer.cookies(page.url()))
           .map(({ name, value }) => `${name}=${value}`)
           .join("; ");
@@ -357,13 +370,14 @@ for (const action of ["Create", "Edit", "Accept", "Reopen", "Reject"] as const) 
         await route.fulfill({ response });
       });
       await page.goto(`/issues/${issue.key}/conversation`);
+      const row = page.locator(`[data-authored-id="${node.id}"]`);
+      await expect(row).toContainText(requirementWords);
       if (action === "Create") {
         await dragWords(page, answerOf(page, issue.key, ask.id), 0);
         await page.getByRole("button", { name: "Make a requirement from these words" }).click();
         await page.getByRole("textbox", { name: "Requirement" }).fill("A different requirement");
         await page.getByRole("button", { name: "Create requirement" }).click();
       } else {
-        const row = page.locator(`[data-authored-id="${node.id}"]`);
         await row.getByRole("button", { name: action, exact: true }).click();
         if (action === "Edit") {
           await row
@@ -383,6 +397,182 @@ for (const action of ["Create", "Edit", "Accept", "Reopen", "Reject"] as const) 
       });
       expect(boundRead.status(), await boundRead.text()).toBe(409);
       expect(await boundRead.json()).toMatchObject({ code: "LOGIN_CHANGED" });
+      await refreshStarted.promise;
+      await expect(row).toHaveCount(0);
+    } finally {
+      releaseIdentity.resolve();
+      await writer.close();
+    }
+  });
+}
+
+test("authoring counts a selected word without joining earlier paragraphs", async ({ browser }) => {
+  await resetDatabase();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Author words across paragraph boundaries",
+  });
+  const ask = await createAsk(issue.key, { question: "Which words are the requirement?" });
+  await answerAsk(ask.id, { selected: [], text: "ab\n\ncd\n\nabcd", expected_edited_at: null });
+  const writer = await asUser(browser, "alice");
+  try {
+    const page = await writer.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const paragraph = answerOf(page, issue.key, ask.id).getByText("abcd", { exact: true });
+    await dragWords(page, paragraph, 0, "abcd");
+    await page.getByRole("button", { name: "Make a requirement from these words" }).click();
+    const completed = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/v2/issues/${issue.key}/node-operations`) &&
+        response.request().method() === "POST"
+    );
+    await page.getByRole("button", { name: "Create requirement" }).click();
+    const response = await completed;
+    expect(response.status(), await response.text()).toBe(200);
+    const nodes = await authored(page, issue.key);
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      text: "abcd",
+      parent: { id: ask.id },
+      fields: { source_quote: "abcd", source_occurrence: "0" },
+    });
+  } finally {
+    await writer.close();
+  }
+});
+
+test("on a phone a selected answer authors linked nodes and their revision survives reload @phone @phone-only", async ({
+  browser,
+}) => {
+  await resetDatabase();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Author a saved check by touch" });
+  const ask = await createAsk(issue.key, { question: "Which word records the decision?" });
+  await answerAsk(ask.id, { selected: [], text: "Rows", expected_edited_at: null });
+  const writer = await asUser(browser, "alice", { ...devices["iPhone 13"] });
+  try {
+    const page = await writer.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    expect(
+      await page.evaluate(() => ({
+        width: innerWidth,
+        touch: matchMedia("(pointer: coarse)").matches,
+      }))
+    ).toEqual({ width: 390, touch: true });
+    const select = async () => {
+      const words = answerOf(page, issue.key, ask.id).getByText("Rows", { exact: true });
+      await words.scrollIntoViewIfNeeded();
+      // Supply the selected range that phone emulation did not produce from a touch hold.
+      await words.evaluate((element) => {
+        const selection = document.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      });
+      await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe("Rows");
+    };
+
+    await select();
+    await page.getByRole("button", { name: "Make a requirement from these words" }).tap();
+    await page.getByRole("textbox", { name: "Requirement", exact: true }).fill(requirementWords);
+    await page.getByRole("button", { name: "Create requirement" }).tap();
+    await expect(page.getByRole("button", { name: "Create requirement" })).toHaveCount(0);
+    const [requirement] = await authored(page, issue.key);
+    if (requirement?.ref === undefined) throw new Error("the phone did not save a requirement");
+    expect(requirement).toMatchObject({
+      text: requirementWords,
+      parent: { id: ask.id },
+      fields: { source_quote: "Rows", source_occurrence: "0" },
+    });
+
+    await select();
+    await page.getByRole("button", { name: "Make a check from these words" }).tap();
+    await page.getByRole("textbox", { name: "Check", exact: true }).fill(checkWords);
+    await page.getByLabel("Requirements this check serves").selectOption(requirement.ref);
+    await page
+      .getByRole("textbox", { name: "Negative control", exact: true })
+      .fill(failingCondition);
+    await page.getByRole("button", { name: "Create check" }).tap();
+    await expect(page.getByRole("button", { name: "Create check" })).toHaveCount(0);
+    const check = (await authored(page, issue.key)).find((node) => node.kind === "check");
+    if (check === undefined) throw new Error("the phone did not save a check");
+    expect(check).toMatchObject({
+      text: checkWords,
+      parent: { id: ask.id },
+      serves: [requirement.ref],
+      fields: { source_quote: "Rows", source_occurrence: "0", negative_control: failingCondition },
+    });
+    const row = page.locator(`[data-authored-id="${check.id}"]`);
+    await row.getByRole("button", { name: "Reopen", exact: true }).tap();
+    await expect(row).toHaveAttribute("data-authored-state", "proposed");
+    await row.getByRole("button", { name: "Accept", exact: true }).tap();
+    await expect(row).toHaveAttribute("data-authored-state", "settled");
+    const committed = await authored(page, issue.key);
+    expect(committed.find((node) => node.id === check.id)?.revision).not.toBe(check.revision);
+    await page.reload();
+    await expect(row).toContainText(checkWords);
+    expect(await authored(page, issue.key)).toEqual(committed);
+  } finally {
+    await writer.close();
+  }
+});
+
+for (const when of ["after_merge", "default_branch"] as const) {
+  test(`authoring edits text of a ${when} check without a negative control`, async ({
+    browser,
+  }) => {
+    await resetDatabase();
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: `Edit a ${when} check` });
+    const ask = await createAsk(issue.key, { question: "What should we check?" });
+    await answerAsk(ask.id, { selected: [], text: `${quote} visible.`, expected_edited_at: null });
+    const writer = await asUser(browser, "alice");
+    try {
+      const page = await writer.newPage();
+      const endpoint = `/api/v2/issues/${issue.key}/node-operations`;
+      const source = `dispatch://${issue.key}/ask/${ask.id}`;
+      const requirement = await page.request.post(endpoint, {
+        headers: { Origin: dashboardOrigin },
+        data: {
+          ops: [{ op: "create", kind: "requirement", under: source, text: requirementWords }],
+        },
+      });
+      expect(requirement.status(), await requirement.text()).toBe(200);
+      const [served] = await authored(page, issue.key);
+      if (served?.ref === undefined) throw new Error("expected the saved requirement address");
+      const created = await page.request.post(endpoint, {
+        headers: { Origin: dashboardOrigin },
+        data: {
+          ops: [
+            {
+              op: "create",
+              kind: "check",
+              under: source,
+              serves: [served.ref],
+              text: checkWords,
+              fields: { when },
+            },
+          ],
+        },
+      });
+      expect(created.status(), await created.text()).toBe(200);
+      const check = (await authored(page, issue.key)).find((node) => node.kind === "check");
+      if (check === undefined) throw new Error("expected the saved check");
+      expect(check.fields?.negative_control).toBeUndefined();
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const row = page.locator(`[data-authored-id="${check.id}"]`);
+      await row.getByRole("button", { name: "Edit", exact: true }).click();
+      const edited = "Count the visible rows after reopening the issue";
+      await row.getByRole("textbox", { name: "Edit check" }).fill(edited);
+      await expect(row.getByRole("textbox", { name: "Negative control" })).toHaveValue("");
+      await row.getByRole("button", { name: "Save edit" }).click();
+      await expect(row.getByRole("textbox", { name: "Edit check" })).toHaveCount(0);
+      const saved = (await authored(page, issue.key)).find((node) => node.id === check.id);
+      expect(saved).toMatchObject({ text: edited, fields: { when }, serves: [served.ref] });
+      expect(saved?.revision).not.toBe(check.revision);
+      expect(saved?.fields?.negative_control).toBeUndefined();
     } finally {
       await writer.close();
     }

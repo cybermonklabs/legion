@@ -1772,6 +1772,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// or the handler reads it, and each read of it by its name answers as for a name no row has
 	// (withinSeenTarget).
 	handler = s.withinSeenTarget(route, handler)
+	if route.Method == http.MethodGet && route.ReadBoundLogin {
+		handler = s.refuseChangedLogin(handler)
+	}
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
 	// prefix into is the value the project check resolves and the value the handler
@@ -2316,6 +2319,7 @@ func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value
 // keyed write, the handler's for any other - so a write a session lapsed under waits for the
 // sign-in that follows. A request without the header - the dispatch command, an agent, a script -
 // is not checked. Logins are compared as model.CanonicalLogin compares them.
+// A bound read uses the same check before its project's sight gate.
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if checked, ok := s.requestWithBoundLogin(w, r); ok {

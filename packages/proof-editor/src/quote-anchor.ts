@@ -10,7 +10,8 @@ const HEADING_MARKER = /^#{1,6} +/;
 export function quoteAnchor(
   doc: ProseMirrorNode,
   from: number,
-  to: number
+  to: number,
+  mode: "reference" | "plain" = "reference"
 ): QuoteAnchor | undefined {
   let text = "";
   const positions: (number | undefined)[] = [];
@@ -44,12 +45,20 @@ export function quoteAnchor(
   if (start < 0 || end <= start) {
     return undefined;
   }
-  for (
-    let marker = HEADING_MARKER.exec(text.slice(start, end));
-    marker !== null && marker[0].length < end - start;
-    marker = HEADING_MARKER.exec(text.slice(start, end))
-  ) {
-    start += marker[0].length;
+  if (mode === "plain") {
+    const selected = text.slice(start, end);
+    const trimmed = selected.trim();
+    if (trimmed === "") return undefined;
+    start += selected.length - selected.trimStart().length;
+    end = start + trimmed.length;
+  } else {
+    for (
+      let marker = HEADING_MARKER.exec(text.slice(start, end));
+      marker !== null && marker[0].length < end - start;
+      marker = HEADING_MARKER.exec(text.slice(start, end))
+    ) {
+      start += marker[0].length;
+    }
   }
   const quote = text.slice(start, end);
   let occurrence = 0;

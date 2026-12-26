@@ -89,6 +89,15 @@ test("a heading marker at the quote's start is left out, so it is not read as a 
   expect(quoteAnchor(bare, 1, 4)).toEqual({ occurrence: 0, quote: "## " });
 });
 
+test("a plain selection keeps literal Markdown markers and spaces inside the selected words", () => {
+  const document = doc("##  Test", "Before ##  Test after");
+  const selected = rangeOf(document, " ##  Test ", 0);
+  expect(quoteAnchor(document, selected.from, selected.to, "plain")).toEqual({
+    occurrence: 1,
+    quote: "##  Test",
+  });
+});
+
 test("a selection that holds no text has no quote", () => {
   const document = doc([schema.node("image")], "after");
   expect(quoteAnchor(document, 1, 2)).toBeUndefined();

@@ -1,4 +1,5 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { DOMParser, quoteAnchor } from "@legion/proof-editor/display";
+import { skipToken, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type Dispatch,
@@ -24,7 +25,13 @@ import {
 } from "../../api/client";
 import type { Body } from "../../api/paths";
 import { whoAmIQuery } from "../../api/queries";
+import {
+  boundLoginRefusalKey,
+  isBoundLoginRefusal,
+  refuseBoundLogin,
+} from "../../api/query-client";
 import { QueryError } from "../../components/QueryError";
+import { loadedEngine } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retriesUnderItsKey } from "../writes/keyed-write";
@@ -68,27 +75,35 @@ function useAuthoredNodes(
 ): AuthoredReads {
   const identity = useQuery(whoAmIQuery());
   const login = identity.data?.login;
+  const client = useQueryClient();
+  const refusal = useQuery<number>({
+    queryKey: boundLoginRefusalKey(login),
+    queryFn: skipToken,
+  });
+  const refusedLogin = refusal.data === identity.dataUpdatedAt;
   const query = useInfiniteQuery({
     queryKey: ["conversation-nodes", issue, kind, ancestors, login],
-    queryFn: ({ pageParam, signal }) =>
-      api.listConversationNodes(
-        issue,
-        { after: pageParam, ...(kind === undefined ? {} : { kind }), ancestors },
-        signal,
-        login
-      ),
+    queryFn: async ({ pageParam, signal }) => {
+      try {
+        return await api.listConversationNodes(
+          issue,
+          { after: pageParam, ...(kind === undefined ? {} : { kind }), ancestors },
+          signal,
+          login
+        );
+      } catch (error) {
+        if (isBoundLoginRefusal(error)) void refuseBoundLogin(client, login);
+        throw error;
+      }
+    },
     initialPageParam: "",
     getNextPageParam: (page) => page.next || undefined,
-    enabled: enabled && identity.isSuccess,
+    enabled: enabled && identity.isSuccess && !refusedLogin,
     retry: false,
   });
-  const changedLogin = query.error instanceof ApiError && query.error.code === "LOGIN_CHANGED";
-  const identityQuery = useQueryClient();
-  useEffect(() => {
-    if (changedLogin) void identityQuery.invalidateQueries({ queryKey: whoAmIQuery().queryKey });
-  }, [changedLogin, identityQuery]);
   const denied =
-    changedLogin ||
+    refusedLogin ||
+    isBoundLoginRefusal(query.error) ||
     (query.error instanceof ApiError && [401, 403, 404].includes(query.error.status));
   const pages = denied ? undefined : query.data?.pages;
   const page = pages?.[0];
@@ -125,30 +140,26 @@ function withinAnswer(host: HTMLElement, selection: Selection | null): SelectedA
   const source = answer.getAttribute(sourceAttribute);
   const answerAt = answer.getAttribute("data-conversation-answer-at");
   const choice = answer.getAttribute("data-conversation-answer-choice");
-  const raw = range.toString();
-  const quote = raw.trim();
-  if (
-    source === null ||
-    answerAt === null ||
-    quote === "" ||
-    new TextEncoder().encode(quote).length > 4096
-  )
+  const engine = loadedEngine();
+  if (source === null || answerAt === null || engine === undefined) return null;
+  const from = { node: start, offset: range.startOffset, pos: undefined as number | undefined };
+  const to = {
+    node: range.endContainer,
+    offset: range.endOffset,
+    pos: undefined as number | undefined,
+  };
+  const document = DOMParser.fromSchema(engine.schema).parse(answer, {
+    findPositions: [from, to],
+    preserveWhitespace: "full",
+  });
+  if (from.pos === undefined || to.pos === undefined) return null;
+  const anchor = quoteAnchor(document, from.pos, to.pos, "plain");
+  if (anchor === undefined || new TextEncoder().encode(anchor.quote).length > 4096) {
     return null;
-  const before = range.cloneRange();
-  before.selectNodeContents(answer);
-  before.setEnd(start, range.startOffset);
-  const offset = before.toString().length + raw.length - raw.trimStart().length;
-  const body = answer.textContent ?? "";
-  // Use the text position selected in this answer even when it contains the same phrase twice.
-  if (body.slice(offset, offset + quote.length) !== quote) return null;
-  let occurrence = 0;
-  for (let at = body.indexOf(quote); at >= 0 && at < offset; at = body.indexOf(quote, at + 1)) {
-    occurrence++;
   }
   return {
     source,
-    quote,
-    occurrence,
+    ...anchor,
     answerAt,
     ...(choice === null ? {} : { choice: Number(choice) }),
   };
@@ -563,6 +574,8 @@ function ConversationRow({
   const run = (label: string, request: WriteRequest) => {
     if (held.login !== undefined) write.submit({ login: held.login, label, request });
   };
+  const when = node.fields?.when;
+  const controlRequired = node.kind === "check" && (!when || when === "before_merge");
   const reference = node.ref;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -573,7 +586,11 @@ function ConversationRow({
     };
     const ops: Operation[] = [{ op: "text", text: edited.text, ...target }];
     if (node.kind === "check" && edited.control !== (node.fields?.negative_control ?? "")) {
-      ops.push({ op: "set", fields: { negative_control: edited.control }, ...target });
+      ops.push({
+        op: "set",
+        fields: { negative_control: edited.control.trim() === "" ? null : edited.control },
+        ...target,
+      });
     }
     run(
       `Edit ${node.kind}`,
@@ -620,7 +637,7 @@ function ConversationRow({
                 className={input}
                 disabled={write.isPending}
                 onChange={(event) => setEdited({ ...edited, control: event.target.value })}
-                required
+                required={controlRequired}
                 value={edited.control}
               />
             </label>
