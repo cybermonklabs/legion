@@ -367,11 +367,18 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 			answered, len(receipts), pos.lastApplied, trace)
 	}
 	stop()
-	r.receipt(lateDup)
+	lateDuplicateSeq := r.receipt(lateDup)
 	tail = r.receipt(late)
 	_, stop = r.start()
 	defer stop()
+	reachedTail := false
+	defer func() {
+		if !reachedTail {
+			r.logLateReceiptProgress(lateDuplicateSeq, lateDup.SourceEventID, tail, late.SourceEventID)
+		}
+	}()
 	r.awaitAckFloor(tail)
+	reachedTail = true
 	r.step = r.newStep()
 	r.pass(r.stream().Now)
 	r.pass(r.stream().Now)
@@ -381,6 +388,28 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("late receipts: recover the new object, never repeat the earlier send across restart: got %v, want %v", got, want)
+	}
+}
+
+func (r *stepFRig) logLateReceiptProgress(duplicateSeq uint64, duplicate string, tailSeq uint64, tail string) {
+	r.t.Helper()
+	r.t.Logf("published after stop: duplicate receipt %s at stream sequence %d, new receipt %s at %d", duplicate, duplicateSeq, tail, tailSeq)
+	ctx, cancel := context.WithTimeout(r.t.Context(), time.Second)
+	defer cancel()
+	info, err := r.js.ConsumerInfo(bus.Stream, ciRigDurable, natsgo.Context(ctx))
+	if err != nil {
+		r.t.Logf("read restarted consumer state: %v", err)
+	} else {
+		r.t.Logf("restarted consumer: delivered stream sequence %d, ack floor %d, ack pending %d, pending %d",
+			info.Delivered.Stream, info.AckFloor.Stream, info.NumAckPending, info.NumPending)
+	}
+	var position string
+	if err := r.pool.QueryRow(ctx, `select jsonb_build_object('epoch', stream_epoch, 'fetched_seq', fetched_seq,
+		'last_applied_seq', last_applied_seq, 'oldest_open_published_at', oldest_open_published_at, 'behind_since', behind_since)::text
+		from ci_event_positions where durable = $1 and worker = 0`, ciRigDurable).Scan(&position); err != nil {
+		r.t.Logf("read persisted intake position: %v", err)
+	} else {
+		r.t.Logf("persisted intake position: %s", position)
 	}
 }
 
