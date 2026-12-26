@@ -14,22 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
-	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
-	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
-	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
-	"triage. A move of a Legion root to backlog also needs a person or its proven controller. " +
-	"In every project whose proven_sessions setting is on, listed or not, a write that takes work away from Legion " +
-	"needs a person or the issue's proven project controller, whatever the rule above allows: a move to triage, " +
-	"icebox, backlog or done of an issue Legion runs (the issue or a same-project ancestor carries the legion " +
-	"label), and a change of its parent, including each open child that unlink_children would take off. Three " +
-	"exceptions hold there: only the rule above judges the project's daemon's status writes, so outside a listed " +
-	"project the daemon still makes them all, the controller's and the operator's moves to backlog and icebox " +
-	"among them; in a project the rule above does not list, a proven architect above a child in Todo or in flight " +
-	"can move it to backlog; and a proven architect above an " +
-	"issue can move it under another issue of the Legion tree its role covers. A refusal is 403 " +
-	"STATUS_WRITE_NOT_PERMITTED. " +
-	"An event for an actual transition by a proven project status controller carries status_role: controller. "
+const childStatusRightsText = "In projects the parent-status rule lists, a status change on a Legion child needs " +
+	"a person, its proven project controller, or its proven managing architect for a permitted move. " +
+	"The managing architect can move an unstarted and unpaused child from triage to todo. " +
+	"In listed projects and projects with proven sessions enabled, the managing architect can park an active child in backlog. " +
+	"The same session can return that child to todo if the child can run and the parent is unchanged. " +
+	"Only a person or the project's controller can resume a child they stopped or a child without a verified parent park. " +
+	"The daemon keeps lifecycle writes for children already in Todo or in flight. " +
+	"A move of a Legion root to backlog in a listed project also needs a person or its proven controller. " +
+	"With proven sessions enabled, a move of Legion work to triage, icebox, backlog or done, or a parent change, " +
+	"needs a person or its proven controller. The managing architect can park its active child or move work inside its own Legion tree. " +
+	"The daemon's status writes still follow the listed-project rule. The other requirements for changing parents still apply. " +
+	"A refusal is 403 STATUS_WRITE_NOT_PERMITTED. The status_role on an event records the permission used to park or stop the child. "
 
 const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
 	"credential, not a person's pod token) or the issue's proven project controller, or the entire patch is " +
@@ -73,6 +69,9 @@ func legionLabelRefusal(key string) error {
 
 type statusAuthorization struct {
 	marked, controller, controllerGranted bool
+	repeatParkNoop                        bool
+	managingResume                        bool
+	parkRole                              string
 }
 
 const childStatusHolderEligibleSQL = `(not $6::boolean or h.daemon_proven)`
@@ -110,9 +109,11 @@ func readChildStatusScope(ctx context.Context, q queryer, key string, parent *st
 
 func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, provenSessions bool, labels *[]string, attribute bool) (statusAuthorization, error) {
 	changesStatus, changesParent := step.changesStatus(), step.changesParent()
-	listed := changesStatus && s.deps.ParentStatusRule.holds(step.project)
+	listedProject := s.deps.ParentStatusRule.holds(step.project)
+	listed := changesStatus && listedProject
 	proven := provenSessions && (changesStatus || changesParent)
-	if !listed && !proven {
+	repeatsBacklog := step.statusAfter != nil && *step.statusAfter == "backlog" && step.statusBefore == "backlog"
+	if !listed && !proven && !(repeatsBacklog && (listedProject || provenSessions)) {
 		return statusAuthorization{}, nil
 	}
 	var authorization statusAuthorization
@@ -143,26 +144,38 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 			}
 		}
 	}
-	child := (step.parentBefore != nil && before.managed) || (parent != nil && after.managed)
+	childBefore := step.parentBefore != nil && before.managed
+	child := childBefore || (parent != nil && after.managed)
 	managed := before.managed || after.managed
 	working := step.statusBefore == "todo" || slices.Contains(model.IssueStatusesInFlight, step.statusBefore)
-	managingPark := status == "backlog" && child && working && before.architect && after.architect
-	listedProtected := listed && (child || (status == "backlog" && managed))
-	statusProtected := listedProtected || (proven && changesStatus && managed && defersOrCloses(status) && !managingPark)
+	daemon := writer.provesProjectDaemon(step.project)
+	managingPark := status == "backlog" && child && working && before.architect && after.architect && writer.actor.Proven && !daemon
+	resume := childBefore && changesStatus && status == "todo" && slices.Contains(model.IssueStatusesParked, step.statusBefore)
+	repeatPark := repeatsBacklog && childBefore
+	listedProtected := listed && (child || (status == "backlog" && managed)) && !managingPark
+	statusProtected := listedProtected || resume || repeatPark ||
+		(proven && changesStatus && managed && defersOrCloses(status) && !managingPark)
 	parentProtected := proven && changesParent && before.managed
 	reopensClosedChild := step.parentBefore != nil && step.statusBefore == "done"
 	reopenGate := listed && reopensClosedChild
-	if !statusProtected && !parentProtected {
+	if !statusProtected && !parentProtected && !managingPark {
 		if listed && attribute && !reopensClosedChild {
 			authorization.controller, err = readStatusController(ctx, q, writer, step.project)
 		}
 		return authorization, err
 	}
-	authorization.marked = statusProtected
+	authorization.marked = statusProtected || managingPark
 	if personOrStatusRepair(writer) {
+		if writer.credential.IsPerson() && childBefore && slices.Contains(model.IssueStatusesParked, status) && (changesStatus || repeatPark) {
+			authorization.parkRole = personParkRole
+		}
 		return authorization, nil
 	}
-	if writer.provesProjectDaemon(step.project) {
+	if daemon {
+		if repeatPark && listedProject {
+			authorization.marked = false
+			authorization.repeatParkNoop = true
+		}
 		lifecycle := reopensClosedChild ||
 			(child && working && !slices.Contains(model.IssueStatusesParked, status) && status != model.IssueStatusTriage)
 		switch {
@@ -181,9 +194,26 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 	}
 	if authorization.controller {
 		authorization.controllerGranted = true
+		if repeatPark {
+			authorization.parkRole = controllerStatusRole
+		}
 		return authorization, nil
 	}
-	if statusProtected && !reopenGate {
+	switch {
+	case repeatPark:
+		authorization.marked = false
+		authorization.repeatParkNoop = true
+	case managingPark:
+		authorization.parkRole = managingParentParkRole
+	case resume && !changesParent && before.architect && after.architect && writer.actor.Proven:
+		if err := requireManagingParentPark(ctx, q, step, session, after.architectOn); err != nil {
+			return statusAuthorization{}, err
+		}
+		authorization.managingResume = true
+		if !attribute {
+			return authorization, requireRunnableChild(ctx, q, step.key)
+		}
+	case statusProtected && !reopenGate:
 		if err := refuseAgentStatus(ctx, q, step, status, before, after, session); err != nil {
 			return statusAuthorization{}, err
 		}

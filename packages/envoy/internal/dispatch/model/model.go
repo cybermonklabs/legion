@@ -2520,7 +2520,7 @@ type IssueEventPayload struct {
 	ThreadLogins             []string         `json:"thread_logins,omitzero"`
 	Forced                   *ForcedCreate    `json:"forced,omitempty"`
 	P0Role                   string           `json:"p0_role,omitempty"`
-	StatusRights             bool             `json:"status_rights,omitempty"`
+	StatusRights             *bool            `json:"status_rights,omitempty"`
 	StatusRole               string           `json:"status_role,omitempty"`
 	WriteID                  string           `json:"write_id,omitempty"`
 	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`

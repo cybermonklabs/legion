@@ -617,8 +617,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.Title != nil {
 		set("title", *input.Title)
 	}
-	writeStatus := input.Status != nil
-	if checkStatusRights && status == "todo" && !statusChanged && before.Parent != nil && call.writeID == "" {
+	writeStatus := input.Status != nil && (!statusAuthority.repeatParkNoop || call.writeID != "")
+	if (checkStatusRights || provenSessions) && status == "todo" && !statusChanged && before.Parent != nil && call.writeID == "" {
 		managed, err := legionManagedStatus(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -768,6 +768,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+	if statusAuthority.managingResume {
+		if err := requireRunnableChild(ctx, tx, key); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if input.Advances != nil {
 		if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.clock().Now().UTC()); err != nil {
 			return issueWriteResult{}, err
@@ -863,9 +868,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	payload.P0Role = p0Role
-	payload.StatusRights = statusAuthority.marked
+	switch {
+	case statusAuthority.marked:
+		payload.StatusRights = new(true)
+	case input.Status == nil || statusAuthority.repeatParkNoop:
+		markParkUnchanged(&payload)
+	}
+	payload.StatusRole = statusAuthority.parkRole
 	if statusAuthority.controller && statusChanged {
-		payload.StatusRole = "controller"
+		payload.StatusRole = controllerStatusRole
 	}
 	payload.WriteID = call.writeID
 	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
@@ -1197,6 +1208,7 @@ func (s *server) queueInheritedPriorityEvents(
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
+		markParkUnchanged(&payload)
 		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err

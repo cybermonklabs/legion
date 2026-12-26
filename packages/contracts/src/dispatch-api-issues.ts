@@ -111,8 +111,8 @@ export const issueEventChangesFields = {
     .readonly()
     .optional(),
   p0_role: z.literal("controller").optional(),
-  status_rights: z.literal(true).optional(),
-  status_role: z.literal("controller").optional(),
+  status_rights: z.boolean().optional(),
+  status_role: z.enum(["controller", "managing_parent", "person"]).optional(),
   write_id: z.uuid().optional(),
   acceptance_previous_status: issueFields.status.optional(),
   closed_by_person: z.literal(true).optional(),
