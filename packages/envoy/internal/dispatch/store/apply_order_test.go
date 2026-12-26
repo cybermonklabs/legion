@@ -364,6 +364,17 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 	if diff := schemaDiff(deployedSchema, freshSchema); diff != "" {
 		return "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff
 	}
+	deployedTypes, err := applyOrderTableRowTypes(ctx, deployed.Pool)
+	if err != nil {
+		t.Fatalf("read the deployed order's table-rowtype interfaces: %v", err)
+	}
+	freshTypes, err := applyOrderTableRowTypes(ctx, fresh.Pool)
+	if err != nil {
+		t.Fatalf("read the fresh order's table-rowtype interfaces: %v", err)
+	}
+	if diff := schemaDiff(deployedTypes, freshTypes); diff != "" {
+		return "the schemas differ in their ordered table-rowtype interfaces; the deployed order (-, before) against the fresh order (+, after):\n" + diff
+	}
 	deployedRows, deployedTables, err := rowDigests(ctx, deployed.Pool, varying)
 	if err != nil {
 		t.Fatalf("digest the rows of the deployed order: %v", err)
@@ -381,6 +392,32 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 		}
 	}
 	return ""
+}
+
+func applyOrderTableRowTypes(ctx context.Context, q pgmigrate.Querier) (string, error) {
+	read, err := q.Query(ctx, `select jsonb_build_array(n.nspname, c.relname,
+			coalesce(jsonb_agg(jsonb_build_array(a.attname, tn.nspname, t.typname, a.atttypmod) order by a.attnum)
+				filter (where a.attnum > 0 and not a.attisdropped), '[]'::jsonb))::text
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		join pg_type rowtype on rowtype.oid = c.reltype
+		left join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		left join pg_type t on t.oid = a.atttypid
+		left join pg_namespace tn on tn.oid = t.typnamespace
+		where `+comparedRelations+` and exists (
+			select from pg_depend d
+			where d.refclassid = 'pg_type'::regclass and d.refobjid in (rowtype.oid, rowtype.typarray)
+				and not (d.classid = 'pg_type'::regclass and d.objid = rowtype.typarray and d.objsubid = 0 and d.deptype = 'i')
+		)
+		group by n.nspname, c.relname
+		order by n.nspname collate "C", c.relname collate "C"`)
+	if err != nil {
+		return "", fmt.Errorf("read ordered table-rowtype interfaces: %w", err)
+	}
+	descriptors, err := pgx.CollectRows(read, pgx.RowTo[string])
+	if err != nil {
+		return "", fmt.Errorf("read ordered table-rowtype interfaces: %w", err)
+	}
+	return strings.Join(descriptors, "\n"), nil
 }
 
 func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pairs []applyOrderPair, varying runVaryingColumns, whole string) string {

@@ -35,6 +35,8 @@ CI never sets them, and the Bazel target inherits neither.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 The apply-order comparison matches each table's column definitions and row values by column name, ignoring only a column's position in its table.
 It preserves every other schema difference, including column comments and privileges, and the order within keys, indexes, composite types, function arguments and views.
+Column-owned dump statements move without the following object's output-state settings, and column privilege grants keep their session-authorization wrappers and internal order.
+When another object uses a table's rowtype or its array type, the comparison also checks that rowtype's ordered column names and types; its composite interface remains ordered even in an empty consumer table.
 Rows remain a multiset of whole rows, so exchanging values between columns or rows still fails.
 Unrecognized comparison input fails the test.
 The down-file test and `cmd/baseline` keep their exact schema comparisons, including column positions.

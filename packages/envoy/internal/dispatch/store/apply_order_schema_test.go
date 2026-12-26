@@ -142,8 +142,9 @@ type applySchemaUnit struct {
 }
 
 type applySchemaFamily struct {
-	table applySchemaTable
-	kind  string
+	table   applySchemaTable
+	kind    string
+	context int
 }
 
 func normalizeApplyOrderSchema(dump string) (normalized string, err error) {
@@ -215,12 +216,22 @@ func normalizeApplyOrderSchema(dump string) (normalized string, err error) {
 		return "", err
 	}
 	families := map[applySchemaFamily][]applySchemaUnit{}
+	seen := map[applySchemaFamily]map[string]bool{}
+	context := 0
 	for _, entry := range entries {
 		family, unit, selected, err := applySchemaColumnEntry(entry, tables)
 		if err != nil {
 			return "", err
 		}
 		if selected {
+			if seen[family][unit.column] {
+				return "", fmt.Errorf("duplicate %s unit for %q.%s", family.kind, family.table, unit.column)
+			}
+			if seen[family] == nil {
+				seen[family] = map[string]bool{}
+			}
+			seen[family][unit.column] = true
+			family.context = context
 			families[family] = append(families[family], unit)
 		}
 		postludes, err := applySchemaPostludes(dump, entry, tables)
@@ -228,15 +239,15 @@ func normalizeApplyOrderSchema(dump string) (normalized string, err error) {
 			return "", err
 		}
 		edits = append(edits, postludes...)
-	}
-	for family, units := range families {
-		seen := map[string]bool{}
-		for _, unit := range units {
-			if seen[unit.column] {
-				return "", fmt.Errorf("duplicate %s unit for %q.%s", family.kind, family.table, unit.column)
+		if !selected {
+			for _, statement := range entry.statements {
+				if statement.node.GetVariableSetStmt() != nil {
+					context++
+				}
 			}
-			seen[unit.column] = true
 		}
+	}
+	for _, units := range families {
 		edits = append(edits, applySchemaPermutation(dump, units)...)
 	}
 	slices.SortFunc(edits, func(a, b applySchemaEdit) int { return cmp.Compare(a.start, b.start) })
@@ -489,6 +500,24 @@ headers:
 			}
 			entry.statements = append(entry.statements, statement)
 		}
+		owned := len(entry.statements)
+		for owned > 0 {
+			setting := entry.statements[owned-1].node.GetVariableSetStmt()
+			if setting == nil || (setting.GetName() != "default_tablespace" && setting.GetName() != "default_table_access_method") {
+				break
+			}
+			if setting.GetKind() != pg_query.VariableSetKind_VAR_SET_VALUE || setting.GetIsLocal() ||
+				len(setting.GetArgs()) != 1 || setting.GetArgs()[0].GetAConst().GetSval() == nil {
+				return nil, fmt.Errorf("unsupported pg_dump output state at %d", entry.statements[owned-1].start)
+			}
+			owned--
+		}
+		if owned < len(entry.statements) {
+			state := applySchemaEntry{start: entry.statements[owned].start, end: entry.end, statements: entry.statements[owned:]}
+			entry.end, entry.statements = state.start, entry.statements[:owned]
+			entries = append(entries, entry, state)
+			continue
+		}
 		entries = append(entries, entry)
 	}
 	return entries, nil
@@ -527,10 +556,10 @@ func applySchemaColumnEntry(entry applySchemaEntry, tables map[applySchemaTable]
 	var family applySchemaFamily
 	var column string
 	set := func(kind string, table applySchemaTable, name string) error {
-		if column != "" && (family != (applySchemaFamily{table, kind}) || column != name) {
+		if column != "" && (family != (applySchemaFamily{table: table, kind: kind}) || column != name) {
 			return fmt.Errorf("ambiguous column-owned dump entry at %d", entry.start)
 		}
-		family, column = applySchemaFamily{table, kind}, name
+		family, column = applySchemaFamily{table: table, kind: kind}, name
 		return nil
 	}
 	wrapped, grants := false, 0

@@ -118,6 +118,173 @@ func keepLogicalFact(t *testing.T, setup, mutation, probe, before, after string,
 	logicalDifference(t, one, other, schema, words...)
 }
 
+func partitionedCommentStores(t *testing.T, partitioned string) (*Store, *Store) {
+	t.Helper()
+	common := fmt.Sprintf("create table %s (id integer) partition by list (id);", partitioned)
+	a := fmt.Sprintf("alter table %s add column a_text text;", partitioned)
+	z := fmt.Sprintf("alter table %s add column z_text text;", partitioned)
+	finish := fmt.Sprintf(`comment on column %s.a_text is 'alpha';
+		comment on column %s.z_text is 'zulu'; create table u (id integer);`, partitioned, partitioned)
+	one, other := logicalStores(t, common+z+a+finish, common+a+z+finish)
+	definitions := fmt.Sprintf(`select string_agg(a.attname || ':' || format_type(a.atttypid,a.atttypmod) || ':' ||
+		coalesce(col_description(a.attrelid,a.attnum),''), ',' order by a.attname) from pg_attribute a
+		where a.attrelid = '%s'::regclass and a.attnum > 0 and not a.attisdropped`, partitioned)
+	logicalObservation(t, one, other, definitions,
+		"a_text:text:alpha,id:integer:,z_text:text:zulu", "a_text:text:alpha,id:integer:,z_text:text:zulu")
+	layout := fmt.Sprintf(`select string_agg(attname, ',' order by attnum) from pg_attribute
+		where attrelid = '%s'::regclass and attnum > 0 and not attisdropped`, partitioned)
+	logicalObservation(t, one, other, layout, "id,z_text,a_text", "id,a_text,z_text")
+	for _, store := range []*Store{one, other} {
+		dump := schemaDump(t, store.Pool.Config().ConnString())
+		state := strings.Index(dump, "SET default_table_access_method = heap;")
+		comment := strings.LastIndex(dump, "COMMENT ON COLUMN public."+partitioned+".")
+		heap := strings.Index(dump, "CREATE TABLE public.u (")
+		if state < 0 || comment < 0 || heap < 0 {
+			t.Fatal("dump lacks the column comments or first heap's output state")
+		}
+		if partitioned == "p" {
+			if !(comment < state && state < heap) {
+				t.Fatal("partitioned comments do not precede the first heap's output state")
+			}
+			normalized, err := normalizeApplyOrderSchema(dump)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(normalized, dump[state:]) {
+				t.Fatal("normalization moved or changed the first heap's output-state suffix")
+			}
+		}
+		if partitioned == "w" && !(state < heap && heap < comment) {
+			t.Fatal("first heap's output state does not precede the partitioned comments")
+		}
+	}
+	return one, other
+}
+
+func TestTheApplyOrderTestAlignsPartitionedCommentsBeforeFirstHeap(t *testing.T) {
+	t.Parallel()
+	one, other := partitionedCommentStores(t, "p")
+	logicalEquality(t, one, other)
+}
+
+func TestTheApplyOrderTestAlignsPartitionedCommentsAfterFirstHeap(t *testing.T) {
+	t.Parallel()
+	one, other := partitionedCommentStores(t, "w")
+	logicalEquality(t, one, other)
+}
+
+func TestTheApplyOrderTestKeepsPartitionedCommentBeforeFirstHeap(t *testing.T) {
+	t.Parallel()
+	one, other := partitionedCommentStores(t, "p")
+	logicalEquality(t, one, other)
+	logicalExec(t, other, "comment on column p.a_text is 'changed'")
+	logicalObservation(t, one, other, `select col_description('p'::regclass,attnum) from pg_attribute
+		where attrelid = 'p'::regclass and attname = 'a_text'`, "alpha", "changed")
+	logicalObservation(t, one, other, "select count(*)::text from p", "0", "0")
+	logicalDifference(t, one, other, true, "COMMENT ON COLUMN public.p.a_text", "alpha", "changed")
+}
+
+func TestTheApplyOrderTestAlignsPartitionedNotNullCommentsBeforeFirstHeap(t *testing.T) {
+	t.Parallel()
+	const common = "create table p (id integer) partition by list (id);"
+	const a = "alter table p add column a_text text constraint a_required not null;"
+	const z = "alter table p add column z_text text constraint z_required not null;"
+	const finish = `comment on constraint a_required on p is 'alpha required';
+		comment on constraint z_required on p is 'zulu required'; create table u (id integer);`
+	one, other := logicalStores(t, common+z+a+finish, common+a+z+finish)
+	logicalObservation(t, one, other, `select string_agg(a.attname || ':' || c.conname || ':' ||
+		obj_description(c.oid,'pg_constraint'), ',' order by a.attname) from pg_constraint c
+		join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+		where c.conrelid = 'p'::regclass and c.contype = 'n'`,
+		"a_text:a_required:alpha required,z_text:z_required:zulu required",
+		"a_text:a_required:alpha required,z_text:z_required:zulu required")
+	logicalObservation(t, one, other, `select string_agg(attname, ',' order by attnum) from pg_attribute
+		where attrelid = 'p'::regclass and attnum > 0 and not attisdropped`, "id,z_text,a_text", "id,a_text,z_text")
+	for _, store := range []*Store{one, other} {
+		dump := schemaDump(t, store.Pool.Config().ConnString())
+		comment := strings.LastIndex(dump, "COMMENT ON CONSTRAINT ")
+		state := strings.Index(dump, "SET default_table_access_method = heap;")
+		if comment < 0 || state < comment {
+			t.Fatal("named NOT NULL comments do not precede the first heap's output state")
+		}
+	}
+	logicalEquality(t, one, other)
+}
+
+func logicalTableRowTypeStores(t *testing.T, finish string) (*Store, *Store) {
+	t.Helper()
+	common := pgdumpFixture(t, "column-order-common.sql")
+	a, z := pgdumpFixture(t, "column-order-a.sql"), pgdumpFixture(t, "column-order-z.sql")
+	const seed = "insert into t (id,a_text,z_text) values (1,'alpha','zulu');"
+	one, other := logicalStores(t, common+z+a+seed+finish, common+a+z+seed+finish)
+	logicalObservation(t, one, other, "select row(id,a_text,z_text)::text from t", "(1,alpha,zulu)", "(1,alpha,zulu)")
+	logicalObservation(t, one, other, `select string_agg(attname, ',' order by attnum) from pg_attribute
+		where attrelid = 't'::regclass and attnum > 0 and not attisdropped`, "id,z_text,a_text", "id,a_text,z_text")
+	return one, other
+}
+
+func TestTheApplyOrderTestKeepsTableRowTypeNamedValues(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t,
+		"create table h (v public.t); insert into h (v) values (row(1,'alpha','zulu')::public.t);")
+	logicalObservation(t, one, other, "select v::text from h", "(1,alpha,zulu)", "(1,alpha,zulu)")
+	logicalObservation(t, one, other, "select (v).a_text from h", "zulu", "alpha")
+	logicalObservation(t, one, other, "select (v).z_text from h", "alpha", "zulu")
+	logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+}
+
+func TestTheApplyOrderTestKeepsTableRowTypeInterfaces(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, consumer string
+	}{
+		{"column", "create table h (v public.t);"},
+		{"array", "create table h (v public.t[]);"},
+		{"domain", "create domain wrapped as public.t; create table h (v wrapped);"},
+		{"nested", "create domain wrapped as public.t[]; create type nested as (v wrapped); create table h (v nested);"},
+		{"function argument", "create function f(v public.t[]) returns integer language sql as 'select 1';"},
+		{"function result", "create function f() returns public.t language sql as 'select t from t';"},
+		{"view column", "create view v as select t as value from t;"},
+		{"typed table", "create type wrapped as (v public.t); create table h of wrapped;"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			one, other := logicalTableRowTypeStores(t, row.consumer)
+			if strings.Contains(row.consumer, "create table h") {
+				logicalObservation(t, one, other, "select count(*)::text from h", "0", "0")
+			}
+			logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+		})
+	}
+}
+
+func TestTheApplyOrderTestAcceptsEqualTableRowTypeLayouts(t *testing.T) {
+	t.Parallel()
+	const setup = `create table t (id integer,a_text text,z_text text);
+		insert into t (id,a_text,z_text) values (1,'alpha','zulu');
+		create table h (v public.t);
+		insert into h (v) values (row(1,'alpha','zulu')::public.t);`
+	one, other := logicalStores(t, setup, setup)
+	logicalObservation(t, one, other, "select row((v).id,(v).a_text,(v).z_text)::text from h",
+		"(1,alpha,zulu)", "(1,alpha,zulu)")
+	logicalEquality(t, one, other)
+}
+
+func TestTheApplyOrderTestAlignsUnconsumedTableRowTypes(t *testing.T) {
+	t.Parallel()
+	t.Run("bare table", func(t *testing.T) {
+		one, other := logicalTableRowTypeStores(t, "")
+		logicalEquality(t, one, other)
+	})
+	t.Run("unrelated consumed rowtype", func(t *testing.T) {
+		one, other := logicalTableRowTypeStores(t, `create table q (id integer,a_text text,z_text text);
+			create table h (v public.q);
+			insert into h (v) values (row(2,'other alpha','other zulu')::public.q);`)
+		logicalObservation(t, one, other, "select row((v).id,(v).a_text,(v).z_text)::text from h",
+			`(2,"other alpha","other zulu")`, `(2,"other alpha","other zulu")`)
+		logicalEquality(t, one, other)
+	})
+}
+
 func TestTheApplyOrderTestKeepsLogicalDifferencesMissingColumn(t *testing.T) {
 	t.Parallel()
 	keepLogicalFact(t, "create table t (id integer, value text); insert into t values (1,null)",
