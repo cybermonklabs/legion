@@ -756,12 +756,25 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 					}
 					settleSuccess := func(t *testing.T) {
 						t.Helper()
+						recovery := any(string(savedRecovery))
+						if state.saved {
+							recovery = nil
+						}
 						if tag, err := rig.database.Pool.Exec(t.Context(), `
 							update request_keys set status = 201, headers = $3::jsonb, response = $4,
 								leased_at = null, committed_at = now(), recovery = $5::jsonb
 							where login = $1 and idempotency_key = $2
-						`, brokerTestPerson, key, string(savedHeaders), savedResponse, string(savedRecovery)); err != nil || tag.RowsAffected() != 1 {
+						`, brokerTestPerson, key, string(savedHeaders), savedResponse, recovery); err != nil || tag.RowsAffected() != 1 {
 							t.Fatalf("keep the browser's saved success: rows=%d err=%v", tag.RowsAffected(), err)
+						}
+						if state.saved {
+							held, found, err := rig.served.readHeldRequestKey(t.Context(), brokerTestPerson, key)
+							if err != nil || !found {
+								t.Fatalf("read the stored success without recovery: found=%v err=%v", found, err)
+							}
+							if got := held.state(heldDigest, rig.served.keyedReplays()[http.MethodPost+" "+pattern]); got != keyAnswered {
+								t.Fatalf("stored success without recovery selects %v, want keyAnswered", got)
+							}
 						}
 					}
 					if state.held {
