@@ -159,6 +159,57 @@ class SubstitutedChildTests(unittest.TestCase):
         self.assertTrue(any("TestC/sub_other" in f["detail"] for f in extra))
 
 
+class TrimmedInventoryTests(unittest.TestCase):
+    """No list and no exception removes a name from the matching. An inventory is only as good as
+    the reference run it was derived from, so the comparison checks it against that run: a name
+    the reference ended in a pass or a failure and the inventory does not expect is a trimmed
+    list, which would otherwise agree with a run that never executed the test."""
+
+    def reference_run(self):
+        return observations([
+            target("//p:api_test_shard_7", [("TestC", "pass"), ("TestC/sub1", "pass")]),
+            target("//p:api_part_test", [("TestD", "pass")]),
+            target("//b:bun_test", [(ADDS, "pass")]),
+        ], run="reference")
+
+    def trimmed(self):
+        document = inventory()
+        shard = document["targets"][0]
+        shard["tests"] = [t for t in shard["tests"] if t["name"] != "TestC/sub1"]
+        return document
+
+    def without_it(self):
+        return observations([
+            target("//p:api_test_shard_7", [("TestC", "pass")]),
+            target("//p:api_part_test", [("TestD", "pass")]),
+            target("//b:bun_test", [(ADDS, "pass")]),
+        ], run="run-without-it")
+
+    def test_a_trimmed_inventory_agreeing_with_the_run_is_caught_by_the_reference(self):
+        document = compare.compare(self.trimmed(), [self.without_it()],
+                                   reference=self.reference_run())
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
+        named, = [f for f in document["findings"] if f["kind"] == "inventory-trimmed"]
+        self.assertIn("TestC/sub1", named["detail"])
+
+    def test_the_whole_inventory_against_its_reference_passes(self):
+        document = compare.compare(inventory(), [full()], reference=self.reference_run())
+        self.assertEqual(document["verdict"], "pass")
+
+    def test_a_reference_naming_a_target_the_inventory_lacks_is_caught(self):
+        document = inventory()
+        document["targets"] = [t for t in document["targets"] if t["label"] != "//b:bun_test"]
+        observed = observations([
+            target("//p:api_test_shard_7", [("TestC", "pass"), ("TestC/sub1", "pass")]),
+            target("//p:api_part_test", [("TestD", "pass")]),
+        ], run="run")
+        verdict = compare.compare(document, [observed], reference=self.reference_run())
+        self.assertEqual(verdict["verdict"], "incomplete")
+        self.assertTrue(any(f["kind"] == "inventory-trimmed" and "//b:bun_test" in (f["label"] or "")
+                            for f in verdict["findings"]))
+
+
 class DoubleResultTests(unittest.TestCase):
     def test_one_test_reported_twice_with_different_results_fails(self):
         observed = full()

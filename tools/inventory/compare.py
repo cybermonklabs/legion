@@ -8,9 +8,10 @@ the runner does not show that a test ran: only a result for the test itself does
 SCHEMA = "legion.inventory.verdict.v1"
 FAIL_KINDS = {"double-result", "undeclared-skip"}
 INCOMPLETE_KINDS = {
-    "inventory-unknown", "inventory-empty", "target-not-observed",
+    "inventory-unknown", "inventory-empty", "inventory-trimmed", "target-not-observed",
     "test-not-observed", "unexpected-test", "observation-unknown", "cached-result",
 }
+TERMINAL = {"pass", "fail"}
 EXIT = {"pass": 0, "fail": 1, "incomplete": 2}
 
 
@@ -23,7 +24,28 @@ def _finding(findings, kind, detail, *, run=None, label=None):
     findings.append({"kind": kind, "run": run, "label": label, "detail": detail})
 
 
-def compare(inventory, observations, *, require_uncached=False):
+def _against_reference(findings, inventory_targets, reference):
+    """Every name the reference run ended in a pass or a failure must be in the inventory: an
+    inventory is only as good as the run it was derived from, and a name taken out of it by hand
+    would otherwise agree with a run that never executed the test."""
+    expected = {target["label"]: {test["name"] for test in target.get("tests", ())}
+                for target in inventory_targets}
+    for target in reference.get("targets", ()):
+        label = target["label"]
+        ended = {row["name"] for row in target.get("tests", ()) if row.get("result") in TERMINAL}
+        if label not in expected:
+            if ended:
+                _finding(findings, "inventory-trimmed",
+                         f"the reference run ended {len(ended)} tests of it and the inventory names it not",
+                         run=reference.get("run"), label=label)
+            continue
+        for name in sorted(ended - expected[label]):
+            _finding(findings, "inventory-trimmed",
+                     f"{name}: the reference run ended it and the inventory does not expect it",
+                     run=reference.get("run"), label=label)
+
+
+def compare(inventory, observations, *, require_uncached=False, reference=None):
     """The verdict: fail where any finding forces fail, else incomplete where any forces it, else
     pass. Pass needs at least one observation file and one target compared."""
     findings = []
@@ -44,6 +66,9 @@ def compare(inventory, observations, *, require_uncached=False):
             _finding(findings, "inventory-empty", "the target names no expected test", label=label)
             continue
         comparable.append(target)
+
+    if reference is not None:
+        _against_reference(findings, inventory_targets, reference)
 
     if not observations:
         _finding(findings, "observation-unknown", "no observation file was given")

@@ -59,24 +59,25 @@ def run_build(args):
     census = [json.loads(line) for line in pathlib.Path(args.census).read_text().splitlines() if line.strip()]
     cases = [json.loads(line) for line in pathlib.Path(args.cases).read_text().splitlines() if line.strip()]
     bun_rows = json.loads(pathlib.Path(args.bun_rows).read_text()) if args.bun_rows else {}
+    unreadable = []
     skips = None
     if args.skips:
         try:
             skips = evidence.read_declared_skips(args.skips)
-        except evidence.Incomplete as error:
-            print(str(error))
+        except (evidence.Incomplete, OSError) as error:
+            unreadable.append(f"the declared skips could not be read: {error}")
     hand = []
-    if args.hand and pathlib.Path(args.hand).is_file():
+    if args.hand:
         try:
             hand = build.read_hand(args.hand)
-        except build.HandList as error:
-            print(str(error))
+        except (build.HandList, OSError) as error:
+            unreadable.append(f"the hand-written list could not be read: {error}")
     document = build.build(
         plan_doc, root=pathlib.Path(args.root), census=census, cases=cases, bun_rows=bun_rows,
         lists_dir=_directory(args.lists), shard_lists_dir=_directory(args.shard_lists),
         run_lists_dir=_directory(args.run_lists), testlogs_dir=_directory(args.testlogs),
         skips=skips, skips_path=args.skips or "packages/envoy/scripts/database-skips.sh",
-        hand=hand, commit=args.commit, labels=args.labels)
+        hand=hand, commit=args.commit, labels=args.labels, unreadable=unreadable)
     write_json(args.out, document)
     if document["status"] == "complete":
         return 0
@@ -85,7 +86,9 @@ def run_build(args):
 
 
 def run_observe(args):
-    document = evidence.observe(pathlib.Path(args.bep), _directory(args.testlogs), args.run_id)
+    plan_doc = json.loads(pathlib.Path(args.plan).read_text())
+    document = evidence.observe(pathlib.Path(args.bep), _directory(args.testlogs), args.run_id,
+                                bun_directories=plan.bun_directories(plan_doc))
     write_json(args.out, document)
     if document["targets"] and not document["unknown"]:
         return 0
@@ -96,7 +99,9 @@ def run_observe(args):
 def run_compare(args):
     inventory = json.loads(pathlib.Path(args.inventory).read_text())
     observations = [json.loads(pathlib.Path(path).read_text()) for path in args.observed]
-    document = compare.compare(inventory, observations, require_uncached=args.require_uncached)
+    reference = json.loads(pathlib.Path(args.reference).read_text()) if args.reference else None
+    document = compare.compare(inventory, observations,
+                               require_uncached=not args.allow_cached, reference=reference)
     if args.out:
         write_json(args.out, document)
     _say(compare.report(document))
@@ -135,6 +140,7 @@ def parser():
     watch = sub.add_parser("observe", help="a run's events to its observations")
     watch.add_argument("--bep", required=True)
     watch.add_argument("--testlogs", required=True)
+    watch.add_argument("--plan", required=True)
     watch.add_argument("--run-id")
     watch.add_argument("--out", required=True)
     watch.set_defaults(handler=run_observe)
@@ -142,7 +148,11 @@ def parser():
     judge = sub.add_parser("compare", help="the inventory against a run's observations")
     judge.add_argument("--inventory", required=True)
     judge.add_argument("--observed", action="append", required=True)
-    judge.add_argument("--require-uncached", action="store_true")
+    judge.add_argument("--allow-cached", action="store_true",
+                       help="judge a result a cache served as a run of the test")
+    judge.add_argument("--reference",
+                       help="the observations of the unchanged uncached run the inventory was "
+                            "derived from; every test it ended must be in the inventory")
     judge.add_argument("--out")
     judge.set_defaults(handler=run_compare)
     return top
