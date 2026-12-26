@@ -253,10 +253,7 @@ function heightChanges(samples: readonly Sample[], from: number, to: number): He
     steps = [];
   };
   for (let index = Math.max(from, 1); index <= to; index += 1) {
-    const retargeted = [index, index - 1].some(
-      (at) => at >= 1 && Math.abs(oneMove(samples, at, "drawing") ?? 0) > 0.5
-    );
-    if (retargeted) close();
+    if (Math.abs(oneMove(samples, index, "drawing") ?? 0) > 0.5) close();
     const move = oneMove(samples, index, "height");
     if (move !== null && Math.abs(move) > 0.5) steps.push(move);
     else close();
@@ -484,11 +481,31 @@ function stalledSamples(gap: number): Sample[] {
   return samples.map((sample, index) => (index >= at ? { ...sample, t: sample.t + gap } : sample));
 }
 
+function heldSamples(steps: readonly number[], retargetAt: number): Sample[] {
+  const samples = drawnSamples(0);
+  const start = 20;
+  let height = samples[0]?.height ?? 300;
+  let drawing = samples[0]?.drawing ?? 300;
+  return samples.map((sample, index) => {
+    const step = steps[index - start];
+    if (step !== undefined) height += step;
+    if (index === retargetAt) drawing += 40;
+    return { ...sample, drawing, height };
+  });
+}
+
 test("the per-frame rule passes a smooth draft and fails a shrink or a jump", () => {
   expect(() => expectStationary(drawnSamples(0), 115)).not.toThrow();
   expect(() => expectStationary(shrunkSamples(), 115)).toThrow(/question's top moves/);
   expect(() => expectStationary(jumpedSamples(24), 115)).toThrow(/below the question moves/);
   expect(() => expectStationary(stalledSamples(133), 115)).toThrow(/measures nothing/);
+});
+
+test("one change of the drawing's height starts one ease, not two", () => {
+  const accelerating = [1, 16, 12, 8, 4];
+  expect(() => expectStationary(heldSamples(accelerating, -1), 115)).toThrow(/never grow/);
+  expect(() => expectStationary(heldSamples(accelerating, 20), 115)).toThrow(/never grow/);
+  expect(() => expectStationary(heldSamples([6, 5.4, 4.8, 4.1, 3.2], 20), 115)).not.toThrow();
 });
 
 for (const surface of ["reading pane", "conversation"] as const) {
