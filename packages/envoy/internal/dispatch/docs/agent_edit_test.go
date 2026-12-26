@@ -18,13 +18,18 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"log/slog"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -2239,26 +2244,21 @@ func editCostCraftContentMove(t *testing.T, doc *crdt.Doc, text *crdt.YXmlText) 
 	}
 }
 
+const editCostYgoCRDTSourcesEnv = "DOCS_TEST_YGO_CRDT_SOURCES"
+
 // editCostYgoContentTypes is every content type the ygo this build pins holds: the types of its
 // crdt package whose name opens with Content and which have a Len() uint64 method, read from the
-// module's own source with go/parser, so the inventory is ygo's and not a list copied here. go list
-// names the package's directory and the non-test files its build constraints select.
+// module's own source with go/parser, so the inventory is ygo's and not a list copied here. Under
+// Bazel it reads the declared runfile sources filtered with the running binary's build constraints;
+// outside Bazel, go list names the package's directory and active non-test files.
 func editCostYgoContentTypes(t *testing.T) []string {
 	t.Helper()
-	out, err := exec.Command("go", "list", "-f", "{{.Dir}}{{range .GoFiles}}\n{{.}}{{end}}", "github.com/reearth/ygo/crdt").Output()
-	if err != nil {
-		t.Fatalf("find the crdt package of the ygo module this build pins: %v", err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) < 2 || lines[0] == "" {
-		t.Fatalf("go list names no directory or no file of ygo's crdt package: %q", out)
-	}
-	dir, names := lines[0], lines[1:]
+	files := editCostYgoCRDTSourceFiles(t)
 	fileSet := token.NewFileSet()
 	named := map[string]bool{}
 	lengths := map[string]bool{}
-	for _, name := range names {
-		file, err := parser.ParseFile(fileSet, filepath.Join(dir, name), nil, 0)
+	for _, path := range files {
+		file, err := parser.ParseFile(fileSet, path, nil, 0)
 		if err != nil {
 			t.Fatalf("parse ygo's crdt package: %v", err)
 		}
@@ -2294,6 +2294,176 @@ func editCostYgoContentTypes(t *testing.T) []string {
 	}
 	slices.Sort(types)
 	return types
+}
+
+func editCostYgoCRDTSourceFiles(t *testing.T) []string {
+	t.Helper()
+	srcdir := os.Getenv("TEST_SRCDIR")
+	declared, declaredSet := os.LookupEnv(editCostYgoCRDTSourcesEnv)
+	if srcdir != "" || declaredSet || os.Getenv("GO_TEST_RUN_FROM_BAZEL") != "" || os.Getenv("BAZEL_TEST") != "" {
+		return editCostYgoDeclaredCRDTSources(t, srcdir, declared)
+	}
+	out, err := exec.Command("go", "list", "-f", "{{.Dir}}{{range .GoFiles}}\n{{.}}{{end}}", "github.com/reearth/ygo/crdt").Output()
+	if err != nil {
+		t.Fatalf("find the crdt package of the ygo module this build pins: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) < 2 || lines[0] == "" {
+		t.Fatalf("go list names no directory or no file of ygo's crdt package: %q", out)
+	}
+	dir, names := lines[0], lines[1:]
+	paths := make([]string, 0, len(names))
+	for _, name := range names {
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	return paths
+}
+
+func editCostYgoDeclaredCRDTSources(t *testing.T, srcdir, declared string) []string {
+	t.Helper()
+	if srcdir == "" {
+		t.Fatalf("TEST_SRCDIR must be set when reading declared ygo crdt sources")
+	}
+	entries := strings.Fields(declared)
+	if len(entries) == 0 {
+		t.Fatalf("%s must name ygo's crdt source runfiles under TEST_SRCDIR", editCostYgoCRDTSourcesEnv)
+	}
+	ctx, archTagsKnown, err := editCostBinaryBuildContext()
+	if err != nil {
+		t.Fatalf("determine effective build context for ygo crdt sources: %v", err)
+	}
+	dir := ""
+	files := make([]fs.FileInfo, 0, len(entries))
+	for _, rel := range entries {
+		path := filepath.Join(srcdir, filepath.FromSlash(rel))
+		if dir == "" {
+			dir = filepath.Dir(path)
+		} else if filepath.Dir(path) != dir {
+			t.Fatalf("%s must name files in one directory, got %q and %q", editCostYgoCRDTSourcesEnv, dir, filepath.Dir(path))
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat declared ygo crdt source %q: %v", rel, err)
+		}
+		files = append(files, info)
+	}
+	slices.SortFunc(files, func(a, b fs.FileInfo) int {
+		return strings.Compare(a.Name(), b.Name())
+	})
+	ctx.ReadDir = func(path string) ([]fs.FileInfo, error) {
+		if path != dir {
+			return nil, fmt.Errorf("ygo crdt source directory %q is not the declared directory %q", path, dir)
+		}
+		return files, nil
+	}
+	pkg, err := ctx.ImportDir(dir, 0)
+	if err != nil {
+		t.Fatalf("select declared ygo crdt sources: %v", err)
+	}
+	for _, tag := range pkg.AllTags {
+		if strings.HasPrefix(tag, "goexperiment.") || tag == "boringcrypto" ||
+			(!archTagsKnown && strings.HasPrefix(tag, ctx.GOARCH+".")) {
+			t.Fatalf("ygo's crdt package uses build tag %q whose effective value cannot be established from binary build info", tag)
+		}
+	}
+	if len(pkg.GoFiles) == 0 {
+		t.Fatalf("%s selected no active non-test Go files from %d declared runfiles", editCostYgoCRDTSourcesEnv, len(entries))
+	}
+	paths := make([]string, 0, len(pkg.GoFiles))
+	for _, name := range pkg.GoFiles {
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	return paths
+}
+
+func editCostBinaryBuildContext() (build.Context, bool, error) {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return build.Context{}, false, errors.New("test binary carries no build info")
+	}
+	ctx := build.Context{
+		GOOS:        runtime.GOOS,
+		GOARCH:      runtime.GOARCH,
+		Compiler:    runtime.Compiler,
+		ReleaseTags: build.Default.ReleaseTags,
+	}
+	cgoSet := false
+	archTagsKnown := false
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "CGO_ENABLED":
+			switch setting.Value {
+			case "1":
+				ctx.CgoEnabled = true
+				cgoSet = true
+			case "0":
+				ctx.CgoEnabled = false
+				cgoSet = true
+			default:
+				return build.Context{}, false, fmt.Errorf("invalid CGO_ENABLED build setting %q", setting.Value)
+			}
+		case "-tags":
+			ctx.BuildTags = append(ctx.BuildTags, strings.Split(setting.Value, ",")...)
+		case "-race", "-msan", "-asan":
+			if setting.Value == "true" {
+				ctx.BuildTags = append(ctx.BuildTags, strings.TrimPrefix(setting.Key, "-"))
+			}
+		default:
+			tags, matched, err := editCostArchToolTags(runtime.GOARCH, setting.Key, setting.Value)
+			if err != nil {
+				return build.Context{}, false, err
+			}
+			if matched {
+				ctx.ToolTags = append(ctx.ToolTags, tags...)
+				archTagsKnown = true
+			}
+		}
+	}
+	if !cgoSet {
+		return build.Context{}, false, errors.New("test binary build info omits CGO_ENABLED")
+	}
+	return ctx, archTagsKnown, nil
+}
+
+func editCostArchToolTags(goarch, key, value string) ([]string, bool, error) {
+	switch goarch {
+	case "amd64":
+		if key != "GOAMD64" {
+			return nil, false, nil
+		}
+		v, ok := strings.CutPrefix(value, "v")
+		level, err := strconv.Atoi(v)
+		if !ok || err != nil || level < 1 || level > 4 {
+			return nil, false, fmt.Errorf("invalid GOAMD64 build setting %q", value)
+		}
+		tags := make([]string, 0, level)
+		for i := 1; i <= level; i++ {
+			tags = append(tags, fmt.Sprintf("amd64.v%d", i))
+		}
+		return tags, true, nil
+	case "arm64":
+		if key != "GOARM64" {
+			return nil, false, nil
+		}
+		ver, _, _ := strings.Cut(value, ",")
+		majorStr, minorStr, ok := strings.Cut(strings.TrimPrefix(ver, "v"), ".")
+		major, err1 := strconv.Atoi(majorStr)
+		minor, err2 := strconv.Atoi(minorStr)
+		if !strings.HasPrefix(ver, "v") || !ok || err1 != nil || err2 != nil || (major != 8 && major != 9) || minor < 0 || minor > 9 {
+			return nil, false, fmt.Errorf("invalid GOARM64 build setting %q", value)
+		}
+		var tags []string
+		for i := 0; i <= minor; i++ {
+			tags = append(tags, fmt.Sprintf("arm64.v%d.%d", major, i))
+		}
+		if major == 9 {
+			for i := 0; i <= minor+5 && i <= 9; i++ {
+				tags = append(tags, fmt.Sprintf("arm64.v8.%d", i))
+			}
+		}
+		return tags, true, nil
+	}
+	return nil, false, nil
 }
 
 // editCostLayoutFlags reads the room's per-block transaction-reader flags through

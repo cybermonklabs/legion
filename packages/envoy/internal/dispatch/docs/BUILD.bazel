@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 workspace_sources(name = "tree")
@@ -707,6 +708,7 @@ go_test(
         "docs_test_shard_9": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test_shard_9.tsv",
     },
     data = [
+        ":ygo_crdt_sources",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
@@ -717,7 +719,10 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":docs"],
-    env = {"GODEBUG": "checkfinalizers=1"},  # keep
+    env = {
+        "DOCS_TEST_YGO_CRDT_SOURCES": "$(rlocationpaths :ygo_crdt_sources)",
+        "GODEBUG": "checkfinalizers=1",
+    },  # keep
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
@@ -1047,4 +1052,12 @@ exports_files(
 exports_files(
     ["edits.go"],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
+# keep
+go_srcs(
+    name = "ygo_crdt_sources",
+    testonly = True,
+    external_importpaths = ["github.com/reearth/ygo/crdt"],
+    deps = ["@com_github_reearth_ygo//crdt"],
 )
