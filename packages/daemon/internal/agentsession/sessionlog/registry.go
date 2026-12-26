@@ -15,12 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// Children reads parent's children that are not detached, oldest first.
+// Children reads every child of parent, oldest first.
 func (l *PG) Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		ids = ids[:0]
-		rows, err := tx.Query(ctx, pg.Read(`select id from sessions where parent_id = $1 and not detached
+		rows, err := tx.Query(ctx, pg.Read(`select id from sessions where parent_id = $1
 			order by created_at, id`, parent))
 		if err != nil {
 			return err
@@ -111,6 +111,9 @@ func (l *PG) RegisterExecutor(ctx context.Context, r Registration) (uuid.UUID, e
 	}
 	var incarnation uuid.UUID
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if err := redactBearerErrors(ctx, tx); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, pg.Write(`select public.agentsession_register_executor($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 			r.ID, r.Incarnation, r.URL, bearerParameter{token: r.Token}, r.HostRef, r.Evidence, reasons, recordDir, namespace, name, container)).Scan(&incarnation)
 	})

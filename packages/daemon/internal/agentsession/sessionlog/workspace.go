@@ -56,7 +56,7 @@ func resolveDirectory(dir string) (string, error) {
 
 const directoryClaimsSQL = `with claims as (
 	select id, owner, root_id, workspace ->> 'dir' as dir from sessions
-		where state = 'open' and workspace ->> 'executor_id' = $1
+		where workspace ->> 'executor_id' = $1
 	union
 	select s.id, s.owner, s.root_id, started.dir from sessions s
 		cross join lateral unnest(s.open_calls) as open(call_id)

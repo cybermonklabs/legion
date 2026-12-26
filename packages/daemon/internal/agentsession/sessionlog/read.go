@@ -19,50 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// EndedFileSessions checks only the supplied sessions during executor startup
-// or after a missed notification. Normal file calls do not use this query.
-func (l *PG) EndedFileSessions(ctx context.Context, sessions []uuid.UUID) ([]uuid.UUID, error) {
-	var ended []uuid.UUID
-	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		rows, err := tx.Query(ctx, pg.Read(`select id from sessions where id = any($1::uuid[]) and state = 'ended'`, sessions))
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id uuid.UUID
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			ended = append(ended, id)
-		}
-		return rows.Err()
-	})
-	return ended, err
-}
-
-// EndedOrSetAside names those of sessions that have ended or are set aside. An executor that keeps
-// state for each session it serves drops what these name after a missed notice.
-func (l *PG) EndedOrSetAside(ctx context.Context, sessions []uuid.UUID) ([]uuid.UUID, error) {
-	var gone []uuid.UUID
-	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		rows, err := tx.Query(ctx, pg.Read(`select id from sessions where id = any($1::uuid[]) and (state = 'ended' or quarantined)`, sessions))
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id uuid.UUID
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			gone = append(gone, id)
-		}
-		return rows.Err()
-	})
-	return gone, err
-}
-
 func (l *PG) Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error {
 	return l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		var ownerText string
@@ -341,14 +297,14 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, agent,
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
 			stop_pending, held_by, reapers, awaiting_evidence, stop_cut, open_turn, pending_inputs, open_calls,
-			compact_pending, created_at, owner, ancestors, definition_origin, definition_digest,
+			compact_pending, compact_seq, created_at, owner, ancestors, definition_origin, definition_digest,
 			case when quarantined then fault_reason else '' end, fault_count,
 			case when quarantined then coalesce(unreadable_at, 0) else 0 end
 		from sessions where id = $1`, sid)).Scan(
 		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Agent,
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&h.StopPending, &h.HeldBy, &reapers, &h.AwaitingEvidence, &h.StopCut, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls,
-		&h.CompactPending, &h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt)
+		&h.CompactPending, &h.CompactSeq, &h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}

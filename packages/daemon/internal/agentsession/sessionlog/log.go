@@ -25,6 +25,12 @@ type Log interface {
 	CreateTaskChild(ctx context.Context, s SessionSpec, parentEpoch int64, task string) (uuid.UUID, error)
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
 	Head(ctx context.Context, sid uuid.UUID) (Head, error)
+	Activities(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]Activity, error)
+	StopStatus(ctx context.Context, sid uuid.UUID) (StopStatus, error)
+	StopOutcome(ctx context.Context, sid uuid.UUID, deliveryID string) (StopOutcome, error)
+	StopSettlement(ctx context.Context, sid uuid.UUID, deliveryID string) (StopSettlement, error)
+	WaitStopOutcome(ctx context.Context, sid uuid.UUID, deliveryID string) (StopOutcome, error)
+	WaitStopSettled(ctx context.Context, sid uuid.UUID, deliveryID string) (StopSettlement, error)
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
 	AppendEvidence(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, ev event.Event) (int64, error)
@@ -63,6 +69,7 @@ type AppendOpts struct {
 	IfIdle             bool
 	IfBusy             bool
 	WakeWhenAllOf      []string
+	SourceLease        *Held
 	RequireRunnable    bool
 	ObservedQuarantine *string
 	ValidateInput      func() error
@@ -130,6 +137,10 @@ type Fence struct {
 	Proof       string
 }
 
+type Activity struct {
+	Activity string
+	Waiting  int
+}
 type StopOutcome struct {
 	RequestSeq       int64
 	CompleteSeq      int64
@@ -197,6 +208,7 @@ type Head struct {
 	PendingInputs    []int64
 	OpenCalls        []string
 	CompactPending   bool
+	CompactSeq       int64
 	QuarantineReason string
 	UnreadableAt     int64
 	FaultCount       int
@@ -255,12 +267,15 @@ var (
 	ErrSuspect = errors.New("sessionlog: the session is a suspect and the driver holds another unmarked lease")
 	// ErrBusy is an AppendInput with IfIdle while a turn is open or a wake input waits for one.
 	ErrBusy = errors.New("sessionlog: the session is busy")
+	// ErrCompactionBusy refuses a distinct manual request while the previous one has no result.
+	ErrCompactionBusy = errors.New("sessionlog: a manual compaction is pending")
 	// ErrIdle is an AppendInput with IfBusy while no turn is open and no wake input waits for one.
 	ErrIdle = errors.New("sessionlog: the session is idle")
 	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the
 	// binary embeds: run `legion-harness migrate` first.
 	ErrSchemaOld         = errors.New("sessionlog: the database's schema is older than this binary's")
 	ErrStopping          = fmt.Errorf("sessionlog: a stop of the session or an ancestor is pending: %w", ErrCancelled)
+	ErrNoStop            = errors.New("sessionlog: no stop request has this delivery id")
 	ErrStopNotDone       = errors.New("sessionlog: stop completion still needs evidence")
 	ErrStaleReport       = errors.New("sessionlog: stale reaper report")
 	ErrStaleGeneration   = errors.New("sessionlog: stale reaper generation")
