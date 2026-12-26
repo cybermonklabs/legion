@@ -75,6 +75,7 @@ go_test(
         "shellcheck_test.go",
         "sqruff_test.go",
         "testmain_test.go",
+        "trace_test.go",
         "tsc_composite_test.go",
         "tsc_identity_test.go",
         "tsc_test.go",
@@ -110,6 +111,7 @@ go_test(
         "//packages/envoy/testexec",
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
+        "//tools/quality/internal/gitx",
         "//tools/quality/internal/run",
         "//tools/quality/internal/testgit",
     ] + select({
