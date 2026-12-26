@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -442,6 +443,9 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.IdentityCache = identity.NewCache(clock.Real())
 	}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
+	if cookie, ok := built.Identity.(identity.CookieIdentity); ok && cookie.Membership != nil {
+		cookie.Membership.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	}
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {

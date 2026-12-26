@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A Dispatch test process also applies `DISPATCH_TEST_OIDC_GIVE_UP` to each refresh of a
+  lapsed sign-in's membership, replacing its 15 s bound with the test's give-up moment or
+  no end for `none`. In-process router fixtures use `clocktest.TimeoutsAtGiveUp` for the
+  same membership bound, so a slow stand-in issuer is not taken for an outage before the
+  test gives up. Unset, as in every deployment, the process keeps its 15 s refresh bound.
+time: 2026-12-23T11:36:00Z
+custom:
+  Issue: INFRA-8088
