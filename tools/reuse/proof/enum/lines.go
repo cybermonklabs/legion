@@ -21,9 +21,6 @@ type lineRecord struct {
 	reads    []reuse.Read
 }
 
-// readLine reads a line back into the input it gives the proved rule, by the form Oracle.lean
-// states and by no function that renders one. A line that reads back into the input it was
-// rendered from is the line of that input alone.
 func readLine(line string) (lineInput, error) {
 	world, records, found := strings.Cut(line, "\t")
 	if !found || strings.Contains(records, "\t") {
@@ -143,10 +140,6 @@ func readField(field string) (string, error) {
 	return read.String(), nil
 }
 
-// matches holds a line's input to the request it stands for: the world is the request's own, and
-// the records are every record of the request that no rule outside the proof leaves out, in the
-// order the request holds them. It states those rules once more, by themselves, so a renderer that
-// leaves out a record it should have sent is refused here whatever the two sides then decide.
 func (w *Walker) matches(input lineInput, req reuse.Request) error {
 	world := worldOf(req)
 	if len(input.world) != len(world) {

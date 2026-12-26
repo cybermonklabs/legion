@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/tools/reuse/internal/fields"
 )
 
-// neverDecides holds each field of a request that can never change the decision, with the reason
-// it cannot. TestEveryFieldOfARequestChangesADecision holds each to that: two requests that differ
-// in it alone are decided the same, to the last field of the decision.
 var neverDecides = map[string]string{
 	".Records.unreadable[]": "a decision reads whether the store could not read a record, never which",
 	".Invalid{}.Run":        "a decision reads whether a record was withdrawn, never by which run",
@@ -29,11 +26,6 @@ type coverage struct {
 	sizes   map[string]map[int]bool
 }
 
-// cover reads groups of inputs, the first of each the one the rest were made from. It says of each
-// field whether the first of a group and another input that differs from it in that field alone are
-// decided differently, or alike, and at which places of a list; and beside, whether two inputs
-// that hold an element twice, and differ in that field of one of the two copies, are decided
-// differently. It reads what differs from the inputs, never from how they were made.
 func cover[T any](groups [][]T, named func(T) T, decided func(T) string) coverage {
 	c := coverage{
 		differs: map[string]bool{}, equal: map[string]bool{}, places: map[string]map[int]bool{},

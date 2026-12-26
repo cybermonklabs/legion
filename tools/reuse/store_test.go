@@ -1106,9 +1106,6 @@ var scheduleStores = []scheduleStore{
 	},
 }
 
-// recordShape is what a record read: each question, answered as the schedule's world answers it,
-// except the one at the place moved, which it answers otherwise. A shape that moves no read holds,
-// and one that reads nothing always does.
 type recordShape struct {
 	reads []Question
 	moved int
@@ -1440,10 +1437,6 @@ type scheduled struct {
 	atAsk    bool
 }
 
-// steps is the whole trace an invalidation must leave under one schedule, worked out from what the
-// schedule placed and never from the trace: a scan and a listing for each pass, a read for each
-// file listed, an answer for each record not seen before, and a withdrawal for each of those that
-// holds, until a pass finds no new record, the passes are used up, or the context is cancelled.
 func (s scheduled) steps() []string {
 	trace := []string{}
 	cancelled, asked := false, false
@@ -1536,6 +1529,12 @@ func withdrewEveryHolding(held Invalidations, records []Record, holds map[Record
 	return true
 }
 
+// TestInvalidateUnderEverySchedule places a write, or a cancellation and a write, at each step of
+// an invalidation in turn, for each store, over worlds of records that read nothing, one question
+// and two, and holds what the invalidation did to what the schedule placed. The steps it takes are
+// held to a whole trace worked out from the schedule and never from the steps themselves, so a
+// step the store no longer takes, or takes elsewhere, fails; and for the directory store the files
+// under its root are held to one beside another for each record, each withdrawal and no more.
 func TestInvalidateUnderEverySchedule(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()

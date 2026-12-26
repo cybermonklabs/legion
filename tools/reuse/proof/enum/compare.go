@@ -88,7 +88,9 @@ func (p Part) Requests() int {
 //
 // Each line is read back and held to the request it was rendered from, and the class it gives to
 // the class of that request, so a line that leaves out or changes what its request holds fails
-// here, also where the proved rule and the decision would still agree over it.
+// here, also where the proved rule and the decision would still agree over it. The reader of a line
+// shares no code with its renderer, and the rules that leave a record out of a line are stated
+// once more where a line is held to its request.
 func (w *Walker) Compare(part Part, known map[string]Outcome, prove func(lines []string) ([]Outcome, error)) (Comparison, error) {
 	return w.compare(instruments{line: w.Line, decide: reuse.Decide}, part, known, prove)
 }

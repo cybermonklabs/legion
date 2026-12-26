@@ -563,8 +563,6 @@ func everyCallerValueIsCopied(t *testing.T, shape func(Request) Request) {
 	}
 }
 
-// callerEdits are the changes a call makes to a field: everything behind it changed and every
-// entry of a map gone, and for the invalidations also every record of the request withdrawn.
 func callerEdits(field string) []func(records []Record, target reflect.Value) {
 	edits := []func([]Record, reflect.Value){func(_ []Record, target reflect.Value) { changeBehind(target, "") }}
 	if field == "Invalid" {
@@ -596,9 +594,6 @@ func (m *mutatingAnswers) Answer(q Question) Answer {
 	return answer
 }
 
-// copyDrivers are the calls a decision makes into its caller. follows names the fields that an
-// edit made from inside a call still moves, given whether the call is the last of its kind: the
-// answers of the questions not asked yet, and the trust of the writers not asked about yet.
 var copyDrivers = []struct {
 	name    string
 	install func(req *Request, call int, edit func()) (calls func() int)

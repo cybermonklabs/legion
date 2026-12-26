@@ -58,11 +58,6 @@ func (w *Walker) startingRequests() []reuse.Request {
 	}
 }
 
-// fieldRequests returns the requests that each differ from one starting request in one place, the
-// starting request first in its group. The places come from fields.Edits, which reads them from
-// the type of the request, so a field added to an input type is changed here with no edit to this
-// file. A record whose content was changed is sent under the identity it had, which it left, and
-// under the identity of its new content.
 func (w *Walker) fieldRequests() [][]reuse.Request {
 	starting := w.startingRequests()
 	values := fields.Values{}

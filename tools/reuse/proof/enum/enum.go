@@ -73,7 +73,9 @@ const (
 	// Fields holds the starting requests of fields.go and each request that differs from one of
 	// them in one place: a field, an element more or less of a list or a map, an element beside a
 	// changed copy of itself, or two neighbours swapped. The places are read from the type of a
-	// request, so the count moves with the types, and a type that gains a field moves it.
+	// request, so the count moves with the types, and a type that gains a field moves it. A record
+	// whose content was changed is sent under the identity it had, which it left and which makes
+	// it unreadable, and under the identity of its new content.
 	Fields = 8236
 	// Triples holds every ordered triple of record classes, over three questions.
 	Triples = 2 * Classes * Classes * Classes

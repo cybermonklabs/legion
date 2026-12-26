@@ -314,8 +314,6 @@ func sortedKeys(m reflect.Value) []reflect.Value {
 	return keys
 }
 
-// held returns the value as one that can be read and set whole: one that lies in memory is read
-// there, whether or not its name is exported, and any other is copied into memory of its own.
 func held(v reflect.Value) reflect.Value {
 	if v.CanAddr() {
 		return reflect.NewAt(v.Type(), v.Addr().UnsafePointer()).Elem()
