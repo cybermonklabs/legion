@@ -38,8 +38,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-//     for every other (refuseStatusChangeKey).
-
 const (
 	keyedAnswerKept   = 1 << 20
 	keyedBodyInMemory = 1 << 20
@@ -62,9 +60,8 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay  keyedReplay
-	resumes bool
-	// as every route does (refuseKeyed).
+	replay                 keyedReplay
+	resumes                bool
 	refuse                 func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	reread                 keyedReread
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
@@ -460,8 +457,6 @@ func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern strin
 		digest.Write(length[:binary.PutUvarint(length[:], uint64(len(value)))])
 		io.WriteString(digest, value)
 	}
-	// none, is the key reused (spec R4), spelled as withinGoingRun admits it (goingRunNamed) where
-	// it names one, and as sent, its values joined, where it names none withinGoingRun admits. It
 	if runs := r.Header.Values(contracts.GoingRunHeader); len(runs) > 0 {
 		run, ok := goingRunNamed(runs)
 		if !ok {
@@ -521,7 +516,6 @@ func preparedKeyedRequestOf(r *http.Request) *preparedKeyedRequest {
 	return prepared
 }
 
-// keyedRequestInspector establishes the body's writer before the key can release a success.
 type keyedRequestInspector func(r *http.Request, discarded bool) (established bool, refusal error)
 
 func (s *server) prepareKeyedRequest(
@@ -641,7 +635,6 @@ func (read *keyedDigestReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// The read's deadline stays for a body that stops arriving or passes the route's limit.
 func (s *server) discardKeyedRequest(w http.ResponseWriter, r *http.Request, mounted apiRoute, prepared *preparedKeyedRequest, inspect func()) {
 	digest := sha256.New()
 	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, patternWildcards(mounted.Pattern))
@@ -885,7 +878,6 @@ func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (boo
 	return inFlight, nil
 }
 
-// this layer (withinGoingRun, refuseUploadToAClosedIssue) leaves a repeat to be answered as its
 func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string) (bool, error) {
 	var answers bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -1213,7 +1205,6 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	s.refuseAnswerNotKept(w, r, route, held, message)
 }
 
-// refuseAnswerNotKept keeps the original status, even for a successful write.
 func (s *server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, message string) {
 	if route.refuse == nil {
 		writeErrorAt(w, r, apicode.AnswerNotKept, *held.status, message)
