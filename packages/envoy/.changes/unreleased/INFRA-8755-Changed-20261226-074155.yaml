@@ -7,6 +7,8 @@ body: |-
   No stored table layout or migration changes.
   The file-read cancellation test stops its fake clock at the read's cutoff so an unfinished
   advance cannot expire the evaluator notification's separate timeout.
+  The readiness lock-wait test watches its checks event's backend behind the sweep, so
+  an earlier locking statement cannot hide the wait.
 time: 2026-12-26T07:41:55Z
 custom:
   Issue: INFRA-8755
