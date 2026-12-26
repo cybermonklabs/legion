@@ -20,6 +20,7 @@ class ConnectionBoundaryTest(unittest.TestCase):
             "host=127.0.0.1 service=''",
             f"host=127.0.0.1 service='{marker}'",
             "postgresql://127.0.0.1/db?service=",
+            "postgresql://127.0.0.1/db?%73ervice=",
             f"postgresql://127.0.0.1/db?%73ervice={marker}",
         ):
             with self.subTest(dsn=dsn):

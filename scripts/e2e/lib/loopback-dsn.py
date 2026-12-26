@@ -133,8 +133,6 @@ def parsed(library, dsn):
     message = ctypes.c_char_p()
     options = library.PQconninfoParse(dsn, ctypes.byref(message))
     if not options:
-
-
         raise Refusal("is no connection string libpq can parse")
     read = {}
     index = 0

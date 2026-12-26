@@ -83,7 +83,7 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
   had_runner_temp=1
   RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/browser.XXXXXX")
 else
-  RUNNER_TEMP=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
+  RUNNER_TEMP=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-e2e.XXXXXX")
 fi
 export RUNNER_TEMP
 work=$RUNNER_TEMP
@@ -103,6 +103,7 @@ readiness=
 ready_bound=
 browser=
 reporter=
+port_keeper=
 
 end_child() {
   local stat=
@@ -179,6 +180,7 @@ finish() {
   if [ -n "$store" ]; then
     end_child KILL "$store"
   fi
+  [ -z "$port_keeper" ] || end_child TERM "$port_keeper"
   for job in $(jobs -p); do end_child KILL "$job"; done
   "$scripts/dispatch-browser-shard-record.sh" || cleanup_status=$?
   if [ -f "$RUNNER_TEMP/playwright-log.txt" ]; then
@@ -234,8 +236,14 @@ for project in ${projects//$'\n'/ }; do
 done
 [ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the full lane names no $stack project" >&2; exit 1; }
 projects=${stack_projects[*]}
-python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py" > "$RUNNER_TEMP/ports"
-IFS= read -r ports < "$RUNNER_TEMP/ports" || :
+coproc BROWSER_PORTS { exec python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py"; }
+port_keeper=${BROWSER_PORTS_PID:-}
+port_fd=${BROWSER_PORTS[0]:-}
+if [ -z "$port_keeper" ] || [ -z "$port_fd" ] ||
+  ! IFS= read -r ports <&"$port_fd"; then
+  echo "::error::the target's loopback port keeper did not publish its ports" >&2
+  exit 1
+fi
 read -r master master_grpc filer filer_grpc volume volume_grpc s3 s3_grpc stub extra <<< "$ports"
 for port in "$master" "$master_grpc" "$filer" "$filer_grpc" "$volume" "$volume_grpc" "$s3" "$s3_grpc" "$stub"; do
   [[ $port =~ ^[1-9][0-9]*$ ]] || { echo "::error::port allocator returned invalid ports: $ports" >&2; exit 1; }
@@ -249,7 +257,11 @@ store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
   -volume.port="$volume" -volume.port.grpc="$volume_grpc"
   -s3.port="$s3" -s3.port.grpc="$s3_grpc")
 
-workers=4
+workers=${DISPATCH_E2E_CPU_BUDGET:-}
+[[ $workers =~ ^[1-9][0-9]*$ ]] || {
+  echo "::error::DISPATCH_E2E_CPU_BUDGET must give the target's CPU reservation, its worker count, not '$workers'" >&2
+  exit 2
+}
 
 if [ "$stack" = real ]; then
 
@@ -264,6 +276,7 @@ export DISPATCH_E2E_FILE_STORE_STACK_BUCKETS=$stack_buckets
 store_collections=$filer_collection,$DISPATCH_E2E_FILE_STORE_BUCKET,$stack_buckets
 mkdir -p "$RUNNER_TEMP/weed"
 weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
+  -filer.localSocket="$RUNNER_TEMP/filer.sock" -s3.localSocket="$RUNNER_TEMP/s3.sock" \
   -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
   -master.raftHashicorp -master.raftBootstrap -filer.collection="$filer_collection" \
   > "$RUNNER_TEMP/weed.log" 2>&1 &
