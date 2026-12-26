@@ -4,7 +4,7 @@ It must fail the named readiness-put observation:
 
 --- a/packages/envoy/internal/fanout/service/readiness.go
 +++ b/packages/envoy/internal/fanout/service/readiness.go
-@@ -99,7 +99,7 @@
+@@ -104,7 +104,7 @@
  		if oldest.IsZero() || liveness.Time.Before(oldest) {
  			oldest = liveness.Time
  		}

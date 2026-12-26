@@ -100,7 +100,7 @@ func (s *Service) serving(ctx context.Context) error {
 		cancel := s.cancelServing
 		s.mu.Unlock()
 		if cancel != nil {
-			cancel()
+			cancel(err)
 		}
 	}
 	return err
@@ -152,6 +152,9 @@ func (s *Service) serveOnce(ctx context.Context) error {
 	if err := s.serving(ctx); err != nil {
 		return err
 	}
+	if err := s.arm.ClockSkew().Held(); err != nil {
+		return err
+	}
 	moveBack, err := s.subscribeMoveBack(ctx)
 	if err != nil {
 		return err
@@ -161,15 +164,5 @@ func (s *Service) serveOnce(ctx context.Context) error {
 	}
 	s.report(listenerwire.HealthHealthy, "")
 	s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
-	readinessCtx, stopReadiness := context.WithCancel(ctx)
-	readinessDone := make(chan struct{})
-	go func() {
-		defer close(readinessDone)
-		s.readiness(readinessCtx, s.readinessEvery, s.clock)
-	}()
-	defer func() {
-		stopReadiness()
-		<-readinessDone
-	}()
 	return s.arm.Run(ctx)
 }

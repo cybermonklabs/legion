@@ -1397,6 +1397,20 @@ func (p *Partition) Drain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return p.deleteLiveness(ctx)
+}
+
+// Release hands back deliveries and deletes this owner's liveness without committing progress,
+// after its run has returned.
+func (p *Partition) Release(ctx context.Context) error {
+	p.Close()
+	<-p.halted
+	p.release()
+	p.owner.Release()
+	return p.deleteLiveness(ctx)
+}
+
+func (p *Partition) deleteLiveness(ctx context.Context) error {
 	liveness, err := p.js.KeyValue(ctx, topology.FanoutLivenessBucket)
 	if err != nil {
 		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)

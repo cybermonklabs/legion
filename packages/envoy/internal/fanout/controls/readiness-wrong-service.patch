@@ -4,7 +4,7 @@ It must fail the named readiness-put observation:
 
 --- a/packages/envoy/internal/fanout/service/readiness.go
 +++ b/packages/envoy/internal/fanout/service/readiness.go
-@@ -77,7 +77,7 @@
+@@ -82,7 +82,7 @@
  	defer cancel()
  	state := "KV_" + topology.FanoutStateBucket
  	live := "KV_" + topology.FanoutLivenessBucket

@@ -130,8 +130,8 @@
 // Past half of contracts.ClockSkewBound in magnitude the replica logs an alert. Past the bound every
 // owner of the replica holds its writes: no copy, marker, state batch with its checkpoint, fence
 // refresh, control record or registration confirmation is sent, each answers ErrClockSkewHold, no
-// owner stops, and each source that owes one stays unsettled, until a later reading is back within
-// the bound. The owners' liveness renewals go on, so the replica keeps its partitions through it.
+// owner stops, and each source that owes one stays unsettled, until a later reading is below half
+// the bound. The production service releases owned partitions on a hold instead of keeping them.
 //
 // # Liveness
 //

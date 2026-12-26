@@ -75,6 +75,9 @@ func (s *Service) readinessBody(ctx context.Context) ([]byte, error) {
 	if s.Health().Status != listenerwire.HealthHealthy {
 		return nil, fmt.Errorf("service: the replica is not healthy")
 	}
+	if err := s.serving(ctx); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, storeReadTimeout)
 	defer cancel()
 	state := "KV_" + topology.FanoutStateBucket

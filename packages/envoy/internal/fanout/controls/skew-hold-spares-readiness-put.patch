@@ -1,0 +1,38 @@
+Control skew-hold-spares-readiness-put lets only the readiness batch bypass the clock-skew hold during delayed release.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAReplicaPastTheSkewBoundHandsItsPartitionsToAReplicaWhoseClockHolds/delayed-liveness-delete$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/readiness.go
++++ b/packages/envoy/internal/fanout/service/readiness.go
+@@ -69,9 +69,6 @@
+ }
+ 
+ func (s *Service) readinessBody(ctx context.Context) ([]byte, error) {
+-	if err := s.arm.ClockSkew().Held(); err != nil {
+-		return nil, err
+-	}
+ 	if s.Health().Status != listenerwire.HealthHealthy {
+ 		return nil, fmt.Errorf("service: the replica is not healthy")
+ 	}
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -425,8 +425,8 @@
+ 	if o.cfg.Partition != 0 {
+ 		return errors.New("store: only partition zero puts readiness")
+ 	}
+-	if err := o.cfg.ClockSkew.Held(); err != nil {
+-		return err
++	if false {
++		return nil
+ 	}
+ 	if stop := o.stopped.Load(); stop != nil {
+ 		return stop
+@@ -468,7 +468,7 @@
+ 	if o.pending == nil {
+ 		return o.storePointLocked(ctx)
+ 	}
+-	if err := o.cfg.ClockSkew.Held(); err != nil {
++	if err := o.cfg.ClockSkew.Held(); err != nil && o.pending.state["readiness"] == nil {
+ 		return err
+ 	}
+ 	entries := make([]batchEntry, 0, len(o.pending.state)+1)

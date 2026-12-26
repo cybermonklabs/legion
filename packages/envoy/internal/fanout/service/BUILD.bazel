@@ -13,6 +13,7 @@ go_library(
         "readiness.go",
         "service.go",
         "settings.go",
+        "skew.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/service",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -47,6 +48,7 @@ go_test(
         "pinned_hubcheck_live_test.go",
         "resolver_live_test.go",
         "rig_live_test.go",
+        "skew_live_test.go",
     ],
     deadline = 600,  # keep
     # Every test file of the package is //go:build natslive, so the target is the natslive build of

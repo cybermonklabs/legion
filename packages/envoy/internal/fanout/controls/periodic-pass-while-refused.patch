@@ -14,7 +14,7 @@ It must fail the named assertion:
  		cancel := s.cancelServing
  		s.mu.Unlock()
  		if cancel != nil {
- 			cancel()
+ 			cancel(err)
  		}
 +	}
 +	s.mu.Lock()

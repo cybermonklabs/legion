@@ -1,0 +1,15 @@
+Control skew-hold-keeps-partitions holds writes but keeps the first replica renewing and owning its partitions.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAReplicaPastTheSkewBoundHandsItsPartitionsToAReplicaWhoseClockHolds/release-and-hysteresis$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/skew.go
++++ b/packages/envoy/internal/fanout/service/skew.go
+@@ -26,7 +26,7 @@
+ 				s.mu.Lock()
+ 				stop := s.cancelServing
+ 				s.mu.Unlock()
+-				if stop != nil {
++				if false && stop != nil {
+ 					stop(held)
+ 				}
+ 			}

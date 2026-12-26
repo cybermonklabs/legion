@@ -1,0 +1,15 @@
+Control skew-recontend-at-s clears the hold at S instead of below S/2.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAReplicaPastTheSkewBoundHandsItsPartitionsToAReplicaWhoseClockHolds/release-and-hysteresis$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/store/skew.go
++++ b/packages/envoy/internal/fanout/store/skew.go
+@@ -84,7 +84,7 @@
+ 		s.held = fmt.Errorf("%w: %s's leader answered %s from fan-out's clock", ErrClockSkewHold, r.Stream, r.Skew)
+ 		s.log.Error("fan-out's clock is past the skew bound from a NATS server's; writes stay held until a reading is below half the bound",
+ 			"stream", r.Stream, "skew", r.Skew, "bound", contracts.ClockSkewBound, "error", s.held)
+-	case magnitude < contracts.ClockSkewBound/2 && s.held != nil:
++	case magnitude < contracts.ClockSkewBound && s.held != nil:
+ 		s.held = nil
+ 		s.log.Info("fan-out's clock is below half the skew bound; the replica may contend again",
+ 			"stream", r.Stream, "skew", r.Skew, "bound", contracts.ClockSkewBound)

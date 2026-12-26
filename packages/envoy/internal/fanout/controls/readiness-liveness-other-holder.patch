@@ -4,7 +4,7 @@ It must fail the named readiness-put observation:
 
 --- a/packages/envoy/internal/fanout/service/readiness.go
 +++ b/packages/envoy/internal/fanout/service/readiness.go
-@@ -93,7 +93,7 @@
+@@ -98,7 +98,7 @@
  			return nil, err
  		}
  		held, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](liveness.Data)

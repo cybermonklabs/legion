@@ -4,7 +4,7 @@ It must fail the named readiness-put observation:
 
 --- a/packages/envoy/internal/fanout/service/readiness.go
 +++ b/packages/envoy/internal/fanout/service/readiness.go
-@@ -85,7 +85,7 @@
+@@ -90,7 +90,7 @@
  			return nil, err
  		}
  		record, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](owner.Data)

@@ -1062,6 +1062,15 @@ The writer alone fills the health body's service, partition count and canonical 
 Ownership and public progress readers use the exact readiness key's direct get and enforce the shared freshness and ownership contract.
 The post-deploy reader uses a leader stream-message read and judges the same body by its server-stored time.
 
+## Fan-out clock skew
+
+The replica's `envoy_fanout_clock_skew_seconds` gauge reports the newest server-minus-replica clock reading in seconds, with no labels.
+Past the five-minute skew bound, the service holds writes and releases its owned partitions by returning deliveries and deleting only liveness keys that still name those owners.
+Release commits no checkpoint, and partition zero publishes no readiness while held, including while a liveness delete waits.
+The service keeps reading ENVOY_NOTIFICATIONS at its leader once each liveness-read interval after it has released every partition.
+It resumes contention only after a reading is strictly below half the skew bound.
+Another replica whose clock is within the bound can take the released partitions; if every replica is held, none resumes copying.
+
 ## Restoring fan-out's stores
 
 After a restore of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or `envoy_fanout`, fan-out rebuilds each registered context's mailbox through the restore boundary.

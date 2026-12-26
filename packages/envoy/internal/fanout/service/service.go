@@ -28,6 +28,10 @@
 // closes owners without a checkpoint or liveness delete, and removes request subscriptions.
 // A publish already handed to nats.go before a reconnect can still land; the gate refuses the next
 // write rather than claiming to undo that publish.
+//
+// Past contracts.ClockSkewBound, the service stops serving, releases owned partitions without a
+// held commit, samples ENVOY_NOTIFICATIONS at its leader each liveness interval, and contends
+// again only after a reading below half the bound.
 package service
 
 import (
@@ -237,7 +241,9 @@ type Service struct {
 	readinessEvery time.Duration
 	clock          clock.Clock
 	hub            hubCheck
-	cancelServing  context.CancelFunc
+	cancelServing  context.CancelCauseFunc
+	skewChanged    chan struct{}
+	skewEvery      time.Duration
 }
 
 // Run starts the service on conn, the replica's storage connection as fan-out's storage user
@@ -279,6 +285,12 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	if s.arm, err = scan.New(conn, cfg); err != nil {
 		return nil, err
 	}
+	registry.NewFloatGaugeFunc("envoy_fanout_clock_skew_seconds", "Newest server-minus-replica clock skew in seconds.", func() float64 {
+		reading, _ := s.arm.ClockSkew().Reading()
+		return reading.Skew.Seconds()
+	})
+	s.skewChanged = make(chan struct{}, 1)
+	s.skewEvery = opts.ContendEvery
 	stopped, cancel := serviceboot.FromStop(context.Background(), s.stop)
 	ctx, failRun := context.WithCancelCause(stopped)
 	s.failRun = failRun
@@ -294,6 +306,16 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		defer func() {
 			stopWatch()
 			<-watchDone
+		}()
+		skewCtx, stopSkew := context.WithCancel(ctx)
+		skewDone := make(chan struct{})
+		go func() {
+			defer close(skewDone)
+			s.watchSkew(skewCtx)
+		}()
+		defer func() {
+			stopSkew()
+			<-skewDone
 		}()
 		<-watched
 		s.run(ctx)
@@ -329,17 +351,34 @@ func (s *Service) serve(ctx context.Context) error {
 	if err := s.hooks.freeze(); err != nil {
 		return err
 	}
+	readinessCtx, stopReadiness := context.WithCancel(ctx)
+	readinessDone := make(chan struct{})
+	go func() {
+		defer close(readinessDone)
+		s.readiness(readinessCtx, s.readinessEvery, s.clock)
+	}()
+	defer func() {
+		stopReadiness()
+		<-readinessDone
+	}()
 	for {
 		if err := s.awaitHub(ctx); err != nil {
 			return err
 		}
-		serving, stopServing := context.WithCancel(ctx)
+		if err := s.awaitSkew(ctx); err != nil {
+			return err
+		}
+		serving, stopServing := context.WithCancelCause(ctx)
 		s.mu.Lock()
 		s.cancelServing = stopServing
 		s.mu.Unlock()
 		err := s.serveOnce(serving)
+		cause := context.Cause(serving)
 		interrupted := serving.Err() != nil
-		stopServing()
+		if errors.Is(err, store.ErrClockSkewHold) {
+			cause, interrupted = err, true
+		}
+		stopServing(nil)
 		s.mu.Lock()
 		s.cancelServing = nil
 		s.mu.Unlock()
@@ -349,7 +388,16 @@ func (s *Service) serve(ctx context.Context) error {
 		if !interrupted {
 			return err
 		}
-		s.arm.Close()
+		if errors.Is(cause, store.ErrClockSkewHold) {
+			if err := s.arm.Release(ctx); err != nil {
+				if s.hubError() == nil {
+					return err
+				}
+				s.arm.Close()
+			}
+		} else {
+			s.arm.Close()
+		}
 	}
 }
 
@@ -520,6 +568,9 @@ func (s *Service) Drain(ctx context.Context) error {
 	if s.hubError() != nil {
 		s.arm.Close()
 		return nil
+	}
+	if s.arm.ClockSkew().Held() != nil {
+		return s.arm.Release(ctx)
 	}
 	return s.arm.Drain(ctx)
 }

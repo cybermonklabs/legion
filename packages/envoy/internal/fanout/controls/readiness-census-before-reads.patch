@@ -4,9 +4,9 @@ It must fail the named readiness-put observation:
 
 --- a/packages/envoy/internal/fanout/service/readiness.go
 +++ b/packages/envoy/internal/fanout/service/readiness.go
-@@ -73,11 +73,13 @@
- 	if s.Health().Status != listenerwire.HealthHealthy {
- 		return nil, fmt.Errorf("service: the replica is not healthy")
+@@ -78,11 +78,13 @@
+ 	if err := s.serving(ctx); err != nil {
+ 		return nil, err
  	}
 -	ctx, cancel := context.WithTimeout(ctx, storeReadTimeout)
 -	defer cancel()
@@ -20,7 +20,7 @@ It must fail the named readiness-put observation:
  	var oldest time.Time
  	for p := range s.settings.Partitions {
  		owner, err := s.client.LastBySubject(ctx, state, "$KV."+topology.FanoutStateBucket+"."+store.OwnerKey(p))
-@@ -101,10 +103,6 @@
+@@ -106,10 +108,6 @@
  		}
  		body.OwnerPhases = append(body.OwnerPhases, listenerwire.FanoutOwnerPhase{Slot: listenerwire.PartitionToken(p), Phase: string(record.Phase)})
  	}

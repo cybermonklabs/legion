@@ -820,6 +820,29 @@ func (a *Arm) Drain(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// Release relinquishes every partition after Run returns, without committing held progress.
+func (a *Arm) Release(ctx context.Context) error {
+	if a.running.Load() {
+		return errors.New("scan: the arm releases only once Run has returned")
+	}
+	a.mu.Lock()
+	owned := maps.Clone(a.owned)
+	a.mu.Unlock()
+	for _, p := range owned {
+		p.Close()
+	}
+	var errs []error
+	for _, partition := range slices.Sorted(maps.Keys(owned)) {
+		p := owned[partition]
+		errs = append(errs, p.Release(ctx))
+		a.mu.Lock()
+		delete(a.owned, partition)
+		a.ended.add(p.Counts())
+		a.mu.Unlock()
+	}
+	return errors.Join(errs...)
+}
+
 // Close ends ownership without committing checkpoints or deleting liveness keys, after Run returns.
 func (a *Arm) Close() {
 	a.mu.Lock()

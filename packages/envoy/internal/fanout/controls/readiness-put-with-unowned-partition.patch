@@ -4,7 +4,7 @@ It must fail the named readiness-put observation:
 
 --- a/packages/envoy/internal/fanout/service/readiness.go
 +++ b/packages/envoy/internal/fanout/service/readiness.go
-@@ -88,6 +88,10 @@
+@@ -93,6 +93,10 @@
  		if err != nil || nats.Header(owner.Header).Get("KV-Operation") != "" || record.Phase != listenerwire.FanoutPhaseActive {
  			return nil, fmt.Errorf("service: partition %d has no active owner: %v", p, err)
  		}
