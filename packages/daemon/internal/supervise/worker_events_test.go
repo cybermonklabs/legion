@@ -34,13 +34,13 @@ func TestEverySentPromptQueuesItsReason(t *testing.T) {
 		return nil
 	}
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	h.reach(StateIdle)
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	h.relaunched()
 	h.m.Wait()
 	prompts := h.prompts()
@@ -114,7 +114,7 @@ func TestPromptResultReportsRefusalAndTransportError(t *testing.T) {
 				return nil
 			}
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -140,7 +140,7 @@ func TestUnreturnedPromptHasNoResult(t *testing.T) {
 		return nil
 	}
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -209,7 +209,7 @@ func storedResults(t *testing.T, failures int, failure error, joins bool) (store
 		}
 	}
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -312,7 +312,7 @@ func TestAnOwedResultIsStoredOnlyAfterItsOwnOutcome(t *testing.T) {
 				}
 			}
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -369,7 +369,7 @@ func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 			return f.Sync()
 		}
 		c := queuedClaim()
-		if err := h.store.PutClaim(h.ctx, c); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		h.start(c)
@@ -449,7 +449,7 @@ func TestRegistrationKeepsThePodsWorkerImageAndTakesAnUnreadOne(t *testing.T) {
 			h.deps.WorkerEvent = func(context.Context, workerevent.Event) error { return nil }
 			h.deps.Runtime = imageRuntime{Runtime: h.rt, images: tc.images}
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -468,7 +468,7 @@ func TestLaunchMetadataSurvivesDaemonRestartBeforeRegistration(t *testing.T) {
 	h.deps.WorkerEvent = func(context.Context, workerevent.Event) error { return nil }
 	h.deps.WorkerRelease = "v1"
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -507,7 +507,7 @@ func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing
 	h.specs.runsPlanRole("claude-opus-4-5")
 	c := queuedClaim()
 	c.Token, c.Role = h.token, planned
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
