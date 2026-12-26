@@ -11,7 +11,6 @@ export interface ReviewSeed {
   readonly projectDocumentSlug: string;
   readonly issueArtifactSlug: string;
   readonly priority: string;
-  readonly deliveryQuery: string;
   readonly readMarks: SeededReadMarks;
 }
 
@@ -345,14 +344,6 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: bothLayers,
-    name: "delivery",
-    path: (seed) => `/delivery?${seed.deliveryQuery}`,
-    pattern: "/delivery",
-    ready: (page) => [page.getByTestId("delivery-chart").locator("canvas").first()],
-  },
-  {
-    kind: "reviewed",
-    layers: bothLayers,
     name: "person",
     path: (seed) => `/people/${encodeURIComponent(seed.person)}`,
     pattern: "/people/:login",
@@ -392,16 +383,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "project-delivery",
     pattern: "/projects/:key/delivery",
     reason:
-      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
-      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
+      "It redirects to /projects/:key/issues, which the project-issues entry already reviews " +
+      "(e2e/pipeline.e2e.ts).",
   },
   {
     kind: "excluded",
     name: "project-pipeline",
     pattern: "/projects/:key/pipeline",
     reason:
-      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
-      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
+      "It redirects to /projects/:key/issues, which the project-issues entry already reviews " +
+      "(e2e/pipeline.e2e.ts).",
   },
   {
     kind: "excluded",
@@ -473,6 +464,13 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/replies",
     reason:
       "It opens the Inbox with Threads selected (ROUTES in web/src/route-data.ts), which the `inbox` entry reviews.",
+  },
+  {
+    kind: "excluded",
+    name: "delivery-redirect",
+    pattern: "/delivery",
+    reason:
+      "It opens the Inbox (ROUTES in web/src/route-data.ts), which the `inbox` entry reviews (e2e/pipeline.e2e.ts).",
   },
   {
     kind: "reviewed",

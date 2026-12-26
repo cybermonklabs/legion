@@ -8,7 +8,6 @@ import { type HeldNotifications, holdNotifications, recordCommits } from "../../
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
-import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
 import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -61,6 +60,26 @@ function renderForm({
     </QueryClientProvider>
   );
   return queryClient;
+}
+
+function renderStored(first: DeliverySettings) {
+  const unanswered = spyOn(api, "getDeliverySettings").mockReturnValue(new Promise(() => {}));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const read = (next: DeliverySettings) =>
+    act(() => {
+      queryClient.setQueryData(deliverySettingsQuery().queryKey, next);
+    });
+  read(first);
+  renderForm({ inMain: true, queryClient });
+  return {
+    queryClient,
+    read,
+    release: () => {
+      cleanup();
+      queryClient.clear();
+      unanswered.mockRestore();
+    },
+  };
 }
 
 function field(label: string): HTMLInputElement | HTMLTextAreaElement {
@@ -132,7 +151,6 @@ test("Save sends the fields trimmed and each list split into its entries", async
 
   try {
     const queryClient = renderForm();
-    const reads = seedDeliveryReads(queryClient);
     const invalidate = spyOn(queryClient, "invalidateQueries");
     await screen.findByRole("button", { name: "Save delivery settings" });
 
@@ -164,11 +182,8 @@ test("Save sends the fields trimmed and each list split into its entries", async
     await waitFor(() =>
       expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
         ["delivery-settings"],
-        ["delivery"],
       ])
     );
-    expect(queryClient.getQueryState(reads.run)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(reads.live)?.isInvalidated).toBe(false);
   } finally {
     cleanup();
     getDeliverySettings.mockRestore();
@@ -212,9 +227,7 @@ test("the three optional pipeline job names round-trip, and an emptied one saves
       "The staging end-to-end job, as a deploy run lists it (optional)"
     );
     expect(field("Staging deploy job").placeholder).toBe("The staging deploy job (optional)");
-    expect(field("PR checks roll-up job").placeholder).toBe(
-      "The PR-checks roll-up job the failing-jobs table leaves out (optional)"
-    );
+    expect(field("PR checks roll-up job").placeholder).toBe("The PR-checks roll-up job (optional)");
     expect(field("Staging end-to-end job").required).toBe(false);
 
     await replace(user, "Staging deploy job", " staging-release / go ");
@@ -337,78 +350,54 @@ test("a refused save shows the server's message as it wrote it, and the draft st
 
 test("another writer's save keeps the fields the reader changed and refreshes the rest", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const form = (initial: DeliverySettings) => (
-    <QueryClientProvider client={queryClient}>
-      <DeliverySettingsForm initial={initial} />
-    </QueryClientProvider>
-  );
-  const view = render(form(record));
+  const form = renderStored(record);
   try {
     await replace(user, "Deploy workflow", ".github/workflows/ship.yml");
-    view.rerender(
-      form({ ...record, deploy_repo: "acme/gadgets", updated_at: "2026-10-08T12:00:00Z" })
-    );
+    form.read({ ...record, deploy_repo: "acme/gadgets", updated_at: "2026-10-08T12:00:00Z" });
     expect(field("Deploy workflow").value).toBe(".github/workflows/ship.yml");
     expect(field("Deploy repository").value).toBe("acme/gadgets");
   } finally {
-    cleanup();
+    form.release();
   }
 });
 
 test("a list saved with a trailing line break follows the record, and shows a later writer's change", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const form = (initial: DeliverySettings) => (
-    <QueryClientProvider client={queryClient}>
-      <DeliverySettingsForm initial={initial} />
-    </QueryClientProvider>
-  );
   const saved = {
     ...record,
     population_authors: ["alice", "bob"],
     updated_at: "2026-10-08T12:00:00Z",
   };
   const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
-  const view = render(form(record));
+  const form = renderStored(record);
   try {
     await replace(user, "Population authors", "alice\nbob\n");
     await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
     await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-    view.rerender(form(saved));
+    await waitFor(() => expect(form.queryClient.isMutating()).toBe(0));
+    form.read(saved);
     expect(field("Population authors").value).toBe("alice\nbob");
-    view.rerender(
-      form({
-        ...saved,
-        population_authors: ["alice", "bob", "carol"],
-        updated_at: "2026-10-09T12:00:00Z",
-      })
-    );
+    form.read({
+      ...saved,
+      population_authors: ["alice", "bob", "carol"],
+      updated_at: "2026-10-09T12:00:00Z",
+    });
     expect(field("Population authors").value).toBe("alice\nbob\ncarol");
   } finally {
-    cleanup();
+    form.release();
     putDeliverySettings.mockRestore();
   }
 });
 
 test("another writer's save keeps the line break a reader typed after a list's last entry", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const form = (initial: DeliverySettings) => (
-    <QueryClientProvider client={queryClient}>
-      <DeliverySettingsForm initial={initial} />
-    </QueryClientProvider>
-  );
   const stored = { ...record, population_authors: ["alice", "bob"] };
   const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(stored);
-  const view = render(form(stored));
+  const form = renderStored(stored);
   try {
     await user.type(field("Population authors"), "{Enter}");
     expect(field("Population authors").value).toBe("alice\nbob\n");
-    view.rerender(
-      form({ ...stored, deploy_repo: "acme/gadgets", updated_at: "2026-10-08T12:00:00Z" })
-    );
+    form.read({ ...stored, deploy_repo: "acme/gadgets", updated_at: "2026-10-08T12:00:00Z" });
     expect(field("Population authors").value).toBe("alice\nbob\n");
     await user.keyboard("carol");
     expect(field("Population authors").value).toBe("alice\nbob\ncarol");
@@ -419,7 +408,7 @@ test("another writer's save keeps the line break a reader typed after a list's l
       population_authors: ["alice", "bob", "carol"],
     });
   } finally {
-    cleanup();
+    form.release();
     putDeliverySettings.mockRestore();
   }
 });
@@ -618,27 +607,19 @@ test("a landed save's fields show its answer before the read its landing started
 
 test("a refused save keeps a list's trailing line break over another writer's record of that list", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const form = (initial: DeliverySettings) => (
-    <QueryClientProvider client={queryClient}>
-      <DeliverySettingsForm initial={initial} />
-    </QueryClientProvider>
-  );
   const stored = { ...record, population_authors: ["alice", "bob"] };
   const message =
     "the GitHub App is not installed on acme/widgets: its token cannot read acme/widgets";
   const putDeliverySettings = spyOn(api, "putDeliverySettings")
     .mockRejectedValueOnce(new ApiError(409, { code: "DELIVERY_SETTINGS_ACCESS", error: message }))
     .mockResolvedValue(stored);
-  const view = render(form(stored));
+  const form = renderStored(stored);
   try {
     await user.type(field("Population authors"), "{Enter}");
     await replace(user, "Deploy workflow", ".github/workflows/ship.yml");
     await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
     expect((await screen.findByRole("alert")).textContent).toBe(message);
-    view.rerender(
-      form({ ...stored, excluded_repos: ["acme/dojo"], updated_at: "2026-10-08T12:00:00Z" })
-    );
+    form.read({ ...stored, excluded_repos: ["acme/dojo"], updated_at: "2026-10-08T12:00:00Z" });
     expect(field("Population authors").value).toBe("alice\nbob\n");
     expect(field("Deploy workflow").value).toBe(".github/workflows/ship.yml");
     await user.type(field("Population authors"), "carol");
@@ -649,34 +630,28 @@ test("a refused save keeps a list's trailing line break over another writer's re
       population_authors: ["alice", "bob", "carol"],
     });
   } finally {
-    cleanup();
+    form.release();
     putDeliverySettings.mockRestore();
   }
 });
 
 test("a record that arrives while the save is out keeps a list's trailing line break until the save lands", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const form = (initial: DeliverySettings) => (
-    <QueryClientProvider client={queryClient}>
-      <DeliverySettingsForm initial={initial} />
-    </QueryClientProvider>
-  );
   const stored = { ...record, population_authors: ["alice", "bob"] };
   const answer = Promise.withResolvers<DeliverySettings>();
   const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
-  const view = render(form(stored));
+  const form = renderStored(stored);
   try {
     await user.type(field("Population authors"), "{Enter}");
     await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
     await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
     const other = { ...stored, excluded_repos: ["acme/dojo"], updated_at: "2026-10-08T12:00:00Z" };
-    view.rerender(form(other));
+    form.read(other);
     expect(field("Population authors").value).toBe("alice\nbob\n");
     answer.resolve({ ...other, updated_at: "2026-10-08T12:00:01Z" });
     await waitFor(() => expect(field("Population authors").value).toBe("alice\nbob"));
   } finally {
-    cleanup();
+    form.release();
     putDeliverySettings.mockRestore();
   }
 });
@@ -756,25 +731,15 @@ test("Save keeps the focus once the save lands and draws the stored record, and 
 
 test("a held Save keeps the keyboard focus, and a press or a submit while it is held sends nothing", async () => {
   const user = userEvent.setup();
-  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue({
-    ...record,
-    updated_at: "2026-10-08T09:00:00Z",
-  });
+  const answer = Promise.withResolvers<DeliverySettings>();
+  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
   const restoreFocus = emulateChromiumFocusFixup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const form = renderStored(record);
   try {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <main>
-          <DeliverySettingsForm initial={record} />
-        </main>
-      </QueryClientProvider>
-    );
     const save = screen.getByRole("button", { name: "Save delivery settings" });
     act(() => save.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     await afterFrameAndTasks();
     expect(save).toHaveAttribute("aria-disabled", "true");
     expect(save).not.toBeDisabled();
@@ -789,25 +754,18 @@ test("a held Save keeps the keyboard focus, and a press or a submit while it is 
     expect(save).toHaveFocus();
   } finally {
     restoreFocus();
-    cleanup();
-    queryClient.clear();
+    answer.resolve(record);
+    form.release();
     putDeliverySettings.mockRestore();
   }
 });
 
 test("Enter in the Deploy workflow box submits, and the box keeps the focus through the hold", async () => {
   const user = userEvent.setup();
-  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue({
-    ...record,
-    updated_at: "2026-10-08T09:00:00Z",
-  });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const answer = Promise.withResolvers<DeliverySettings>();
+  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
+  const form = renderStored(record);
   try {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <DeliverySettingsForm initial={record} />
-      </QueryClientProvider>
-    );
     const box = field("Deploy workflow");
     await pressHeld(user, box, {
       name: "Deploy workflow",
@@ -815,85 +773,8 @@ test("Enter in the Deploy workflow box submits, and the box keeps the focus thro
     });
     expect(box.readOnly).toBe(true);
   } finally {
-    cleanup();
-    queryClient.clear();
-    putDeliverySettings.mockRestore();
-  }
-});
-
-test("Save stays held, with the focus, after its save is answered and before its caller draws what it changed", async () => {
-  const user = userEvent.setup();
-  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue({
-    ...record,
-    updated_at: "2026-10-08T09:00:00Z",
-  });
-  const restoreFocus = emulateChromiumFocusFixup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <main>
-          <DeliverySettingsForm initial={record} />
-        </main>
-      </QueryClientProvider>
-    );
-    const save = screen.getByRole("button", { name: "Save delivery settings" });
-    act(() => save.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-    for (const _ of [0, 1, 2]) await afterFrameAndTasks();
-    expect(save).toHaveAttribute("aria-disabled", "true");
-    expect(save).toHaveFocus();
-  } finally {
-    restoreFocus();
-    cleanup();
-    queryClient.clear();
-    putDeliverySettings.mockRestore();
-  }
-});
-
-test("on the Delivery page, Save let go at its hold's deadline with no timeline drawn says why", async () => {
-  const user = userEvent.setup();
-  const saved = Promise.withResolvers<DeliverySettings>();
-  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockImplementation(
-    () => saved.promise
-  );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <DeliverySettingsForm initial={null} />
-      </QueryClientProvider>
-    );
-    await fill(user, "Deploy repository", "acme/widgets");
-    await fill(user, "Deploy workflow", ".github/workflows/deploy.yml");
-    await fill(user, "Production jobs", "widgets-release / widgets-release");
-    await fill(user, "PR checks workflow", ".github/workflows/pr-checks.yml");
-    await fill(user, "Population authors", "octocat");
-    const save = screen.getByRole("button", { name: "Save delivery settings" });
-    jest.useFakeTimers();
-    await userOnFakeClock().click(save);
-    await tick(0);
-    expect(putDeliverySettings).toHaveBeenCalledTimes(1);
-    await act(async () => saved.resolve(record));
-    await tick(0);
-    expect(save).toHaveAttribute("aria-disabled", "true");
-
-    await tick(SEND_DEADLINE_MS - 1_000);
-    expect(save).toHaveAttribute("aria-disabled", "true");
-    expect(screen.queryByRole("alert")).toBeNull();
-
-    await tick(1_000);
-    expect(save).not.toHaveAttribute("aria-disabled");
-    expect(
-      screen.queryByRole("alert")?.textContent,
-      "Save let go at its deadline and said nothing of the timeline it waited for"
-    ).toBe("Couldn't load the delivery timeline. Dispatch did not answer within 30 seconds.");
-  } finally {
-    cleanup();
-    queryClient.clear();
-    realClock();
+    answer.resolve(record);
+    form.release();
     putDeliverySettings.mockRestore();
   }
 });

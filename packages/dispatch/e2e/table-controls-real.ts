@@ -1,26 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { seedAgents } from "./agents";
-import { seedDeliveryFixture } from "./delivery-seed";
 import { functionInPage } from "./function-in-page";
-import { sql } from "./psql";
 import { MORE_CHIPS } from "./table-controls";
-
-export const DELIVERY_WINDOW = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
-
-export async function seedRealStackSurfaces(): Promise<{
-  deliveryQuery: string;
-  issue: string;
-  project: string;
-}> {
-  const issue = await seedAgents();
-  await seedDeliveryFixture();
-  await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`
-  );
-  return { deliveryQuery: DELIVERY_WINDOW, issue, project: "CORE" };
-}
 
 export function sidewaysScrollers(row: Element): string[] {
   return [row, ...row.querySelectorAll("*")].flatMap((box) => {

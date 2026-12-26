@@ -40,11 +40,6 @@
       "bun": "./pg-url.ts",
       "default": "./pg-url.ts"
     },
-    "./psql": {
-      "types": "./psql.ts",
-      "bun": "./psql.ts",
-      "default": "./psql.ts"
-    },
     "./reset": {
       "types": "./reset.ts",
       "bun": "./reset.ts",

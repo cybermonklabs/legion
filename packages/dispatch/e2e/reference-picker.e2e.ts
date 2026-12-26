@@ -750,8 +750,8 @@ test("each box the writing list leaves without a picker opens none at any door",
     await expectNone("priority-title", page.getByRole("textbox", { name: "Title" }));
     await page.keyboard.press("Escape");
 
-    await page.goto("/delivery");
-    await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toBeVisible();
+    await page.goto("/settings");
+    await expect(page.getByRole("button", { name: "Save delivery settings" })).toBeVisible();
     await expectNone("delivery-production-jobs", page.getByLabel("Production jobs"));
     await expectNone("delivery-population-authors", page.getByLabel("Population authors"));
     await expectNone("delivery-excluded-repos", page.getByLabel("Excluded repositories"));

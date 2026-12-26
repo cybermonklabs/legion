@@ -103,8 +103,8 @@ export function SettingsPage(): ReactNode {
             Delivery timeline
           </h2>
           <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-            Which repository deploys, and whose merged pull requests the Delivery page counts.
-            Saving verifies the Dispatch GitHub App can read the deploy repository.
+            Which repository deploys, and whose merged pull requests count. Saving verifies the
+            Dispatch GitHub App can read the deploy repository.
           </p>
           <DeliverySettingsForm />
         </section>

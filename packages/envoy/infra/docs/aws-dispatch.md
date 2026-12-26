@@ -127,9 +127,9 @@ tries again every 5 minutes until the store answers, so it starts and serves whe
 does or not. The read login is an optional pair: with `readUser` and `readPasswordSecretArn`, the
 container also gets `DISPATCH_CLICKHOUSE_READ_USER`, ECS injects
 `DISPATCH_CLICKHOUSE_READ_PASSWORD` from the secret, which the execution role also reads, and
-Dispatch reads the store's views as that user for the Legion board and each project's Delivery and
-Pipeline pages. Without the pair, as with the three-field `eventStore` of envoy-infra v17.3.0, or
-without `eventStore`, those pages say `telemetry not configured` where their numbers would be. It
+Dispatch reads the store's views as that user for the Legion board. Without the pair, as with the
+three-field `eventStore` of envoy-infra v17.3.0, or without `eventStore`, the board says
+`telemetry not configured` where its numbers would be. It
 reaches the store's port 8123 through a `peers` entry naming the store's group (the store's
 `securityGroupId` output, port 8123), so the store needs Dispatch on a named network. Once they
 resolve, a `url` that Dispatch's start refuses (not `http` or `https` with a host, or holding a
