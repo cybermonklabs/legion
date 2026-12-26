@@ -305,6 +305,7 @@ An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its ow
 Run `event-jobs git-facts` from the Envoy image, hourly, with a work volume that the runs keep.
 For each repository in `events.code_repository_list`, the job keeps a bare clone under `git-facts/` in the work directory, and each run fetches the default branch and `refs/pull/<n>/head` of each pull request it reads.
 It stores counts, commit IDs, times and file names, not patches or the text of a line.
+It reads file names from git's NUL-separated output (`-z`), so it stores a name with a double quote, a backslash, a tab or a newline exactly as it is, not in git's quoted form.
 
 A repository's first run, one with no `ok` row in `events.git_runs`, is its backfill.
 It reads GitHub's list of pull requests: each one created on or after 2026-11-01, each one open now, and each one `EVENT_JOBS_GIT_BACKFILL_PRS` names.
@@ -343,7 +344,14 @@ Each run writes these tables:
   A store without that view gets no rows, and the run still succeeds.
 
 - `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
-  The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  The lines fall in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  The row's `line_count_kind` says how the job counted them:
+  - `exact`: the later commit descends from the review's commit, and no merge commit lies between them. The counts are those of `git diff -U0 -w <reviewed> <later>`.
+  - `upper_bound`: any other pair, such as after a rebase, a force-push, a squash, a forward merge or a merged topic branch. The job takes every commit that one of the two commits holds and the other does not, leaves out merge commits, and sums each commit's own diff (`git log --no-merges -p -U0 -w <reviewed>...<later>`).
+    That count includes every fix commit and every reviewed commit the later one dropped, so it is not below the fix, except for a change made inside a merge commit, such as a forward merge's conflict resolution, which it does not count.
+    It also includes rebased copies of reviewed commits and the default-branch commits between the two, so it can be far above the fix.
+  INFRA-9943 is to count the fix exactly for these pairs, from a range-diff against each review's recorded base.
+  The store's `line_count_kind` column is `LowCardinality(String) DEFAULT 'upper_bound'`, so a row from a job version without it reads `upper_bound`.
 
 - `events.git_approvals` records each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`.
   When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`.

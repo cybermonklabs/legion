@@ -3,7 +3,7 @@ body: |-
   A direct `go test` of a test that starts a container through testcontainers-go now fails
   before it reaches Docker unless `TESTCONTAINERS_RYUK_DISABLED=true`, the setting each Bazel
   target that starts such a container already gives it. Such tests are the `natslive` tests of
-  `internal/cipher/natscallout` and `infra/aws`, the `smoke` suite, and
+  `internal/cipher/natscallout`, the `smoke` suite, and
   `internal/dockercanary`. With the variable unset, testcontainers-go started its reaper, Ryuk,
   whose container publishes a host port that Docker chooses, and such a start can fail when
   another program holds that port. The failure names the variable and the setting to give it.
