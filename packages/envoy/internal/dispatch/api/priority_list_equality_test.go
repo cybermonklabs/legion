@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -502,10 +501,7 @@ func attachListingComponents(t *testing.T, database *store.Store, attachments, m
 			t.Fatalf("write component attachments: %v", err)
 		}
 	}
-	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool,
-		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members, issue_resolved"); err != nil {
-		t.Fatalf("vacuum and analyze component tables: %v", err)
-	}
+	settleSpeedCorpus(t, database)
 }
 
 type listAnswer struct {
