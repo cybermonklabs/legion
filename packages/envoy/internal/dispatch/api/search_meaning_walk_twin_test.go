@@ -151,7 +151,8 @@ func installWalkTwinInlineControl(t testing.TB) func() {
 	}
 	searchMeaningScan = append(slices.Clone(settings),
 		`set local hnsw.ef_search = 1`,
-		`set local hnsw.iterative_scan = off`)
+		`set local hnsw.iterative_scan = off`,
+		`set local enable_sort = off`)
 	rewrite := func(statement string, seen int, parameters meaningVectorParams) string {
 		start := strings.Index(statement, arm.name+"_exact as materialized (")
 		if start < 0 {
