@@ -47,6 +47,9 @@ export const lazyPieces = {
   mermaid:
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
+  "search-answer":
+    "Search's answer card (features/search/GoingCard.tsx), which Search fetches once an answer " +
+    "model is configured, the reader has turned the card on and they pause on a question",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

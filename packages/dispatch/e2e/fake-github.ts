@@ -1067,12 +1067,15 @@ const fake = {
       }
       return Response.json(
         pageOf(
-          (seeded.messages ?? []).map((message, index) => ({
+          (seeded.messages ?? []).map((message, index, messages) => ({
             commit: {
               author: { date: seeded.created_at ?? "2026-01-01T00:00:00Z" },
               message,
             },
-            sha: `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
+            sha:
+              index === messages.length - 1
+                ? seeded.head_sha
+                : `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
           })),
           url
         )

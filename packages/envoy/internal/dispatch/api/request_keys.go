@@ -178,10 +178,8 @@ var answerHoldsSecret = map[string]bool{
 }
 
 type requestKeyClaim struct {
-	login string
-	// key is the storage address, which an invocation's step holds under its generation.
-	key string
-	// logical is the key as the client named it, for text and lookups the client can see.
+	login   string
+	key     string
 	logical string
 	attempt int
 }

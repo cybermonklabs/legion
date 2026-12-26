@@ -9,6 +9,17 @@ body: |-
   The API suite preserves the expected skip of its corpus-only search measurement without accepting unrelated skips or failures.
   The timeline memory fixture measures representative alternating claim histories on existing first-batch issues, preserving its causal load control and memory ceiling.
   The issue page's screenshot baselines match the merged page: no Steps tab, run disclosures in Plan and no Children map.
+  The broker's concurrent-migration test gives each store it opens the test's own deadline.
+  The prebuilt ClickHouse fixture waits on readiness with a bounded timer, returns the first DDL transport error, and reports a server that ends while it waits.
+  The Settings keyboard row allows 64 Shift+Tab presses to reach the reopened notifications checkbox.
+  The two-builds walk asks Search a question, so it loads the answer card it requires every asset process to serve.
+  The fake GitHub ends a pull request's commit list at that pull request's head, as GitHub does.
+  A question that grows as the reader stops scrolling no longer moves the Inbox reading pane.
+  The Spec suggestion browser row waits for its seeded ask to be indexed before a reader opens the page.
+  The composed-text browser rows read every block's authorship in one browser call.
+  The merge window's conflict worker takes up a new base at once while a Git fetch at the old one is stalled, and deletes what the old base left once no question reads it. Maintenance leaves rolled-up packs in place the same way. Both still wait for running questions over the store and pack limits.
+  Requests that wait for the conflict worker's running Git fetch share the next one, where their token, proxy and object format are the same.
+  The earlier-release browser tests run in nine targets with a prepared database, so each fits its 60 s limit.
 time: 2026-12-26T04:25:00Z
 custom:
   Issue: INFRA-7352
