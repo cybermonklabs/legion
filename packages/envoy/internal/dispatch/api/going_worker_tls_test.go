@@ -657,6 +657,60 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 
 func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 	t.Parallel()
+	t.Run("candidate_view_refused", func(t *testing.T) {
+		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+		issue := createInteractionIssue(t, mux, "OPEN", "Ferry timetable", "").Key
+		id, _ := s7SignedInQueue(t, mux, db, served, e4PlanWords)
+		listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+		client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+		run := s7Claim(t, client, id, "candidate-view-refusal")
+		req := agentwire.CallRequest{
+			Run: id, LeaseToken: run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindIssueCandidates,
+			Tool: "dispatch_read", Arguments: commandJSON(t, map[string]string{"issue": issue}),
+		}
+		if answer, err := client.Call(t.Context(), req); err != nil || answer.Status != http.StatusOK || answer.Cut {
+			t.Fatalf("read the candidate issue without a selector: status=%d cut=%t err=%v", answer.Status, answer.Cut, err)
+		}
+		req.Call++
+		req.Arguments = commandJSON(t, map[string]string{"issue": issue, "view": "plan"})
+		answer, err := client.Call(t.Context(), req)
+		if len(answer.Body) != 0 {
+			t.Errorf("the plan view returned ordinary issue detail: %s", answer.Body)
+		}
+		workerTLSRequireCode(t, err, agentwire.CodeBadRequest)
+	})
+	t.Run("clarification_sign_in_expires_before_commit", func(t *testing.T) {
+		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+		id, _ := s7SignedInQueue(t, mux, db, served, e4PlanWords)
+		listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+		client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+		run := s7Claim(t, client, id, "clarification-sign-in-expiry")
+		s7Exec(t, db, `create function wait_for_planner_sign_in_expiry() returns trigger language plpgsql as $$
+			begin
+				perform pg_sleep_until((select expires_at from going_run_grants where run_id = new.run_id));
+				return new;
+			end $$`)
+		s7Exec(t, db, `create trigger wait_for_planner_sign_in_expiry before insert on going_run_steps
+			for each row execute function wait_for_planner_sign_in_expiry()`)
+		s7Exec(t, db, `update going_run_grants set expires_at = clock_timestamp() + interval '2 seconds' where run_id = $1`, id)
+		const words = "Which ferry do you mean?"
+		_, err := client.Step(t.Context(), agentwire.StepRequest{
+			Run: id, LeaseToken: run.LeaseToken, Step: 1, Kind: agentwire.StepModel,
+			Body: json.RawMessage(`{"clarification":true}`), Note: words,
+			Frames: []agentwire.Frame{{Name: "reply", Data: commandJSON(t, map[string]string{"text": words})}},
+		})
+		if got := s7Replies(t, db, id); got != "" {
+			t.Errorf("published a clarification after sign-in expiry: %q", got)
+		}
+		var count int
+		if err := db.Pool.QueryRow(t.Context(), `select count(*) from going_run_steps where run_id = $1`, id).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Errorf("saved %d steps after sign-in expiry, want zero", count)
+		}
+		workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
+	})
 	t.Run("clarification_composes", func(t *testing.T) {
 		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
 		const marker = "Private boarding procedure"

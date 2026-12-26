@@ -152,12 +152,12 @@ func (c resolvedCaller) hasGoingSignIn() bool {
 // holdPlannerSignIn serializes storing a typed result with cookie sign-out.
 // Call after checking the grant and visibility in the same transaction, so
 // revocation need not wait for either of those reads.
-func holdPlannerSignIn(ctx context.Context, q queryer, run string, caller resolvedCaller) *agentwire.Error {
+func holdPlannerSignIn(ctx context.Context, q queryer, run string, caller resolvedCaller) (*time.Time, *agentwire.Error) {
 	if !caller.hasGoingSignIn() {
-		return goingAgentRefusal(agentwire.CodeGrantEnded, "typed planning needs a live sign-in")
+		return nil, goingAgentRefusal(agentwire.CodeGrantEnded, "typed planning needs a live sign-in")
 	}
 	if caller.goingGrantKind != goingGrantSignIn {
-		return nil
+		return nil, nil
 	}
 	var matches bool
 	var expires *time.Time
@@ -169,15 +169,20 @@ func holdPlannerSignIn(ctx context.Context, q queryer, run string, caller resolv
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), err == nil && !matches:
 		ended := goingGrantEnded{Reason: goingGrantSessionEnded}
-		return &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
+		return nil, &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
 	case err != nil:
-		return goingAgentFailed(agentwire.CallCall, err)
-	case expires == nil || !time.Now().Before(*expires):
+		return nil, goingAgentFailed(agentwire.CallCall, err)
+	default:
+		return expires, plannerSignInExpiry(expires)
+	}
+}
+
+func plannerSignInExpiry(expires *time.Time) *agentwire.Error {
+	if expires == nil || !time.Now().Before(*expires) {
 		ended := goingGrantEnded{Reason: goingGrantSignInExpired}
 		return &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
-	default:
-		return nil
 	}
+	return nil
 }
 
 func (s *server) goingSignInStands(ctx context.Context, q queryer, grant goingGrant, hold bool, check goingMembershipCheck) error {

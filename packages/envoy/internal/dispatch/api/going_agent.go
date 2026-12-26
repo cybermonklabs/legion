@@ -512,6 +512,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		}
 		if a.private != nil && isModelReply && prose.Clarification {
 			confirmSources := step.Confirm
+			var expires *time.Time
 			step.Confirm = func(ctx context.Context, tx pgx.Tx) error {
 				if err := confirmSources(ctx, tx); err != nil {
 					return err
@@ -521,8 +522,18 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 				if refusal != nil {
 					return a.markDeniedPublication(refusal)
 				}
-				if refusal := holdPlannerSignIn(ctx, tx, req.Run, current); refusal != nil {
+				deadline, refusal := holdPlannerSignIn(ctx, tx, req.Run, current)
+				if refusal != nil {
 					return a.markDeniedPublication(refusal)
+				}
+				expires = deadline
+				return nil
+			}
+			step.CheckExpiry = func() error {
+				if expires != nil {
+					if refusal := plannerSignInExpiry(expires); refusal != nil {
+						return a.markDeniedPublication(refusal)
+					}
 				}
 				return nil
 			}

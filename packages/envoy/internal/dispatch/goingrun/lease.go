@@ -326,9 +326,9 @@ type NewStep struct {
 	PrepareFrames func(context.Context, pgx.Tx, []Frame) error
 	// Confirm runs under the lease lock, before anything of the step is written: where a caller
 	// rechecks an authority that must hold at the moment of publication, not merely before it.
-	// The planner's clarification check reads only the authority, so running it here rather than
-	// after the frames are appended holds the same grant to the same commit.
 	Confirm func(context.Context, pgx.Tx) error
+	// CheckExpiry rechecks a deadline after writes because a lock cannot keep time from passing.
+	CheckExpiry func() error
 }
 
 // Step persists the step and its frames atomically. A retry of a saved step returns the latest
@@ -379,6 +379,11 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 	sequence, err := appendFrames(ctx, tx, id, frames)
 	if err != nil {
 		return 0, err
+	}
+	if step.CheckExpiry != nil {
+		if err := step.CheckExpiry(); err != nil {
+			return 0, err
+		}
 	}
 	return sequence, tx.Commit(ctx)
 }
