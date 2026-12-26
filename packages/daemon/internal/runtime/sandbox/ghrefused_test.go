@@ -3,7 +3,6 @@ package sandbox
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,31 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func refusedProjectRepos() []ghrepo.Repository {
-	return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke"), ghrepo.MustParse("acme/widgets")}
-}
-
-type refusingOwnerTokens struct {
-	refuse *atomic.Bool
-	owner  string
-	app    appauth.AppRole
-}
-
-func (t refusingOwnerTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	return t.lease(role, owner, "write")
-}
-
-func (t refusingOwnerTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	return t.lease(role, owner, "read")
-}
-
-func (t refusingOwnerTokens) lease(role appauth.AppRole, owner, kind string) (appauth.Lease, error) {
-	if t.refuse.Load() && strings.EqualFold(owner, t.owner) && (t.app == "" || t.app == role) {
-		return appauth.Lease{}, fmt.Errorf("the %s App on %s: %w", role, owner, appauth.ErrNarrowingRefused)
-	}
-	return appauth.Lease{Token: "ghs_" + string(role) + "_" + strings.ToLower(owner) + "_" + kind, ExpiresAt: staticCredentialExpiry}, nil
-}
-
 type eachAppsTokens map[appauth.AppRole]refusingOwnerTokens
 
 func (e eachAppsTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -58,24 +32,6 @@ func (e eachAppsTokens) ReadToken(ctx context.Context, role appauth.AppRole, own
 
 func withRefusedOwner(owner string, refuse *atomic.Bool) rigOption {
 	return withProjectTokens(refusingOwnerTokens{refuse: refuse, owner: owner})
-}
-
-func withProjectTokens(tokens appauth.Tokens) rigOption {
-	return withProjectTokensOf(tokens, nil)
-}
-
-func withProjectTokensOf(tokens appauth.Tokens, planned func(context.Context, string, claim.Role) (appauth.Planned, error)) rigOption {
-	return withOptions(func(o *Options) {
-		installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
-		apps := sourceOf(tokens, installedOnServed{repos: refusedProjectRepos})
-		served := servesOneOf(refusedProjectRepos)
-		o.RoleApps.Plan = planned
-		o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, installed, left, o.RoleApps, o.Log)
-		o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, o.Log)
-		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-			return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, roles, repo)
-		}
-	})
 }
 
 func ghDriftReasons(t *testing.T, g *rig, loc runtime.Locator, role claim.Role) []string {

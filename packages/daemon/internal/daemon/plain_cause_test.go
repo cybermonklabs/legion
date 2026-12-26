@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,8 +22,6 @@ import (
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
-	reason       string
-	inReason     bool
 }
 
 func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) {
@@ -41,8 +38,7 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
 		{name: "the tree's own architect", role: claim.RoleArchitect, want: []toldNotice{
-			{outbox: string(record.OutboxKindNotice), kind: "worker-died", inReason: true},
-			{outbox: string(record.OutboxKindControllerNotice), kind: "worker-died"},
+			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,13 +100,6 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 					t.Errorf("notice %d is a %s %s, want a %s %s", i, got.outbox, got.kind, want.outbox, want.kind)
 					continue
 				}
-				if want.inReason {
-					if got.failure != nil || !strings.Contains(got.reason, death) {
-						t.Errorf("the %s %s carries the failure %+v and the reason %q, want no failure record and %q in the reason",
-							got.outbox, got.kind, got.failure, got.reason, death)
-					}
-					continue
-				}
 				if got.failure == nil || got.failure.Death != death {
 					t.Errorf("the %s %s carries the failure %+v, want failure.death %q", got.outbox, got.kind, got.failure, death)
 				}
@@ -147,7 +136,7 @@ func plainCauseNotices(t *testing.T, pool *store.Pool) []toldNotice {
 			t.Fatalf("notice row %d decodes as %T", row.ID, payload)
 		}
 		if notice.Kind == "held" || notice.Kind == "worker-died" {
-			told = append(told, toldNotice{outbox: string(row.Kind), kind: string(notice.Kind), failure: notice.Failure, reason: notice.Reason})
+			told = append(told, toldNotice{outbox: string(row.Kind), kind: string(notice.Kind), failure: notice.Failure})
 		}
 	}
 	if err := rows.Err(); err != nil {

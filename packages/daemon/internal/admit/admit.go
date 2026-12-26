@@ -2793,6 +2793,13 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if len(owed) > 0 {
 		return true, nil
 	}
+	failed, err := a.failedArchitects(ctx, tx, read)
+	if err != nil {
+		return false, err
+	}
+	if len(failed) > 0 {
+		return true, nil
+	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
 	if err != nil || len(stalls) == 0 {
 		return false, err
@@ -3107,6 +3114,9 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			}
 			pg.OnCommit(ctx, behind)
 		}
+	}
+	if err := a.retryFailedArchitects(ctx, tx, read, owed); err != nil {
+		return err
 	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
 	if err != nil {

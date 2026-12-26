@@ -2321,16 +2321,6 @@ func TestAStrangerAtTheCachePodsAddressGetsNoCredential(t *testing.T) {
 	}
 }
 
-func cacheService(name string, uid types.UID) *corev1.Service {
-	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: testNamespace, Labels: map[string]string{sandboxNameHashLabel: sandboxNameHash(name)},
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: "agents.x-k8s.io/v1beta1", Kind: "Sandbox", Name: name, UID: uid, Controller: new(true)}},
-		},
-		Spec: corev1.ServiceSpec{ClusterIP: corev1.ClusterIPNone, Selector: map[string]string{sandboxNameHashLabel: sandboxNameHash(name)}},
-	}
-}
-
 func TestSandboxNameHashIsTheControllersNameHash(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{

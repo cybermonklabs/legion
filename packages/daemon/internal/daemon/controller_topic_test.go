@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects(t *testing.T) {
+func TestARunOutFailureAndARootArchitectFailureReachOnlyTheArchitect(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -178,36 +178,25 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	})
 	runningTree(failed, treelifecycle.AuthorityOperator)
 	died := "worker-died on " + failed
-	listener.refuseFirstOf(controllerTopic, died, 2)
+	topic := architectTopic(failed)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the failed architect finished and the controller's copy taken", func() bool {
-		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) == 1
+	testwait.Eventually(t, "the root architect's failure reaches its own topic and the outbox settles", func() bool {
+		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(topic), died)) == 1
 	})
-	if onArchitect := listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+failed {
-		t.Fatalf("the architect's role topic took %+v, want the worker-died once however often the controller's topic refused", onArchitect)
+	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told)+len(tried) != 0 {
+		t.Fatalf("the controller's topic took %+v and refused %+v; want no publish attempt", told, tried)
 	}
-	refused, taken := named(listener.refusedOn(controllerTopic), died), named(listener.acceptedOn(controllerTopic), died)[0]
-	if len(refused) != 2 {
-		t.Fatalf("the controller's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
-	}
-	for _, try := range refused {
-		if try.DedupeKey != taken.DedupeKey {
-			t.Fatalf("a refused try carried key %q and the taken one %q, want one key across the row's tries", try.DedupeKey, taken.DedupeKey)
-		}
-	}
-	if taken.Message != "worker-died on "+failed {
-		t.Fatalf("the controller took %+v, want worker-died on %s", taken, failed)
-	}
+	taken := named(listener.acceptedOn(topic), died)[0]
 	payload = record.Notice{}
 	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
-		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
+		t.Fatalf("decode the root architect's payload %q: %v", taken.Payload, err)
 	}
-	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
-	if !reflect.DeepEqual(payload, wantController) {
-		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
-			payload, payload.Failure, wantController, wantController.Failure)
+	wantDeath := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
+	if !reflect.DeepEqual(payload, wantDeath) {
+		t.Fatalf("the root architect's payload = %+v with failure %+v, want %+v with failure %+v",
+			payload, payload.Failure, wantDeath, wantDeath.Failure)
 	}
 }
 

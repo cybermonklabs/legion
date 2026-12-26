@@ -360,6 +360,7 @@ The daemon reads three arms for each root and lists them in `architectStalls`; i
   So the time an architect waits for its launch in the pacing counts only while no turn has confirmed its entry's task, and an architect that has confirmed none in 90 minutes has something other than the queue wrong with it, such as a start that never ran.
 
 The daemon reads the three arms on every admission pass, and its sweep of each minute runs while the slow-before-gate arm holds for a root whose architect has not been told in that run, so the architect hears within a minute of the arm holding, whether or not a controller is registered.
+The sweep also runs while the failed architect of a root that holds a slot has no start of its run on its way, and it queues one start of that architect, which the outbox retries on its backoff.
 Each tree root of `GET /legion/v1/state` carries `architectStalls`, the arms that hold for its architect at that read (`took-nothing`, `claim-unreachable`, `slow-before-gate`).
 The daemon reads them by the same rules on every pass, and the plain `legion state` prints them, with each arm's words, on the line of each root an arm holds for.
 Before rolling back to a release without the `design-gate-overdue` notice, take the step in [Rolling back the release that reminds architects of an overdue design gate](../rollbacks/sections/rolling-back-the-release-that-reminds-architects-of-an-overdue-design-gate.md#rolling-back-the-release-that-reminds-architects-of-an-overdue-design-gate).

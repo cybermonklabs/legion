@@ -67,6 +67,48 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 	return stalls, nil
 }
 
+func (a *Admission) failedArchitects(ctx context.Context, tx pgx.Tx, read slotReading) ([]record.Issue, error) {
+	var failed []record.Issue
+	for i := range read.holders {
+		held := &read.holders[i]
+		if held.role != claim.RoleArchitect {
+			continue
+		}
+		run := read.runs[held.token]
+		if run.Claim == nil || run.Claim.State != supervise.StateFailed || !record.InWorkflow(held.issue) || run.StartQueued() {
+			continue
+		}
+		waiting, err := a.engine.RootWaitsOnDeclaredAsk(ctx, tx, held.issue, run)
+		if err != nil {
+			return nil, err
+		}
+		if !waiting {
+			failed = append(failed, held.issue)
+		}
+	}
+	return failed, nil
+}
+
+func (a *Admission) retryFailedArchitects(ctx context.Context, tx pgx.Tx, read slotReading, sent []owedEntryRole) error {
+	failed, err := a.failedArchitects(ctx, tx, read)
+	if err != nil {
+		return err
+	}
+retry:
+	for _, root := range failed {
+		for i := range sent {
+			if role := &sent[i]; role.Role == claim.RoleArchitect && role.Issue.Key == root.Key {
+				continue retry
+			}
+		}
+		if err := a.enqueue(ctx, tx, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
+			Generation: root.GenerationOf("start", claim.RoleArchitect)}, a.now()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type stallFloor struct {
 	pause int64
 	at    time.Time

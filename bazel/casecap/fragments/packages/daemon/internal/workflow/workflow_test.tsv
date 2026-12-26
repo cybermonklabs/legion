@@ -819,7 +819,7 @@
 ["TestATransitionStartNamesItsStepsAgent"]	300
 ["TestATransitionToTheNextStepOfABusyAgentWaits"]	300
 ["TestATransitionWritesTheStatusOfThePhaseItEnters"]	300
-["TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd"]	300
+["TestATreeArchitectsFailedClaimKeepsTheFailureDetailWithNoPodEnd"]	300
 ["TestATreeArchitectsFailedClaimNamesWhatEndedIt"]	300
 ["TestATreeWithNoCriteriaRowIsGatedOnTheSpecAlone"]	300
 ["TestATreesReadmissionInItsLingerBringsBackNoClearedMerge"]	300

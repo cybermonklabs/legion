@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -334,19 +336,16 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 			starts[0].Phase != "" || starts[0].Task != "" || starts[0].FreshSession {
 			t.Fatalf("failure %d queued the architect starts %+v, want the one plain start of %s's architect", n, starts, root.Key)
 		}
-		died := noticesOf(t, pool, root.Key, "worker-died")
-		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
-			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
+		want := []record.Notice{{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
+			Failure: &record.NoticeFailure{Cause: "died", Detail: "the launch failed"}}}
+		if died := noticesOf(t, pool, root.Key, "worker-died"); !reflect.DeepEqual(died, want) {
+			t.Fatalf("failure %d told the worker-died notices %+v, want %+v alone", n, died, want)
 		}
-		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
-			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
+		if copies := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1
+			and kind = 'controller_notice' and payload->>'kind' = 'worker-died'`, root.Key); len(copies) != 0 {
+			t.Fatalf("failure %d told the controller %+v, want no copy", n, copies)
 		}
-		var controller int
-		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
-			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
-			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want one", n, controller, err)
-		}
-		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice', 'controller_notice')`, root.Key)
+		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice')`, root.Key)
 	}
 	if got := issueAt(t, pool, root.Key); got != phase.Accepting {
 		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
@@ -359,9 +358,182 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
 	}
 	died := noticesOf(t, pool, root.Key, "worker-died")
-	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
-	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
-		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
+	if len(died) != 2 {
+		t.Fatalf("the failure with its start queued told %+v, want a second worker-died", died)
+	}
+	for _, notice := range died {
+		if got := notice.Failure; got == nil || got.Cause != "died" || got.Detail != "the launch failed" {
+			t.Fatalf("the queued start's notice carried %+v, want the structured launch failure", got)
+		}
+	}
+	if copies := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1
+		and kind = 'controller_notice' and payload->>'kind' = 'worker-died'`, root.Key); len(copies) != 0 {
+		t.Fatalf("failures with a queued restart told the controller %+v, want no copy", copies)
+	}
+}
+
+func TestAFailedArchitectAwayFromItsAcceptanceStartsAgainOnlyAsTheRootOfARunningTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		seed   func(t *testing.T, pool *pgxpool.Pool) record.Issue
+		starts int
+	}{
+		{name: "a root at todo beside an operator's tree on its key", starts: 0, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+				Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "U", HandedOver: true, LastDispatchSeq: 1}
+			seedAt(t, pool, root, phase.Admitted)
+			seedOperatorTree(t, pool, root.Key)
+			return root
+		}},
+		{name: "the root of a running tree", starts: 1, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := stepRoot(t, pool, phase.Planning)
+			seedAt(t, pool, root, phase.Planning)
+			return root
+		}},
+		{name: "the root waits on its matching open ask", starts: 0, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := stepRootIssue(t, pool, "LEGION-208", phase.Admitted, 1)
+			root.Phase = phase.AwaitingPerson
+			root.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
+			seedAt(t, pool, root, phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-q", 5)
+			return root
+		}},
+		{name: "the root has an unrelated open ask", starts: 1, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := stepRootIssue(t, pool, "LEGION-208", phase.Admitted, 1)
+			root.Phase = phase.AwaitingPerson
+			root.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
+			seedAt(t, pool, root, phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-other", 6)
+			return root
+		}},
+		{name: "a child away from its acceptance in a running tree", starts: 0, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := stepRoot(t, pool, phase.Implementing)
+			seedAt(t, pool, root, phase.Implementing)
+			return stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			failed := tc.seed(t, pool)
+			if got := issueAt(t, pool, failed.Key); got != failed.Phase {
+				t.Fatalf("UNKNOWN: %s was seeded at %s and stands at %s", failed.Key, failed.Phase, got)
+			}
+			applyOwned(t, pool, stepEngine(nil), "architect-failed",
+				intake.ClaimFailed{Issue: failed.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+			if died := noticesOf(t, pool, failed.Key, "worker-died"); len(died) != 1 {
+				t.Fatalf("UNKNOWN: the failure of %s's architect told %+v, want one worker-died", failed.Key, died)
+			}
+			if starts := roleStartsOf(t, pool, failed.Key, claim.RoleArchitect); len(starts) != tc.starts {
+				t.Fatalf("the failure of %s's architect queued the starts %+v, want %d", failed.Key, starts, tc.starts)
+			}
+		})
+	}
+}
+
+func TestFailureDoesNotRestartARootArchitectWaitingForItsOpenSpecReview(t *testing.T) {
+	t.Parallel()
+	const issue, artifact = "LEGION-208", "artifact-208"
+	for _, tc := range []struct {
+		name, requestArtifact string
+		open                  bool
+		starts                int
+	}{
+		{name: "matching open review", requestArtifact: artifact, open: true},
+		{name: "matching closed review", requestArtifact: artifact, starts: 1},
+		{name: "unrelated open review", requestArtifact: "artifact-other", open: true, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			root := stepRootIssue(t, pool, issue, phase.Admitted, 1)
+			root.Phase = phase.AwaitingPerson
+			root.Awaiting = &record.Awaiting{GateVersion: 1, Artifact: artifact, Since: record.EventMark{Seq: 5}}
+			seedAt(t, pool, root, root.Phase)
+			seedGate(t, pool, record.DesignGate{Issue: issue, ArtifactID: artifact, LatestVersion: 1})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutRootAsk(t.Context(), tx, record.RootAsk{
+					Issue: issue, Ask: "ask-review", Kind: record.AskApproval, Artifact: tc.requestArtifact,
+					Open: tc.open, Seq: 4, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true,
+				})
+			})
+			applyOwned(t, pool, stepEngine(nil), "architect-failed",
+				intake.ClaimFailed{Issue: issue, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+			if died := noticesOf(t, pool, issue, "worker-died"); len(died) != 1 {
+				t.Fatalf("the failure told %+v, want one worker-died", died)
+			}
+			if starts := roleStartsOf(t, pool, issue, claim.RoleArchitect); len(starts) != tc.starts {
+				t.Fatalf("the failure queued %d starts of the architect, want %d", len(starts), tc.starts)
+			}
+		})
+	}
+}
+
+func TestFailureRetriesARootArchitectAccordingToTheRegisteredSpecReview(t *testing.T) {
+	t.Parallel()
+	const key, artifact, request = "LEGION-208", "artifact-208", "ask-review"
+	for _, tc := range []struct {
+		name      string
+		policy    config.DesignGate
+		stands    phase.Phase
+		agentTurn bool
+		starts    int
+	}{
+		{name: "open gate with unanswered review", policy: config.DesignGateOff, stands: phase.AwaitingPerson, starts: 1},
+		{name: "committed hand-back before reconciliation", policy: config.DesignGateRootIssues, stands: phase.Admitted},
+		{name: "review waits on the agent", policy: config.DesignGateRootIssues, stands: phase.Admitted, agentTurn: true, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			root := stepRootIssue(t, pool, key, phase.Admitted, 1)
+			root.Phase, root.HandedOver = tc.stands, true
+			if tc.stands == phase.AwaitingPerson {
+				root.Awaiting = &record.Awaiting{GateVersion: 1, Artifact: artifact, Since: record.EventMark{Seq: 3}}
+			}
+			seedAt(t, pool, root, root.Phase)
+			seedIdleOwner(t, pool, key, key)
+			execSQL(t, pool, "update claims set state = 'failed' where issue = $1", key)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: key, Index: 0, AdmittedAt: stepClock})
+			})
+			engine := gatedStepEngine(tc.policy, nil)
+			fact := intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 1, DispatchVersion: 1,
+				Since: record.EventMark{Seq: 4, At: stepClock}, RequestAsk: request, RequestWaitsOnAgent: tc.agentTurn}
+			if got, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "register", fact, engine, admissionStub{}); err != nil || got.Refusal != nil {
+				t.Fatalf("register the spec without a reconciliation pass: %+v, %v", got, err)
+			}
+			root = storedIssue(t, pool, key)
+			openGate := tc.policy == config.DesignGateOff
+			if root.Phase != tc.stands || (openGate && (root.Awaiting == nil || root.Awaiting.AnsweredAt != nil)) {
+				t.Fatalf("registration left %s in %s with wait %+v, want %s", key, root.Phase, root.Awaiting, tc.stands)
+			}
+			if tc.stands == phase.Admitted && (root.DeclaredSeq != 0) == tc.agentTurn {
+				t.Fatalf("hand-back at %d with the request waiting on the agent=%v", root.DeclaredSeq, tc.agentTurn)
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				store := record.NewStore()
+				gates, err := store.GatesOf(t.Context(), tx, key)
+				if gate := record.SpecGate(gates); err != nil || gate == nil || record.GateOpen(*gate) != openGate {
+					t.Fatalf("stored gate = %+v, %v; want open=%v", gate, err, openGate)
+				}
+				ask, err := store.RootAsk(t.Context(), tx, key, request)
+				if err != nil || ask == nil || !ask.Open || !ask.GateRequestOf(artifact) || ask.WithHuman() == tc.agentTurn {
+					t.Fatalf("mirrored approval request = %+v, %v", ask, err)
+				}
+				return nil
+			})
+			if starts := roleStartsOf(t, pool, key, claim.RoleArchitect); len(starts) != 0 {
+				t.Fatalf("registration queued %d starts, want none before the failure", len(starts))
+			}
+			applyOwned(t, pool, engine, "architect-failed",
+				intake.ClaimFailed{Issue: key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+			if died := noticesOf(t, pool, key, "worker-died"); len(died) != 1 {
+				t.Fatalf("the failure told %+v, want one worker-died", died)
+			}
+			if starts := roleStartsOf(t, pool, key, claim.RoleArchitect); len(starts) != tc.starts {
+				t.Fatalf("the failure queued %d starts of the architect, want %d", len(starts), tc.starts)
+			}
+		})
 	}
 }
 

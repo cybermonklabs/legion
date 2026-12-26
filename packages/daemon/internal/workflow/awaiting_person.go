@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -48,6 +49,41 @@ func (e *Engine) declare(ctx context.Context, tx pgx.Tx, root record.Issue, mark
 		return nil
 	}
 	return e.store.Declare(ctx, tx, root.Key, mark)
+}
+
+func (e *Engine) RootWaitsOnDeclaredAsk(ctx context.Context, tx pgx.Tx, root record.Issue, run record.RoleRun) (bool, error) {
+	if root.Phase == phase.Admitted && root.DeclaredSeq != 0 {
+		return e.entersDeclaredWait(ctx, tx, root, run)
+	}
+	if !root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil {
+		return false, nil
+	}
+	waiting := root.Awaiting
+	if waiting.Ask != "" {
+		ask, err := e.store.RootAsk(ctx, tx, root.Key, waiting.Ask)
+		return ask != nil && ask.ByTree && ask.Question() && ask.WithHuman(), err
+	}
+	if waiting.GateVersion == 0 || waiting.Artifact == "" {
+		return false, nil
+	}
+	gates, err := e.store.GatesOf(ctx, tx, root.Key)
+	if err != nil {
+		return false, err
+	}
+	gate := gateOfDocument(gates, waiting.Artifact)
+	if gate == nil || record.GateOpen(*gate) {
+		return false, nil
+	}
+	asks, err := e.store.RootAsks(ctx, tx, []string{root.Key})
+	if err != nil {
+		return false, err
+	}
+	for _, ask := range asks[root.Key] {
+		if gateRequestWithHuman(gate, ask) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (e *Engine) personAnswered(ctx context.Context, tx pgx.Tx, root record.Issue, ask string, mark record.EventMark, decline *record.AskDecline) error {

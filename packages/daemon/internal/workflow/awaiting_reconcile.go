@@ -228,6 +228,35 @@ type awaitDecision struct {
 	Detail  string
 }
 
+func (e *Engine) entersDeclaredWait(ctx context.Context, tx pgx.Tx, root record.Issue, run record.RoleRun) (bool, error) {
+	slotted, err := e.store.HoldsSlot(ctx, tx, root.Key)
+	if err != nil || !slotted {
+		return false, err
+	}
+	gates, err := e.store.GatesOf(ctx, tx, root.Key)
+	if err != nil {
+		return false, err
+	}
+	asks, err := e.store.RootAsks(ctx, tx, []string{root.Key})
+	if err != nil {
+		return false, err
+	}
+	members, err := e.store.TreeIssues(ctx, tx, root.Tree)
+	if err != nil {
+		return false, err
+	}
+	unresumable, err := Unresumable(ctx, e.store, tx, e.cfg.Project, root)
+	if err != nil {
+		return false, err
+	}
+	decision := decideAwait(awaitView{
+		Root: root, Slotted: slotted, Unresumable: unresumable, Run: run,
+		Steps: e.cfg.Steps, Gates: gates, Asks: asks[root.Key],
+		Members: slices.DeleteFunc(members, func(issue record.Issue) bool { return issue.Key == root.Key }),
+	})
+	return decision.Act == actEnter, nil
+}
+
 func decideAwait(v awaitView) awaitDecision {
 	root := v.Root
 	switch {
@@ -268,8 +297,8 @@ func decideAwait(v awaitView) awaitDecision {
 func withHuman(asks []record.RootAsk, gate *record.DesignGate) (questions []record.RootAsk, request bool) {
 	for _, ask := range asks {
 		switch {
-		case gate != nil && ask.GateRequestOf(gate.ArtifactID):
-			request = request || ask.WithHuman() && requestStands(*gate, ask)
+		case !request && gateRequestWithHuman(gate, ask):
+			request = true
 		case ask.ByTree && ask.Question() && ask.WithHuman():
 			questions = append(questions, ask)
 		}
@@ -278,6 +307,10 @@ func withHuman(asks []record.RootAsk, gate *record.DesignGate) (questions []reco
 		return cmp.Or(cmp.Compare(a.WaitingOnSeq, b.WaitingOnSeq), cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.Ask, b.Ask))
 	})
 	return questions, request
+}
+
+func gateRequestWithHuman(gate *record.DesignGate, ask record.RootAsk) bool {
+	return gate != nil && ask.GateRequestOf(gate.ArtifactID) && ask.WithHuman() && requestStands(*gate, ask)
 }
 
 func requestStands(gate record.DesignGate, ask record.RootAsk) bool {

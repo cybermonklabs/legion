@@ -190,6 +190,12 @@ func TestTheArchitectUpgradeStillShowsAClaimThatFailsAndNotOneWhoseSessionEnded(
 			for _, pass := range []string{"failed-1", "failed-2", "failed-3"} {
 				applySweep(t, pool, admission, pass)
 			}
+			if tc.state == supervise.StateFailed {
+				if starts := architectStartsOf(t, pool, root); len(starts) != 1 || starts[0].Task != "" {
+					t.Fatalf("the failed claim of %s queued %+v, want one taskless retry", root, starts)
+				}
+				ageUnattemptedArchitectStarts(t, pool, root)
+			}
 
 			assertNoArchitectWakes(t, pool, root)
 			var want []record.ArchitectStallArm

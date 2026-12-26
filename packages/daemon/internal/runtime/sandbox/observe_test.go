@@ -27,8 +27,6 @@ const (
 	recorded   = "uid-pod-recorded"
 )
 
-var rigNow = time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
-
 func condition(kind, status, reason string, generation int64) metav1.Condition {
 	return metav1.Condition{Type: kind, Status: metav1.ConditionStatus(status), Reason: reason, ObservedGeneration: generation}
 }

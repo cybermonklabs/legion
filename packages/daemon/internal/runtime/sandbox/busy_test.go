@@ -312,10 +312,6 @@ func relabelSandbox(t *testing.T, answer func(sent int32, a k8stesting.Action) (
 	return g, &sent
 }
 
-func fenceRefused(name string) error {
-	return apierrors.NewInvalid(sandboxGVR.GroupVersion().WithKind("Sandbox").GroupKind(), name, nil)
-}
-
 func TestARelabelTheServerAppliedButAnsweredTimedOutGoesOn(t *testing.T) {
 	t.Parallel()
 	var g *rig

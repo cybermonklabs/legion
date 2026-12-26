@@ -34,9 +34,6 @@ func TestSessionEvidenceDoesNotMakeExchangeDriftBreakKeptPods(t *testing.T) {
 
 var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 
-var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-	GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
-
 type facetCase struct {
 	before, now func(*Options)
 	edit        func(*testing.T, *rig, *Runtime, runtime.Locator)

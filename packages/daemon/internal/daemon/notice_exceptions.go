@@ -150,6 +150,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	case !errors.Is(published, notify.ErrNoHolder):
 		return fmt.Errorf("publish notice for %s to its architect %s: %w", row.Issue, architect, published)
 	}
+	if payload.Kind == "worker-died" && claim.IsTreeArchitect(payload.Role, row.Issue, tree.root.Key) && !tree.root.Lingers() {
+		return wait.Routine(fmt.Errorf("%w: the failed root architect %s has no holder: %w", errNoticeWaits, architect, published))
+	}
 	held, err := r.heldClaim(ctx, nil, architect)
 	if err != nil {
 		return err

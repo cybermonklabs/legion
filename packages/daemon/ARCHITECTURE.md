@@ -174,6 +174,15 @@ A fact passes through one pipeline:
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to; catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
+- When a root architect fails while the daemon runs its tree, the daemon queues a start in the transaction that records the failure.
+  The outbox runs that start as any start of a failed claim, and retries it on its backoff until a launch takes.
+  Admission queues a taskless start for the failed architect of a root that holds a slot and has no start queued for its run.
+  Failure alone does not restart an architect whose issue waits on that architect's matching open question or approval request.
+  A committed hand-back can hold the retry before the wait is recorded, if the normal wait pass would enter it.
+  An open design gate does not hold the retry on an approval request.
+  The root architect's failure notice waits for the next session even when admission queues the start later.
+  A root architect's failure and a missing design gate go to its architect, not to the controller.
+
 - `worker_silence_minutes` makes the daemon send the silent agent no task, except that the backstop of an acceptance owner whose pod was released can tell it its owner step again and wake it once its silence passes its bound (`workflow.SilenceBound`).
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
   So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.

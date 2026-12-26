@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+    The daemon retries a failed root architect while it runs the architect's tree, on the outbox's growing backoff.
+    The retry respects a declared wait on a person's answer but does not wait for approval once the design gate is open.
+    A root architect's failure goes to its own architect's next session with the failure's cause, death and start failure, and no copy goes to the controller.
+time: 2026-12-22T17:57:03Z
+custom:
+    Issue: INFRA-9487

@@ -189,7 +189,13 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 		return ownerStopped, nil
 	}
 	if _, ok := ownersAcceptance(s); !ok {
-		return ownerElsewhere, nil
+		running, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps)
+		if err != nil {
+			return ownerLeft, err
+		}
+		if !claim.IsTreeRoot(issue.Key, issue.Tree) || !running {
+			return ownerElsewhere, nil
+		}
 	}
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -199,8 +205,14 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return ownerLeft, err
 	}
-	if architectStartQueued(run, phase.Accepting) {
+	if architectStartQueued(run, s.at()) {
 		return ownerStartQueued, nil
+	}
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		waiting, err := e.RootWaitsOnDeclaredAsk(ctx, tx, issue, run)
+		if err != nil || waiting {
+			return ownerElsewhere, err
+		}
 	}
 	start, err := e.childArchitectStart(ctx, tx, issue)
 	if err != nil {
@@ -209,7 +221,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return ownerLeft, err
 	}
-	e.logOnCommit(ctx, "workflow: the owner of an acceptance whose claim failed starts again", "issue", issue.Key, "tree", issue.Tree)
+	e.logOnCommit(ctx, "workflow: the owner whose claim failed starts again", "issue", issue.Key, "tree", issue.Tree)
 	return ownerRestarted, nil
 }
 
@@ -224,18 +236,6 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 	}
 	return fmt.Sprintf("%[1]s's own architect failed at its acceptance, which only it is told: %[2]s, and its notices come to you until it runs again. "+
 		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key, start)
-}
-
-func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
-	start := "so the daemon starts it again now"
-	switch restart {
-	case ownerRestarted:
-	case ownerStartQueued:
-		start = "and a start of it is queued already"
-	default:
-		return ""
-	}
-	return fmt.Sprintf(" It is the owner of %[1]s's acceptance, which only it is told, %[2]s. Where it fails at each start for a cause that stays, ask whether to park %[1]s.", issue.Key, start)
 }
 
 func stoppedAtAcceptance(s TaskScope) bool {

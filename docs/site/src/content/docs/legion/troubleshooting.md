@@ -1116,20 +1116,18 @@ A failed worker does not change its issue's phase. The claim's `state` is `faile
 `failure` beside it until the workflow starts it again. If the same step run reaches its restart
 limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
 controller for a retry after the cause is fixed.
-A root's architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
-notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
-controller relaunches the architect with `retry`, which keeps its session.
-When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
+A root's architect that failed (`architect.state` is `failed` on the root) is started again by
+the daemon while it runs the root's tree: the daemon queues a start of it and retries that start on its
+backoff. Its `worker-died`, with the failure, goes to the architect's own role and not to the
+controller.
 A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
 What brings a root's architect back depends on where its tree stands:
 
-- **Its tree runs and does not linger:** retry it (`legion claims retry --claim <token>`, with
-  the token `legion claims list` shows), as [A tree does not move after a
-  restart](#a-tree-does-not-move-after-a-restart) shows: the daemon relaunches it on the session
-  it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
-  and the tree carries on at the generation and phase it stands at.
+- **Its tree runs and does not linger:** wait for the daemon's start. The daemon relaunches the
+  architect on the session it kept, or on a new one once supervise's `forgetSession` has dropped
+  that, with fresh budgets, and the tree carries on at the generation and phase it stands at.
 - **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
   once the root's claims have stopped, in that turn or at a later walk of the parked roots):
   leave the claim as it is. The tree's re-admission retries
@@ -1449,27 +1447,29 @@ idle, and, in the log, either the boot's one line per claim for the degraded dae
 A restart re-adopts every process still running, but a claim with no process runs again only when
 something starts it. A worker is started by the workflow when its phase begins, a tree's architect
 by its admission, and a child's own architect by the child's first phase start, and again after a
-failure by the child's next phase start. A notice starts no architect: a notice for a root's
-architect waits for it, or ends undelivered once that claim has failed to start, and a notice
-for a child whose own architect does not hold its role goes to the architect above.
+failure by the child's next phase start. A notice starts no architect. A failed root architect's
+own `worker-died` waits for its next session. A notice for a child whose own architect does not
+hold its role goes to the architect above.
 The daemon ends the session of an agent it stops; when the desired state wants the agent again, it
 starts it, resuming its saved conversation where one is kept.
-A boot does not start a tree architect that failed, a claim whose launches ran out, nor an agent a
-close or a stop ended while its tree runs, its claim queued with its session kept, whatever its role. Each of those but a child's own
-architect stops its tree: nothing wakes it, the daemon looks healthy and the state shows the tree
-active, but the tree stops at the worker's phase or at the first decision that needs its
-architect. A child's own architect stops no tree, since its child's notices go to the architect
-above. Read each claim's `state` with `legion claims list --json`, one of the claim words
+A boot does not start a claim whose launches ran out, except for a root architect that admission
+still needs and whose matching question or approval request does not hold a wait. It does not
+start an agent a close or a stop ended while its tree runs, whatever its role.
+That claim stays queued with its session kept. Each of those but a child's own architect can stop
+its tree at the worker's phase or at the first decision that needs its architect.
+Read each claim's `state` with `legion claims list --json`, one of the claim words
 `queued`, `starting`, `running` and `failed to start`; a claim of an issue has the
 token `legion-<project>-<issue, lowercased>-<role>`.
 
-- **A failed architect:** retry it. The daemon relaunches it on the session it kept, or on a new
-  one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a
-  catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
-  stands at. The daemon drops every notice it could not deliver to the failed architect, the one
-  that moved an issue into `accepting` among them (in the default steps, the reviewer's approval),
-  so the catch-up's reason names each issue of the tree waiting in `accepting` for the architect's
-  acceptance. No worker holds that phase, and nothing else would wake the architect for it:
+- **A failed root architect:** while Legion runs the root's tree, the daemon queues a start and retries it on its backoff.
+  If a start is already queued, wait for it rather than sending a second task.
+  Failure alone does not queue a start while the root waits on its architect's matching open question or approval request.
+  A declared hand-back can hold the retry before the wait is recorded.
+  If the design gate is already open, a request to approve that spec does not hold the retry.
+  The root architect's next session receives its predecessor's failure, even if admission queues the start later.
+  To retry by hand, use `legion claims retry`.
+  The daemon relaunches the claim on the session it kept, or on a new one if it has forgotten the old session.
+  Once the architect is ready, the daemon sends a catch-up, including issues that wait for its acceptance:
 
   ```sh
   legion claims retry --config legion.yaml --operator-token-file operator-token --claim legion-widgets-widgets-14-architect
@@ -1585,7 +1585,7 @@ An architect whose plugin was built before the daemon API contract entry that ad
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
-A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
+A root architect that fails at its acceptance starts again in the same way. Its `worker-died` notice goes to the architect's own role, not to the controller.
 
 ## Which role made a commit
 

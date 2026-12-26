@@ -280,6 +280,10 @@ func TestStateListsBothArchitectHandshakeStalls(t *testing.T) {
 
 	applySweep(t, pool, admission, "two-arms-1")
 	applySweep(t, pool, admission, "two-arms-2")
+	if starts := architectStartsOf(t, pool, root); len(starts) != 1 || starts[0].Task != "" {
+		t.Fatalf("the failed claim of %s queued %+v, want one taskless retry", root, starts)
+	}
+	ageUnattemptedArchitectStarts(t, pool, root)
 
 	assertNoArchitectWakes(t, pool, root)
 	want := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable}
