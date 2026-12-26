@@ -17,12 +17,12 @@ afterEach(() => {
   window.localStorage.removeItem(BOB_PREVIEW);
 });
 
-function issue(key: string, title: string): IssueSummary {
+function issue(key: string): IssueSummary {
   return {
     key,
     advances: [],
     advances_revision: 0,
-    title,
+    title: `Work ${key}`,
     status: "todo",
     priority: null,
     resolved_priority: null,
@@ -46,7 +46,6 @@ function issue(key: string, title: string): IssueSummary {
     open_asks: 0,
     progress: { tasks: null, children: null },
     primary_artifact_id: "spec",
-    project: "AA",
     created_by: { kind: "user", id: "alice" },
     created_at: "2026-09-10T00:00:00Z",
     updated_at: "2026-09-10T00:00:00Z",
@@ -54,28 +53,30 @@ function issue(key: string, title: string): IssueSummary {
   };
 }
 
-// The reader of each account reads their own issues; the names say whose rows are drawn.
-const ROWS: Record<string, IssueSummary> = {
-  alice: issue("AA-1", "Alice's own issue"),
-  bob: issue("BB-1", "Bob's own issue"),
+// Alice sees two open issues, Bob one, so the summary line names whose list is drawn.
+const ROWS: Record<string, IssueSummary[]> = {
+  alice: [issue("AA-1"), issue("AA-2")],
+  bob: [issue("BB-1")],
 };
 
-test("an account change in another tab draws no row of the reader who left, before the new identity arrives", async () => {
+test("an account change signalled by another tab drops the reader who left at once, and shows the new reader only their own list", async () => {
   window.localStorage.setItem(ALICE_PREVIEW, "on");
   window.localStorage.setItem(BOB_PREVIEW, "on");
   let login = "alice";
   const held = Promise.withResolvers<void>();
   let whoAmICalls = 0;
-  const reads: string[] = [];
+  const reads: { login: string; search: string }[] = [];
   answerRequests(
     http.get("/api/v2/issues", ({ request }) => {
-      reads.push(new URL(request.url).search);
-      return Response.json({ items: [ROWS[login]], limit: 100, offset: 0, total: 1 });
+      const who = login;
+      reads.push({ login: who, search: new URL(request.url).search });
+      return Response.json({ items: ROWS[who], limit: 100, offset: 0, total: ROWS[who].length });
     })
   );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const app = renderApp({
     at: "/issues",
-    queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    queryClient,
     whoAmI: async () => {
       whoAmICalls += 1;
       if (whoAmICalls > 1) await held.promise;
@@ -84,7 +85,7 @@ test("an account change in another tab draws no row of the reader who left, befo
   });
   const tab = new BroadcastChannel("dispatch-sign-in");
   try {
-    expect(await screen.findByRole("row", { name: "AA-1 Alice's own issue" })).toBeVisible();
+    expect(await screen.findByText("2 open issues in board order.")).toBeVisible();
 
     login = "bob";
     act(() => {
@@ -93,14 +94,17 @@ test("an account change in another tab draws no row of the reader who left, befo
 
     // The reader who left is gone at once, while Dispatch is still asking who is signed in.
     await waitFor(() => expect(whoAmICalls).toBeGreaterThan(1));
-    expect(screen.queryByRole("row", { name: "AA-1 Alice's own issue" })).toBeNull();
-    expect(screen.queryByText("Alice's own issue")).toBeNull();
+    expect(screen.queryByText("2 open issues in board order.")).toBeNull();
+    expect(screen.queryByText(/open issue/)).toBeNull();
 
     await act(async () => {
       held.resolve();
     });
-    expect(await screen.findByRole("row", { name: "BB-1 Bob's own issue" })).toBeVisible();
-    expect(screen.queryByRole("row", { name: "AA-1 Alice's own issue" })).toBeNull();
+    expect(await screen.findByText("1 open issue in board order.")).toBeVisible();
+    expect(screen.queryByText("2 open issues in board order.")).toBeNull();
+
+    // Each reader's list was read under their own identity; Bob's read is a fresh one.
+    expect(reads.map((read) => read.login)).toEqual(["alice", "bob"]);
   } finally {
     tab.close();
     app.teardown();

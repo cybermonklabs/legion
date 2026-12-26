@@ -1281,9 +1281,13 @@ export function AuthGate(): ReactNode {
     if (known) identifyBrowserUser(login);
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
-  const [identityInDoubtAt, setIdentityInDoubtAt] = useState(0);
-  const identityRead = Math.max(whoAmI.dataUpdatedAt, whoAmI.errorUpdatedAt);
-  const identityCurrent = identityRead > identityInDoubtAt;
+  const [identityInDoubt, setIdentityInDoubt] = useState(false);
+  const whoAmIFetching = whoAmI.isFetching;
+  const wasFetching = useRef(whoAmIFetching);
+  useEffect(() => {
+    if (wasFetching.current && !whoAmIFetching) setIdentityInDoubt(false);
+    wasFetching.current = whoAmIFetching;
+  }, [whoAmIFetching]);
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   useEffect(() => {
     if (!known) return;
@@ -1297,7 +1301,7 @@ export function AuthGate(): ReactNode {
     const writes = writesOf(queryClient);
     return signIns.listen({
       changed: () => {
-        setIdentityInDoubtAt(Date.now());
+        setIdentityInDoubt(true);
         setGitHubSnippetReader("");
         queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
         void askSignInAgain(queryClient);
@@ -1339,7 +1343,7 @@ export function AuthGate(): ReactNode {
     return <SignInPage />;
   }
   if (whoAmI.data !== undefined) {
-    return shellFor === whoAmI.data.login && identityCurrent ? (
+    return shellFor === whoAmI.data.login && !identityInDoubt ? (
       <AuthenticatedApp user={whoAmI.data} />
     ) : (
       <ShellSkeleton />

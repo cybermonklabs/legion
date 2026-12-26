@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo } from "react";
 
 import { api } from "../../api/client";
@@ -185,11 +185,17 @@ function IssuesAcrossTable({
 
 function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
   useDocumentTitle("Issues · Dispatch");
+  const listKey = useMemo(() => ["issues-across", viewer, "open-rank"] as const, [viewer]);
+  const client = useQueryClient();
+  useEffect(
+    // A reader who leaves keeps none of the pages they scrolled, so returning reads one page.
+    () => () => client.removeQueries({ queryKey: listKey }),
+    [client, listKey]
+  );
   const issues = useInfiniteQuery({
     getNextPageParam: nextIssuesOffset,
     initialPageParam: 0,
-    gcTime: 0,
-    queryKey: ["issues-across", viewer, "open-rank"],
+    queryKey: listKey,
     queryFn: ({ pageParam }) =>
       api.get(
         "/api/v2/issues",

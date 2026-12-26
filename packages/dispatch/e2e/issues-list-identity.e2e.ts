@@ -1,4 +1,4 @@
-/** @stack real The Issues page holds to the signed-in reader, and loads nothing before its preview. */
+/** @stack real The Issues page holds to the signed-in reader across a same-browser account change. */
 import { createIssue, createProject, sessionCookie } from "./api";
 import { expect, type Page, test } from "./test";
 
@@ -11,35 +11,50 @@ async function turnOnIssuesAcross(page: Page): Promise<void> {
   ).toBeChecked();
 }
 
-// SLOW(>=2s): it seeds a project and issues, then signs in twice in one tab.
-test("an account change in one tab draws no row of the reader who left", async ({ page }) => {
+// SLOW(>=2s): it seeds two projects and signs a second account in through the real app.
+test("a sign-in by another account in the same browser drops the first reader's rows before the new list arrives", async ({
+  page,
+  context,
+}) => {
   await createProject({ key: "AA", name: "Alpha" });
-  const first = await createIssue({ project: "AA", title: "First on the board" });
+  await createProject({ key: "BB", name: "Beta" });
+  const mine = await createIssue({ project: "AA", title: "Signed-in reader's issue" });
+
   await turnOnIssuesAcross(page);
   await page.goto("/issues");
-  await expect(page.getByRole("row", { name: `${first.key} First on the board` })).toBeVisible();
+  await expect(
+    page.getByRole("row", { name: `${mine.key} Signed-in reader's issue` })
+  ).toBeVisible();
 
-  const held = { release: () => {} };
+  // Hold the next list read so the window between the account change and the new list is observable.
+  const listHeld = { release: () => {} };
   const waiting = new Promise<void>((resolve) => {
-    held.release = resolve;
+    listHeld.release = resolve;
   });
   await page.route("**/api/v2/issues?*", async (route) => {
     await waiting;
     await route.continue();
   });
-  const bob = await sessionCookie("bob");
-  await page.context().addCookies([bob]);
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await page.getByRole("link", { name: /^Priorities/ }).click();
-  await page
-    .getByRole("navigation", { name: "Navigation" })
-    .getByRole("link", { name: /^Issues\b/ })
-    .click();
 
-  await expect(page.getByRole("row", { name: `${first.key} First on the board` })).toHaveCount(0);
-  await expect(page.getByLabel("Loading open issues")).toBeVisible();
-  held.release();
-  await expect(page.getByRole("row", { name: `${first.key} First on the board` })).toBeVisible();
+  // The supported same-browser account change: a second tab signs the other account in, which the
+  // app broadcasts on the dispatch-sign-in channel; the first tab shares the new session cookie.
+  const other = await sessionCookie("bob");
+  await context.addCookies([other]);
+  const second = await context.newPage();
+  await second.goto("/");
+  await expect(second.getByText("Signed in as", { exact: false })).toBeVisible();
+
+  // The first reader's row is gone at once, while the first tab is still fetching who is signed in.
+  await expect(page.getByRole("row", { name: `${mine.key} Signed-in reader's issue` })).toHaveCount(
+    0
+  );
+
+  listHeld.release();
+  await expect(page.getByRole("table", { name: "Issues across projects" })).toBeVisible();
+  await expect(page.getByRole("row", { name: `${mine.key} Signed-in reader's issue` })).toHaveCount(
+    0
+  );
+  await second.close();
 });
 
 // SLOW(>=2s): it seeds 101 issues so that the list holds more than one page.
