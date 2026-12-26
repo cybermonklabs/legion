@@ -375,4 +375,8 @@ func (l *forwardCountLive) returns(r *ownerStepsRig, role claim.Role, reason str
 	}
 	c.endTurn()
 	r.waitPhase(phase.Implementing)
+	testwait.Until(t, "the daemon's post of "+r.key+"'s move to reach Dispatch", func() (string, bool) {
+		_, comments := r.agent(http.MethodGet, "/api/v1/issues/"+r.key+"/comments", nil)
+		return string(comments), strings.Contains(string(comments), reason)
+	})
 }
