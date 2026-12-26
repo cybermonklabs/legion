@@ -16,9 +16,11 @@ from inventory.evidence import ROLES
 SCHEMA = "legion.inventory.verdict.v1"
 FAIL_KINDS = {"double-result", "undeclared-skip"}
 INCOMPLETE_KINDS = {
-    "inventory-unknown", "inventory-empty", "inventory-trimmed", "target-not-observed",
+    "inventory-unknown", "inventory-empty", "inventory-trimmed", "inventory-restricted",
+    "inventory-is-observed", "target-not-observed",
     "test-not-observed", "unexpected-test", "cached-result",
     "observation-unknown", "observation-commit", "observation-configuration", "observation-role",
+    "observation-filtered",
     "reference-missing", "reference-empty", "reference-cached", "reference-unknown",
     "reference-commit", "reference-configuration", "reference-role", "reference-filtered",
     "reference-is-observed", "reference-repeated", "reference-disagrees", "reference-uncovered",
@@ -119,8 +121,12 @@ def _filters(configuration, options):
 
 def _document_problems(findings, document, kind, commit, *, role=None):
     """What a run's observations do not say about themselves: its commit, the configuration it
-    ran in, its role, and each item it could not read. An observation that names no commit or
-    another commit than the inventory judges a different tree."""
+    ran in, its role, what it left out by name, and each item it could not read. An observation
+    that names no commit or another commit than the inventory judges a different tree.
+
+    A filter is read on every run, not on the reference alone: half the expected list exists
+    because a run reported it, so a filter on the run under test takes names out of the proof as
+    well as out of the run."""
     run = document.get("run")
     for line in document.get("unknown", []):
         _finding(findings, f"{kind}-unknown", line, run=run)
@@ -135,6 +141,25 @@ def _document_problems(findings, document, kind, commit, *, role=None):
         _finding(findings, f"{kind}-unknown",
                  "the run records no parsed options, so nothing says whether it left tests out "
                  "by name", run=run)
+    else:
+        # What the reader kept is no evidence on its own: a list of no option out of a command
+        # line nobody read says the same as a list of no option out of 48 words read.
+        words = document.get("option_words")
+        if not isinstance(words, int) or isinstance(words, bool):
+            _finding(findings, f"{kind}-unknown",
+                     "the run does not say how many words of its command line were read, so its "
+                     "options are no evidence of what it left out by name", run=run)
+        elif words < len(document["options"]):
+            _finding(findings, f"{kind}-unknown",
+                     f"the run records {len(document['options'])} options out of {words} words "
+                     "read, so its own account of itself does not hold together", run=run)
+    # The configuration is what the run was told to be; the options are what its own events
+    # recorded, None where they recorded none. A filter in either leaves tests out by name.
+    filtered = _filters(document.get("configuration"), document.get("options"))
+    if filtered:
+        _finding(findings, f"{kind}-filtered",
+                 f"the run ran with {', '.join(filtered)}, so tests were left out of it by name",
+                 run=run)
     found = document.get("commit")
     if not found:
         _finding(findings, f"{kind}-commit", "the run names no commit", run=run)
@@ -169,13 +194,6 @@ def _reference_problems(findings, reference, commit, observed):
             _finding(findings, "reference-cached",
                      "the reference result came from a cache, so no run of it is evidence",
                      run=run, label=target["label"])
-    # The configuration is what the run was told to be; the options are what its own events
-    # recorded, None where they recorded none. A filter in either leaves tests out by name.
-    named = _filters(reference.get("configuration"), reference.get("options"))
-    if named:
-        _finding(findings, "reference-filtered",
-                 f"the reference ran with {', '.join(named)}, so tests were left out of it by name",
-                 run=run)
     # A run read under another name is still that run, and the invocation its events carry says
     # so where its id does not.
     shared = sorted(_identities(reference) & observed)
@@ -251,9 +269,14 @@ def _reference_coverage(findings, compared, references):
                      label=target["label"])
 
 
-def compare(inventory, observations, *, require_uncached=False, references=()):
+def compare(inventory, observations, *, require_uncached=False, references=(), subset=False):
     """The verdict: fail where any finding forces fail, else incomplete where any forces it, else
-    pass. Pass needs at least one observation file and one target compared."""
+    pass. Pass needs at least one observation file and one target compared.
+
+    `subset` is the caller saying that the inventory covers the targets it names rather than
+    every public test target: the restriction is then named in the findings and does not make the
+    verdict incomplete. Without it, an inventory a target selection narrowed holds a run to that
+    selection alone, which is what the inventory is made without."""
     findings = []
     counts = {"targets": 0, "unknown": 0, "tests": 0, "ran": 0, "skipped": 0, "failed": 0}
     inventory_targets = inventory.get("targets", [])
@@ -266,6 +289,16 @@ def compare(inventory, observations, *, require_uncached=False, references=()):
         _finding(findings, "inventory-unknown", "the inventory is not complete")
     if not commit:
         _finding(findings, "inventory-unknown", "the inventory names no commit")
+    restricted = inventory.get("restricted")
+    if restricted is None:
+        _finding(findings, "inventory-unknown",
+                 "the inventory does not say whether its targets are every public test target or "
+                 "a selection of them, so a run of one target reads as a run of the repository")
+    elif restricted:
+        said = "; the caller says it judges that selection" if subset else ""
+        _finding(findings, "inventory-subset" if subset else "inventory-restricted",
+                 f"the target selection left {len(restricted)} public test targets out of the "
+                 f"inventory, among them {', '.join(sorted(restricted)[:3])}{said}")
 
     compared = []
     for target in inventory_targets:

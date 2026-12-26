@@ -60,6 +60,16 @@ def run_build(args):
     cases = [json.loads(line) for line in pathlib.Path(args.cases).read_text().splitlines() if line.strip()]
     bun_rows = json.loads(pathlib.Path(args.bun_rows).read_text()) if args.bun_rows else {}
     unreadable = []
+    if args.unreadable:
+        # What the gatherer could not read. Its notes are written before this step, and without
+        # them a comparison over the saved files sees a gathering that reported UNKNOWN as a
+        # gathering that found everything.
+        try:
+            unreadable.extend(line.strip() for line
+                              in pathlib.Path(args.unreadable).read_text().splitlines()
+                              if line.strip())
+        except OSError as error:
+            unreadable.append(f"the gatherer's own unknown items could not be read: {error}")
     skips = None
     if args.skips:
         try:
@@ -103,7 +113,8 @@ def run_compare(args):
     observations = [json.loads(pathlib.Path(path).read_text()) for path in args.observed]
     references = [json.loads(pathlib.Path(path).read_text()) for path in args.reference or ()]
     document = compare.compare(inventory, observations,
-                               require_uncached=not args.allow_cached, references=references)
+                               require_uncached=not args.allow_cached, references=references,
+                               subset=args.subset)
     if args.out:
         write_json(args.out, document)
     _say(compare.report(document))
@@ -135,6 +146,9 @@ def parser():
     made.add_argument("--testlogs")
     made.add_argument("--skips")
     made.add_argument("--hand")
+    made.add_argument("--unreadable",
+                      help="the file the gatherer wrote its own unknown items to, each line one "
+                           "item it could not read")
     made.add_argument("--commit")
     made.add_argument("--out", required=True)
     made.set_defaults(handler=run_build)
@@ -163,6 +177,9 @@ def parser():
                        help="the observations of an unchanged uncached run the inventory was "
                             "derived from; every test it ended must be in the inventory, and "
                             "where two are given a name only one of them ended is a disagreement")
+    judge.add_argument("--subset", action="store_true",
+                       help="the inventory covers the targets it names and not every public "
+                            "test target, which the caller says and the verdict records")
     judge.add_argument("--out")
     judge.set_defaults(handler=run_compare)
     return top

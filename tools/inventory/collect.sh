@@ -499,6 +499,7 @@ build_args=(
   --testlogs "$out/testlogs"
   --skips packages/envoy/scripts/database-skips.sh
   --hand tools/inventory/unreported-cases.tsv
+  --unreadable "$unknown"
   --out "$out/inventory.json"
 )
 [[ -z $commit ]] || build_args+=(--commit "$commit")

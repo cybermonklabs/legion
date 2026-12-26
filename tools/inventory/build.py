@@ -244,6 +244,13 @@ def _routes(label, what, binary, runner, unknown):
                 f"{label}: the two routes to its {what} disagree "
                 f"(only in the binary's own listing: {sorted(set(binary) - set(runner))}; "
                 f"only in the lists the run left: {sorted(set(runner) - set(binary))})")
+    elif record["route"] == "runner":
+        # The inventory judges a run without trusting the runner, and this route is the runner's
+        # own account of what it declared. Nothing confirms it, so the target is UNKNOWN.
+        unknown.append(
+            f"{label}: its {what} come from the lists the run left, which the runner under test "
+            "writes, and the unchanged binary's own listing is absent, so no route the runner "
+            "did not write names them")
     return (binary if binary is not None else runner), record
 
 
@@ -533,8 +540,23 @@ def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir
     evidence. The file is complete only when every target is complete and it names a target.
 
     `unreadable` names each input the caller could not read, so a list the inventory was to be
-    built from and was not makes the file UNKNOWN rather than silently leaving its rows out."""
+    built from and was not makes the file UNKNOWN rather than silently leaving its rows out.
+
+    The file carries what narrowed it and what it was derived from: `restricted`, the public test
+    targets the plan's target selection left out, and `evidence_runs`, the run whose reports its
+    subtests and skips come from. A plan that says neither is UNKNOWN: a one-target inventory and
+    one of the whole repository would otherwise read alike, and nothing would say that the list
+    was derived from the very run it is later used to judge."""
     unknown = list(unreadable)
+    restricted = plan_doc.get("restricted")
+    if restricted is None:
+        unknown.append("the plan does not say whether its targets are every public test target "
+                       "or a selection of them")
+        restricted = []
+    gathered = evidence.gathered_invocation(testlogs_dir)
+    if testlogs_dir is not None and gathered is None:
+        unknown.append(f"{testlogs_dir}: the tree of reports the inventory is built from names "
+                       "no run, so nothing says which run its names came from")
     mapping = None
     if labels:
         try:
@@ -585,6 +607,8 @@ def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir
         "schema": SCHEMA,
         "commit": commit,
         "status": "complete" if complete else "unknown",
+        "restricted": sorted(restricted),
+        "evidence_runs": [gathered] if gathered else [],
         "targets": targets,
         "unknown": sorted(unknown),
     }

@@ -13,10 +13,49 @@ MANGLE = re.compile(r"[^A-Za-z0-9._-]")
 ENV_TOKEN = re.compile(r"[A-Z][A-Z0-9_]+")
 CASE_FAIL = ("failure", "error")
 ROLES = ("reference", "under-test", "decision", "control")
-# The options of a run that decide which tests it ran, how many times, and what wraps them. A
-# whole command line can carry a credential, so the reader keeps these and drops the rest.
-TEST_OPTIONS = ("--test_arg", "--test_filter", "--test_env", "--run_under",
-                "--cache_test_results", "--runs_per_test", "--flaky_test_attempts")
+# How a run's own command line is read. A reader that keeps the options it knows and drops the
+# rest is blind to any option nobody thought of, and to the filter such an option can carry, so
+# the rule is inverted here as `tools/testkeys/ci.go` already inverts it for this repository: an
+# option that decides which tests run, how many times or what wraps them is recorded, an option
+# known to leave the set of tests alone is passed over, and every other word is UNKNOWN, named by
+# its flag alone. A whole command line can carry a credential, so no value of an unknown option
+# and no value of an option that names an environment variable is kept.
+SELECTS_TESTS = re.compile(
+    r"^--(no)?("
+    r"test_arg|test_filter|test_env|action_env|repo_env|run_under|cache_test_results|"
+    r"runs_per_test|flaky_test_attempts|test_timeout|test_sharding_strategy|"
+    r"test_tag_filters|test_size_filters|test_lang_filters|build_tests_only|"
+    r"target_pattern_file|compile_one_dependency"
+    r")(=|$)")
+# The options known to leave the set of tests of a target alone: they decide how the run is made,
+# where it reads and writes and what it prints, and none of them can name a test. Each family is
+# one this repository's own configuration passes (`.bazelrc`, `.github/workflows/ci.yaml`, the
+# build Job runner), read from a real run's recorded command line.
+LEAVES_TESTS_ALONE = re.compile(
+    r"^--(no)?("
+    # what the command is and what it says
+    r"config|enable_platform_specific_config|announce_rc|color|curses|progress\w*|show_\w+|"
+    r"experimental_ui_\w+|test_output|test_summary|verbose_failures|verbose_explanations|"
+    r"subcommands|explain|profile|generate_json_trace_profile|slim_profile|ui_\w+|"
+    # where it reads and writes
+    r"symlink_prefix|disk_cache|repository_cache|repo_contents_cache|downloader_config|"
+    r"lockfile_mode|build_metadata|build_event_\w+|bes_\w+|execution_log_\w+|remote_\w+|"
+    r"experimental_remote_\w+|experimental_circuit_breaker_strategy|experimental_repository_\w+|"
+    # how it builds, and how much of it at once
+    r"keep_going|jobs|local_resources|loading_phase_threads|sandbox_\w+|spawn_strategy|strategy|"
+    r"genrule_strategy|worker_\w+|experimental_worker_\w+|rewind_lost_inputs|"
+    r"skip_incompatible_explicit_targets|incompatible_strict_action_env|"
+    r"incompatible_remote_local_fallback_for_remote_cache|compilation_mode|features|"
+    r"host_features|platforms|host_platform|extra_toolchains|experimental_google_legacy_api"
+    r")(=|$)")
+# The Starlark build settings this repository passes that leave the tests of a target alone. Any
+# other `--@` or `--//` setting is UNKNOWN: `--@rules_go//go/config:tags` decides which tests are
+# compiled at all, and no reader can tell one setting from another by its shape.
+LEAVES_TESTS_ALONE_FLAGS = re.compile(
+    r"^--@@?(rules_itest\+?//:allow_configuring_tmpdir|rules_go\+?//go/config:gc_linkopts)(=|$)")
+# The value of these names an environment variable: its name decides which tests run, and what
+# follows the second `=` is where a credential would sit.
+ENV_OPTIONS = ("--test_env", "--action_env", "--repo_env")
 
 
 class Incomplete(Exception):
@@ -138,22 +177,62 @@ def _normalise_label(label):
 
 
 def _kept_option(word):
-    """The option as the observations record it. The value of a `--test_env` is dropped: the
-    variable's name decides which tests run, and its value is where a credential would sit."""
+    """The option as the observations record it. The value of an option that names an
+    environment variable is dropped: the variable's name decides which tests run, and its value
+    is where a credential would sit."""
     flag, _, value = word.partition("=")
-    if flag == "--test_env" and "=" in value:
+    if flag in ENV_OPTIONS and "=" in value:
         return f"{flag}={value.split('=', 1)[0]}"
     return word
 
 
+def _leaves_tests_alone(word):
+    return bool(LEAVES_TESTS_ALONE.match(word) or LEAVES_TESTS_ALONE_FLAGS.match(word))
+
+
+def read_options(words):
+    """What a run's recorded command line says about the tests it ran: the options that decide
+    which tests run, how many words were read, and a line for each word the reader does not
+    know. An option is recognised or UNKNOWN; no word is passed over unnamed.
+
+    An UNKNOWN names the flag and never its value, which is where a credential would sit."""
+    kept = []
+    unknown = []
+    for word in words:
+        if SELECTS_TESTS.match(word):
+            kept.append(_kept_option(word))
+            continue
+        if _leaves_tests_alone(word):
+            continue
+        if word.startswith("-"):
+            line = (f"the run records the option {word.split('=', 1)[0]}, which is no option "
+                    "known to leave the tests of a target alone, so what it selected is unread")
+        else:
+            line = ("the run records a word of its command line that is no option, so what it "
+                    "selected is unread")
+        if line not in unknown:
+            unknown.append(line)
+    return kept, len(words), unknown
+
+
 def read_bep(path):
     """The build event file: its invocation id, commit, the test options its own events record,
-    each test result (label, run, shard, attempt, status, whether it was a cache hit and its
-    test.xml URI) and each test summary. The options are None where no event records them.
+    how many option words it read, a line for each option it does not know, each test result
+    (label, run, shard, attempt, status, whether it was a cache hit and its test.xml URI) and
+    each test summary. The options are None where no event records them, and `option_words` is
+    then None too: an empty list of options out of no word read is no evidence that the run used
+    no filter.
+
+    The options are read from the parsed command line and from the canonical structured one,
+    whose command options alone hold the Starlark build settings (`--@rules_go//go/config:tags`
+    decides which tests are compiled at all, and the parsed command line records none of them).
+    `tools/testkeys/ci.go` reads the same two sections of the same file for the same reason.
 
     `.github/scripts/ci-failed-targets.py` reads the same file; this follows its reading of the
     testResult and testSummary events and their identities."""
-    invocation = commit = options = None
+    invocation = commit = None
+    parsed_words = []
+    canonical_words = []
     results = []
     summaries = {}
     with open(path, "rb") as handle:
@@ -171,9 +250,18 @@ def read_bep(path):
             if "optionsParsed" in ids:
                 # An event with an empty command line records nothing, which is as blind as no
                 # event at all, so it leaves the options unread rather than reading as "none".
-                line = event.get("optionsParsed", {}).get("cmdLine", ())
-                options = [_kept_option(word) for word in line
-                           if word.split("=", 1)[0] in TEST_OPTIONS] if line else options
+                parsed_words.extend(event.get("optionsParsed", {}).get("cmdLine", ()))
+            if "structuredCommandLine" in ids:
+                payload = event.get("structuredCommandLine", {})
+                if payload.get("commandLineLabel") == "canonical":
+                    # The command options alone: the startup options choose no test, and the
+                    # residual is the target selection, which the inventory holds elsewhere.
+                    canonical_words.extend(
+                        option["combinedForm"]
+                        for section in payload.get("sections", ())
+                        if section.get("sectionLabel") == "command options"
+                        for option in section.get("optionList", {}).get("option", ())
+                        if option.get("combinedForm"))
             if "buildMetadata" in ids:
                 found = event.get("buildMetadata", {}).get("metadata", {}).get("COMMIT_SHA")
                 commit = found or commit
@@ -204,7 +292,11 @@ def read_bep(path):
                     "cached": cached,
                     "xml_uri": outputs.get("test.xml"),
                 })
+    words = list(parsed_words)
+    words.extend(word for word in canonical_words if word not in parsed_words)
+    options, option_words, unnamed = read_options(words) if words else (None, None, [])
     return {"invocation": invocation, "commit": commit, "options": options,
+            "option_words": option_words, "unnamed_options": unnamed,
             "results": results, "summaries": summaries}
 
 
@@ -327,7 +419,7 @@ def _name_attempt(identity):
 INVOCATION = "INVOCATION"
 
 
-def _gathered_invocation(testlogs):
+def gathered_invocation(testlogs):
     """The run the gatherer says wrote the reports of this tree, or None where it says none."""
     if testlogs is None:
         return None
@@ -374,6 +466,8 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     if bep["options"] is None:
         unknown.append(f"{bep_path}: the events record no parsed options, so nothing says "
                        "whether the run left tests out by name")
+    for line in bep["unnamed_options"]:
+        unknown.append(f"{bep_path}: {line}")
     if commit and bep["commit"] and commit != bep["commit"]:
         unknown.append(f"{bep_path}: the run was given the commit {commit} and its events name "
                        f"{bep['commit']}")
@@ -383,7 +477,7 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     if not bep["invocation"]:
         unknown.append(f"{bep_path}: the events name no invocation, so nothing ties the reports "
                        "of this tree to this run")
-    gathered = _gathered_invocation(testlogs)
+    gathered = gathered_invocation(testlogs)
     if gathered is None:
         unknown.append(f"{testlogs}: the test-logs tree names no run, so nothing ties its reports "
                        "to the events of this one")
@@ -446,6 +540,7 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
         "commit": named,
         "configuration": configuration,
         "options": bep["options"],
+        "option_words": bep["option_words"],
         "role": role,
         "targets": targets,
         "unknown": sorted(unknown),

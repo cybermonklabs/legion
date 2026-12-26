@@ -102,10 +102,16 @@ def entry(graph, label, architecture, files, root):
 
 
 def plan(graph, files, *, targets=(), architecture="amd64", root=Path(".")):
-    """The plan: one entry for each public test target, the exclusions with their reasons, and
-    what could not be read. A plan with no target is UNKNOWN."""
+    """The plan: one entry for each public test target, the exclusions with their reasons, the
+    public targets a `--target` selection left out, and what could not be read. A plan with no
+    target is UNKNOWN.
+
+    `restricted` is what the selection narrowed the plan by: without it a plan of one target and
+    a plan of the whole repository read alike, and an inventory made from either would hold a run
+    to whatever its caller asked for. It is empty where nothing narrowed the plan."""
     public, excluded = public_tests(graph)
     unknown = []
+    restricted = []
     if targets:
         named = []
         for label in targets:
@@ -115,6 +121,7 @@ def plan(graph, files, *, targets=(), architecture="amd64", root=Path(".")):
                 unknown.append(f"{label}: --target names a rule the plan excludes, or no test")
             else:
                 named.append(label)
+        restricted = sorted(set(public) - set(named))
         public = named
     entries = [entry(graph, label, architecture, files, root) for label in public]
     if not entries:
@@ -123,6 +130,7 @@ def plan(graph, files, *, targets=(), architecture="amd64", root=Path(".")):
         "schema": SCHEMA,
         "targets": entries,
         "excluded": excluded,
+        "restricted": restricted,
         "unknown": sorted(unknown),
     }
 
