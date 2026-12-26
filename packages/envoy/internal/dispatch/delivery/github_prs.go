@@ -235,13 +235,13 @@ func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githuba
 	if err != nil {
 		return attributionFacts{}, "", 1, err
 	}
-	messages, pages, err := fetchCommitMessagesWithToken(ctx, waits, client, tokenSource, owner, repo, number)
+	list, err := fetchCommitList(ctx, waits, client, tokenSource, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, "", 1 + pages, err
+		return attributionFacts{}, "", 1 + list.Pages, err
 	}
 	facts := payloadFacts(repoFull, payload)
-	facts.CommitMessages = messages
-	return facts, headRepositoryOf(payload, repoFull), 1 + pages, nil
+	facts.CommitMessages = list.Messages
+	return facts, headRepositoryOf(payload, repoFull), 1 + list.Pages, nil
 }
 
 func commitDate(c commitPayload) (time.Time, error) {

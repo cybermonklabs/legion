@@ -1,0 +1,5 @@
+kind: Fixed
+body: Keep a valid model totals reply when a replacement worker connects during sampling. The daemon uses the launch of the connection that answered.
+time: 2026-12-25T18:56:32Z
+custom:
+  Issue: INFRA-3570

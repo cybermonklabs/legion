@@ -239,7 +239,7 @@ func (st *stepping) startCarriedTask(ti int, t Task) {
 		return
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, withInputSnapshot(t, inputs))
-	st.emit(Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID})
+	st.emit(Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID, JoinWaited: true})
 }
 
 func withInputSnapshot(t Task, inputs []Input) Task {

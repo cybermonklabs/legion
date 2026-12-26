@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
@@ -214,9 +215,25 @@ type CIReadRequest struct {
 	Created  time.Time
 }
 
+// RepositoryIDs is GitHub's ids of the repository a delivery names (githubRepositoryIDs): its
+// numeric id in decimal and its GraphQL node id, each empty where the delivery gives none. A
+// renamed repository keeps both under its new name, and a repository made later under an old name
+// has ids of its own, so the ids tell apart two repositories that held one name.
+type RepositoryIDs struct {
+	ID     string
+	NodeID string
+}
+
+func githubRepositoryIDsOf(body map[string]any) RepositoryIDs {
+	id, nodeID := githubRepositoryIDs(body)
+	return RepositoryIDs{ID: id, NodeID: nodeID}
+}
+
 // CIObservation is a per-PR check_run or check_suite fact for the CI state
-// aggregator.
+// aggregator. Repository is the ids of the repository of the webhook delivery it came from, empty
+// for one a read of GitHub's check runs or suites made, which names no repository's ids.
 type CIObservation struct {
+	Repository              RepositoryIDs
 	Owner                   string
 	Repo                    string
 	Number                  string
@@ -307,6 +324,7 @@ func githubCIObservationOf(event string, body map[string]any, verdictAppID strin
 	if !ok {
 		return CIObservation{}, false
 	}
+	obs.Repository = githubRepositoryIDsOf(body)
 	if VerdictAppsOwnSuite(obs, verdictAppID) {
 		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
 			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
@@ -444,8 +462,10 @@ func CheckNameKey(name string) string {
 
 // StatusObservation is one commit status of a head for the CI state aggregator, in any state: the
 // CI store keeps one in a terminal state alone (TerminalStatusState). A status is an entry of its
-// own kind in the record, apart from any check run of the same name.
+// own kind in the record, apart from any check run of the same name. Repository is the ids of the
+// repository of the `status` delivery, empty for a status a read of GitHub made.
 type StatusObservation struct {
+	Repository   RepositoryIDs
 	Owner        string
 	Repo         string
 	Number       string
@@ -506,8 +526,10 @@ func normalizeStatus(obs StatusObservation) (StatusObservation, bool) {
 // SuiteEventObservation is what one workflow_run delivery says of its GitHub Actions check suite
 // at one pull request's head: the event that started the suite's workflow run, which decides
 // whether GitHub counts the suite's check runs for the pull request (CountedWorkflowEvent), the
-// workflow file, the run's id, and the attempt with its start.
+// workflow file, the run's id, the attempt with its start, and the ids of the delivery's
+// repository.
 type SuiteEventObservation struct {
+	Repository               RepositoryIDs
 	Owner, Repo, Number, SHA string
 	SuiteID                  string
 	Event                    string
@@ -541,6 +563,7 @@ func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEven
 		observation.Attempt = attempt
 	}
 	observation.Owner, observation.Repo = githubRepo(body)
+	observation.Repository = githubRepositoryIDsOf(body)
 	var out []SuiteEventObservation
 	pullRequests := sliceValue(run["pull_requests"])
 	if len(pullRequests) == 0 {
@@ -593,6 +616,7 @@ func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool)
 		URL:         stringValue(body["target_url"]),
 		Description: stringValue(body["description"]),
 		Webhook:     true,
+		Repository:  githubRepositoryIDsOf(body),
 	})
 	if !ok {
 		return StatusObservation{}, false
@@ -1314,7 +1338,12 @@ func githubPayload(event string, body map[string]any) string {
 			"updated_at":       nestedString(body, "pull_request", "updated_at"),
 			"reason":           stringValue(body["reason"]),
 		}
-		addCappedBody(data, nestedString(body, "pull_request", "body"), maxEnvelopeTextRunes)
+		addPullRequestBody(data, repo, nestedString(body, "pull_request", "body"))
+		if head := mapValue(nested(body, "pull_request", "head")); head != nil {
+			if repository, present := head["repo"]; present && repository == nil {
+				data["head_repo_deleted"] = "true"
+			}
+		}
 		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
 			data["stack_number"] = nestedNumberString(body, "pull_request", "stack", "number")
 			data["stack_base_ref"] = nestedString(body, "pull_request", "stack", "base", "ref")
@@ -1450,6 +1479,16 @@ func addCappedBody(data map[string]string, body string, maxRunes int) {
 	data["body"] = capped
 	if truncated {
 		data["body_truncated"] = "true"
+	}
+}
+
+func addPullRequestBody(data map[string]string, repo, body string) {
+	addCappedBody(data, body, maxEnvelopeTextRunes)
+	if data["body_truncated"] != "true" {
+		return
+	}
+	if inputs := prtext.ReadBody(repo, body).Encode(); utf8.RuneCountInString(inputs) <= maxEnvelopeInputsRunes {
+		data["body_inputs"] = inputs
 	}
 }
 
@@ -1832,8 +1871,11 @@ func payloadJSON(data map[string]string) string {
 			continue
 		}
 		limit := maxEnvelopeTextRunes
-		if key == "body" {
+		switch key {
+		case "body":
 			limit = maxEnvelopeBodyRunes
+		case "body_inputs":
+			limit = maxEnvelopeInputsRunes
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
@@ -1928,6 +1970,8 @@ func truncateWithEllipsis(s string, maxRunes int) string {
 const maxEnvelopeTextRunes = 2048
 
 const maxEnvelopeBodyRunes = 48 << 10
+
+const maxEnvelopeInputsRunes = maxEnvelopeBodyRunes
 
 func capBody(s string, maxRunes int) (string, bool) {
 	runes := []rune(s)

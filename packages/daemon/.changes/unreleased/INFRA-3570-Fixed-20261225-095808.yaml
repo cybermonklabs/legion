@@ -1,12 +1,8 @@
 kind: Fixed
 body: >-
-  A hook's `moves` may name `testing-testing` and `reviewing-reviewing` again. Since a new plan
-  needs an `implementer` before a tester, reviewer or owner's acceptance, the daemon refused such a
-  hook when it loaded `legion.yaml`, saying no task's line makes the move, so a daemon whose
-  configuration named either did not boot. A running task that an earlier release started without
-  that step still runs its failed tester or reviewer again at its own place, which is the move the
-  hook counts, unless its run records task attestations and the task has attested inputs: then the
-  task waits and each input it failed goes back to its implementer.
+  The daemon loads `legion.yaml` when a hook names `testing-testing` or `reviewing-reviewing`.
+  These hooks count a tester or reviewer that runs again at the same step on an existing task with
+  no implementation step before it.
 time: 2026-12-25T09:58:08Z
 custom:
     Issue: INFRA-3570

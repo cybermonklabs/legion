@@ -134,11 +134,12 @@ Build tags select suites that `go test ./...` does not build, including `natsliv
 The `natsgrant` live suite uses an in-process broker.
 The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies.
 For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
-The startgate and listener image smoke tests still need Docker to run their release images.
+The release workflow still runs its Docker smoke tests against the image it builds for publication.
 GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
-On a host with Docker, run `bazel test //packages/envoy/internal/smoke:smoke_test` to load that image and exercise it.
+`bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
+The intake receiver checks its image archive on both Linux architectures. On amd64 the test also starts the packaged receiver and checks help, readiness and a signed delivery.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
@@ -303,6 +304,7 @@ An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its ow
 Run `event-jobs git-facts` from the Envoy image, hourly, with a work volume that the runs keep.
 For each repository in `events.code_repository_list`, the job keeps a bare clone under `git-facts/` in the work directory, and each run fetches the default branch and `refs/pull/<n>/head` of each pull request it reads.
 It stores counts, commit IDs, times and file names, not patches or the text of a line.
+It reads file names from git's NUL-separated output (`-z`), so it stores a name with a double quote, a backslash, a tab or a newline exactly as it is, not in git's quoted form.
 
 A repository's first run, one with no `ok` row in `events.git_runs`, is its backfill.
 It reads GitHub's list of pull requests: each one created on or after 2026-11-01, each one open now, and each one `EVENT_JOBS_GIT_BACKFILL_PRS` names.
@@ -336,12 +338,18 @@ Each run writes these tables:
   When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head.
   The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back.
 
-- `events.git_pair_conflicts` records, for each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository.
-  A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`.
-  A store without that view gets no rows, and the run still succeeds.
+- The scheduled run tests no pair of open pull requests against each other, and writes no `events.git_pair_conflicts` row.
+  Comparing two pull requests on demand, from their recorded heads with `git merge-tree`, is a separate change that is not in place yet.
 
 - `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
-  The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  The lines fall in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  The row's `line_count_kind` says how the job counted them:
+  - `exact`: the later commit descends from the review's commit, and no merge commit lies between them. The counts are those of `git diff -U0 -w <reviewed> <later>`.
+  - `upper_bound`: any other pair, such as after a rebase, a force-push, a squash, a forward merge or a merged topic branch. The job takes every commit that one of the two commits holds and the other does not, leaves out merge commits, and sums each commit's own diff (`git log --no-merges -p -U0 -w <reviewed>...<later>`).
+    That count includes every fix commit and every reviewed commit the later one dropped, so it is not below the fix, except for a change made inside a merge commit, such as a forward merge's conflict resolution, which it does not count.
+    It also includes rebased copies of reviewed commits and the default-branch commits between the two, so it can be far above the fix.
+  INFRA-9943 is to count the fix exactly for these pairs, from a range-diff against each review's recorded base.
+  The store's `line_count_kind` column is `LowCardinality(String) DEFAULT 'upper_bound'`, so a row from a job version without it reads `upper_bound`.
 
 - `events.git_approvals` records each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`.
   When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`.
@@ -424,6 +432,14 @@ A token sees no private project unless it names it, whatever its project scope.
   The listener's kept, resume and takeover lanes, and the failed-delivery reports of agent and team subjects, are refused to every session by the rule that keeps another session's inbox out of every row (`bus.ReachesPrivateStreamSubject`).
   The topics the session's stored row already holds are held to the same rule at each registration, a registration refused `403` for its topics included: each one refused is removed from the row and from the session's consumer, and a stored registration's `warnings` name it.
   A refused registration decides what to remove on the row as the interest bucket's leader holds it, and reconciles the session's consumer filter and known-session record with the row each time, a row already clean included; a removal, a filter repair or a record write that fails - for the filter, a session lock that was not free or an update the server refused or the listener's grant denied among them - answers `503 registration_repair_failed` with `Retry-After: 1` in place of the `403`, naming no cause, which the listener logs, and the client's next registration repairs it, while the unsubscribe route keeps leaving such a filter failure to the session's next heartbeat.
+  Where only a copy of the interest bucket misses the session's row, the known-session record is written from the row the bucket's leader holds; where the leader confirms the row missing while the session is not gone, the record keeps the topics it names, the consumer's filter is held as it was, and the refusal still answers `403`.
+  Such a refusal then narrows the projects the session's registration entry records to those its token names, never adding one, so the relay of every listener withholds a private project that token does not name once its session cache holds the write, though the held filter still matches its topics.
+  A missing row from the refusal's leader read is judged before either repair: consumer delivery records its hold, alert signals and full-registration request, while non-consumer delivery records no consumer hold. The entry that establishes the session is not gone supplies that delivery mode, including when the listener's cache misses and the leader supplies the entry.
+  A confirmed hold skips both the filter repair and the known-session topic write, including when the filter repair itself first confirms the loss, by its own read or by its read after its filter write; it ends a strict repair before an earlier lost connection can trigger a retry, so a stale direct get cannot override that hold. The strict repair records consumer hold signals only when the entry its own judgement read is on consumer delivery; a bare entry still ends the repair held and is narrowed.
+  If the first row read succeeds but the row is lost before the record stage, that stage judges the missing row even when the listener's session cache misses. It returns the judged entry's delivery mode to the refusal, which records a consumer hold once, skips the record and narrows the entry; other record writers keep their cache-miss behavior.
+  An entry a service credential wrote names no project to narrow, and its session is relayed every frame as before, and an entry left with none of its projects reads as one whose scope nothing recorded, hidden as a private project's and given back its private frames until a registration, or a role claim that lands with a broker token, records a scope, never shown as a token of no project's is.
+  The narrowing ends before the refusal answers, and the refusal's line names it (`narrowed_projects`); it is fenced to the credential it read, so a registration admitted meanwhile, or a role claim's credential naming other projects recorded meanwhile, keeps its own token's projects, while one naming the same projects is narrowed with them; it changes nothing the session's state or its relay's owner reads, and a narrowing that fails answers the same `503 registration_repair_failed`.
+  A refusal over a stored row narrows no entry: the consumer's filter no longer matches the refused topics, and the entry's projects wait for the session's next admitted registration.
   A registration, refused for its topics or not, also releases each claim the session holds of a role of such a project, one taken before the project became private among them, and a stored registration names it in `warnings`.
 
 - **Reads**: the rule hides a session that is a private project's alone, every project its registering token listed being a private project the reader's token does not name.
@@ -439,7 +455,7 @@ A token sees no private project unless it names it, whatever its project scope.
   While the rule may hide anything, a target whose Legion agent registry entry cannot be read - the registry not open, or its read failing or refused by the listener's NATS grant - is the `503` with `Retry-After: 1` before any hand-off, store or wake, whatever the read's failure, which the listener logs; a service credential's send keeps answering as without the entry.
 
 - **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
-  The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
+  The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
   A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
   For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.

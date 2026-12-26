@@ -227,7 +227,7 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 			t.Fatalf("AgentLaunchNow of a claim with no row at its generation = generation %d, live %t; want generation 4, not live", bare.Generation, bare.Live)
 		}
 		assertLaunches(t, "AgentLaunchNow of a claim with no row at its generation", bare.Launches)
-		if _, err := tx.Exec(t.Context(), `update claims set locator = null, state = 'suspended' where token = $1`, string(agent)); err != nil {
+		if _, err := tx.Exec(t.Context(), `update claims set locator = null, state = 'queued' where token = $1`, string(agent)); err != nil {
 			t.Fatalf("let the claim's process go: %v", err)
 		}
 		got, err := store.AgentLaunches(t.Context(), tx, agent, 5)
@@ -339,12 +339,15 @@ func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
 		child.Tree = "LEGION-208"
 		must(t, writeIssue(t.Context(), tx, store, child))
 		must(t, writeIssue(t.Context(), tx, store, issueFixture("LEGION-208")))
+		closed := issueFixture("LEGION-211")
+		closed.Tree, closed.Status = "LEGION-208", "done"
+		must(t, writeIssue(t.Context(), tx, store, closed))
 		for _, c := range []agentClaim{
 			{token: "legion-legion-legion-209-implementer", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
-			{token: "legion-legion-legion-209-planner", issue: "LEGION-209", tree: "LEGION-208", role: claim.RolePlanner, state: supervise.StateSuspended},
-			{token: "legion-legion-legion-209-tester", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, state: supervise.StateRetired},
+			{token: "legion-legion-legion-209-planner", issue: "LEGION-209", tree: "LEGION-208", role: claim.RolePlanner, state: supervise.StateQueued},
+			{token: "legion-legion-legion-209-tester", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, state: supervise.StateQueued},
 			{token: "legion-legion-legion-208-architect", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleArchitect, live: true},
-			{token: "legion-legion-legion-208-architect-2", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleArchitect, state: supervise.StateRetired},
+			{token: "legion-legion-legion-211-architect", issue: "LEGION-211", tree: "LEGION-208", role: claim.RoleArchitect, state: supervise.StateQueued},
 			{token: "legion-legion-legion-209-architect", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleArchitect, live: true},
 			{token: "legion-legion-legion-208-implementer", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
 			{token: "legion-legion-legion-210-implementer", issue: "LEGION-210", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
@@ -354,7 +357,7 @@ func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
 			putAgentClaim(t, tx, c)
 		}
 		for issue, want := range map[string][]claim.Token{
-			"LEGION-209": {"legion-legion-legion-208-architect", "legion-legion-legion-209-architect", "legion-legion-legion-209-implementer", "legion-legion-legion-209-planner"},
+			"LEGION-209": {"legion-legion-legion-208-architect", "legion-legion-legion-209-architect", "legion-legion-legion-209-implementer", "legion-legion-legion-209-planner", "legion-legion-legion-209-tester"},
 			"LEGION-208": {"legion-legion-legion-208-architect", "legion-legion-legion-208-implementer", "legion-legion-legion-209-architect"},
 			"LEGION-404": {"legion-legion-legion-404-implementer"},
 			"LEGION-405": nil,
