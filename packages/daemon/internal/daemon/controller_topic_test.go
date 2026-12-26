@@ -213,6 +213,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		Deaths:         record.FailureBudget{Limit: limit.LaunchFailures},
 		PromptFailures: record.FailureBudget{Limit: limit.PromptFailures},
 		PromptRetires:  record.FailureBudget{Limit: limit.PromptRetires},
+		StartFailure:   refusal.Error(),
 	}}
 	if !reflect.DeepEqual(payload, wantController) {
 		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
