@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/net/html"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/dispatchwire/keyshape"
 )
 
 const (
@@ -22,7 +22,7 @@ const (
 	maxPagePolicies       = 64
 )
 
-var conversationPagePath = regexp.MustCompile(`^/issues/` + text.IssueKeyShape + `/conversation$`)
+var conversationPagePath = regexp.MustCompile(`^/issues/` + keyshape.IssueKeyShape + `/conversation$`)
 
 var unscriptedPagePolicy = pageReportPolicy(nil)
 

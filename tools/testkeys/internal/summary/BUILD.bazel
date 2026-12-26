@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "summary",
+    srcs = [
+        "analyze.go",
+        "mentions.go",
+        "summary.go",
+        "tokens.go",
+        "writes.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/testkeys/internal/summary",
+    visibility = ["//tools/testkeys:__subpackages__"],
+    deps = ["//tools/testkeys/internal/store"],
+)
+
+go_test(
+    name = "summary_test",
+    size = "small",  # keep
+    srcs = ["summary_test.go"],
+    embed = [":summary"],
+)

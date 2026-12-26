@@ -11,6 +11,7 @@ The side that defines a shape holds its source; the other side is generated from
 
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, and `LegionProjectToken` into `listenerwire`.
+  The key grammar also generates an import-free Go leaf, `dispatchwire/keyshape`, which the listener's pull-request reader and Dispatch text can both import without reaching contracts normalization.
 
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
   The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `receipt.go` of `envoy-native-receipts.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; and `marks.go` of `envoy-native-marks.ts`.
@@ -61,4 +62,4 @@ In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a s
 
 ## Component notes
 
-- `.dispatch/architecture/contracts.md` at the repository root: this package and its Go package, `packages/envoy/internal/contracts`.
+- `.dispatch/architecture/contracts.md` at the repository root: this package, its generated Go contracts and key-shape leaf, and the shared pull-request text reader.

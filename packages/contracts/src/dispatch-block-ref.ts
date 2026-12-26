@@ -2,7 +2,7 @@ import type { TextAsk } from "./dispatch-api";
 import { readAskBlocks } from "./dispatch-block-reader";
 import { hasControlCharacter } from "./dispatch-href";
 import { referenceTargetFits, utf8Bytes } from "./dispatch-text-rules";
-import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
+import { ISSUE_NUMBER_SHAPE, PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 
 const encoder = new TextEncoder();
 
@@ -77,7 +77,7 @@ export interface DispatchBlockReference {
 }
 
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
-const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
+const ISSUE_KEY = `${PROJECT_KEY}-${ISSUE_NUMBER_SHAPE}`;
 const DOCUMENT_SLUG = "[a-z0-9]+(?:-[a-z0-9]+)*";
 export const ISSUE_KEY_PATTERN = new RegExp(`^${ISSUE_KEY}$`);
 const BLOCK_REFERENCE = new RegExp(

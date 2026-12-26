@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -39,7 +40,7 @@ import (
 //     row or a tab, a tab reaching the next four-column stop. Four spaces after any other
 //     character open nothing.
 //   - OneSourceBareToken: what every bare candidate of mentions.Mentions holds, an issue key
-//     (text.IssueKeyShape) or `#` and a block-id character, standing where a candidate may start,
+//     (keyshape.IssueKeyShape) or `#` and a block-id character, standing where a candidate may start,
 //     which is never after an ASCII letter or digit (mentionStart). A key need not name an issue
 //     here: one the resolver finds today may have been written when it named none, and the reverse.
 //   - OneSourceJSONCodeMarker and OneSourceJSONBareToken: the same of an ask's text, read as its
@@ -62,8 +63,8 @@ const (
 )
 
 var (
-	OneSourceBareToken     = "'(^|[^A-Za-z0-9])(" + text.IssueKeyShape + "|#[A-Za-z0-9_-])'"
-	OneSourceJSONBareToken = "'" + text.IssueKeyShape + "|#[A-Za-z0-9_-]'"
+	OneSourceBareToken     = "'(^|[^A-Za-z0-9])(" + keyshape.IssueKeyShape + "|#[A-Za-z0-9_-])'"
+	OneSourceJSONBareToken = "'" + keyshape.IssueKeyShape + "|#[A-Za-z0-9_-]'"
 )
 
 // OneSourceCodeOwed is the code rule's test of the text column holds: a code marker and a bare

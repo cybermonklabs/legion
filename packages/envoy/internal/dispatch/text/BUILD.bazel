@@ -21,7 +21,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//packages/envoy/dispatchwire/keyshape",
         "//packages/envoy/internal/weborigin",
         "@com_github_pmezard_go_difflib//difflib",
     ],

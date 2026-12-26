@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/dispatchwire/keyshape"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -778,7 +779,7 @@ func runLoopSeedWrite(args []string) error {
 		return fmt.Errorf("-workers must be at least 1")
 	}
 	if !dispatchtext.IsProjectKey(*project) {
-		return fmt.Errorf("-project %q is not a project key (%s)", *project, dispatchtext.ProjectKeyShape)
+		return fmt.Errorf("-project %q is not a project key (%s)", *project, keyshape.ProjectKeyShape)
 	}
 	if *out == "" {
 		*out = filepath.Join(loadtestRoot(), "loopseed.meta.json")

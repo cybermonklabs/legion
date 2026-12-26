@@ -5,10 +5,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/keyshape"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func searchStatusCommentAuthorSQL(author string) string {
@@ -28,7 +28,7 @@ func searchStatusCommentBodySQL(body, author, viewer string) string {
 
 func searchStatusProjectedBodySQL(body, viewer string) string {
 	literal := store.QuoteLiteral
-	keyPattern := text.IssueKeyShape
+	keyPattern := keyshape.IssueKeyShape
 	introKeyPattern := literal(`^(` + keyPattern + `)(?:[` + contracts.DispatchStatusCommentIntroDelimiters + `]|$)`)
 	starts := func(value, prefix string) string {
 		return `starts_with(` + value + `, ` + literal(prefix) + `)`

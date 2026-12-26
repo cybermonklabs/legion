@@ -127,6 +127,7 @@ go_library(
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchwire/keyshape",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",

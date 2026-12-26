@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sjawhar/envoy/dispatchwire/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -22,7 +23,7 @@ const pageOrigin = "http://dispatch.invalid"
 
 var pageOrigins = text.ServerOrigins(pageOrigin, nil, nil)
 
-var issueTabLink = regexp.MustCompile(`^(dispatch://|/issues/)(` + text.IssueKeyShape + `)/([a-z]+)$`)
+var issueTabLink = regexp.MustCompile(`^(dispatch://|/issues/)(` + keyshape.IssueKeyShape + `)/([a-z]+)$`)
 
 type Target struct {
 	ref         text.Ref

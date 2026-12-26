@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire/keyshape"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
@@ -34,30 +34,17 @@ var referencePattern = regexp.MustCompile(`(?:dispatch://|https?://(?:\[[0-9A-Fa
 // reassign the pattern.
 func ReferenceSpans(body string) [][]int { return referencePattern.FindAllStringIndex(body, -1) }
 
-// IssueNumberShape is an issue key's number: from 1 up, with no leading zero, as Dispatch numbers
-// its issues.
-const IssueNumberShape = `[1-9][0-9]*`
+var issueKeyPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape + `$`)
+var issueKeyPrefixPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape)
 
-var ProjectKeyShape = strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$")
-
-// IssueKeyShape is an issue's key as Dispatch writes one, unanchored: its project's key
-// (ProjectKeyShape), a hyphen and its number (IssueNumberShape). Go's regular expressions and
-// Postgres's read it alike, so a Postgres pattern takes it as it is (api's
-// duplicateTitleKeyPattern); and lower-casing its text changes its letters alone, so the
-// lower-cased text matches a key lower-cased (api's duplicateIssueKeyLexeme).
-var IssueKeyShape = ProjectKeyShape + `-` + IssueNumberShape
-
-var issueKeyPattern = regexp.MustCompile(`^` + IssueKeyShape + `$`)
-var issueKeyPrefixPattern = regexp.MustCompile(`^` + IssueKeyShape)
-
-// IsIssueKey reports whether key is a whole issue key as Dispatch writes one (IssueKeyShape).
+// IsIssueKey reports whether key is a whole issue key as Dispatch writes one.
 func IsIssueKey(key string) bool { return issueKeyPattern.MatchString(key) }
 
 func IssueKeyPrefix(s string) int {
 	return len(issueKeyPrefixPattern.FindString(s))
 }
 
-var projectKeyPattern = regexp.MustCompile(`^` + ProjectKeyShape + `$`)
+var projectKeyPattern = regexp.MustCompile(keyshape.ProjectKeyPattern)
 
 func IsProjectKey(key string) bool { return projectKeyPattern.MatchString(key) }
 

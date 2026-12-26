@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/dispatchwire/keyshape"
 )
 
 func (r *answerRun) check(value json.RawMessage) error {
@@ -89,7 +89,7 @@ func (r *answerRun) linksClaim(answer string) error {
 	return nil
 }
 
-var issueKeys = regexp.MustCompile(`\b` + dispatchtext.IssueKeyShape + `\b`)
+var issueKeys = regexp.MustCompile(`\b` + keyshape.IssueKeyShape + `\b`)
 
 func (r *answerRun) unbacked(answer string) error {
 	if _, unreturned := r.unreturnedNumber(answer); unreturned && r.names(checkedKinds) {

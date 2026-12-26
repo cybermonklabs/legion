@@ -30,10 +30,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // ErrUnresolvedActor is Resolve's refusal of an actor that carries no credential: one a write
@@ -496,7 +496,7 @@ func sessionContentFunctionBody() string {
 		open, held, accessrule.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
 }
 
-var roleProjectPattern = `^legion-(` + strings.ToLower(text.ProjectKeyShape) + `)-.`
+var roleProjectPattern = `^legion-(` + strings.ToLower(keyshape.ProjectKeyShape) + `)-.`
 
 func roleProjectSQL(roleExpr string) string {
 	return `translate(substring((` + roleExpr + `) from '` + roleProjectPattern + `'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`

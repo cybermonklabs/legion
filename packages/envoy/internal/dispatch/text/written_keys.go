@@ -4,10 +4,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/dispatchwire/keyshape"
 )
 
 var (
-	writtenProjectShape = strings.ReplaceAll(ProjectKeyShape, "A-Z", "A-Za-z")
+	writtenProjectShape = strings.ReplaceAll(keyshape.ProjectKeyShape, "A-Z", "A-Za-z")
 	writtenIssueKey     = regexp.MustCompile(`^(` + writtenProjectShape + `)[-\s]+([0-9]{1,9})$`)
 	compactIssueKey     = regexp.MustCompile(`^` + writtenProjectShape + `[0-9]{1,9}$`)
 	writtenIssueNumber  = regexp.MustCompile(`^[0-9]{1,9}$`)
