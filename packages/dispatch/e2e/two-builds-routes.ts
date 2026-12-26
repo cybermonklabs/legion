@@ -30,6 +30,12 @@ export const lazyPieces = {
     "(features/inbox/ComposeDialog.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
+  "delivery-list":
+    "the historical Delivery page's List view and its two seeded PR rows (features/delivery/PRList.tsx), " +
+    "selected only when the page dist emits a DeliveryPage entry",
+  "delivery-timeline":
+    "the historical Delivery timeline's heading and chart canvas, including ECharts " +
+    "(features/delivery/Timeline.tsx), selected only when the page dist emits a DeliveryPage entry",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
@@ -47,6 +53,9 @@ export const lazyPieces = {
   mermaid:
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
+  "search-answer":
+    "Search's completed and dismissed answer card (features/search/GoingCard.tsx), " +
+    "selected only when the page dist emits a GoingCard chunk",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

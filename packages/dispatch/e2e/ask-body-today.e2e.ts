@@ -1276,7 +1276,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   ]);
   const project = data.key.split("-")[0];
   const issuePage = new Set([
-    issue,
+    `${issue}?artifacts=documents&versions=latest`,
     `${issue}/asks?state=all`,
     `${issue}/comments`,
     `${api}/me/state`,
@@ -1298,7 +1298,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([askRead(data.records.thread), issue, `${issue}/messages`]);
+  const replyPaneReads = new Set([
+    askRead(data.records.thread),
+    `${issue}?artifacts=documents&versions=latest`,
+    `${issue}/messages`,
+  ]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";

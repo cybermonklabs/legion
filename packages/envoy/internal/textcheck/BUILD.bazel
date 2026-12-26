@@ -26,6 +26,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":textcheck"],
     deps = [
+        "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/testgo",
     ],
 )

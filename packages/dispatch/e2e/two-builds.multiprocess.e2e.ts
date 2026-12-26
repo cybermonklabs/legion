@@ -11,6 +11,7 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
+import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
   createBroadcast,
@@ -34,6 +35,7 @@ import { codeSamples } from "./code-samples";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { setModelRules } from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
   binaryB,
@@ -45,12 +47,21 @@ import {
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
+import { modKey } from "./keyboard-palette";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  test,
+} from "./test";
 import {
   type Dist,
   distCommit,
@@ -126,6 +137,7 @@ const session: FakeSession = {
 
 const shown = {
   agentReply: "The release notes are read.",
+  answer: "The release is waiting on the canary.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
@@ -158,7 +170,7 @@ interface Seeded {
   readonly priority: string;
 }
 
-async function seedEveryRoute(): Promise<Seeded> {
+async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
   await seedFakeGithub({
@@ -249,6 +261,17 @@ async function seedEveryRoute(): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
+  if (hasChunk(dist, "DeliveryPage")) {
+    await sql(
+      `INSERT INTO delivery_pull_requests (
+         repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
+       ) VALUES
+         ('acme/widgets', 1, 'feat: a shipped widget', 'https://github.com/acme/widgets/pull/1', 'octocat',
+          '2024-06-01T00:00:00Z', '2024-06-01T01:00:00Z', 12, 3, false, null, ARRAY[]::text[], false),
+         ('acme/widgets', 2, 'fix: a waiting widget', 'https://github.com/acme/widgets/pull/2', 'octocat',
+          '2024-06-01T02:00:00Z', '2024-06-01T03:00:00Z', 4, 1, true, null, ARRAY[]::text[], false)`
+    );
+  }
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -266,6 +289,7 @@ interface Visit {
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
+  readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
 }
 
@@ -285,6 +309,8 @@ async function pressFor(page: Page, visit: Visit): Promise<void> {
   if (visit.press !== undefined) await visit.press(page).click();
 }
 
+const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
+
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
 function highlightsCode(dist: Dist): boolean {
@@ -297,6 +323,42 @@ const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
+function hasChunk(dist: Dist, name: string): boolean {
+  return [...dist.files.keys()].some(
+    (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
+  );
+}
+
+async function prepareSearchAnswer(context: BrowserContext, dist: Dist): Promise<void> {
+  if (!hasChunk(dist, "GoingCard")) return;
+  expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
+  expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
+  await setModelRules([
+    {
+      model: "stand-in-command-bar",
+      reply: {
+        text: JSON.stringify({
+          answer: shown.answer,
+          block: { kind: "none", title: "", spec: "" },
+        }),
+      },
+    },
+  ]);
+  await withAnswerCard(context, "alice");
+}
+
+async function visitInboxSearch(page: Page, dist: Dist): Promise<void> {
+  if (hasChunk(dist, "GoingCard")) {
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const search = page.getByRole("dialog", { name: "Search" });
+    await search.getByRole("combobox", { name: "Search" }).fill("rollout canary");
+    await expect(search.getByTestId("going-answer-text")).toHaveText(shown.answer);
+    await expect(search.getByTestId("going-answer")).toHaveAttribute("data-state", "ended");
+    await page.keyboard.press("Escape");
+    await expect(search).toBeHidden();
+  }
+}
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -304,8 +366,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const deliveryPage = hasChunk(dist, "DeliveryPage");
   return [
-    { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
+    {
+      after: (page) => visitInboxSearch(page, dist),
+      loads: ["search-answer"],
+      route: "/",
+      shows: (page) => [heading(page, "Inbox")],
+      url: "/",
+    },
     {
       loads: ["compose"],
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
@@ -596,11 +665,41 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
+      after: async (page) => {
+        if (!deliveryPage) {
+          await expect(page).toHaveURL(new URL("/", baseUrl).href);
+          return;
+        }
+        await page.getByRole("button", { exact: true, name: "List" }).click();
+        await expect(page).toHaveURL(
+          (url) =>
+            url.pathname === "/delivery" &&
+            url.searchParams.get("from") === "2024-06-01T00:00:00Z" &&
+            url.searchParams.get("to") === "2024-06-02T00:00:00Z" &&
+            url.searchParams.get("mode") === "list"
+        );
+        await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
+        await expect(
+          page
+            .locator('tbody tr[data-pr-row="acme/widgets#1"]')
+            .getByText("feat: a shipped widget", { exact: true })
+        ).toBeVisible();
+        await expect(
+          page
+            .locator('tbody tr[data-pr-row="acme/widgets#2"]')
+            .getByText("fix: a waiting widget", { exact: true })
+        ).toBeVisible();
+      },
+      loads: ["delivery-timeline", "delivery-list"],
       route: "/delivery",
-      shows: (page) => [
-        page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
-      ],
-      url: "/delivery",
+      shows: (page) =>
+        deliveryPage
+          ? [
+              heading(page, "Delivery timeline"),
+              page.getByTestId("delivery-chart").locator("canvas").first(),
+            ]
+          : [heading(page, "Inbox")],
+      url: deliveryPage ? `/delivery?${deliveryWindow}` : "/delivery",
     },
     {
       route: "*",
@@ -731,11 +830,12 @@ async function walk(
   assetProcess: DispatchProcess
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist);
+  const planned = walkOf(await seedEveryRoute(dist), dist);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
+  await prepareSearchAnswer(context, dist);
   await signIn(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
@@ -821,6 +921,7 @@ async function walk(
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
+          await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -1008,10 +1109,11 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(), from.dist);
+  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
+  await prepareSearchAnswer(context, from.dist);
   await signIn(context, "alice");
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
@@ -1154,6 +1256,7 @@ async function roll(
             return true;
           })
           .toBe(true);
+        if (refused.length === before.refused) await visit.after?.(page);
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The step-model and late-completion live tests tell a subagent's request from the main worker's by the subagent's own prompt text, and read an idle worker by the claim words the daemon serves.
+time: 2026-12-26T22:10:00Z
+custom:
+  Issue: INFRA-7301

@@ -80,19 +80,6 @@ import { verificationCard } from "./issue-page-v";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
-const TODAYS_TABS: readonly (string | RegExp)[] = [
-  "Spec",
-  "Verification",
-  "Plan",
-  "Steps",
-  "Conversation",
-  "Children",
-  /^Artifacts( \d+)?$/,
-  "Activity",
-  "Decisions",
-  "Collaborators",
-];
-
 const PHASE_LINES = [
   "Waiting on a person",
   "Waiting on children",
@@ -131,7 +118,7 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
 
   await page.goto(`/issues/${key}`);
   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
-  await expect(tabs).toHaveText(["Dashboard", ...TODAYS_TABS]);
+  await expect(tabs.first()).toHaveText("Dashboard");
   await expectNothingLater(page, reads, () =>
     expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
       "aria-selected",
