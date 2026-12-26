@@ -21,7 +21,7 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
-import { refreshProjectDocuments } from "../../api/project-documents";
+import { type DocumentWrite, refreshProjectDocuments } from "../../api/project-documents";
 import type { Artifact, Version } from "../../api/types";
 import {
   ARM_ON_PRESS,
@@ -166,7 +166,8 @@ export function ReplacingUploadNote(): ReactNode {
 
 export function refreshOwnerArtifacts(
   queryClient: QueryClient,
-  owner: ArtifactOwner
+  owner: ArtifactOwner,
+  write?: DocumentWrite
 ): Promise<void> {
   if ("issue" in owner) {
     return Promise.all([
@@ -176,7 +177,7 @@ export function refreshOwnerArtifacts(
   }
   if ("project" in owner) {
     return Promise.all([
-      refreshProjectDocuments(queryClient, owner.project),
+      refreshProjectDocuments(queryClient, owner.project, write),
       queryClient.invalidateQueries({
         predicate: ({ queryKey }) =>
           queryKey[0] === "project" &&
@@ -266,8 +267,14 @@ export function useDraftUploadWithCounter<Draft = void>({
     file: ({ file }) => file,
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
-    onSuccess: (_landed, { owner }) => {
-      void refreshOwnerArtifacts(queryClient, owner);
+    onSuccess: (landed, { owner }) => {
+      void refreshOwnerArtifacts(
+        queryClient,
+        owner,
+        landed === null
+          ? undefined
+          : { artifact: landed.artifact.id, version: landed.version.number }
+      );
     },
     onSettled: (landed, _error, { draft, file, owner }) => {
       settle(landed ? uploadedFileText(owner, file, landed) : undefined, draft);
@@ -448,7 +455,13 @@ export function useArtifactUpload(
     onSettled: () => pressGuard.release(),
     onMutate: pressOfWrite,
     onSuccess: async (result, _input, press) => {
-      void refreshOwnerArtifacts(queryClient, owner);
+      void refreshOwnerArtifacts(
+        queryClient,
+        owner,
+        result === null
+          ? undefined
+          : { artifact: result.artifact.id, version: result.version.number }
+      );
       if (onReplaced !== undefined) {
         await onReplaced(press);
       } else if (result !== null) {

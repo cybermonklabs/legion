@@ -1125,7 +1125,19 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     {
       queryKey: projectDocumentsKey(event.project),
       when: (_data, _query, client) => {
-        if (client !== undefined) void refreshProjectDocuments(client, event.project ?? "");
+        if (client !== undefined) {
+          // Only some document events carry the artifact they announce. Without a version the
+          // write names none and the list reads, which is the safe direction.
+          const announced = "artifact" in event.payload ? event.payload.artifact : undefined;
+          const version =
+            announced !== null &&
+            typeof announced === "object" &&
+            "version" in announced &&
+            typeof announced.version === "number"
+              ? announced.version
+              : undefined;
+          void refreshProjectDocuments(client, event.project ?? "", { artifact: id, version });
+        }
         return false;
       },
     },

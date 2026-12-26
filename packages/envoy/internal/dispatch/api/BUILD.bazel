@@ -687,6 +687,7 @@ go_test_part(
             "TestAV2ArtifactListsThatTakeNoCursorAnswerNone",
             "TestAV2ProjectArtifactListAfterACursorSkipsNoRowADeletionMoves",
             "TestAV2ProjectArtifactListCarriesOnWhenTheCursorsOwnRowIsDeleted",
+            "TestAV2ProjectArtifactListOfExactlyOnePageNamesNoFurtherPlace",
         ]),
     ],
     deadline = 60,

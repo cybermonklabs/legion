@@ -19,7 +19,7 @@ import {
 } from "../../api/project-documents";
 import { refreshQueries } from "../../api/query-refresh";
 import type { Artifact, ArtifactUploadResponse } from "../../api/types";
-import { refreshOwnerArtifacts, refreshOwnerArtifacts } from "../artifacts/ArtifactUpload";
+import { refreshOwnerArtifacts } from "../artifacts/ArtifactUpload";
 import { CreateDocument } from "../artifacts/CreateDocument";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DocumentList } from "./DocumentList";
@@ -571,15 +571,34 @@ test("the review's case: a lookup from a cancelled press never releases a later 
   }
 });
 
-// The upload is told twice: by the event stream, which can arrive before the upload's own answer,
-// and by that answer. Each order must read the list's first page once for the one change.
+// A write is told twice: by the event stream and by the upload's own answer. The skip must be
+// decided by the write, not by a clock: the first read is let COMPLETE before the other signal
+// arrives, which is exactly the order a lock on an in-flight read gets wrong.
 for (const [order, first, second] of [
   ["the event before the upload's answer", "event", "upload"],
   ["the upload's answer before the event", "upload", "event"],
 ] as const) {
-  test(`the review's case: ${order} reads page one once`, async () => {
-    const { listProjectArtifacts, queryClient } = renderList([document()]);
-    await screen.findByRole("link", { name: /Design/ });
+  test(`the review's case: ${order}, the first read completed, reads page one once`, async () => {
+    const standing = document({ id: "artifact-0", name: "Standing", slug: "standing" });
+    const live: Artifact[] = [standing];
+    const listProjectArtifacts = spyOn(api, "get").mockImplementation((async (
+      path: string,
+      _params: unknown,
+      query?: PageQuery
+    ) => {
+      if (path === "/api/v2/projects/{key}/artifacts") return pageOf(live, query ?? {});
+      throw new Error(`the test answers no read of ${path}`);
+    }) as never);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DocumentList project="CORE" />
+          <Location />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await screen.findByRole("link", { name: /Standing/ });
     const pageOneReads = () =>
       listProjectArtifacts.mock.calls.filter(
         (call) =>
@@ -587,20 +606,72 @@ for (const [order, first, second] of [
           (call[2] as PageQuery | undefined)?.after === undefined &&
           (call[2] as PageQuery | undefined)?.limit !== 1
       ).length;
-    const before = pageOneReads();
+    // The write lands on the server before either signal: the list the reader holds lacks it.
+    live.push(document({ id: "artifact-1", name: "Design", slug: "design-notes" }));
+    const write = { artifact: "artifact-1", version: 1 } as const;
     const ask = (which: "event" | "upload") =>
       which === "event"
-        ? refreshProjectDocuments(queryClient, "CORE")
-        : refreshOwnerArtifacts(queryClient, { project: "CORE" });
+        ? refreshProjectDocuments(queryClient, "CORE", write)
+        : refreshOwnerArtifacts(queryClient, { project: "CORE" }, write);
+    const before = pageOneReads();
     await act(async () => {
-      const started = ask(first);
-      const joined = ask(second);
-      await Promise.all([started, joined]);
+      await ask(first);
+      await afterFrameAndTasks();
+    });
+    const afterFirst = pageOneReads();
+    expect(afterFirst - before, `${order}: the first signal did not read page one`).toBe(1);
+    // The first read has COMPLETED. The lagging signal names a write the page now shows.
+    await act(async () => {
+      await ask(second);
       await afterFrameAndTasks();
     });
     expect(
-      pageOneReads() - before,
-      `${order}: the one change read the list's first page more than once`
-    ).toBe(1);
+      pageOneReads() - afterFirst,
+      `${order}: the second signal read page one again after the first read had finished`
+    ).toBe(0);
   });
 }
+
+test("the review's case: two writes that overlap each stay visible", async () => {
+  const one = document({ id: "artifact-1", name: "Design" });
+  const two = document({ id: "artifact-2", name: "Plan" });
+  const live: Artifact[] = [one];
+  const listProjectArtifacts = spyOn(api, "get").mockImplementation((async (
+    path: string,
+    _params: unknown,
+    query?: PageQuery
+  ) => {
+    if (path === "/api/v2/projects/{key}/artifacts") return pageOf(live, query ?? {});
+    throw new Error(`the test answers no read of ${path}`);
+  }) as never);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <DocumentList project="CORE" />
+        <Location />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await screen.findByRole("link", { name: /Design/ });
+  // The second document is written while the first write's refresh is still being asked for. A
+  // lock on the first read would let the second write's signal join it, and the row never appears.
+  await act(async () => {
+    const firstWrite = refreshProjectDocuments(queryClient, "CORE", {
+      artifact: "artifact-1",
+      version: 1,
+    });
+    live.push(two);
+    const secondWrite = refreshProjectDocuments(queryClient, "CORE", {
+      artifact: "artifact-2",
+      version: 1,
+    });
+    await Promise.all([firstWrite, secondWrite]);
+    await afterFrameAndTasks();
+  });
+  expect(
+    await screen.findByRole("link", { name: /Plan/ }),
+    "the second write's document never reached the list"
+  ).toBeTruthy();
+  expect(listProjectArtifacts.mock.calls.length).toBeGreaterThan(0);
+});

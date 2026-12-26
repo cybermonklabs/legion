@@ -1162,6 +1162,36 @@ func TestAV2ProjectArtifactListCarriesOnWhenTheCursorsOwnRowIsDeleted(t *testing
 // TestAV2ArtifactListsThatTakeNoCursorAnswerNone: only the project list accepts after=, so only it
 // may answer one. An issue's or an agent's artifact list longer than its page answers no after, so
 // no reader is handed a cursor that its own route would refuse.
+// TestAV2ProjectArtifactListOfExactlyOnePageNamesNoFurtherPlace: a list holding exactly one full
+// page is the boundary where an over-fetch of one row finds nothing. The page must carry its 50
+// rows and name no place to carry on from, so a reader asks for no page that does not exist.
+func TestAV2ProjectArtifactListOfExactlyOnePageNamesNoFurtherPlace(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
+		select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'CORE',
+		       'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"human","id":"alice"}',
+		       timestamptz '2026-01-01 00:00:00Z'
+		  from generate_series(1, 50) n
+	`); err != nil {
+		t.Fatalf("store exactly one page of documents: %v", err)
+	}
+	answer := dispatchRequest(t, handler, http.MethodGet,
+		"/api/v2/projects/CORE/artifacts?issue=none&limit=50", nil, "alice")
+	if answer.Code != http.StatusOK {
+		t.Fatalf("read one full page: status=%d body=%s, want 200", answer.Code, answer.Body.String())
+	}
+	page := decodeBody[continuedPage](t, answer)
+	if len(page.Items) != 50 {
+		t.Errorf("the full page holds %d rows, want 50", len(page.Items))
+	}
+	if page.After != nil {
+		t.Errorf("a list of exactly one full page names a further place: %q", *page.After)
+	}
+}
+
 func TestAV2ArtifactListsThatTakeNoCursorAnswerNone(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

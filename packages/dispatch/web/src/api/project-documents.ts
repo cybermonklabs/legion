@@ -40,21 +40,43 @@ export function projectDocumentsQuery(project: string) {
   });
 }
 
-// A document's upload is told twice: by the event stream, which can arrive before the upload's
-// own answer, and by that answer. Both ask for the list's first page, so without this the reader
-// pays for two reads of the same change. A refresh already in flight is the same refresh: the
-// second caller waits for it instead of starting another. A refresh asked for after that one
-// settled is a later change, and reads again.
-const refreshesInFlight = new WeakMap<QueryClient, Map<string, Promise<void>>>();
+// A write is told twice: by the event stream, which can arrive before the upload's own answer,
+// and by that answer. Both ask for the list's first page, so the reader can pay twice for one
+// change. A clock cannot tell the two apart from two real writes, so the skip is decided by the
+// write itself: each caller names the write it heard about, and a refresh is skipped only when
+// the page the reader holds ALREADY SHOWS that write. A second, newer version of the same
+// document is a different write and is never skipped, and a signal that lags the first page's
+// read still reads again unless that page carries its write.
+export interface DocumentWrite {
+  readonly artifact: string;
+  readonly version?: number;
+}
 
-export function refreshProjectDocuments(queryClient: QueryClient, project: string): Promise<void> {
-  let held = refreshesInFlight.get(queryClient);
-  if (held === undefined) {
-    held = new Map();
-    refreshesInFlight.set(queryClient, held);
-  }
-  const running = held.get(project);
-  if (running !== undefined) return running;
+function pageShowsWrite(
+  queryClient: QueryClient,
+  project: string,
+  write: DocumentWrite | undefined
+): boolean {
+  if (write === undefined) return false;
+  const held = queryClient.getQueryData<{ readonly pages: readonly ArtifactPage[] }>(
+    projectDocumentsKey(project)
+  );
+  const first = held?.pages[0];
+  if (first === undefined) return false;
+  const row = first.items?.find((item) => item.id === write.artifact);
+  if (row === undefined) return false;
+  // The row names the version the list holds. A newer version is a later write and reads again.
+  if (write.version === undefined) return true;
+  const shown = row.latest_version ?? row.version ?? 0;
+  return shown >= write.version;
+}
+
+export function refreshProjectDocuments(
+  queryClient: QueryClient,
+  project: string,
+  write?: DocumentWrite
+): Promise<void> {
+  if (pageShowsWrite(queryClient, project, write)) return Promise.resolve();
   const key = projectDocumentsKey(project);
   queryClient.setQueryData(
     key,
@@ -63,11 +85,9 @@ export function refreshProjectDocuments(queryClient: QueryClient, project: strin
         ? kept
         : { pageParams: kept.pageParams.slice(0, 1), pages: kept.pages.slice(0, 1) }
   );
-  const done = queryClient.invalidateQueries({ queryKey: key }).finally(() => {
-    held.delete(project);
-  });
-  held.set(project, done);
-  return done;
+  // Two callers that name the same write race only until one read starts: react-query holds one
+  // fetch per key, so the second joins it rather than asking the server again.
+  return queryClient.invalidateQueries({ queryKey: key });
 }
 
 export async function projectArtifactHolding(
