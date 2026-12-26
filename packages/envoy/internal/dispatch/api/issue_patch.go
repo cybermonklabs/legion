@@ -331,6 +331,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
+	tx, err = mutation.publicationTx(ctx, tx)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
 	defer tx.Rollback(ctx)
 	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
 		return issueWriteResult{}, err

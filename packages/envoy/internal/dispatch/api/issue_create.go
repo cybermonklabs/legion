@@ -392,7 +392,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginGoingWrite(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

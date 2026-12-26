@@ -1823,7 +1823,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		release = sync.OnceFunc(acquired)
 		defer release()
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginGoingWrite(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
