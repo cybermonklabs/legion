@@ -210,7 +210,7 @@ func (b *builder) sourceValue(expression ast.Expr, result int) Value {
 			return b.sourceValue(value.X, result)
 		}
 	case *ast.CompositeLit:
-		return b.compositeSource(value)
+		return b.sourceSet(value, value.Elts)
 	case *ast.SelectorExpr:
 		if receiver, ok := b.boundCallable(value); ok {
 			return b.sourceValue(receiver, result)
@@ -218,6 +218,11 @@ func (b *builder) sourceValue(expression ast.Expr, result int) Value {
 	case *ast.CallExpr:
 		if b.conversion(value) && len(value.Args) == 1 {
 			return b.sourceValue(value.Args[0], result)
+		}
+		if ident, ok := ast.Unparen(value.Fun).(*ast.Ident); ok {
+			if builtin, ok := b.pass.TypesInfo.Uses[ident].(*types.Builtin); ok && builtin.Name() == "append" {
+				return b.sourceSet(value, value.Args)
+			}
 		}
 		if c := b.callOf[value]; c != nil && c.node.recorded && c.index >= 0 {
 			return Value{Result: &CallResult{CallRef: CallRef{Func: c.node.index + 1, Call: c.index}, Index: result}}
@@ -238,12 +243,12 @@ func (b *builder) sourceValue(expression ast.Expr, result int) Value {
 	return b.unfollowedSource(expression)
 }
 
-func (b *builder) compositeSource(literal *ast.CompositeLit) Value {
-	if set, ok := b.sets[literal]; ok {
+func (b *builder) sourceSet(expression ast.Expr, elements []ast.Expr) Value {
+	if set, ok := b.sets[expression]; ok {
 		return Value{Set: set}
 	}
 	var values []Value
-	for _, element := range literal.Elts {
+	for _, element := range elements {
 		if pair, ok := element.(*ast.KeyValueExpr); ok {
 			element = pair.Value
 		}
@@ -258,7 +263,7 @@ func (b *builder) compositeSource(literal *ast.CompositeLit) Value {
 		return Value{}
 	}
 	b.pkg.SourceSets = append(b.pkg.SourceSets, values)
-	b.sets[literal] = len(b.pkg.SourceSets)
+	b.sets[expression] = len(b.pkg.SourceSets)
 	return Value{Set: len(b.pkg.SourceSets)}
 }
 
@@ -677,10 +682,8 @@ func (b *builder) supportedUse(n *node, parent ast.Node, expression ast.Expr) (b
 		if ident, ok := ast.Unparen(parent.Fun).(*ast.Ident); ok {
 			if builtin, ok := b.pass.TypesInfo.Uses[ident].(*types.Builtin); ok {
 				switch builtin.Name() {
-				case "len", "cap", "close", "clear", "delete":
+				case "append", "cap", "clear", "close", "delete", "len":
 					return true, false
-				case "append":
-					return len(parent.Args) > 0 && parent.Args[0] != expression, false
 				default:
 					return false, false
 				}

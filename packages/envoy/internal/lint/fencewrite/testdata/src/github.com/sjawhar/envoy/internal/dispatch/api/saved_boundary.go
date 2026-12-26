@@ -50,3 +50,16 @@ func rangeSavedBoundaryBegin(ctx context.Context, callbacks []func(context.Conte
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/saved-boundary", Handler: s.postSavedBoundary, Scope: scopeProject, Versions: onlyV2}
 })
+
+func (s *server) postSavedAppendBoundary(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	appended := append(savedBoundaryExecs, savedBoundaryUnrelated...)
+	_ = appended[0](s.pool, ctx, "select id from saved_append_boundary")
+	_ = appended[0](s.pool, ctx, "update saved_append_boundary set retained = true")
+	unrelated := append(savedBoundaryUnrelated, savedBoundaryUnrelated...)
+	_ = unrelated[0](s.pool, ctx, "update saved_append_boundary set unrelated = true")
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/saved-append-boundary", Handler: s.postSavedAppendBoundary, Scope: scopeProject, Versions: onlyV2}
+})

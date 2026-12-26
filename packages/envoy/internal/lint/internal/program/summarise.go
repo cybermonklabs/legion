@@ -67,7 +67,7 @@ type builder struct {
 	databaseTargets map[*ast.SelectorExpr]*databaseTarget
 	databaseIDs     map[*databaseTarget]int
 	shapes          map[types.Type]bool
-	sets            map[*ast.CompositeLit]int
+	sets            map[ast.Expr]int
 }
 
 func (b *builder) writer(typeName *types.TypeName) bool {
@@ -165,7 +165,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		databaseTargets: map[*ast.SelectorExpr]*databaseTarget{},
 		databaseIDs:     map[*databaseTarget]int{},
 		shapes:          map[types.Type]bool{},
-		sets:            map[*ast.CompositeLit]int{},
+		sets:            map[ast.Expr]int{},
 	}
 	for _, file := range pass.Files {
 		name := pass.Fset.File(file.Pos()).Name()

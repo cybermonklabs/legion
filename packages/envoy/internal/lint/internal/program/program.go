@@ -138,8 +138,8 @@ type Function struct {
 }
 
 // Value names a callable, a variable or parameter holding one, an indexed call result, or
-// SourceSets[Set-1], the callables of a composite literal. DatabaseMethods[Database-1] retains
-// invocation effects even without a function body.
+// SourceSets[Set-1], the callables of a composite literal or append result.
+// DatabaseMethods[Database-1] retains invocation effects even without a function body.
 type Value struct {
 	Func       int
 	Interface  int

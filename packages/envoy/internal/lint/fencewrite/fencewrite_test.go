@@ -153,6 +153,7 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/saved_edge_cases.go", 118, "api.server.postSavedEdgeCases", "a bare write: update saved_edge_cases set receiver_method = true"),
 		at("api/saved_edge_cases.go", 120, "api.server.postSavedEdgeCases", "a bare write: update saved_edge_cases set receiver_conversion = true"),
 		at("api/saved_boundary.go", 33, "api.rangeSavedBoundary", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read"),
+		at("api/saved_boundary.go", 58, "api.server.postSavedAppendBoundary", "a bare write: update saved_append_boundary set retained = true"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
