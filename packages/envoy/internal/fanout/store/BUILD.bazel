@@ -69,6 +69,7 @@ go_test(
         "batch_live_test.go",
         "claim_test.go",
         "commit_hold_live_test.go",
+        "commit_hook_live_test.go",
         "confirm_live_test.go",
         "confirmation_live_test.go",
         "control_live_test.go",
