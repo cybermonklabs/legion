@@ -35,8 +35,9 @@ const (
 	// writer waits for a lock its commit takes, up to RaiseLockTimeout. The controller's
 	// publication and a write the controller rule admits each take the project's owner lock before
 	// the gate, so no wait closes a cycle through project_controllers. Two projects whose keys hash
-	// to one value share a gate: their writers never wait on each other, and a raise of either
-	// waits for the writers of both.
+	// to one value share a gate: their writers hold it together, a raise of either waits for the
+	// writers of both, and a writer of either that asks for the gate while a raise waits for it
+	// queues behind that raise.
 	FenceGateNamespace int32 = 0x46454E43
 	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
 	// lock ("FENA", 0): a raise to a higher epoch takes it shared before it reads the registry for

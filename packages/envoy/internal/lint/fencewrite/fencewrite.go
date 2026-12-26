@@ -25,7 +25,7 @@ import (
 // and every census entry the rule no longer sees as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "fencewrite",
-	Doc:      "reports unsupported database method values in the analyzed server's included non-test Envoy-module source; each bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, each such statement sent through an interface that may hold a pool, and each transaction of the shared pool begun on a context that is not the request's, that a write route a Legion daemon's credential reaches the fence's wrapper on runs in the non-test files of the program, so outside the transactions the fence's step runs in; and a stale entry of fencewrite's censuses",
+	Doc:      "reports unsupported database method values in the analyzed server's included non-test Envoy-module source; each bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, each such statement sent through an interface that may hold a pool, and each transaction begun on the shared pool, or on an interface that may hold it, on a context that is not the request's, that a write route a Legion daemon's credential reaches the fence's wrapper on runs in the non-test files of the program, so outside the transactions the fence's step runs in; and a stale entry of fencewrite's censuses",
 	Requires: []*analysis.Analyzer{program.Analyzer},
 	Run:      run,
 }

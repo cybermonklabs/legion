@@ -853,8 +853,8 @@ func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
 }
 
 // A browser's append waits on the document's advisory lock while a transaction of this process
-// writes the same document, and takes that lock the instant the transaction drops it. A step that
-// refuses the transaction before its COMMIT rolls it back, which drops the lock with nothing
+// writes the same document, and takes that lock the instant the transaction drops it. A step whose
+// statements all succeeded and that then refuses the transaction rolls it back, which drops the lock with nothing
 // written, and the cursor its commit advanced (takeRoomCursors) is set back before that rollback
 // (store.WithStepRefused), while the lock is still held. So a browser's append made in the moment
 // after the rollback (afterRefusedCommit), before the refused write has even released its slot,

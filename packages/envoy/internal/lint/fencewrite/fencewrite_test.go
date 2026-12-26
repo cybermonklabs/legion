@@ -198,8 +198,6 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	linttest.Expect(t, got, want...)
 }
 
-// Keyed callbacks the route reader cannot read are reported at their values: function literals
-// and interface method values in each executable callback field, rather than concrete methods.
 func TestEachKeyedCallbackTheRouteReaderCannotReadIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), unread)

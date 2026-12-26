@@ -112,8 +112,7 @@ func fenceWalkPath(route apiRoute, fixture projectFixture) string {
 // in (served.routes()), each built into its own chain as register builds it (routeHandler) with
 // its handler replaced by one that fails the test, and sends it the FENCEA daemon's write at
 // Legion-Epoch FENCEA/1 while FENCEA's fence stands at 2, with an Idempotency-Key, on the daemon's
-// own broker token (fenceDaemonToken), at a path whose key, and whose artifact, ask, comment,
-// message or result id, name FENCEA's objects, and for a session's rows the daemon's own session.
+// own broker token (fenceDaemonToken).
 // Each answers 409 STALE_EPOCH, runs no handler and stores no request_keys row, but:
 //
 //   - the two raise rows (fenceRaiseRoutes), sent a raise to 3 and no key, whose handler runs:

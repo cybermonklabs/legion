@@ -196,8 +196,9 @@ type ContextArg struct {
 	Origins []Origin
 }
 
-// Begin is one transaction of the shared pool a function begins, and where its context comes
-// from.
+// Begin is one transaction a function begins on the shared pool, or on an interface that may hold
+// it, and where its context comes from. An interface with pgx's Begin or BeginTx and no Commit
+// method may hold it, whichever pool or connection stands behind it.
 type Begin struct {
 	At      Pos
 	Origins []Origin

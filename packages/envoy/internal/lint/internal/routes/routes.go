@@ -252,8 +252,8 @@ func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 }
 
 // String names the declaration as a fact row of a test reads it: "row " for a routeRow, the
-// method, the pattern, the handler, and each mark and type it names, with the paths of packages
-// left out.
+// method, the pattern, the handler, each mark it names but ControllerRule, and each type it names,
+// with the paths of packages left out.
 func (d *Declaration) String() string {
 	var text strings.Builder
 	if d.Row {

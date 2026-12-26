@@ -1,5 +1,5 @@
-// Package attributiontext reads the issue keys, GitHub issue citations and Dispatch trailers
-// that attribute a pull request to an issue. It shares the listener's parser, so a whole body
+// Package attributiontext holds the rule that Dispatch's readings of a pull request's attribution
+// are the listener's parser's (internal/prtext), and that it adds none of its own, so a whole body
 // and the inputs carried in a cut envelope have the same meaning at Version.
 //
 // A reading that finds nothing returns an empty list, never nil: Dispatch stores a nil input

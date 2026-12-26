@@ -1820,8 +1820,8 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 //     each retry, which takes the create's fence step over, reads 5 and is refused: no row of
 //     either commits after the raise returned.
 //
-// A control of each at the fence's own epoch, with no raise, stores the edit, the near-copy check
-// and the related check, so each refusal is the fence's.
+// A control of each at the fence's own epoch, with no raise, stores the edit, the near-copy check,
+// the related check and a row for each issue the check offered, so each refusal is the fence's.
 func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	t.Parallel()
 	type admissionRows struct {
@@ -1903,16 +1903,29 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 		t.Helper()
 		return countRows(t, rig.database, `select count(*) from write_suggestions where source_issue_key = $1`, key)
 	}
+	offered := func(t *testing.T, what string, answer *httptest.ResponseRecorder) int64 {
+		t.Helper()
+		suggestions := createdSuggestions(t, answer)
+		if len(suggestions.Related) == 0 {
+			t.Fatalf("%s answered %s, want related issues it offers, so there is a record of them to store or refuse", what, answer.Body.String())
+		}
+		return int64(len(suggestions.Related) + len(suggestions.OtherProjects))
+	}
+	createdIssue(t, "the create the next ones are offered", rig.serve(create(t, "A create whose check offers it to the next", 3)))
 	awaitBackgroundWrites(t, rig.served)
 	checks = rig.checkCounts(t)
-	control := createdIssue(t, "the daemon's create at the fence", rig.serve(create(t, "A create whose check is recorded", 3)))
+	answered := rig.serve(create(t, "A create whose check is recorded", 3))
+	control := createdIssue(t, "the daemon's create at the fence", answered)
+	if rows, want := suggested(control.Key), offered(t, "the daemon's create at the fence", answered); rows != want {
+		t.Fatalf("the daemon's create at the fence left %d write_suggestions rows of %s, want the %d it offered", rows, control.Key, want)
+	}
 	if rows := recorded(control.Key); rows != 1 {
 		t.Fatalf("the daemon's create at the fence left %d related_checks rows of %s, want its check's one", rows, control.Key)
 	}
 	if rows := gated(control.Key); rows != 1 {
 		t.Fatalf("the daemon's create at the fence left %d near_copy_checks rows of %s, want the gate's one", rows, control.Key)
 	}
-	rig.requireChecksCounted(t, "the daemon's create at the fence", checks, map[string]int64{"request/passed": 1, "transaction/passed": 3})
+	rig.requireChecksCounted(t, "the daemon's create at the fence", checks, map[string]int64{"request/passed": 1, "transaction/passed": 4})
 	awaitBackgroundWrites(t, rig.served)
 	checks = rig.checkCounts(t)
 	raiseServer, raisePID := rig.oneConnectionServer(t)
@@ -1922,17 +1935,8 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	raise := sentThrough(raiseServer, rig.raiseBy(t, "v1", fenceTestProject, 4))
 	awaitFenceLockWait(t, rig.database, raisePID, legion.FenceGateNamespace, "the raise to 4 while the create's transaction holds the gate", raise)
 	release()
-	answered := testwait.Receive(t, "the create", created)
-	var offered struct {
-		Advice struct {
-			Suggestions struct {
-				Related []json.RawMessage `json:"related"`
-			} `json:"suggestions"`
-		} `json:"advice"`
-	}
-	if err := json.Unmarshal(answered.Body.Bytes(), &offered); err != nil || len(offered.Advice.Suggestions.Related) == 0 {
-		t.Fatalf("the create a raise overtakes answered %s, want the related issues it offered, whose record the raise must refuse", answered.Body.String())
-	}
+	answered = testwait.Receive(t, "the create", created)
+	offered(t, "the create a raise overtakes", answered)
 	overtaken := createdIssue(t, "the create a raise overtakes", answered)
 	requireFenceAnswer(t, "the raise to 4", testwait.Receive(t, "the raise to 4", raise), fenceTestProject, 4)
 	if rows := recorded(overtaken.Key); rows != 0 {
@@ -1958,7 +1962,9 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	awaitFenceLockWait(t, rig.database, raisePID, legion.FenceGateNamespace, "the raise to 5 while the create's transaction holds the gate", raise)
 	release()
 	testwait.Receive(t, "the raise to 5 to hold the gate", raiseHolds)
-	retried := createdIssue(t, "the create whose records are retried", testwait.Receive(t, "the create", created))
+	answered = testwait.Receive(t, "the create", created)
+	offered(t, "the create whose records are retried", answered)
+	retried := createdIssue(t, "the create whose records are retried", answered)
 	commitRaise()
 	requireFenceAnswer(t, "the raise to 5", testwait.Receive(t, "the raise to 5", raise), fenceTestProject, 5)
 	awaitBackgroundWrites(t, rig.served)
@@ -2178,18 +2184,6 @@ func TestTheFenceStepRefusesAnotherIsolationLevel(t *testing.T) {
 	rig.requireChecksCounted(t, "the write at READ COMMITTED", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1})
 }
 
-// TestARefusedDocumentWriteLeavesItsRoom: a document of FENCEA's issue whose
-// room is live, with a browser connected to it (connectBrowserPeer) whose typed paragraph the room
-// has stored and no settlement has versioned (the settle delay is an hour). An upload of the
-// document by FENCEA's daemon at FENCEA/2 passes the first check and is held there
-// (afterFenceCheck), the fence is raised to 3, and released, the upload writes the document on its
-// room's own fork, its commit advances the room's cursor through the versions it appended (docs'
-// Ledger.takeRoomCursors), and its transaction is refused at its step before its COMMIT: the upload
-// answers 409 STALE_EPOCH, and the room is as it was, the text it and the browser hold, its stored
-// updates and its owed settlements, and no room failed (the document service logs each failure,
-// failRoomLocked). A paragraph the browser types next is stored, which the append gate admits only
-// from a room whose cursor stands at the durable head, and an upload at FENCEA/3 is applied: the room
-// and the browser show it, and still no room failed.
 func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 	t.Parallel()
 	rig := newRefusedWriteRig(t)
