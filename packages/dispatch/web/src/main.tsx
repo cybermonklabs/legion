@@ -1,13 +1,14 @@
 import "./zod-jitless";
 
 import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
 import { oneTaskNotifications } from "./api/notify-scheduler";
 import { exposeQueryActivity, TEST_HOOKS } from "./api/query-activity";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
+import { installScopedReadTrace } from "./api/scoped-read-trace";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
@@ -30,7 +31,15 @@ const queryClient = new DispatchQueryClient({ defaultOptions: { queries: APP_QUE
 
 if (TEST_HOOKS) {
   exposeQueryActivity(queryClient, notifications.queued);
+  installScopedReadTrace(queryClient);
 }
+
+const ScopedReadDiagnosticPage = lazy(() =>
+  import("./api/scoped-read-diagnostic").then((diagnostic) => {
+    diagnostic.installScopedReadDiagnostic(queryClient);
+    return { default: diagnostic.default };
+  })
+);
 
 const root = document.getElementById("root");
 if (root === null) {
@@ -54,14 +63,20 @@ if (rumConfig !== undefined) {
 createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <DeploymentResilience />
-        <ErrorBoundary region="Dispatch">
-          <KeepNewIssuePage>
-            <App />
-          </KeepNewIssuePage>
-        </ErrorBoundary>
-      </BrowserRouter>
+      {TEST_HOOKS && new URLSearchParams(location.search).has("i7396-scoped-observers") ? (
+        <Suspense fallback={null}>
+          <ScopedReadDiagnosticPage />
+        </Suspense>
+      ) : (
+        <BrowserRouter>
+          <DeploymentResilience />
+          <ErrorBoundary region="Dispatch">
+            <KeepNewIssuePage>
+              <App />
+            </KeepNewIssuePage>
+          </ErrorBoundary>
+        </BrowserRouter>
+      )}
     </QueryClientProvider>
   </StrictMode>
 );
