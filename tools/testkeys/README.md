@@ -1,0 +1,123 @@
+# testkeys
+
+`testkeys` gives each test of a Go test binary a key that changes when something the test uses changes.
+A comment edit, a reformat, or an edit to code the test cannot reach leaves the key as it was.
+A test whose key is unchanged since a run that passed could be skipped; nothing skips a test yet, and no job decides anything by a result that `testkeys` writes.
+
+A test here is what a plain `go test` runs: a `Test` function, a `Fuzz` target, or an `Example` that states its output.
+A benchmark runs only when asked for, and has no key.
+
+## Commands
+
+```bash
+go run ./testkeys keys -store DIR ./packages/envoy/internal/cistore
+go run ./testkeys explain -store DIR -against COMMIT ./packages/envoy/internal/cistore [TestName]
+go run ./testkeys check -store DIR ./packages/envoy/internal/cistore
+go run ./testkeys ci -target //pkg:pkg_test -bep FILE -reports DIR -bazel-query FILE -commit SHA -store DIR
+```
+
+Run them from `tools/`, or with `bazel run //tools/testkeys -- …`.
+A package is a directory from the repository's root: `BUILD_WORKSPACE_DIRECTORY` under `bazel run`, and otherwise the top level of the current Git checkout.
+`-tags` names the build tags of the test binary, and each `-setting` a build setting the go command does not see, such as a Bazel `x_defs` value.
+
+- `keys` prints the key of each test, or why it has none, and the tests that share state (below). A subtest has no key of its own: it runs again with its parent.
+- `explain` computes the keys at `-against` (and at `-at`, by default the working tree) and names what changed for each test whose key changed: a setting, the init order or a declaration it reaches.
+- `check` computes the keys from the store and from nothing and fails when they differ.
+- `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test that ran and passed.
+
+`-store` names a directory, or the HTTP address of a bazel-remote cache.
+`keys`, `explain` and `check` read the packages as the go command that runs them builds them, with its `CGO_ENABLED`; `ci` reads them with cgo, as rules_go builds them.
+
+## What a key covers
+
+A key holds every declaration of the repository's own modules that the test can use, and the versions of everything else.
+
+**One rule finds the declarations.**
+A key starts with the test's function, `TestMain`, and all code that runs when a package of the binary initializes.
+It then holds each declaration that one it already holds mentions: a declaration mentions what Go's type checker resolves each of its identifiers to.
+A type also mentions each of its methods, exported or not, with a value or a pointer receiver, because code that holds a value of the type can call one without naming it: through an interface, a constraint, reflection, or a type that embeds this one.
+
+The rule has no case for a conversion, an embedded field, an alias, a type argument or a range over a function, so a new way to write one of these cannot get past it.
+
+**Each declaration is hashed by its source,** as tokens without comments or positions, with what each identifier resolves to, the compiler directives in its file, and the language version.
+So a renamed local variable changes the key, and a new line break does not.
+A constant is hashed by its value.
+A variable with a `//go:embed` before it is hashed with every file its package embeds, whatever the patterns say.
+A `//line` or `/*line*/` directive is hashed into every later declaration in its file as well, because it shifts the source positions that the code after it reports through `runtime.Caller`.
+
+**Initializers.**
+A package-level variable is followed by its name alone, its content in no key but those of the tests that read it, only when its initializer runs no code: a constant, `nil`, a function's name or literal, a composite literal of these with constant keys, the address of one, a constant or `nil` converted to a type, `new` of a type, or `make` of a type without a size.
+Any other initializer runs before every test, so it is in every key of the binary, with all that it mentions.
+A package initializes before every test, in an order Go derives from which packages import which and which have initialization code to run.
+The key records those inputs — each package's imports, and for the repository's own packages which declarations run or allocate at initialization, in order — not the order itself, which turns on code in the standard library and in dependencies that `testkeys` does not read.
+A map literal, `new` and `make` allocate, so each makes its package's initialization task although it runs no Go code.
+
+**Everything else is in every key of the binary:**
+
+- the go command's settings, the Go version, `GOOS`, `GOARCH`, `GOFLAGS`, `GOEXPERIMENT`, the C compilers and `CGO_*` flags among them, without those that only name a place or say how modules are fetched; the build tags, the default `GODEBUG` and the workspace's `go`, `toolchain` and `godebug` lines;
+- where the go command builds C or C-preprocessed assembly, the path and bytes of each header it includes from outside its module and the compiler's own include directories, wherever `-I`, `CPATH` or an absolute path finds it;
+- the path, version and checksum of each module of the binary, with its replacement, our own modules included: `runtime/debug.ReadBuildInfo` shows them to a test. The Go version fixes the standard library's code, and a version with its checksum fixes that of the module cache, so neither is read into a key. A dependency that a `replace` takes from a directory, or that is vendored, is read as our own code;
+- the files that decide how Bazel builds and runs every Go test: `MODULE.bazel` with the files it includes and its lock, `.bazelrc`, `.bazelversion`, every file in `patches`, `bazel/patches`, `bazel/go` and `bazel/sh`, and each other `.bzl` file below `bazel` that the Go test macro loads. A patched module or a patched rules_go is therefore never taken for its plain version;
+- in `ci`, the options of the `bazel test` command that can change how a test runs, and the link-time values (`x_defs`), arguments and environment that the rules of the target and its libraries set;
+- the platform: `LEGION_PLATFORM`, the digest that `setup-bazel` records of the system programs and libraries a test can read outside its declared inputs, libc and the dynamic loader among them.
+
+## When a test has no key
+
+The analysis does not follow everything a Go build can do.
+Where it does not, no test of the binary has a key, so none is ever reusable, and `keys` prints the reason.
+
+Our own code:
+
+- a package does not type-check;
+- a package compiles code that is not Go (cgo, assembly, C or `.syso`), or has a `//go:linkname`.
+
+A module dependency, which is otherwise not read:
+
+- imports one of our packages, or names one of our symbols in a `//go:linkname`, in assembly or in C code;
+- compiles native Go assembly from a module version and checksum that `auditedC` does not list, or whose complete include audit fails. GCC's `__ASSEMBLER__` view is not Go's preprocessor, so native assembly uses the same compiler-independent module audit as Bazel C, never GCC's dependency list;
+- where the go command builds it, compiles C for which the C compiler cannot say what it reads. `testkeys` asks it, with the `CC`, `CXX`, flags and environment of the build, for each file's dependencies (`-M`), and reads the module's own headers for the names in them. There is no key when the compiler fails, or names a file it does not find (other than `go_asm.h` and `_cgo_export.h`) or one that cannot be read, or when the code reads a file through `.incbin` or `.include`;
+- in `ci`, compiles C and is not a version that `testkeys` has audited. Bazel compiles C with the toolchain that `MODULE.bazel` pins, which `testkeys` cannot ask what it includes, so `ci` keys C code only from the versions, by checksum, that `auditedC` lists (`internal/keys/audit.go`). On each, it reads every C, C++, assembly and header file of the module and each cgo preamble, taking no side of any `#if`. There is no key when an include names an absolute path, holds `..` or is a name that a macro makes, when a file that this repository tracks ends with an included name (Bazel also searches the workspace's root), or when the code reads a file through `.incbin` or `.include` or holds a trigraph or a raw string literal. A missing module header passes only for a relative name without `..` that matches no repository path suffix;
+- can reach code that nothing mentions: it compiles a `.syso`, SWIG or Fortran file, or links into the Go runtime other than to the functions a short list holds. `github.com/modern-go/reflect2` links to the runtime's table of all types. The one version whose code was read counts only in a binary where some code names `TypeByName` or `TypeByPackageName`, which read that table;
+- builds C code with a flag that can bring in a file or a library from outside its module (`-l` other than the C library's own, `-L`, a path, `pkg-config`), also when the flag comes from `CGO_*FLAGS`.
+
+The command:
+
+- `GOFLAGS` holds a flag `testkeys` does not know;
+- in `ci`, Bazel compiles other files into a package than the go command lists, or lists them in another order than by name, or one of our own rules embeds a file that is not in the checkout, such as a generated one;
+- in `ci`, one of our own rules sets an attribute that `testkeys` does not model, such as `race`, `pure`, `goarch`, `gc_goopts` or a library's own `gotags`, or a link-time value from the workspace status;
+- in `ci`, the `bazel test` command holds an option or a Starlark flag that `testkeys` does not know, such as `--platforms`, `--config=race` or `--config=memory`, or the Build Event Protocol file does not list the options.
+
+## What no key shows
+
+- the headers in the C compiler's own include directories, those it searches with no `CPATH` or `*INCLUDE_PATH` variable set, such as `/usr/include` with libc's `stdio.h` and the kernel's `linux/futex.h`, and the compiler itself. In `ci` they are those of the toolchain that `MODULE.bazel` pins, and `MODULE.bazel` is in every key. The Go toolchain's `textflag.h` and `funcdata.h` are fixed by the Go version, and `go_asm.h` is made from the package's own Go code;
+- whether a header exists, which a dependency's `__has_include` can ask without including it;
+- the files, environment and services that a test uses when it runs, a fuzz target's seed files under `testdata/fuzz` among them;
+- source positions and the bytes of the test binary. An edit that only moves lines changes no key, not even that of a test that reads line numbers through `runtime.Caller` or hashes its own binary;
+- the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
+- the state that another test left behind (below).
+
+The stored summary of a package is named by the hashes of its files and by the shapes of what it imports: their source without function bodies.
+So an edit to a body analyses its own package again and no other.
+
+Without `LEGION_PLATFORM`, on a developer's machine for one, the keys are local: `keys`, `explain` and `check` work and say so, and `ci` compares no key and writes no pass. A local key is never equal to a CI key, since the platform is part of every key.
+
+## Tests that share state
+
+Top-level tests of one binary run one after another in one process, so a test can leave state that changes another test's result: a package-level variable, a file, a row, a server.
+A key covers what its test reaches, not what other tests leave behind.
+When an edit makes test A leave other state, A's key changes; the key of test B, which reads that state, does not, unless B reaches the edited code as well.
+
+Known limit: the full run of main after a merge runs all tests together, so a changed test that breaks an unchanged one through leftover state shows there, not on the pull request.
+The comparison that `ci` makes while nothing is skipped shows it as well: a test that fails although a stored pass covers its key is listed in the table by name.
+
+`ci` reports, for each target and with no effect on any key, the top-level tests that share state: two tests share state when both reach a package-level variable of the repository's own modules that the code of some top-level test writes.
+A use writes a variable when it, or a field, element or pointee reached from it, is assigned or incremented, has its address taken, receives or sends on a channel, or is the first argument of `delete`, `clear`, `close`, `copy` or `append`.
+A method call writes the variable it is called on when the method writes through its own receiver, or calls another method on it that does; a method of code the report cannot read writes it unless the method only locks a `sync.Mutex` or `sync.RWMutex` or reads a `sync/atomic` value with `Load`.
+The code a test runs is what the walk reaches from the test's own function, without what only a variable's initializer runs.
+The table gives the number of such groups, the tests in them and the largest, and lists the variables that join the most tests.
+
+## Records
+
+The store holds the summaries, the keys of each binary and the candidate passes, each under a key that starts with its kind and format.
+A candidate pass names its target, test, key, binary, commit, run, shard and attempt; it is written only when the whole shard attempt passed.
+Any job that writes the store can write a pass, so none counts as a skip until a pull request cannot have written it.
