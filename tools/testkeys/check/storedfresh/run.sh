@@ -262,10 +262,21 @@ store_program() {
 	[ -n "${RT_STORE:-}" ] && [ -x "${RT_STORE:-}" ] || return 0
 	name=$(stored_name "$slug" "$variant")
 	tar=$W/logs/$name
+	# An unmatched pattern must disappear, not stay as a literal name: tar would then fail on a
+	# file that does not exist and a finished program would be reported as one that was not stored.
+	local had_nullglob=0
+	shopt -q nullglob && had_nullglob=1
+	shopt -s nullglob
 	files=("done/$slug.$variant")
 	for c in "${COMMITS[@]}"; do
 		files+=("$W/results/$c/$slug.$variant".* "$W/inventory/$c/$slug.$variant".* "$W/meta/$c.$slug.$variant".*)
 	done
+	((had_nullglob)) || shopt -u nullglob
+	if ((${#files[@]} < 2)); then
+		say "NOT STORED: $slug $variant: it wrote no file to store"
+		echo "$slug $variant" >>"$W/logs/not-stored-$shard"
+		return 0
+	fi
 	if (cd "$W" && tar --force-local -czf "$tar" "${files[@]#"$W"/}") && "$RT_STORE" put "$tar" "$name"; then
 		rm -f "$tar"
 	else
