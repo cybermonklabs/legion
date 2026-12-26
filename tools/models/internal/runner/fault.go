@@ -255,17 +255,7 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if err != nil {
 		return faultError(row, err.Error())
 	}
-	rebuild := false
-	if exe != "" {
-		inputs := s.inputs(m, "lean-source")
-		inputs = append(inputs, m.LinkTargets(inputs)...)
-		for p := range patched {
-			if manifest.Within(m.Dir, p) || slices.Contains(inputs, p) {
-				rebuild = true
-				break
-			}
-		}
-	}
+	rebuild := exe != "" && m.RebuildsLean(s.options.Depth, patched)
 	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, patched: patched})
 	if err != nil {
 		return faultTreeError(ctx, row, err)

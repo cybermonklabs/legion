@@ -40,7 +40,7 @@ func stepLongFirst(t *testing.T, m mode) {
 
 func stepLongWindow(t *testing.T, m mode, start, stop int) {
 	t.Helper()
-	r := newConfiguredRig(t, m, rigOptions{stepTest: true})
+	r := newConfiguredRig(t, m, rigOptions{untilTeardown: true})
 	r.logStepDurability()
 	rule := fmt.Sprintf("steps-%d", stop)
 	prompt := "e2e-" + rule
@@ -239,8 +239,8 @@ func (r *rig) waitStepEvent(t *testing.T, sid uuid.UUID, after int64, kind event
 		t.Fatal(err)
 	}
 	defer conn.Close(r.ctx)
-	// The rig's own bound (stepTest), not testwait's 30 s margin before the binary's deadline.
-	testwait.WithinPolling(t, testwait.Bounded(t, 5*time.Minute, memoryTeardown), testwait.Poll, "the long turn to commit "+string(kind), func() bool {
+	// The rig's own bound (untilTeardown), not testwait's 30 s margin before the binary's deadline.
+	testwait.WithinPolling(t, testwait.Bounded(t, 5*time.Minute, rigTeardown), testwait.Poll, "the long turn to commit "+string(kind), func() bool {
 		var body []byte
 		err := conn.QueryRow(r.ctx, `select body from events where session_id=$1 and seq>$2 and kind=$3 order by seq limit 1`, sid, after, string(kind)).Scan(&body)
 		if err == pgx.ErrNoRows {

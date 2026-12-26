@@ -50,6 +50,32 @@ go_control_run_test(
 )
 
 go_control_run_test(
+    name = "control_rebuilt_test_source",
+    size = "small",
+    filter = "TestAnswer",
+    library = "//bazel/controltest/fixture:fixture_test",
+    message = "the fixture test source changed",
+    patch = "change-test.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+go_control_run_test(
+    name = "control_noop_test_source_inner",
+    size = "small",
+    filter = "TestAnswer",
+    inner = True,
+    library = "//bazel/controltest/fixture:fixture_test",
+    message = "the fixture test source changed",
+    patch = "noop-test.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+control_must_fail_test(
+    name = "control_noop_test_source_must_fail",
+    control = ":control_noop_test_source_inner",
+)
+
+go_control_run_test(
     name = "control_bad_metadata",
     env = {"CONTROL_FIXTURE_SENTINEL": "not declared by the test"},
     filter = "TestAnswer",

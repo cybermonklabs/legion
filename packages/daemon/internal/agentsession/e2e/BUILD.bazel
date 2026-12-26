@@ -76,6 +76,12 @@ TOOLUSER_TESTS = [
 ]
 
 # keep
+E2E_SIZE = "small"
+
+# keep
+E2E_DEADLINE = 60
+
+# keep
 E2E_ENV = {
     "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
@@ -106,7 +112,7 @@ exports_files(
 
 go_test(
     name = "e2e_test",
-    size = "small",  # keep
+    size = E2E_SIZE,  # keep
     srcs = [
         "acp_test.go",
         "actors_test.go",
@@ -124,8 +130,9 @@ go_test(
         "-test.skip",
         anchored(PART_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
     ],  # keep
+    control_sources = True,  # keep
     data = E2E_DATA,  # keep
-    deadline = 60,  # keep
+    deadline = E2E_DEADLINE,  # keep
     env = E2E_ENV,  # keep
     services = ["postgres"],
     shared_inner = True,  # keep
@@ -198,13 +205,13 @@ go_test_part(
 [
     go_test_part(
         name = name,
-        size = "small",
+        size = E2E_SIZE,
         of = "e2e_test",
         args = [
             "-test.run",
             anchored(tests),
         ],
-        deadline = 60,
+        deadline = E2E_DEADLINE,
         shared = True,
         visibility = [
             "//bazel/controltest:__pkg__",
@@ -215,21 +222,24 @@ go_test_part(
 ]
 
 # keep
+MEMORY_TAGS = [
+    "cpu:16",
+    "exclusive-if-local",
+    "x86_64",
+]
+
+# keep
 [
     go_test_part(
         name = "e2e_memory_" + part + "_test",
-        size = "small",
+        size = E2E_SIZE,
         of = "e2e_test",
         args = [
             "-test.run",
             anchored([test]),
         ],
-        deadline = 60,
-        tags = [
-            "cpu:16",
-            "exclusive-if-local",
-            "x86_64",
-        ],
+        deadline = E2E_DEADLINE,
+        tags = MEMORY_TAGS,
         visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
     )
     for part, test in MEMORY_PARTS
@@ -487,6 +497,125 @@ go_control_run_test(
 )
 
 # keep
+DRIVER_LOADS_WHOLE_HISTORY = [
+    "a held turn's memory must not grow with the history behind its checkpoint",
+    "200MiB: resume must read only from the newest checkpoint",
+    "resume read an event from before the newest checkpoint",
+]
+
+# keep
+_RUN_CONTROLS = [
+    (
+        "driver_ignores_gone_executors",
+        "driver-ignores-gone-executors",
+        "driver",
+        "e2e_recovery_test",
+        "TestAnExecutorThatIsGoneEndsItsCalls/restarted_without_records",
+        "^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$",
+        ["the call never ended"],
+    ),
+    (
+        "driver_keeps_history",
+        "driver-keeps-history",
+        "driver",
+        "e2e_memory_turns_run_test",
+        "TestDriverMemoryTurnsRun",
+        "^TestDriverMemoryTurnsRun$",
+        ["an idle session must cost it nothing"],
+    ),
+    ("driver_loads_whole_history", "driver-loads-whole-history", "sessionlog", "e2e_memory_checkpoint_history_run_test", "TestDriverMemoryCheckpointHistoryRun", "^TestDriverMemoryCheckpointHistoryRun$", DRIVER_LOADS_WHOLE_HISTORY),
+    ("driver_loads_whole_history_split", "driver-loads-whole-history", "sessionlog", "e2e_memory_checkpoint_history_split_test", "TestDriverMemoryCheckpointHistorySplit", "^TestDriverMemoryCheckpointHistorySplit$", DRIVER_LOADS_WHOLE_HISTORY),
+    (
+        "driver_reads_whole_log_memory",
+        "driver-reads-whole-log",
+        "driver",
+        "e2e_memory_a10_test",
+        "TestDriverMemoryA10",
+        "^TestDriverMemoryA10$",
+        ["must not grow with the history"],
+    ),
+    # One message: the deep steps end the test once the turn has read a tenth of the history,
+    # before the cost check, which the clean test still runs, can print its line.
+    (
+        "driver_reads_whole_log_steps",
+        "driver-reads-whole-log",
+        "driver",
+        "e2e_steps_deep_run_test",
+        "TestStepOverheadDeepRun",
+        "^TestStepOverheadDeepRun$",
+        ["a step must read no more as the history grows"],
+    ),
+    (
+        "executor_cost_grows_with_history",
+        "executor-cost-grows-with-history",
+        "executor",
+        "e2e_steps_deep_run_test",
+        "TestStepOverheadDeepRun",
+        "^TestStepOverheadDeepRun$",
+        ["a step's executor cost must not grow with the history"],
+    ),
+    (
+        "executor_ignores_lost_records",
+        "executor-ignores-lost-records",
+        "executor",
+        "e2e_recovery_test",
+        "TestAnExecutorThatIsGoneEndsItsCalls/records_removed_while_running",
+        "^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$",
+        ["the executor kept running without its records"],
+    ),
+    (
+        "loader_reads_and_discards_older",
+        "loader-reads-and-discards-older",
+        "sessionlog",
+        "e2e_memory_checkpoint_history_run_test",
+        "TestDriverMemoryCheckpointHistoryRun",
+        "^TestDriverMemoryCheckpointHistoryRun$",
+        ["resume read an event from before the newest checkpoint"],
+    ),
+    (
+        "log_permits_every_actor",
+        "log-permits-every-actor",
+        "access",
+        "e2e_test",
+        "TestActorsAcceptance",
+        "^TestActorsAcceptance$",
+        ["the peer must not read the owner's session"],
+    ),
+    (
+        "shallow_step_prefix",
+        "shallow-step-prefix",
+        ":e2e_test",
+        "e2e_steps_long_999_run_test",
+        "TestStepOverheadLong999Run",
+        "^TestStepOverheadLong999Run$",
+        ["step window resumed at the wrong depth"],
+    ),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_e2e_" + name + "_run",
+        size = E2E_SIZE,
+        deadline = E2E_DEADLINE,
+        env = E2E_ENV,
+        filter = witness,
+        library = library if library.startswith(":") else "//packages/daemon/internal/agentsession/" + library,
+        message = message,
+        patch = "controls/" + patch + ".patch",
+        services = ["postgres"],
+        tags = (MEMORY_TAGS if test.startswith("e2e_memory_") else ["x86_64"]) + ["nightly-harness-control"],
+        test = ":" + test,
+        test_args = [
+            "-test.run=" + cases,
+            "-test.v",
+            "-test.count=1",
+        ],
+    )
+    for name, patch, library, test, witness, cases, message in _RUN_CONTROLS
+]
+
+# keep
 exports_files(
     ["controls/driver-ignores-record.patch"],
     visibility = ["//bazel/controltest:__pkg__"],
@@ -589,5 +718,12 @@ filegroup(
         "controls/accept-unshrinking-shake.patch",
         "controls/measure-tail-by-index.patch",
     ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "control_patches",
+    srcs = glob(["controls/*.patch"]),
     visibility = ["//scripts:__pkg__"],
 )

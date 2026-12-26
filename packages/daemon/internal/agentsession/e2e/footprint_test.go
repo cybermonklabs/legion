@@ -277,7 +277,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 			for i, sid := range sessions {
 				pendingTurns[i] = client.prompt(sid, "e2e-resume: history-memory "+sid.String(), "")
 			}
-			deadline := time.NewTimer(testwait.Bounded(t, 5*time.Minute, memoryTeardown))
+			deadline := time.NewTimer(testwait.Bounded(t, 5*time.Minute, rigTeardown))
 			defer deadline.Stop()
 			var observed [turns]arrival
 			for i := range observed {
@@ -596,8 +596,8 @@ func stepOverheadPaired(t *testing.T, m mode) {
 	}
 	r.measureReadSteps(c)
 	pairBarrier(t, "fixture")
-	long, _ := r.fixture(200, 0.15)
-	r.measureDeepSteps(c, long)
+	long, history := r.fixture(200, 0.15)
+	r.measureDeepSteps(c, long, history)
 }
 
 func stepOverheadReads(t *testing.T, m mode) {
@@ -620,19 +620,19 @@ func (r *rig) measureReadSteps(c *client) {
 // executor-cost-grows-with-history fails the executor's.
 func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
-	r := newConfiguredRig(t, m, rigOptions{stepTest: true})
+	r := newConfiguredRig(t, m, rigOptions{untilTeardown: true})
 	// Seed before the driver subscribes to avoid waking it for every fixture
 	// commit. Compress only the history the checkpoint already covered. --copy
 	// stores the history before its last turn with COPY in one transaction, as
 	// the rows the log's own writes store (historyfixture/sink_test.go).
-	long, _ := r.fixture(200, 0.3, "--compressible-prefix", "--copy")
+	long, history := r.fixture(200, 0.3, "--compressible-prefix", "--copy")
 	r.startAll()
 	s := r.measure("50 steps on the 200 MiB history and 50 on a new session", 0.6)
-	r.measureDeepSteps(r.dial(), long)
+	r.measureDeepSteps(r.dial(), long, history)
 	s.end()
 }
 
-func (r *rig) measureDeepSteps(c *client, long uuid.UUID) {
+func (r *rig) measureDeepSteps(c *client, long uuid.UUID, history int64) {
 	t := r.t
 	t.Helper()
 	freshID := r.session(c)
@@ -640,11 +640,9 @@ func (r *rig) measureDeepSteps(c *client, long uuid.UUID) {
 		t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
 	}
 	pairBarrier(t, "deep")
-	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
+	deep := r.stepsReadingAtMost(c, long, "e2e-short-steps", "short-steps", 50, history/10)
 	t.Logf("%s: 50 steps on 200 MiB of history: %s", r.mode, deep)
-	// The rig's own bound, not testwait's 30 s margin before the binary's deadline (stepTest).
-	testwait.WithinPolling(t, testwait.Bounded(t, 5*time.Minute, memoryTeardown), testwait.Poll,
-		"the deep session's lease to be released", func() bool { return r.heldLeases() == 0 })
+	testwait.WithinPolling(t, testwait.Bounded(t, testwait.DefaultSpan, rigTeardown), testwait.Poll, "the deep session's lease to be released", func() bool { return r.heldLeases() == 0 })
 	fresh := r.steps(c, freshID, "e2e-baseline-steps", "baseline-steps", 50)
 	t.Logf("%s: 50 steps on a new session: %s", r.mode, fresh)
 	if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
@@ -746,10 +744,30 @@ func (s stepStats) String() string {
 }
 
 func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) stepStats {
+	return r.stepsReadingAtMost(c, sid, prompt, rule, want, 0)
+}
+
+func (r *rig) stepsReadingAtMost(c *client, sid uuid.UUID, prompt, rule string, want int, limit int64) stepStats {
 	t := r.t
 	t.Helper()
 	before := r.dbRead.Load()
-	end := c.prompt(sid, prompt+": step until the scenario ends.", "").wait(t, time.Hour)
+	p := c.prompt(sid, prompt+": step until the scenario ends.", "")
+	if limit > 0 {
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+	watch:
+		for {
+			select {
+			case <-p.done:
+				break watch
+			case <-tick.C:
+				if read := r.dbRead.Load() - before; read > limit {
+					t.Fatalf("the %s turn read %d bytes from Postgres before it ended, more than %d: a step must read no more as the history grows", rule, read, limit)
+				}
+			}
+		}
+	}
+	end := p.wait(t, time.Hour)
 	read := r.dbRead.Load() - before
 	if end.Code != string(event.CodeDone) {
 		t.Fatalf("the steps' turn ended %s", end.Code)
@@ -967,7 +985,7 @@ func (r *rig) memoryAfterRelease(p *proc, msg, key string) int64 {
 
 func waitForMemoryCondition(t *testing.T, what string, ready func() bool) {
 	t.Helper()
-	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, memoryTeardown), testwait.Poll, what, ready)
+	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, rigTeardown), testwait.Poll, what, ready)
 }
 
 func (r *rig) memoryWithToolsHeld(p *proc, n int) int64 {

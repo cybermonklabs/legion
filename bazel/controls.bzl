@@ -24,6 +24,9 @@ and the mutant type-checked.
 control_inventory_test: every patch under the control directories has one control test that
 applies it, or a reason it has none. A test counts for the patch its apply step reads, which each
 control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold.
+
+control_run_inventory_test: every patch under the control directories has a go_control_run_test
+that runs its mutant; an apply or compile test alone does not count.
 """
 
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
@@ -384,9 +387,14 @@ _go_control_run = rule(
 )
 
 def go_control_run_test(name, library, patch, test, filter, message, test_args = None, run_line = None, data_override = None, data_override_env = "", tags = [], services = [], env = {}, env_inherit = [], deadline = None, size = None, timeout = None, cacheable = False, inner = False, **kwargs):
-    """Run the named test against the mutant, accepting only its named failure."""
-    if not filter or not message:
-        fail("%s: filter and message must not be empty" % name)
+    """Run the named test against the mutant, accepting only its named failure.
+
+    message is the failure's line, or a list of lines the failing run must print each of. The test
+    is visible to //scripts, whose control_run_inventory_test holds each patch to such a test."""
+    messages = [message] if type(message) == "string" else message
+    if not filter or not messages or not all(messages) or any(["\n" in line for line in messages]):
+        fail("%s: filter and each message line must not be empty, and a message line holds no newline" % name)
+    message = "\n".join(messages)
     if bool(data_override) != bool(data_override_env):
         fail("%s: set data_override and data_override_env together" % name)
     if data_override_env and (data_override_env[0].isdigit() or any([not c.isalnum() and c != "_" for c in data_override_env.elems()])):
@@ -421,6 +429,7 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         timeout = deadline_timeout(deadline, timeout, size)
     runner = _go_control_run_test
     budget = {"size": size, "timeout": timeout}
+    kwargs.setdefault("visibility", ["//scripts:__pkg__"])
     if inner:
         runner = _go_control_run
         if "manual" not in normalized_tags:
@@ -481,3 +490,43 @@ def control_must_fail_test(name, control):
         size = inner.get("control_size") or inner.get("size"),
         timeout = inner.get("control_timeout") or inner.get("timeout"),
     )
+
+def _unrun(held, ran):
+    return ["%s: only an apply or compile test applies it, and no test runs its mutant: add its go_control_run_test" % path for path in held if path not in ran]
+
+def _control_run_inventory_test_impl(ctx):
+    held = sorted([f.short_path for f in ctx.files.patches])
+    ran = {}
+    for run in ctx.attr.runs:
+        ran.setdefault(run[ControlPatchInfo].patch.short_path, []).append(str(run.label))
+    problems = _unrun(held, ran)
+    for path in sorted(ran.keys()):
+        if path not in held:
+            problems.append("%s: a run test applies it, and the patches do not hold it" % path)
+    if not held:
+        problems.append("UNKNOWN: no patch found under %s, so no patch was checked" % ", ".join(ctx.attr.roots))
+    planted = ctx.attr.roots[0] + "planted-with-no-run-test.patch"
+    caught = _unrun(held + [planted], ran)
+    if planted in held or planted in ran or len([line for line in caught if line.startswith(planted + ": ")]) != 1:
+        problems.append("UNKNOWN: the check did not refuse the planted patch %s, which no test runs" % planted)
+    if problems:
+        body = "".join(["echo %s >&2\n" % _quote(problem) for problem in problems]) + "exit 1\n"
+    else:
+        body = "echo %s\necho %s\n" % (
+            _quote("%d control patches under %s: each run against its mutant by %d run tests" % (len(held), ", ".join(ctx.attr.roots), len(ctx.attr.runs))),
+            _quote("planted patch refused: " + [line for line in caught if line.startswith(planted + ": ")][0]),
+        )
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(script, "#!/usr/bin/env bash\n" + body, is_executable = True)
+    return [DefaultInfo(executable = script)]
+
+control_run_inventory_test = rule(
+    implementation = _control_run_inventory_test_impl,
+    attrs = {
+        "runs": attr.label_list(mandatory = True, providers = [_ControlRunInfo, ControlPatchInfo], doc = "Each go_control_run_test of the patches."),
+        "patches": attr.label_list(mandatory = True, allow_files = [".patch"], doc = "Every control patch under roots."),
+        "roots": attr.string_list(mandatory = True, doc = "The directories of the patches, each ending in /."),
+    },
+    test = True,
+    doc = "Every patch under roots has a go_control_run_test, which runs its mutant, not only an apply or compile test. A planted patch that no test runs must be refused, or the test fails.",
+)

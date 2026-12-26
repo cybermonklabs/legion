@@ -86,6 +86,7 @@ go_test(
     srcs = [
         "bounded_test.go",
         "directory_test.go",
+        "executor_linux_test.go",
         "executor_test.go",
         "file_state_test.go",
         "follow_test.go",

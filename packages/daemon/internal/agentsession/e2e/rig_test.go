@@ -152,17 +152,14 @@ type rig struct {
 	planned  float64 // the shares of budget the test's spans took so far
 }
 
-const memoryTeardown = 3 * time.Second
+const rigTeardown = 3 * time.Second
 
 type rigOptions struct {
-	memoryTest bool
-	// stepTest is a rig that measures long step runs: its context, like a memory rig's, ends
-	// memoryTeardown before the binary's deadline, not testwait's 30 s margin before it, which
-	// left a 200-step window under 18 s of a 60 s deadline.
-	stepTest     bool
-	memorySpan   time.Duration
-	idlePressure bool
-	wrapModel    func(string) string
+	memoryTest    bool
+	memorySpan    time.Duration
+	untilTeardown bool
+	idlePressure  bool
+	wrapModel     func(string) string
 }
 
 func newRig(t *testing.T, m mode) *rig {
@@ -173,13 +170,13 @@ func newRig(t *testing.T, m mode) *rig {
 func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	t.Helper()
 	var ctx context.Context
-	if opts.memoryTest || opts.stepTest {
+	if opts.memoryTest || opts.untilTeardown {
 		span := opts.memorySpan
 		if span == 0 {
 			span = 5 * time.Minute
 		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), testwait.Bounded(t, span, memoryTeardown))
+		ctx, cancel = context.WithTimeout(context.Background(), testwait.Bounded(t, span, rigTeardown))
 		t.Cleanup(cancel)
 	} else {
 		ctx = testwait.Context(t)

@@ -175,8 +175,8 @@ func (l *PG) apply(ctx context.Context, m migration) (bool, error) {
 		if _, err := tx.Exec(ctx, pg.Lock(pg.KeyMigrate)); err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
-		var exists bool
-		if err := tx.QueryRow(ctx, pg.Read(`select to_regclass('schema_version') is not null`)).Scan(&exists); err != nil {
+		exists, err := ledgerExists(ctx, tx)
+		if err != nil {
 			return err
 		}
 		if exists {
@@ -206,8 +206,8 @@ func (l *PG) recordedVersions(ctx context.Context) (map[int64]bool, error) {
 	var recorded map[int64]bool
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		recorded = map[int64]bool{}
-		var exists bool
-		if err := tx.QueryRow(ctx, pg.Read(`select to_regclass('schema_version') is not null`)).Scan(&exists); err != nil {
+		exists, err := ledgerExists(ctx, tx)
+		if err != nil {
 			return err
 		}
 		if !exists {
@@ -228,6 +228,12 @@ func (l *PG) recordedVersions(ctx context.Context) (map[int64]bool, error) {
 		return rows.Err()
 	})
 	return recorded, err
+}
+
+func ledgerExists(ctx context.Context, tx pg.Tx) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from pg_catalog.pg_tables where tablename = 'schema_version' and schemaname = any (current_schemas(true)))`)).Scan(&exists)
+	return exists, err
 }
 
 // CheckSchema answers ErrSchemaOld, naming the missing migrations, when the database has not

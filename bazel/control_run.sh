@@ -23,12 +23,16 @@ LC_ALL=C awk '
   }' "$raw" >"$log"
 cat "$log"
 grep -Fvx -- "$run_line" "$log" | grep -vE '^[[:space:]]*(=== [A-Z]+ |--- [A-Z]+: )' >"$body" || true
+missing=0
+while IFS= read -r want; do
+  grep -Fq -- "$want" "$body" || missing=1
+done <<<"$message"
 
 if ! grep -Fxq -- "$run_line" "$log"; then
   printf 'control %s: UNKNOWN: the run executed no test\n' "$control" >&2
 elif [[ $status == 0 ]]; then
   printf 'control %s: the test passed against the mutant\n' "$control" >&2
-elif (( status < 124 )) && grep -Fq -- "$message" "$body"; then
+elif (( status < 124 )) && (( missing == 0 )); then
   printf 'control %s: caught the expected failure\n' "$control"
   exit 0
 else

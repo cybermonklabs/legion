@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -331,6 +332,150 @@ func TestMigrateCommitsNoWriteThatWritesNothing(t *testing.T) {
 	}
 	if strings.Contains(lines.String(), "no write statement") {
 		t.Errorf("the pool logged a write that wrote nothing:\n%s", lines.String())
+	}
+}
+
+// Processes that migrate one empty database at once apply each migration once between them, and
+// none fails or commits a write that wrote nothing.
+func TestConcurrentMigratesOfAnEmptyDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	all, err := loadMigrations(migrationFiles)
+	if err != nil || len(all) == 0 {
+		t.Fatalf("the embedded migrations: %v, %v", all, err)
+	}
+	const rounds, processes = 6, 4
+	for round := range rounds {
+		dsn := testdb.Database(t, "legion_sessionlog")
+		var logs [processes]*PG
+		for i := range processes {
+			l, err := Open(ctx, dsn, Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(l.Close)
+			logs[i] = l
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var applied [processes]int
+		var errs [processes]error
+		for i := range processes {
+			wg.Go(func() {
+				<-start
+				applied[i], errs[i] = logs[i].Migrate(ctx)
+			})
+		}
+		close(start)
+		wg.Wait()
+		total := 0
+		for i := range processes {
+			if errs[i] != nil {
+				t.Errorf("round %d, process %d: %v", round, i, errs[i])
+			}
+			total += applied[i]
+		}
+		if total != len(all) {
+			t.Errorf("round %d: the processes applied %v, %d in all, want %d", round, applied, total, len(all))
+		}
+		if err := logs[0].CheckSchema(ctx); err != nil {
+			t.Errorf("round %d: CheckSchema after the migrations: %v", round, err)
+		}
+		for i, l := range logs {
+			for class, count := range l.pool.ClassCounts() {
+				if count.WriteNoWrite != 0 {
+					t.Errorf("round %d, process %d, class %s: %d writes committed with no write statement", round, i, class, count.WriteNoWrite)
+				}
+			}
+		}
+	}
+}
+
+// Processes whose search path puts an otherwise empty schema ahead of the one that holds
+// schema_version find the recorded versions under the migration lock too: a pending migration
+// they contend for runs once between them.
+func TestConcurrentMigratesFindTheLedgerThroughTheSearchPath(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	embedded, err := loadMigrations(migrationFiles)
+	if err != nil || len(embedded) == 0 {
+		t.Fatalf("the embedded migrations: %v, %v", embedded, err)
+	}
+	set := fstest.MapFS{"migrations/29991231235959_second.up.sql": {Data: []byte("create table second_migration (id integer)")}}
+	names, err := fs.Glob(migrationFiles, "migrations/*.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		text, err := fs.ReadFile(migrationFiles, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set[name] = &fstest.MapFile{Data: text}
+	}
+	all, err := loadMigrations(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rounds, processes = 6, 4
+	for round := range rounds {
+		dsn := testdb.Database(t, "legion_sessionlog")
+		setup, err := Open(ctx, dsn, Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(setup.Close)
+		if n, err := setup.migrate(ctx, embedded); err != nil || n != len(embedded) {
+			t.Fatalf("round %d: migrate an empty database: applied %d, %v; want %d", round, n, err, len(embedded))
+		}
+		if err := setup.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(`create schema ahead`))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := u.Query()
+		query.Set("search_path", "ahead,public")
+		u.RawQuery = query.Encode()
+		var logs [processes]*PG
+		for i := range processes {
+			l, err := Open(ctx, u.String(), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(l.Close)
+			logs[i] = l
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var applied [processes]int
+		var errs [processes]error
+		for i := range processes {
+			wg.Go(func() {
+				<-start
+				applied[i], errs[i] = logs[i].migrate(ctx, all)
+			})
+		}
+		close(start)
+		wg.Wait()
+		total := 0
+		for i := range processes {
+			if errs[i] != nil {
+				t.Errorf("round %d, process %d: %v", round, i, errs[i])
+			}
+			total += applied[i]
+		}
+		if total != 1 {
+			t.Errorf("round %d: the processes applied %v, %d in all, want the one pending migration once", round, applied, total)
+		}
+		recorded, err := logs[0].recordedVersions(ctx)
+		if err != nil || len(recorded) != len(all) {
+			t.Errorf("round %d: recorded versions %v, %v; want all %d", round, recorded, err, len(all))
+		}
 	}
 }
 

@@ -1,6 +1,35 @@
 """Patch inventories for the AgentSession runtime and simulation controls."""
 
-load("//bazel:controls.bzl", "control_inventory_test")
+load("//bazel:controls.bzl", "control_inventory_test", "control_run_inventory_test")
+
+_E2E = "//packages/daemon/internal/agentsession/e2e:"
+
+_E2E_RUNS = [
+    "control_e2e_accept_ineffective_shake_run",
+    "control_e2e_accept_oversized_prompt_run",
+    "control_e2e_authenticate_first_caller_run",
+    "control_e2e_driver_ignores_gone_executors_run",
+    "control_e2e_driver_keeps_history_run",
+    "control_e2e_driver_loads_whole_history_run",
+    "control_e2e_driver_loads_whole_history_split_run",
+    "control_e2e_driver_reads_whole_log_memory_run",
+    "control_e2e_driver_reads_whole_log_steps_run",
+    "control_e2e_executor_ignores_lost_records_run",
+    "control_e2e_fail_when_no_compaction_fits_run",
+    "control_e2e_ignore_anthropic_many_image_limit_run",
+    "control_e2e_ignore_fallback_image_tokens_run",
+    "control_e2e_ignore_provider_image_budgets_run",
+    "control_e2e_ignore_route_image_limits_run",
+    "control_e2e_ignore_summary_output_tokens_run",
+    "control_e2e_ignore_summary_size_run",
+    "control_e2e_ignore_tool_tokens_run",
+    "control_e2e_loader_reads_and_discards_older_run",
+    "control_e2e_log_permits_every_actor_run",
+    "control_e2e_measure_tail_by_index_run",
+    "control_e2e_shallow_step_prefix_run",
+    "control_e2e_treat_all_images_as_wide_run",
+    "control_e2e_unbound_summary_transcript_run",
+]
 
 def agentsession_controls():
     """Declare the inventories in the calling package to keep their test labels."""
@@ -25,6 +54,13 @@ def agentsession_controls():
             "//packages/daemon/internal/agentsession/e2e:control_e2e_unbound_summary_transcript",
         ],
         patches = ["//packages/daemon/internal/agentsession/e2e:a18_control_patches"],
+        roots = ["packages/daemon/internal/agentsession/e2e/controls/"],
+    )
+    control_run_inventory_test(
+        name = "e2e_control_runs",
+        size = "small",
+        runs = [_E2E + run for run in _E2E_RUNS] + ["//bazel/controltest:control_e2e_rebuild"],
+        patches = [_E2E + "control_patches"],
         roots = ["packages/daemon/internal/agentsession/e2e/controls/"],
     )
     control_inventory_test(
