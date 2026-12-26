@@ -59,6 +59,28 @@ Triage → Icebox → Backlog → Todo → In progress → Testing → Needs rev
 An open issue's **Status** menu offers every status except Done. **Close issue** is the way into
 Done, and a closed issue offers **Reopen**, which puts it back in Backlog.
 
+If an issue has a merged pull request, Dispatch closes it only when every check in its Verification
+document passes, including checks that run after the merge. Dispatch reads each check at the same
+head as `dispatch results --issue <KEY>`. An issue with no merged pull request or no Verification
+document closes as before.
+
+A refused close leaves the issue open, including on a dry run. `409 ISSUE_CHECKS_NOT_PASSING` lists
+the first ten checks that do not pass and the number of any others. If every non-passing check
+is one Dispatch could not read, it returns `503 ISSUE_CHECKS_UNREADABLE` with the same list and
+asks you to retry. Both refusals give the results command, which shows every check. Close the
+issue when all checks pass, or edit the Verification document to remove a check that no longer
+applies.
+
+Dispatch checks every issue in a close that includes children before changing any status.
+If saving pending document edits changes a check, Dispatch checks it again. Those versions
+stay saved even if the recheck refuses the close. Retry `503 ISSUE_CHECKS_CHANGED`, which
+means the inputs changed while Dispatch read them. If a close would also change the set of
+pull requests it checks, save the links, repository, or parent separately, then close the issue.
+
+A status-change dry run to Done accepts proposed `external_links`, `repo`, and `parent` values.
+Dispatch uses them to check the basis for the close without saving them or anything it discovers.
+Those fields are valid only on a status-change request to Done with `dry_run: true`.
+
 A closed issue still takes comments and messages, from people and agents: a comment, a reply, a
 reply on an ask, a comment on a quote of one of its documents, and a message to an agent all post,
 and a mentioned agent is still told and can answer. Everything else waits for **Reopen**: a new
@@ -187,9 +209,9 @@ Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 Icebox and Done start folded, with their issue counts visible. They still take drops.
 **Show Icebox and Done** opens their cards, and Dispatch remembers that choice.
 
-The Board loads the cards of a visible column up to 50 at a time. Scroll to the end or use
-**Load more** to see the next cards. When priority lanes are shown, each cell loads its own
-cards. A column or cell outside the view shows its count until you reach it.
+The Board loads the first 50 cards of every open column at once, whether or not the column is in
+view. Scroll to the end of a column or use **Load more** to see its next cards. When priority
+lanes are shown, each cell loads its own cards. A folded column loads only its count.
 
 A card with an open child stays in place while Dispatch checks a drop into Done. When an open
 issue blocks the close, the Board asks the same question as the issue page (see
@@ -458,6 +480,7 @@ stop working at once.
   `--no-ran` says the check did not run: its verdict is fail and it carries `ran: false`.
   `result.recorded` carries each of these where the result has it.
   If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
+  These same answers decide whether an issue with merged work can [close](#statuses).
 
   The results routes and the check-state settler compare the check's words in the same way. If
   neither the result's digest nor its version matches and Dispatch has no record of the earlier
@@ -495,20 +518,11 @@ stop working at once.
     fixed.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
-- **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's
-  order, then each other task that ran, in the order each first ran. Where the records of the
-  issue's newest run name an experiment, the tab shows `Experiment <experiment>: variant <variant>`
-  once above its tasks. A task of the plan shows the tasks it needs, or **Needs not recorded**
-  where the plan Dispatch holds does not record them. It shows each step the plan gives it, with
-  where that step stands: **not started**, **running**, **passed**, **failed**, **stopped**, or
-  Dispatch's own word for a state this page does not know. Under that, each task has one table of
-  its runs: each run of a step with its role, type, agent, model, attempt, start, end and result.
-  A task none of whose steps has run says so in place of the table, for example **No step of task
-  b has run yet.** A step that ran twice, after a review sent its task back, has a row for each
-  run, and the second reads attempt 2; a run that failed or stopped and sent its task back says
-  which step it returned to. A run that has not ended reads **running**, and a field Legion did
-  not record reads `—`. Legion's daemon writes these records, and the tab only reads them. An
-  issue with no plan and no run reads **No step of this issue has run in Legion.**
+  Open **Steps and runs** inside a task to see its planned steps, their current states, and one
+  table row for every run. The table shows the role, agent, model, attempt, start, end, and
+  result. A task with no runs says so. Open **Other task runs** to see records that do not match
+  a card in the current plan. A saved Steps address opens Plan at the task it names or at the
+  task of the newest run.
 - **Conversation** is the issue's conversations, one card each: every ask with its replies and
   its answer, every comment thread with its replies, every message thread with its replies. The
   conversation with the newest reply is at the top, so a thread rises when someone answers it,
@@ -518,16 +532,11 @@ stop working at once.
   closed. The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
-  done, and its latest activity. Above the list, a map draws the issue's children and
-  grandchildren as cards in lanes, one lane for each child that has children of its own. An arrow
-  joins two cards wherever a blocked-by link joins any issues under them, and each card names the
-  cards it waits on and the cards that wait on it. Cards that wait on each other in a loop stand in
-  one column and name the loop. Below 1024 px the map is a list with no arrows. A tree of more than
-  200 cards in two levels, or more than 10,000 issues, draws a line that says so in the map's
-  place.
+  done, and its latest activity.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
   tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
-  new version.
+  new version. **References** and **Referenced by** show their totals when closed. Open either list
+  to see its first page, then choose **Show more references** for the next page.
 - **Activity** is the issue's whole history, one line each, newest first: every comment, ask and
   message as it was posted, and everything else that happened to the issue — status moves,
   claims, document versions, uploads, subscriptions, changes to child issues. It has **Load
@@ -545,9 +554,8 @@ stop working at once.
   instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
   yet.**
 
-Press `t` and then `s`, `k`, `p`, `e`, `c`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
-Verification, Plan, Steps, Conversation, Children, Artifacts, Activity, Decisions, or
-Collaborators.
+Press `t` and then `s`, `k`, `p`, `c`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
+Verification, Plan, Conversation, Children, Artifacts, Activity, Decisions, or Collaborators.
 
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one.

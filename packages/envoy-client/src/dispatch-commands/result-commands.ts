@@ -1,5 +1,6 @@
 import type { CheckResultRecorded } from "@legion/contracts";
 import { actorText } from "../actor-text";
+import { DispatchWriteLandedError } from "../dispatch-http";
 import { printableJson, printableLine, printableStrings } from "../runner-log";
 import { printsJson } from "./as-of";
 import { formatCheckResults, recorderPhrase } from "./check-results";
@@ -54,46 +55,77 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
             `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.`,
           ],
         };
-  const optional = {
-    ...defined("surface", optionalString(args, "surface")),
-    ...defined("run", optionalString(args, "run")),
-    ...defined("observed", optionalString(args, "observed")),
-    ...defined("negative_control", optionalString(args, "negative_control")),
-    ...defined("failed", optionalNumber(args, "failed")),
-    ...defined("skipped", optionalNumber(args, "skipped")),
-    ...defined("excluded", optionalNumber(args, "excluded")),
-    ...defined("screenshots", optionalStringArray(args, "screenshots")),
-    ...defined("request_id", optionalString(args, "request_id")),
-    ...defined("ran", optionalBoolean(args, "ran")),
-  };
-  const input = {
+  const carriedFrom = optionalString(args, "carried_from");
+  const target = {
     actor,
     check: stringArg(args, "check"),
-    verdict: stringArg(args, "verdict") as "pass" | "fail",
     commit: stringArg(args, "commit"),
-    ...optional,
+    ...defined("screenshots", optionalStringArray(args, "screenshots")),
   };
-  if (context.input.dryRun === true) {
-    const dry = await client.dryRunResult(issue, input);
-    return {
-      text: `Nothing was recorded: this is a dry run.\n\nResult line:\n${dry.line}\n\n${bodyNote(issue)}`,
-      details: { issue, check: input.check, verdict: input.verdict, line: dry.line },
-      ...unsent,
-    };
-  }
+  const request =
+    carriedFrom === undefined
+      ? {
+          kind: "fresh" as const,
+          input: {
+            ...target,
+            verdict: stringArg(args, "verdict") as "pass" | "fail",
+            ...defined("surface", optionalString(args, "surface")),
+            ...defined("run", optionalString(args, "run")),
+            ...defined("observed", optionalString(args, "observed")),
+            ...defined("negative_control", optionalString(args, "negative_control")),
+            ...defined("failed", optionalNumber(args, "failed")),
+            ...defined("skipped", optionalNumber(args, "skipped")),
+            ...defined("excluded", optionalNumber(args, "excluded")),
+            ...defined("request_id", optionalString(args, "request_id")),
+            ...defined("ran", optionalBoolean(args, "ran")),
+          },
+        }
+      : {
+          kind: "carry" as const,
+          input: { ...target, carried_from: carriedFrom, reason: stringArg(args, "reason") },
+        };
+  const unconfirmed = `Dispatch did not confirm the requested carry. Read the results with \`dispatch results --issue ${issue}\` before retrying.`;
   let recorded: CheckResultRecorded;
   try {
-    recorded = await client.recordResult(issue, input);
+    if (context.input.dryRun === true) {
+      const dry =
+        request.kind === "carry"
+          ? await client.dryRunCarryResult(issue, request.input)
+          : await client.dryRunResult(issue, request.input);
+      return {
+        text: `Nothing was recorded: this is a dry run.\n\nResult line:\n${dry.line}\n\n${bodyNote(issue)}`,
+        details: {
+          issue,
+          check: target.check,
+          verdict: request.kind === "carry" ? "pass" : request.input.verdict,
+          line: dry.line,
+        },
+        ...unsent,
+      };
+    }
+    recorded =
+      request.kind === "carry"
+        ? await client.carryResult(issue, request.input)
+        : await client.recordResult(issue, request.input);
   } catch (error) {
-    if (dispatchAnswered(error, 409) && error.code === "CHECK_CONTENDED") {
-      throw refusalWithCode(
-        error,
-        "the check moved twice while this result was being written, and nothing was recorded: run the same dispatch result command again"
-      );
+    if (request.kind === "carry" && error instanceof DispatchWriteLandedError) {
+      throw new Error(unconfirmed, { cause: error });
+    }
+    if (dispatchAnswered(error, 409)) {
+      if (error.code === "CHECK_CONTENDED" && context.input.dryRun !== true) {
+        throw refusalWithCode(
+          error,
+          "the check moved twice while this result was being written, and nothing was recorded: run the same dispatch result command again"
+        );
+      }
+      if (carriedFrom !== undefined) throw refusalWithCode(error);
     }
     throw error;
   }
   const stored = recorded.result;
+  if (request.kind === "carry" && stored.carried_from !== request.input.carried_from) {
+    throw new Error(unconfirmed);
+  }
   const shown = printableStrings(stored);
   const recorder = `as ${recorderPhrase(shown)}.`;
   const notice =

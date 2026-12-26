@@ -6,6 +6,10 @@
     "attempt_id": {
       "type": "string"
     },
+    "carried_from": {
+      "description": "The earlier pull request head of a carried pass.",
+      "type": "string"
+    },
     "check_artifact_id": {
       "type": "string"
     },
