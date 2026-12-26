@@ -150,6 +150,20 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
   };
 }
 
+function pullCommitsOf(number: string, pull: FakePull) {
+  const messages = pull.messages ?? [];
+  return messages.map((message, index) => ({
+    commit: {
+      author: { date: pull.created_at ?? "2026-01-01T00:00:00Z" },
+      message,
+    },
+    sha:
+      index === messages.length - 1
+        ? pull.head_sha
+        : `${Number(number).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
+  }));
+}
+
 type CommitPull = number | string;
 
 function commitPullOf(
@@ -1065,21 +1079,7 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      return Response.json(
-        pageOf(
-          (seeded.messages ?? []).map((message, index, messages) => ({
-            commit: {
-              author: { date: seeded.created_at ?? "2026-01-01T00:00:00Z" },
-              message,
-            },
-            sha:
-              index === messages.length - 1
-                ? seeded.head_sha
-                : `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
-          })),
-          url
-        )
-      );
+      return Response.json(pageOf(pullCommitsOf(pullCommits[3] ?? "", seeded), url));
     }
 
     const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
@@ -1221,8 +1221,15 @@ const fake = {
       }
       const commits = repo.branch_commits?.[base] ?? [];
       const held = commits.indexOf(head);
+      const compared =
+        held === -1
+          ? Object.entries(repo.pulls ?? {}).find(([, pull]) => pull.head_sha === head)
+          : undefined;
+      const ahead = compared === undefined ? [] : pullCommitsOf(...compared);
       return Response.json({
+        commits: pageOf(ahead, url),
         status: held === -1 ? "diverged" : held === commits.length - 1 ? "identical" : "behind",
+        total_commits: ahead.length,
       });
     }
 
