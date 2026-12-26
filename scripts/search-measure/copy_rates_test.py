@@ -95,6 +95,7 @@ class RateTest(unittest.TestCase):
         record["entries"][0]["azure_deployment"] = "embed-v-4-0"
         result = self.estimate([build("default", rows)], record=lambda: record)
         self.assertEqual(result.answer, "admitted")
+        self.assertEqual(result.builds[0].measured_items_per_minute, 101)
         self.assertEqual(result.builds[0].rate_items_per_minute, 101)
 
     def test_four_unmatched_builds_are_refused_naming_their_rows(self):
