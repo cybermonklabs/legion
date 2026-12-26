@@ -60,6 +60,7 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 	}{
 		{"create event trigger e on ddl_command_start execute function f()", "does not classify"},
 		{"copy t from program 'cat'", "does not classify"},
+		{"create table t (c int) frobnicate", "does not classify"},
 		{inDo("begin execute 'select 1'; end"), "string literal"},
 		{inDo("declare r record; begin for r in execute 'select 1' loop end loop; end"), "string literal"},
 		{inDo("declare q text := 'select 1'; begin execute q; end"), "expression other than a format template"},
@@ -764,7 +765,6 @@ func TestReadInPartReadsEachFormWholeOrSaysWhy(t *testing.T) {
 		{sql: "alter table t validate constraint k frobnicate", partial: true},
 		{sql: "alter table t drop column c frobnicate", partial: true},
 		{sql: "create index concurrently x on t (c) frobnicate", partial: true},
-		{sql: "create table t (c int) frobnicate", partial: true},
 		{sql: "create table t2 as execute p", partial: true},
 	} {
 		t.Run(row.sql, func(t *testing.T) {

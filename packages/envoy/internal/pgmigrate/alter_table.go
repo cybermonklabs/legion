@@ -551,8 +551,8 @@ func (s *stmt) columnReferences(i, b int) ([]RelationName, bool) {
 		}
 	}
 	for i < b {
-		if end, nested := s.expressionScope(i, b); nested {
-			if end > b {
+		if end, nested, complete := s.expressionScope(i, b); nested {
+			if !complete {
 				return nil, false
 			}
 			i = end
@@ -592,7 +592,7 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, 
 	var refs []RelationName
 	column := AddedColumn{Name: s.single(i)}
 	typ, next, ok := s.typeAt(i + 1)
-	if column.Name == "" || !ok {
+	if column.Name == "" || !ok || next > b {
 		return column, refs, "", false
 	}
 	column.Type, column.TypeSchema, column.Catalog = typ.name(), typ.schema(), typ.catalog()
@@ -707,14 +707,18 @@ func (s *stmt) bExpr(i, b int) (int, bool) {
 		case s.is(i, "is", "not", "document"):
 			i += 3
 		case s.is(i, "operator") && s.punct(i+1, "("):
-			i, ok = s.bOperand(s.closing(i+1)+1, b)
+			end, _, complete := s.expressionScope(i+1, b)
+			if !complete {
+				return end, false
+			}
+			i, ok = s.bOperand(end, b)
 		case s.operator(i):
 			i, ok = s.bOperand(i+1, b)
 		default:
 			return i, true
 		}
 	}
-	return i, ok
+	return min(i, b), ok && i <= b
 }
 
 func (s *stmt) operator(i int) bool {
@@ -735,37 +739,35 @@ var bConstants = map[string]bool{
 }
 
 func (s *stmt) bOperand(i, b int) (int, bool) {
-	for s.operator(i) {
+	for i < b && s.operator(i) {
 		i++
 	}
 	if i >= b {
-		return i, false
+		return b, false
 	}
 	switch word := s.word(i); {
 	case s.toks[i].kind == sqlString, s.toks[i].kind == sqlDollarString, s.toks[i].kind == sqlUnicodeEscape,
 		s.toks[i].kind == sqlNumber, s.toks[i].kind == sqlParam:
 		i++
-	case s.punct(i, "("):
-		i = s.closing(i) + 1
-	case word == "case":
-		depth := 0
-		for ; i < b; i++ {
-			switch s.word(i) {
-			case "case":
-				depth++
-			case "end":
-				depth--
-			}
-			if depth == 0 {
-				break
-			}
+	case s.punct(i, "("), s.scopeKeyword(i, "case"):
+		end, _, complete := s.expressionScope(i, b)
+		if !complete {
+			return end, false
 		}
-		i++
+		i = end
 	case word == "array" && (s.punct(i+1, "[") || s.punct(i+1, "(")), (word == "row" || word == "cast" || word == "exists") && s.punct(i+1, "("):
-		i = s.closing(i+1) + 1
+		end, _, complete := s.expressionScope(i+1, b)
+		if !complete {
+			return end, false
+		}
+		i = end
 	case bConstants[word]:
 		if i++; s.punct(i, "(") && word != "true" && word != "false" && word != "null" {
-			i = s.closing(i) + 1
+			end, _, complete := s.expressionScope(i, b)
+			if !complete {
+				return end, false
+			}
+			i = end
 		}
 	case s.toks[i].kind == sqlWord && reservedKeywords[word]:
 		return i, false
@@ -773,30 +775,50 @@ func (s *stmt) bOperand(i, b int) (int, bool) {
 		if typ, next, ok := s.typeAt(i); ok && next < b && s.toks[next].kind == sqlString && typ.dimensions == 0 {
 			i = next + 1
 			if typ.catalog() && typ.name() == "interval" {
-				for s.is(i, "year") || s.is(i, "month") || s.is(i, "day") || s.is(i, "hour") || s.is(i, "minute") || s.is(i, "second") || s.is(i, "to") {
+				for i < b && (s.is(i, "year") || s.is(i, "month") || s.is(i, "day") || s.is(i, "hour") || s.is(i, "minute") || s.is(i, "second") || s.is(i, "to")) {
 					i++
 				}
 				if s.punct(i, "(") {
-					i = s.closing(i) + 1
+					end, _, complete := s.expressionScope(i, b)
+					if !complete {
+						return end, false
+					}
+					i = end
 				}
 			}
 			break
 		}
 		n := s.name(i)
-		if !n.ok {
+		if !n.ok || n.to > b {
 			return i, false
 		}
 		if i = n.to; s.punct(i, "(") {
-			i = s.closing(i) + 1
+			end, _, complete := s.expressionScope(i, b)
+			if !complete {
+				return end, false
+			}
+			i = end
 			if s.is(i, "within", "group") && s.punct(i+2, "(") {
-				i = s.closing(i+2) + 1
+				end, _, complete = s.expressionScope(i+2, b)
+				if !complete {
+					return end, false
+				}
+				i = end
 			}
 			if s.is(i, "filter") && s.punct(i+1, "(") {
-				i = s.closing(i+1) + 1
+				end, _, complete = s.expressionScope(i+1, b)
+				if !complete {
+					return end, false
+				}
+				i = end
 			}
 			if s.is(i, "over") {
 				if i++; s.punct(i, "(") {
-					i = s.closing(i) + 1
+					end, _, complete = s.expressionScope(i, b)
+					if !complete {
+						return end, false
+					}
+					i = end
 				} else {
 					i++
 				}
@@ -807,19 +829,23 @@ func (s *stmt) bOperand(i, b int) (int, bool) {
 		switch {
 		case s.punct(i, "::"):
 			_, next, ok := s.typeAt(i + 1)
-			if !ok {
+			if !ok || next > b {
 				return i, false
 			}
 			i = next
 		case s.punct(i, "["):
-			i = s.closing(i) + 1
+			end, _, complete := s.expressionScope(i, b)
+			if !complete {
+				return end, false
+			}
+			i = end
 		case s.punct(i, ".") && i+1 < b && (isNamePart(s.toks[i+1].kind) || s.punct(i+1, "*")):
 			i += 2
 		default:
 			return i, true
 		}
 	}
-	return i, true
+	return min(i, b), i <= b
 }
 
 var syntaxCalls = map[string]bool{

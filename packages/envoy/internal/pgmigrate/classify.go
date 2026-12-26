@@ -46,28 +46,49 @@ func (s *stmt) clause(i int, words ...string) bool {
 	return !s.punct(i-1, ".") && s.is(i, words...)
 }
 
-func (s *stmt) expressionScope(i, b int) (int, bool) {
-	switch {
-	case s.punct(i, "("), s.punct(i, "["):
-		return s.closing(i) + 1, true
-	case s.clause(i, "case"):
-		depth := 1
-		for j := i + 1; j < b; j++ {
-			switch {
-			case s.punct(j, "("), s.punct(j, "["):
-				j = s.closing(j)
-			case s.clause(j, "case"):
-				depth++
-			case s.clause(j, "end"):
-				depth--
-				if depth == 0 {
-					return j + 1, true
-				}
-			}
-		}
-		return b + 1, true
+func (s *stmt) scopeKeyword(i int, words ...string) bool {
+	return !s.punct(i-1, ".") && !s.punct(i+len(words), ".") && !s.clause(i-1, "as") && s.is(i, words...)
+}
+
+func (s *stmt) expressionScope(i, b int) (end int, scoped, complete bool) {
+	if i >= b {
+		return b, false, false
 	}
-	return i, false
+	closer, from := "", i+1
+	switch {
+	case s.punct(i, "("):
+		closer = ")"
+	case s.punct(i, "["):
+		closer = "]"
+	case s.scopeKeyword(i, "case"):
+		closer = "end"
+	case i+1 < b && s.scopeKeyword(i, "begin", "atomic"):
+		closer, from = "end", i+2
+	default:
+		return i, false, true
+	}
+	for j := from; j < b; {
+		if s.punct(j, closer) || closer == "end" && s.scopeKeyword(j, "end") {
+			return j + 1, true, true
+		}
+		if s.punct(j, ")") || s.punct(j, "]") {
+			return b, true, false
+		}
+		if closer != "end" && !s.punct(j, "(") && !s.punct(j, "[") {
+			j++
+			continue
+		}
+		next, nested, closed := s.expressionScope(j, b)
+		if !closed {
+			return b, true, false
+		}
+		if nested {
+			j = next
+		} else {
+			j++
+		}
+	}
+	return b, true, false
 }
 
 func (s *stmt) find(from int, words ...string) int {

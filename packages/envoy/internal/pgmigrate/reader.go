@@ -363,19 +363,15 @@ func statementEnd(sql string, tokens []sqlToken, from int) int {
 		i += 2
 	}
 	defines := wordAt(sql, tokens, from) == "create" && (wordAt(sql, tokens, i) == "function" || wordAt(sql, tokens, i) == "procedure")
-	atomic := 0
+	s := stmt{sql: sql, toks: tokens}
 	for i := from; i < len(tokens); i++ {
 		switch {
-		case atomic > 0:
-			switch wordAt(sql, tokens, i) {
-			case "case":
-				atomic++
-			case "end":
-				atomic--
+		case defines && s.scopeKeyword(i, "begin", "atomic"):
+			end, _, complete := s.expressionScope(i, len(tokens))
+			if !complete {
+				return len(tokens)
 			}
-		case defines && wordAt(sql, tokens, i) == "begin" && wordAt(sql, tokens, i+1) == "atomic":
-			atomic = 1
-			i++
+			i = end - 1
 		case punctAt(sql, tokens, i, ";"):
 			return i
 		}

@@ -78,6 +78,7 @@ go_test(
         "relation_lists_generated_test.go",
         "scan_test.go",
         "scanl_test.go",
+        "scope_semantics_test.go",
         "set_test.go",
         "settings_test.go",
         "sources_test.go",

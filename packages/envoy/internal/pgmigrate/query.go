@@ -257,16 +257,16 @@ func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName,
 	for i < b {
 		switch {
 		case s.punct(i, "("):
-			end := s.closing(i)
-			if end >= b {
+			end, _, complete := s.expressionScope(i, b)
+			if !complete {
 				q.unplaced = true
 				return
 			}
-			s.parenthesised(q, i, end)
-			i = end + 1
-		case s.punct(i, "["), s.clause(i, "case"):
-			end, _ := s.expressionScope(i, b)
-			if end > b {
+			s.parenthesised(q, i, end-1)
+			i = end
+		case s.punct(i, "["), s.scopeKeyword(i, "case"):
+			end, _, complete := s.expressionScope(i, b)
+			if !complete {
 				q.unplaced = true
 				return
 			}

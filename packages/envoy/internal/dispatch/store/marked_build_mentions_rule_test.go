@@ -571,25 +571,102 @@ func (c *laterCheck) trial(ctx context.Context, conn laterConn, migration pgmigr
 			}
 		}
 	}
-	possible = pgmigrate.FunctionDefinitions{}
-	possible.ReadPossible(candidates...)
-	for _, part := range reading.Pieces {
-		followed, _ := bodies.FollowExecutedCalls(part.ExecutedCalls, entryDefine)
-		if failed != nil {
-			return failed
-		}
-		for _, st := range followed {
-			if !st.Retained {
+	for {
+		possible = pgmigrate.FunctionDefinitions{}
+		possible.ReadPossible(candidates...)
+		grown := false
+		for _, part := range reading.Pieces {
+			followed, _ := bodies.FollowExecutedCalls(part.ExecutedCalls, entryDefine)
+			if failed != nil {
+				return failed
+			}
+			for _, st := range followed {
+				if st.Retained {
+					continue
+				}
+				if f, ok := st.Statement.(pgmigrate.CreateFunction); ok && !slices.ContainsFunc(candidates, func(old pgmigrate.Statement) bool {
+					earlier, ok := old.(pgmigrate.CreateFunction)
+					return ok && earlier == f
+				}) {
+					grown = true
+				}
 				candidates = append(candidates, st.Statement)
 			}
+			_, _ = bodies.FollowRetainedCalls(part.RetainedCalls, entryDefine)
+			if failed != nil {
+				return failed
+			}
 		}
-		_, _ = bodies.FollowRetainedCalls(part.RetainedCalls, entryDefine)
-		if failed != nil {
-			return failed
+		if !grown {
+			break
 		}
 	}
 	possible = pgmigrate.FunctionDefinitions{}
 	possible.ReadPossible(candidates...)
+	var entryStatements []pgmigrate.Statement
+	var effects []pgmigrate.Touch
+	for _, part := range reading.Pieces {
+		for _, placed := range part.Placed {
+			if !placed.Function {
+				entryStatements = append(entryStatements, placed.Statement)
+				effects = append(effects, laterBindingTouches(placed.Statement)...)
+			}
+		}
+		executed, _ := bodies.FollowExecutedCalls(part.ExecutedCalls, entryDefine)
+		retained, _ := bodies.FollowRetainedCalls(part.RetainedCalls, entryDefine)
+		if failed != nil {
+			return failed
+		}
+		for _, followed := range [][]pgmigrate.FollowedStatement{executed, retained} {
+			for _, st := range followed {
+				entryStatements = append(entryStatements, st.Statement)
+				effects = append(effects, laterBindingTouches(st.Statement)...)
+			}
+		}
+	}
+	for _, site := range laterConflicts(entryStatements) {
+		if err := c.judgeConflict(ctx, trial, migration, p.line, site, unique, true); err != nil {
+			return err
+		}
+	}
+	entryBindings := map[pgmigrate.RelationName][]pgmigrate.Touch{}
+	heldAcross := map[*markedBuild]bool{}
+	if len(effects) > 0 {
+		known := slices.Clone(entryStatements)
+		for _, st := range p.statements {
+			known = append(known, st.statement)
+		}
+		followed, _ := bodies.FollowCalls(p.calls, entryDefine)
+		if failed != nil {
+			return failed
+		}
+		for _, st := range followed {
+			known = append(known, st.Statement)
+		}
+		for _, site := range laterConflicts(known) {
+			if _, ok := entryBindings[site.Table]; ok {
+				continue
+			}
+			binding, err := laterCatalogBinding(ctx, trial, site.Table, 0)
+			if err != nil {
+				return err
+			}
+			entryBindings[site.Table] = binding
+		}
+		for _, b := range unique {
+			held, err := c.heldFor(ctx, trial, c.keys[b])
+			if err != nil {
+				return err
+			}
+			if held {
+				binding, err := laterCatalogBinding(ctx, trial, pgmigrate.RelationName{}, c.keys[b].relid)
+				if err != nil {
+					return err
+				}
+				heldAcross[b] = !laterBindingChanged(binding, effects)
+			}
+		}
+	}
 	statement, err := trial.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the trial of %s's statement %d: %w", migration.Name, piece, err)
@@ -616,18 +693,149 @@ func (c *laterCheck) trial(ctx context.Context, conn laterConn, migration pgmigr
 	for _, st := range followed {
 		statements = append(statements, st.Statement)
 	}
-	for _, st := range statements {
-		dml, ok := st.(pgmigrate.DML)
-		if !ok {
+	for _, site := range laterConflicts(statements) {
+		if err := c.judgeConflict(ctx, trial, migration, p.line, site, unique, false); err != nil {
+			return err
+		}
+		if len(effects) == 0 {
 			continue
 		}
-		for _, site := range dml.Conflicts {
-			if err := c.judgeConflict(ctx, trial, migration, p.line, site, unique); err != nil {
-				return err
+		binding, err := laterCatalogBinding(ctx, trial, site.Table, 0)
+		if err != nil {
+			return err
+		}
+		if !laterBindingChanged(entryBindings[site.Table], effects) && !laterBindingChanged(binding, effects) {
+			continue
+		}
+		for _, b := range unique {
+			held := heldAcross[b]
+			if held {
+				held, err = c.heldFor(ctx, trial, c.keys[b])
+				if err != nil {
+					return err
+				}
+			}
+			if !held {
+				c.refuse(migration, p.line, fmt.Sprintf("its insert … on conflict into %s may use an intermediate catalog binding changed within the statement, so the entry and final catalogs cannot establish whether it relies on the unique index %s, which is not valid while it is owed; %s", site.Table.String(), b.described(), storeTaskFirst))
 			}
 		}
 	}
 	return nil
+}
+
+func laterConflicts(statements []pgmigrate.Statement) []pgmigrate.Conflict {
+	var sites []pgmigrate.Conflict
+	for _, st := range statements {
+		if dml, ok := st.(pgmigrate.DML); ok {
+			for _, site := range dml.Conflicts {
+				if !slices.Contains(sites, site) {
+					sites = append(sites, site)
+				}
+			}
+		}
+	}
+	return sites
+}
+
+func laterBindingTouches(st pgmigrate.Statement) []pgmigrate.Touch {
+	touches := pgmigrate.Touches(st)
+	switch s := st.(type) {
+	case pgmigrate.DynamicSQL, pgmigrate.Unclassified, pgmigrate.RenameSchema:
+		return []pgmigrate.Touch{{Kind: pgmigrate.TouchIdentity, Reach: pgmigrate.TouchAny}, {Kind: pgmigrate.TouchType, Reach: pgmigrate.TouchAny}}
+	case pgmigrate.NoTable:
+		if s.Created != (pgmigrate.RelationName{}) {
+			touches = append(touches, pgmigrate.Touch{Kind: pgmigrate.TouchIdentity, Relation: s.Created})
+		}
+		if s.DropKind == pgmigrate.DropSchema || s.DropKind == pgmigrate.DropExtension {
+			return []pgmigrate.Touch{{Kind: pgmigrate.TouchIdentity, Reach: pgmigrate.TouchAny}, {Kind: pgmigrate.TouchType, Reach: pgmigrate.TouchAny}}
+		}
+	case pgmigrate.RenameColumn, pgmigrate.DropConstraint, pgmigrate.AlterColumnType, pgmigrate.IndexDropStatement:
+		for i := range touches {
+			touches[i].Kind = pgmigrate.TouchIdentity
+		}
+	case pgmigrate.TableStatement:
+		if s.DropsColumn || s.Kind == pgmigrate.TableRename || s.Index != (pgmigrate.RelationName{}) {
+			for i := range touches {
+				touches[i].Kind = pgmigrate.TouchIdentity
+			}
+		}
+	}
+	touches = slices.DeleteFunc(touches, func(t pgmigrate.Touch) bool {
+		return t.Kind != pgmigrate.TouchIdentity && t.Kind != pgmigrate.TouchType
+	})
+	for i := range touches {
+		if !touches[i].Relation.Known() {
+			touches[i].Reach = pgmigrate.TouchAny
+		}
+	}
+	return touches
+}
+
+func laterCatalogBinding(ctx context.Context, q pgmigrate.Querier, name pgmigrate.RelationName, relid uint32) ([]pgmigrate.Touch, error) {
+	var binding []pgmigrate.Touch
+	var target string
+	if name != (pgmigrate.RelationName{}) {
+		binding = append(binding, pgmigrate.Touch{Kind: pgmigrate.TouchIdentity, Relation: name})
+		if !name.Known() {
+			binding[0].Reach = pgmigrate.TouchAny
+			return binding, nil
+		}
+		target = sqlName(name)
+	}
+	rows, err := q.Query(ctx, `with recursive edge(classid, objid, refclassid, refobjid) as (
+			select classid, objid, refclassid, refobjid from pg_depend
+				where refclassid in ('pg_class'::regclass, 'pg_type'::regclass)
+			union all select 'pg_class'::regclass, ev_class, 'pg_rewrite'::regclass, oid from pg_rewrite
+			union all select 'pg_class'::regclass, inhrelid, 'pg_class'::regclass, inhparent from pg_inherits
+			union all select 'pg_class'::regclass, indrelid, 'pg_class'::regclass, indexrelid from pg_index
+		), dependency(classid, objid) as (
+			select 'pg_class'::regclass::oid, oid from (
+				select to_regclass(nullif($1::text, ''))::oid as oid union select nullif($2::oid, 0)
+			) roots where oid is not null
+			union
+			select e.refclassid, e.refobjid from dependency d join edge e on e.classid = d.classid and e.objid = d.objid
+		)
+		select false, n.nspname::text, c.relname::text from dependency d
+			join pg_class c on d.classid = 'pg_class'::regclass and c.oid = d.objid
+			join pg_namespace n on n.oid = c.relnamespace
+		union
+		select true, n.nspname::text, t.typname::text from dependency d
+			join pg_type t on d.classid = 'pg_type'::regclass and t.oid = d.objid
+			join pg_namespace n on n.oid = t.typnamespace`,
+		pgx.QueryExecModeSimpleProtocol, target, relid)
+	if err != nil {
+		return nil, fmt.Errorf("read the catalog dependencies of a later conflict binding: %w", err)
+	}
+	var isType bool
+	var dependency pgmigrate.RelationName
+	if _, err := pgx.ForEachRow(rows, []any{&isType, &dependency.Schema, &dependency.Name}, func() error {
+		if dependency.Schema == "public" {
+			dependency.Schema = ""
+		}
+		kind := pgmigrate.TouchIdentity
+		if isType {
+			kind = pgmigrate.TouchType
+		}
+		binding = append(binding, pgmigrate.Touch{Kind: kind, Relation: dependency})
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the catalog dependencies of a later conflict binding: %w", err)
+	}
+	return binding, nil
+}
+
+func laterBindingChanged(binding, effects []pgmigrate.Touch) bool {
+	for _, effect := range effects {
+		for _, dependency := range binding {
+			if (effect.Kind == pgmigrate.TouchType) != (dependency.Kind == pgmigrate.TouchType) {
+				continue
+			}
+			if effect.Reach == pgmigrate.TouchAny || dependency.Reach == pgmigrate.TouchAny || effect.Relation.Same(dependency.Relation) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *laterCheck) buildKey(ctx context.Context, q pgx.Tx, b *markedBuild) (uint32, error) {
@@ -720,7 +928,7 @@ func (c *laterCheck) judgeConstraints(ctx context.Context, q pgx.Tx, migration p
 	return nil
 }
 
-func (c *laterCheck) judgeConflict(ctx context.Context, q pgx.Tx, migration pgmigrate.Migration, line int, site pgmigrate.Conflict, unique []*markedBuild) error {
+func (c *laterCheck) judgeConflict(ctx context.Context, q pgx.Tx, migration pgmigrate.Migration, line int, site pgmigrate.Conflict, unique []*markedBuild, entry bool) error {
 	plan, err := q.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the plan of an on conflict of %s: %w", migration.Name, err)
@@ -729,6 +937,9 @@ func (c *laterCheck) judgeConflict(ctx context.Context, q pgx.Tx, migration pgmi
 	var text []byte
 	if err := plan.QueryRow(ctx, "explain (verbose, format json) insert into "+sqlName(site.Table)+" default values on conflict "+site.Target+" do nothing",
 		pgx.QueryExecModeSimpleProtocol).Scan(&text); err != nil {
+		if entry {
+			return nil
+		}
 		for _, b := range unique {
 			c.refuse(migration, line, fmt.Sprintf("the catalog cannot resolve its insert … on conflict into %s (%v), so no check can tell whether it relies on the unique index %s, which is not valid while it is owed; %s", site.Table.String(), err, b.described(), storeTaskFirst))
 		}

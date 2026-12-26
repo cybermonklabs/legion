@@ -438,26 +438,15 @@ func (s *stmt) createFunction(i int) error {
 		case s.is(j, "as") && body < 0:
 			body = j + 1
 			j++
-		case s.is(j, "begin", "atomic"):
-			end, depth := j+2, 1
-			for ; end < len(s.toks); end++ {
-				switch s.word(end) {
-				case "case":
-					depth++
-				case "end":
-					depth--
-				}
-				if depth == 0 {
-					break
-				}
+		case s.scopeKeyword(j, "begin", "atomic"):
+			end, _, complete := s.expressionScope(j, len(s.toks))
+			if !complete {
+				s.unclassified()
+				return nil
 			}
-			bodyEnd := len(s.sql)
-			if end < len(s.toks) {
-				bodyEnd = s.toks[end].start
-			}
-			f.Body = strings.TrimSpace(s.sql[s.toks[j+1].end:bodyEnd])
+			f.Body = strings.TrimSpace(s.sql[s.toks[j+1].end:s.toks[end-1].start])
 			parsedBody = true
-			j = end
+			j = end - 1
 		case s.is(j, "return"):
 			f.Body = "select " + strings.TrimSpace(s.sql[s.toks[j].end:s.toks[len(s.toks)-1].end])
 			parsedBody = true
@@ -620,11 +609,6 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 		}
 	}
 	switch s.word(i) {
-	case "double":
-		if !s.is(i+1, "precision") {
-			return t, i, false
-		}
-		system("float8", i+2)
 	case "int", "integer":
 		system("int4", i+1)
 	case "smallint":
@@ -695,6 +679,12 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 		}
 		t.parts = []string{"pg_catalog", "interval"}
 		modifiers()
+	case "double":
+		if s.is(i+1, "precision") {
+			system("float8", i+2)
+			break
+		}
+		fallthrough
 	default:
 		n := s.name(i)
 		if !n.ok {
