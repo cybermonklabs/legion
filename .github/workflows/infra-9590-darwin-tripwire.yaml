@@ -36,6 +36,40 @@ jobs:
           sw_vers
       - name: Prove the production provider preparation path
         run: /bin/bash .github/scripts/verify-aws-provider.test.sh native
-      - name: Exercise portable credential and read-failure controls
+      - name: Observe the original endpoint after the scoped bootout (read-only)
         if: ${{ !cancelled() }}
-        run: NO_CREDENTIAL_BASH=/bin/bash /bin/bash .github/scripts/release-push.test.sh no-credential
+        run: |
+          set +e
+          python3 - <<'PY'
+          import errno, os, socket, stat, subprocess, time
+          path = os.environ.get("SSH_AUTH_SOCK", "")
+          print("inherited binding nonempty:", bool(path))
+          start = time.monotonic()
+          for offset in (0, 1, 2, 5, 10, 20, 40):
+              time.sleep(max(0, offset - (time.monotonic() - start)))
+              try:
+                  info = os.lstat(path)
+                  state = "socket" if stat.S_ISSOCK(info.st_mode) else "other"
+                  owner = "runner" if info.st_uid == os.getuid() else "other-uid"
+              except OSError as error:
+                  state, owner = errno.errorcode.get(error.errno, "error"), "-"
+              client = socket.socket(socket.AF_UNIX)
+              client.settimeout(5)
+              try:
+                  client.connect(path)
+                  contact = "CONNECTED"
+              except OSError as error:
+                  contact = errno.errorcode.get(error.errno, type(error).__name__)
+              finally:
+                  client.close()
+              agent = subprocess.run(["/usr/bin/ssh-add", "-l"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+              service = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/com.openssh.ssh-agent"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+              print(f"t+{offset}s path={state} owner={owner} connect={contact} ssh-add={agent} service-print={service}", flush=True)
+          holders = subprocess.run(["sudo", "-n", "lsof", "-t", "--", path], capture_output=True, text=True)
+          print("processes holding the path:", len(holders.stdout.split()), "lsof exit:", holders.returncode)
+          agents = subprocess.run(["pgrep", "-x", "ssh-agent"], capture_output=True, text=True)
+          print("ssh-agent processes:", len(agents.stdout.split()))
+          parent = os.lstat(os.path.dirname(path))
+          print("parent directory mode:", stat.filemode(parent.st_mode), "owned by runner:", parent.st_uid == os.getuid())
+          PY
