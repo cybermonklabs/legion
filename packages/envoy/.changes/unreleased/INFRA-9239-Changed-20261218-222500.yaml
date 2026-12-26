@@ -26,6 +26,8 @@ body: |-
   Dispatch's Going surfaces load their plain contract values from the Going leaf, and API errors
   read Stop no-answer causes synchronously without loading the response schema barrel.
   The Inbox columns retain the checkbox label's full gutter without moving its input or row content.
+  The new issue page's header and Dashboard share the outline's coverage read, while today's tabs
+  keep the plain read without statement trees.
 time: 2026-12-18T22:25:00Z
 custom:
   Issue: INFRA-9239
