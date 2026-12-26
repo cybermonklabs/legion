@@ -18,6 +18,7 @@ import (
 )
 
 func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
+	t.Parallel()
 	for _, v := range []int{1, 2} {
 		t.Run(fmt.Sprintf("v%d routes", v), func(t *testing.T) {
 			var buf bytes.Buffer

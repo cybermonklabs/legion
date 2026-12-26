@@ -21,6 +21,7 @@ type pendingCursor struct {
 }
 
 func TestTheReconcileHoldsARowMovedAheadOfItsCursorOnce(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, false)
 	f.api(t)
 	older := registerOlder(t, f)
@@ -76,6 +77,7 @@ func TestTheReconcileHoldsARowMovedAheadOfItsCursorOnce(t *testing.T) {
 }
 
 func TestAWindowTheHeadQueuedWaitsOutTheReleaseBeforesClaim(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, queuedDue string
 	}{
@@ -124,6 +126,7 @@ func TestAWindowTheHeadQueuedWaitsOutTheReleaseBeforesClaim(t *testing.T) {
 }
 
 func TestAWriteBehindTheReconcilesCursorReachesTheQueue(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		control bool

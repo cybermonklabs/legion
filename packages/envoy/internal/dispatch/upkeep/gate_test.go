@@ -29,6 +29,7 @@ import (
 )
 
 func TestSearchUpkeepGate(t *testing.T) {
+	t.Parallel()
 	t.Run("all live processes support upkeep and the state is activated", func(t *testing.T) {
 		f := openFixture(t, false)
 		registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SigningKeys: []string{"key"}}, nil)
@@ -123,10 +124,18 @@ func TestSearchUpkeepGate(t *testing.T) {
 
 		foreign, err := pgx.Connect(t.Context(), storetest.Empty(t))
 		must(t, err)
-		defer foreign.Close(context.Background())
+		defer func() {
+			if err := foreign.Close(context.Background()); err != nil {
+				t.Errorf("close the foreign database connection: %v", err)
+			}
+		}()
 		foreignTx, err := foreign.Begin(t.Context())
 		must(t, err)
-		defer foreignTx.Rollback(context.Background())
+		defer func() {
+			if err := foreignTx.Rollback(context.Background()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+				t.Errorf("roll back the foreign transaction: %v", err)
+			}
+		}()
 		exec(t, foreignTx, `select pg_current_xact_id()`)
 
 		local := begin(t, f, pgx.RepeatableRead)
@@ -256,6 +265,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 }
 
 func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, false)
 	w, _ := f.worker(t)
 	var output logtest.Buffer
@@ -309,6 +319,7 @@ func addMarks(t *testing.T, f *fixture, n int) {
 var releaseBeforeAdmit string
 
 func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, false)
 	activated := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	activate := func() {
@@ -374,6 +385,7 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 // process closes no gate: ReadGateInTx closes it only beside the kept triggers, and the drop takes
 // the registration trigger that clears marking. So the holder applies the same writes as they come.
 func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
+	t.Parallel()
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
 			f := openFixture(t, dropped)
@@ -453,10 +465,12 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 // GateOff discards it, since a batch would apply it and break the counts. Each schema has a test of
 // its own, so that the two halves' dispatch-seed runs fall in different shards.
 func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
+	t.Parallel()
 	keywordMarkSurvivesEveryDelete(t, false)
 }
 
 func TestAKeywordMarkSurvivesEveryDeleteOfThisIssueWithoutTheKeptTriggers(t *testing.T) {
+	t.Parallel()
 	keywordMarkSurvivesEveryDelete(t, true)
 }
 

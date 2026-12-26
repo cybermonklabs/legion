@@ -24,6 +24,7 @@ import (
 )
 
 func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {
+	t.Parallel()
 	for _, schema := range []struct {
 		name    string
 		dropped bool
@@ -64,6 +65,7 @@ func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {
 }
 
 func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
+	t.Parallel()
 	for _, batches := range []string{"one batch", "two batches"} {
 		t.Run(batches, func(t *testing.T) {
 			f := openFixture(t, true)
@@ -101,6 +103,7 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 }
 
 func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)
@@ -226,6 +229,7 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 }
 
 func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)
@@ -327,6 +331,7 @@ func latestMarkdown(t *testing.T, f *fixture, artifactID string) string {
 }
 
 func TestWritesCommittingOutOfIdOrderAreEachAppliedOnce(t *testing.T) {
+	t.Parallel()
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
 			f := openFixture(t, dropped)
@@ -365,6 +370,7 @@ func TestWritesCommittingOutOfIdOrderAreEachAppliedOnce(t *testing.T) {
 }
 
 func TestARolledBackWriteIsNotApplied(t *testing.T) {
+	t.Parallel()
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
 			f := openFixture(t, dropped)
@@ -391,6 +397,7 @@ func TestARolledBackWriteIsNotApplied(t *testing.T) {
 }
 
 func TestAStoppedWorkerResumesWithoutLossOrDouble(t *testing.T) {
+	t.Parallel()
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
 			f := openFixture(t, dropped)

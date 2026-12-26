@@ -132,7 +132,7 @@ func recordReplayEmbeddingDrain(step string, samples []replayCountSample) error 
 	return writePGJSON(path, drain)
 }
 
-func runReplaySampler(name string, args []string) error {
+func runReplaySampler(name string, args []string) (err error) {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	step := fs.String("step", "", "step directory (required)")
 	ready := fs.String("ready-file", "", "create after the first reading")
@@ -151,7 +151,11 @@ func runReplaySampler(name string, args []string) error {
 		cancel()
 		return err
 	}
-	defer conn.Close(context.Background())
+	defer func() {
+		if closeErr := conn.Close(context.Background()); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	var query replayPendingReader
 	if name == "embed-pending" {
 		query, err = replayPendingQuery(setup, conn)

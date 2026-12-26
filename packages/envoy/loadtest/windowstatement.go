@@ -79,10 +79,12 @@ func runWindowStatement(args []string) error {
 	fs := flag.NewFlagSet("window-statement", flag.ExitOnError)
 	step := fs.String("step", "", "the comparison step's directory (required)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen window-statement -step <step dir>")
-		fmt.Fprintln(fs.Output(), "Writes "+windowStatementFileName+": the calls, total and mean time of the statements")
-		fmt.Fprintln(fs.Output(), pgStatementsFileName+" keeps under kept."+windowStatementKeep+", or why the step has none.")
-		fs.PrintDefaults()
+		if err := writeFlagUsage(fs,
+			"usage: loadgen window-statement -step <step dir>\n"+
+				"Writes "+windowStatementFileName+": the calls, total and mean time of the statements\n"+
+				pgStatementsFileName+" keeps under kept."+windowStatementKeep+", or why the step has none.\n"); err != nil {
+			fmt.Fprintf(os.Stderr, "loadgen window-statement: write usage: %v\n", err)
+		}
 	}
 	if err := parseArgs(fs, args); err != nil {
 		return err

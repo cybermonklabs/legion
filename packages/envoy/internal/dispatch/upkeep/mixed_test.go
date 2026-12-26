@@ -34,6 +34,7 @@ import (
 )
 
 func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
+	t.Parallel()
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
 			f := openFixture(t, dropped)
@@ -55,6 +56,7 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 // and the embedder's stored results and dead mark cross another. The embedder runs after a committed
 // drain because, with the kept triggers dropped, only a batch queues the issues it embeds.
 func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
+	t.Parallel()
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
 			f := openFixture(t, dropped)
@@ -248,6 +250,7 @@ func (f *fixture) requireRunKept(t *testing.T, w *upkeep.TestWorker, windows map
 }
 
 func TestTheKeptTriggersDroppedBetweenTwoWritesLoseNothing(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, false)
 	f.api(t)
 	database := storetest.SecondProcess(t, f.Store)
@@ -343,7 +346,11 @@ func requireItemState(t *testing.T, f *fixture, windows map[itemID]itemState) {
 	ctx := t.Context()
 	tx, err := f.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	must(t, err)
-	defer tx.Rollback(ctx)
+	defer func() {
+		if err := tx.Rollback(context.Background()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the item-state snapshot: %v", err)
+		}
+	}()
 	want := make(map[itemID]itemState, len(windows))
 	maps.Copy(want, windows)
 	rows, err := tx.Query(ctx, `select key, issue_embedding_text(title, issue_embedding_spec(key)), project_key from issues`)

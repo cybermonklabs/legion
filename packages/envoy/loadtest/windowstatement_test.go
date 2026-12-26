@@ -30,6 +30,7 @@ func stepHolding(t *testing.T, name string, content []byte) string {
 }
 
 func TestTheWindowStatementReportSumsItsRows(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		fixture string
 		calls   int64
@@ -113,6 +114,7 @@ func TestTheWindowStatementReportSumsItsRows(t *testing.T) {
 }
 
 func TestAComparisonStepReportsTheWindowStatement(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("LOADTEST_COMPARISON_STEP")
 	if dir == "" {
 		t.Skip("LOADTEST_COMPARISON_STEP is not set")

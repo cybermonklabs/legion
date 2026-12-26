@@ -140,12 +140,16 @@ const upkeepDrainPending = `select exists (
     select from public.search_upkeep_marks where source = any($1)
 ) or exists (select` + headEmbeddingRows + `)`
 
-func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (string, error) {
+func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (_ string, err error) {
 	conn, st, err := localReplayDB(ctx, db)
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close(context.Background())
+	defer func() {
+		if closeErr := conn.Close(context.Background()); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	head, err := replayUsesEmbeddingQueue(ctx, conn)
 	if err != nil {
 		return "", err
@@ -186,7 +190,7 @@ func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (st
 	var detail string
 	for {
 		if !procAlive(st.PIDs.Dispatch) {
-			return "", fmt.Errorf("Dispatch process %d is not running", st.PIDs.Dispatch)
+			return "", fmt.Errorf("the Dispatch process %d is not running", st.PIDs.Dispatch)
 		}
 		pending, err := read()
 		if err != nil {
@@ -345,7 +349,7 @@ func readReplayPGCounterRows(rows replayCounterRows, phase string) (replayPGCoun
 	return out, nil
 }
 
-func runReplayPGCounters(args []string) error {
+func runReplayPGCounters(args []string) (err error) {
 	fs := flag.NewFlagSet("pg-counters", flag.ExitOnError)
 	step := fs.String("step", "", "the step directory (required)")
 	phase := fs.String("phase", "", "start or end (required)")
@@ -369,7 +373,11 @@ func runReplayPGCounters(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close(context.Background())
+	defer func() {
+		if closeErr := conn.Close(context.Background()); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	rows, err := conn.Query(ctx, replayPGCountersSQL)
 	if err != nil {
 		return err
@@ -489,7 +497,7 @@ func readReplayDrainEnd(step string) (time.Time, error) {
 	return drain.End, nil
 }
 
-func runReplayEnqueueLag(args []string) error {
+func runReplayEnqueueLag(args []string) (err error) {
 	fs := flag.NewFlagSet("enqueue-lag", flag.ExitOnError)
 	step := fs.String("step", "", "the step directory containing drain.json (required)")
 	if err := parseArgs(fs, args); err != nil {
@@ -508,12 +516,20 @@ func runReplayEnqueueLag(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close(context.Background())
+	defer func() {
+		if closeErr := conn.Close(context.Background()); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(context.Background())
+	defer func() {
+		if rollbackErr := tx.Rollback(context.Background()); rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
+			err = errors.Join(err, rollbackErr)
+		}
+	}()
 	var available bool
 	if err := tx.QueryRow(ctx, `select to_regclass('public.search_upkeep_enqueues') is not null`).Scan(&available); err != nil {
 		return err

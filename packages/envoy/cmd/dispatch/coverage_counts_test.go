@@ -262,6 +262,7 @@ func upkeepCoverageSource(t *testing.T) string {
 }
 
 func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {

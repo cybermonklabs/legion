@@ -24,6 +24,7 @@ func upkeepAppliedIn(t *testing.T, log []byte) (upkeepAppliedReport, error) {
 }
 
 func TestTheUpkeepAppliedReportSumsTheLogLines(t *testing.T) {
+	t.Parallel()
 	log, err := os.ReadFile(filepath.Join("testdata", "upkeep-applied.sample"))
 	if err != nil {
 		t.Fatal(err)

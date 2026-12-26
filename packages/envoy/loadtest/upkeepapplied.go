@@ -71,10 +71,12 @@ func runUpkeepApplied(args []string) error {
 	fs := flag.NewFlagSet("upkeep-applied", flag.ExitOnError)
 	step := fs.String("step", "", "the step's directory, whose dispatch.log is read (required)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen upkeep-applied -step <step dir>")
-		fmt.Fprintln(fs.Output(), "Writes "+upkeepAppliedFileName+": the batches, issue text marks, superseded marks and their")
-		fmt.Fprintf(fs.Output(), "markdown bytes of the step's %q lines.\n", upkeep.AppliedMessage)
-		fs.PrintDefaults()
+		if err := writeFlagUsage(fs,
+			"usage: loadgen upkeep-applied -step <step dir>\n"+
+				"Writes "+upkeepAppliedFileName+": the batches, issue text marks, superseded marks and their\n"+
+				"markdown bytes of the step's "+strconv.Quote(upkeep.AppliedMessage)+" lines.\n"); err != nil {
+			fmt.Fprintf(os.Stderr, "loadgen upkeep-applied: write usage: %v\n", err)
+		}
 	}
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -87,8 +89,10 @@ func runUpkeepApplied(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	report, err := sumUpkeepApplied(f)
+	if closeErr := f.Close(); closeErr != nil {
+		err = errors.Join(err, closeErr)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}

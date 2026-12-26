@@ -107,7 +107,11 @@ func requireHeadAnswer(t *testing.T, db *store.Store, stage string, issueAge boo
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() {
+		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the head coverage comparison: %v", err)
+		}
+	}()
 	for _, identity := range []string{configuredIdentity, foreignIdentity, ""} {
 		_, want := coverageRowsOf(t, tx, headCoverageQuery, identity)
 		var report model.SearchCoverage
@@ -151,7 +155,11 @@ func TestTheHeadOracleIsMainsWhereNoItemWaitsOrIsDead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(t.Context())
+	defer func() {
+		if err := tx.Rollback(context.WithoutCancel(t.Context())); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the coverage oracle comparison: %v", err)
+		}
+	}()
 	for _, identity := range []string{configuredIdentity, foreignIdentity, ""} {
 		got, _ := coverageRowsOf(t, tx, headCoverageQuery, identity)
 		want, _ := mainRouteRowsOf(t, tx, identity)
@@ -167,7 +175,11 @@ func withCoverageWrite(t *testing.T, db *store.Store, write func(pgx.Tx)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(t.Context())
+	defer func() {
+		if err := tx.Rollback(context.WithoutCancel(t.Context())); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the coverage write: %v", err)
+		}
+	}()
 	write(tx)
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)

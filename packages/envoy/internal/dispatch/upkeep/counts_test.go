@@ -28,6 +28,7 @@ import (
 )
 
 func TestBesideTheKeptTriggersEachWriteIsAppliedOnce(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, false)
 	reimport := serveArchitecture(t, f)
 	w, _ := f.worker(t)
@@ -71,6 +72,7 @@ func TestBesideTheKeptTriggersEachWriteIsAppliedOnce(t *testing.T) {
 }
 
 func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, true)
 	reimport := serveArchitecture(t, f)
 	w, _ := f.worker(t)
@@ -102,6 +104,7 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 }
 
 func TestTruncateReclassifiesIssuesFromSourceText(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)
@@ -206,31 +209,35 @@ func serveArchitecture(t *testing.T, f *fixture) func() {
 			sha, title = strings.Repeat("2", 40), "Reimported"
 		}
 		w.Header().Set("Content-Type", "application/json")
+		var err error
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + repo + "/installation":
-			fmt.Fprint(w, `{"id":77,"permissions":{"contents":"read"}}`)
+			_, err = fmt.Fprint(w, `{"id":77,"permissions":{"contents":"read"}}`)
 		case "POST /app/installations/77/access_tokens":
 			w.WriteHeader(http.StatusCreated)
-			fmt.Fprintf(w, `{"token":"ghs_fixture","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+			_, err = fmt.Fprintf(w, `{"token":"ghs_fixture","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		case "GET " + repo:
-			fmt.Fprint(w, `{}`)
+			_, err = fmt.Fprint(w, `{}`)
 		case "GET " + repo + "/git/ref/heads/main":
-			fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"type":"commit","sha":%q}}`, sha)
+			_, err = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"type":"commit","sha":%q}}`, sha)
 		case "GET " + repo + "/commits/main":
 			if r.Header.Get("Accept") == "application/vnd.github.sha" {
-				fmt.Fprint(w, sha)
+				_, err = fmt.Fprint(w, sha)
 			} else {
-				fmt.Fprintf(w, `{"sha":%q}`, sha)
+				_, err = fmt.Fprintf(w, `{"sha":%q}`, sha)
 			}
 		case "GET " + repo + "/git/trees/" + sha + ":.dispatch":
-			fmt.Fprintf(w, `{"sha":%q,"tree":[{"path":"architecture","mode":"040000","type":"tree","sha":%q}]}`, "dispatch-"+sha, "tree-"+sha)
+			_, err = fmt.Fprintf(w, `{"sha":%q,"tree":[{"path":"architecture","mode":"040000","type":"tree","sha":%q}]}`, "dispatch-"+sha, "tree-"+sha)
 		case "GET " + repo + "/git/trees/" + sha + ":" + architecture.SourceDir:
-			fmt.Fprintf(w, `{"sha":%q,"tree":[{"path":"service.md","mode":"100644","type":"blob","sha":%q}]}`, "tree-"+sha, "blob-"+sha)
+			_, err = fmt.Fprintf(w, `{"sha":%q,"tree":[{"path":"service.md","mode":"100644","type":"blob","sha":%q}]}`, "tree-"+sha, "blob-"+sha)
 		case "GET " + repo + "/git/blobs/blob-" + sha:
 			content := base64.StdEncoding.EncodeToString([]byte("---\ntitle: " + title + "\n---\nA component.\n"))
-			fmt.Fprintf(w, `{"encoding":"base64","content":%q}`, content)
+			_, err = fmt.Fprintf(w, `{"encoding":"base64","content":%q}`, content)
 		default:
 			githubtest.Unexpected(t, w, r)
+		}
+		if err != nil {
+			t.Errorf("write GitHub fixture response: %v", err)
 		}
 	}})
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

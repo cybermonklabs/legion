@@ -28,6 +28,7 @@ import (
 )
 
 func TestLegionOutageWritesAreUpkept(t *testing.T) {
+	t.Parallel()
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
 			f := openFixture(t, dropped)

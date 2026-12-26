@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -262,7 +264,11 @@ func seededSource(t *testing.T, db *store.Store, plan *seedPlan) []seededEmbeddi
 	ctx := t.Context()
 	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	seedRequire(t, err)
-	defer tx.Rollback(ctx)
+	defer func() {
+		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the seeded source read: %v", err)
+		}
+	}()
 	var items []seededEmbedding
 	for i, issue := range plan.issues {
 		var body, project string

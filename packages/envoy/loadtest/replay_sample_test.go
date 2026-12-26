@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -48,6 +49,7 @@ func openSamplerTestDBFrom(t *testing.T, template string) (*pgx.Conn, string) {
 	return conn, dsn
 }
 
+//nolint:paralleltest // the database read must be within one wall-clock second of the window end.
 func TestTheWindowEndReadingIsTakenAtTheWindowsEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name, sql, enqueue string
@@ -139,7 +141,11 @@ func headSamplerTemplate(t *testing.T) string {
 	t.Helper()
 	ctx := t.Context()
 	conn, dsn := openSamplerTestDBFrom(t, "template1")
-	defer conn.Close(ctx)
+	defer func() {
+		if err := conn.Close(context.Background()); err != nil {
+			t.Errorf("close the sampler template connection: %v", err)
+		}
+	}()
 	db, err := store.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -158,6 +164,7 @@ func headSamplerTemplate(t *testing.T) string {
 }
 
 func TestTheHeadsPendingWorkCountsTheItemsTheWorkerWouldQueue(t *testing.T) {
+	t.Parallel()
 	template := headSamplerTemplate(t)
 	for _, tc := range []struct {
 		name        string
@@ -302,12 +309,17 @@ func TestTheHeadsPendingWorkCountsTheItemsTheWorkerWouldQueue(t *testing.T) {
 }
 
 func TestTheLoadSignalCountsTransactionsNotConnections(t *testing.T) {
+	t.Parallel()
 	reader, dsn := openSamplerTestDB(t)
 	other, err := pgx.Connect(t.Context(), dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer other.Close(context.Background())
+	defer func() {
+		if err := other.Close(context.Background()); err != nil {
+			t.Errorf("close the other load-signal connection: %v", err)
+		}
+	}()
 	check := func(want int) {
 		t.Helper()
 		n, at, err := textversions.ReadLoadSignal(t.Context(), reader)
@@ -320,11 +332,16 @@ func TestTheLoadSignalCountsTransactionsNotConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() {
+		if err := tx.Rollback(context.Background()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the load-signal transaction: %v", err)
+		}
+	}()
 	check(1)
 }
 
 func TestTheBacklogTimesFromTheWindowsEnd(t *testing.T) {
+	t.Parallel()
 	end := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name     string
@@ -396,11 +413,16 @@ func TestTheBacklogTimesFromTheWindowsEnd(t *testing.T) {
 }
 
 func TestTheBoundIsTheSmallestCountThatOnePercentOrFewerReach(t *testing.T) {
+	t.Parallel()
 	file, err := os.Open(filepath.Join("testdata", "load-signal-histogram.sample"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close the load-signal histogram: %v", err)
+		}
+	}()
 	histogram := map[int]int{}
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {

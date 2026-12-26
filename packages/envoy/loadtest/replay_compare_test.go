@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 )
 
 func TestTheEnqueueLagCountsAnOwedWriteWithNoRowAsAMiss(t *testing.T) {
+	t.Parallel()
 	var f struct {
 		Through  time.Time
 		Writes   []replayWitness
@@ -64,6 +67,7 @@ func (f *replayCounterFixture) Scan(dst ...any) error {
 func (*replayCounterFixture) Err() error { return nil }
 
 func TestReplayPGCountersReadsTablesAndSizes(t *testing.T) {
+	t.Parallel()
 	var rows [][]json.RawMessage
 	if err := readJSONFile("testdata/replay-pg-counters.fixture.json", &rows); err != nil {
 		t.Fatal(err)
@@ -92,6 +96,7 @@ func TestReplayPGCountersReadsTablesAndSizes(t *testing.T) {
 }
 
 func TestReplaySucceededIDsTrackCompletedActions(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/failed" {
 			w.WriteHeader(http.StatusConflict)
@@ -120,5 +125,22 @@ func TestReplaySucceededIDsTrackCompletedActions(t *testing.T) {
 	got := readReplaySucceeded(rr.succeeded)
 	if want := fmt.Sprintf("%x", sha256.Sum256(bytes.TrimSpace(b))); !slices.Equal(got.IDs, ids) || got.SHA256 != want {
 		t.Fatalf("succeeded = %+v, want %v and digest %s", got, ids, want)
+	}
+}
+
+func TestTheUsageWriterReportsOutputFailures(t *testing.T) {
+	t.Parallel()
+	fs := flag.NewFlagSet("fixture", flag.ContinueOnError)
+	fs.String("step", "", "step directory")
+	file, err := os.CreateTemp(t.TempDir(), "usage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fs.SetOutput(file)
+	if err := writeFlagUsage(fs, ""); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("writing usage to a closed file returned %v, want os.ErrClosed", err)
 	}
 }

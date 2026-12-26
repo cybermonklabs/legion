@@ -30,6 +30,7 @@ func seedBurstIssues(t *testing.T, conn *pgx.Conn, n int) []windowEndBurstIssue 
 	return issues
 }
 
+//nolint:paralleltest // the burst must finish inside a one-second wall-clock window.
 func TestTheWindowEndBurstEditsTheSameIssuesWithTheSameTexts(t *testing.T) {
 	const n = 10
 	const token = "local-test-bearer"
@@ -117,6 +118,7 @@ func TestTheWindowEndBurstEditsTheSameIssuesWithTheSameTexts(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // each answer is judged against a 500 ms wall-clock window.
 func TestALateWindowEndBurstFailsTheStep(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

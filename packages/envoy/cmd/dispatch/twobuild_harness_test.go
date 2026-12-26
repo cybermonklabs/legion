@@ -396,20 +396,6 @@ func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 	return dispatchOptions{NATSURL: b.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env}
 }
 
-func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
-	t.Helper()
-	waitTwoBuildHealthy(t, b.launchPrevious(t, env))
-	return b.a
-}
-
-func (b *twoBuilds) launchPrevious(t *testing.T, env map[string]string) *dispatchProcess {
-	t.Helper()
-	options := b.options(env)
-	options.WebDist = b.build.path("web")
-	b.a = b.build.executable().start(t, b.databaseURL(t), options)
-	return b.a
-}
-
 func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
 	b.b = b.launchCurrent(t, b.databaseURL(t), env)

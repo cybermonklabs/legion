@@ -19,6 +19,7 @@ import (
 )
 
 func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
+	t.Parallel()
 	for _, level := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead} {
 		for _, firstKind := range []string{"stored", "queued"} {
 			for _, control := range []bool{false, true} {
@@ -101,6 +102,7 @@ func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
 }
 
 func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, false)
 	f.api(t)
 	issue := f.create(t, "Windowed issue", "A long paragraph in the document.")
@@ -179,6 +181,7 @@ func tryLockSlot(t *testing.T, f *fixture, slot upkeep.Slot) error {
 }
 
 func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, false)
 	exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 	const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
@@ -220,6 +223,7 @@ func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
 }
 
 func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
+	t.Parallel()
 	for _, table := range []string{"embeddings", "embedding_queue"} {
 		t.Run(table, func(t *testing.T) {
 			f := openFixture(t, false)
@@ -273,6 +277,7 @@ func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
 }
 
 func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
+	t.Parallel()
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%t", marking), func(t *testing.T) {
 			f := openFixture(t, false)
@@ -331,10 +336,12 @@ func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 }
 
 func TestAnOldVectorStoreAndAWindowWriteDoNotDeadlock(t *testing.T) {
+	t.Parallel()
 	oldEmbeddingWriteBesideAWindowWrite(t, false)
 }
 
 func TestAnOldBlankSettlementAndAWindowWriteDoNotDeadlock(t *testing.T) {
+	t.Parallel()
 	oldEmbeddingWriteBesideAWindowWrite(t, true)
 }
 
@@ -398,6 +405,7 @@ func oldEmbeddingWriteBesideAWindowWrite(t *testing.T, blank bool) {
 }
 
 func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
+	t.Parallel()
 	for _, table := range []string{"embeddings", "embedding_queue"} {
 		t.Run(table, func(t *testing.T) {
 			f := openFixture(t, false)

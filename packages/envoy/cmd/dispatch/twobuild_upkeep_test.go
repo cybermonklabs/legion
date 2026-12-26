@@ -3,7 +3,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +43,7 @@ const releaseBeforeProcesses = `server_processes
 	where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)`
 
 func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *testing.T) {
+	t.Parallel()
 	previous := openPreviousBuild(t)
 	db := storetest.OpenFrom(t, "upkeep previous schema "+previous.dir, func(url string) error {
 		migrateInOrder(t, url, laneStep{previous.executable(), "boot"})
@@ -50,6 +53,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 		t.Skip("this lane uses the head as both builds; the case requires the schema from before upkeep")
 	}
 	pair := &twoBuilds{dispatchPair: newPairOn(t, db), build: previous, executable: currentTwoBuildExecutable(t)}
+	dispatchSlots.reserve(t, 2)
 	older := pair.startPrevious(t, upkeepBlockIndexWake())
 	source := readCoverageOracles(t).before
 	older.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
@@ -113,6 +117,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 }
 
 func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
 	if _, current := twoBuildCurrentSource(t); b.build.commit == current {
 		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
@@ -236,6 +241,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 }
 
 func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
 	if _, current := twoBuildCurrentSource(t); b.build.commit == current {
 		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
@@ -287,7 +293,9 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 }
 
 func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, upkeepBlockIndexWake())
@@ -361,7 +369,9 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 }
 
 func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, nil)
@@ -422,7 +432,9 @@ func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
 }
 
 func TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	recordUpkeepStores(t, db)
@@ -450,7 +462,9 @@ func TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce(t *testing.T
 }
 
 func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 3)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	recordUpkeepStores(t, db)
@@ -556,6 +570,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 }
 
 func TestTheRegistrationTriggerReadsBothBuildsRegistrations(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
 	db := b.database
 	head := b.startCurrent(t, nil)
@@ -579,10 +594,12 @@ func TestTheRegistrationTriggerReadsBothBuildsRegistrations(t *testing.T) {
 }
 
 func TestAColdStartWithTheKeptTriggersKeepsEverySeededItem(t *testing.T) {
+	t.Parallel()
 	testSeededColdStart(t, false)
 }
 
 func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
+	t.Parallel()
 	testSeededColdStart(t, true)
 }
 
@@ -855,7 +872,11 @@ func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepSh
 	t.Helper()
 	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	upkeepRequire(t, err)
-	defer tx.Rollback(t.Context())
+	defer func() {
+		if err := tx.Rollback(context.Background()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the upkeep source snapshot: %v", err)
+		}
+	}()
 	held, ofText := readUpkeepItems(t, tx, shape)
 	want := map[string]upkeepItemState{}
 	var key string
@@ -964,7 +985,11 @@ func upkeepWindows(t *testing.T, db *store.Store, shape upkeepShape) map[string]
 	t.Helper()
 	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	upkeepRequire(t, err)
-	defer tx.Rollback(t.Context())
+	defer func() {
+		if err := tx.Rollback(context.Background()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the upkeep windows read: %v", err)
+		}
+	}()
 	held, _ := readUpkeepItems(t, tx, shape)
 	windows := map[string][]string{}
 	for item := range held {
@@ -1108,7 +1133,11 @@ func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dis
 	t.Helper()
 	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	upkeepRequire(t, err)
-	defer tx.Rollback(t.Context())
+	defer func() {
+		if err := tx.Rollback(context.Background()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the upkeep routes snapshot: %v", err)
+		}
+	}()
 	for _, p := range ps {
 		for _, path := range upkeepCoveragePaths {
 			report := readUpkeepCoverage(t, p, path)
@@ -1140,19 +1169,24 @@ func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64)
 			if reject != "" && strings.Contains(text, reject) {
 				calls.Add(1)
 				w.WriteHeader(http.StatusBadRequest)
-				fmt.Fprint(w, `{"message":"Rejected fixture text"}`)
+				if _, err := fmt.Fprint(w, `{"message":"Rejected fixture text"}`); err != nil {
+					t.Errorf("write the model rejection: %v", err)
+				}
 				return
 			}
 		}
-		writeUpkeepVectors(w, len(request.Texts))
+		writeUpkeepVectors(t, w, len(request.Texts))
 	}))
 	t.Cleanup(s.Close)
 	return upkeepModelEnv(s.URL), calls
 }
 
-func writeUpkeepVectors(w http.ResponseWriter, n int) {
+func writeUpkeepVectors(t *testing.T, w http.ResponseWriter, n int) {
+	t.Helper()
 	vector := "[1" + strings.Repeat(",0", embed.Dimension-1) + "]"
-	fmt.Fprintf(w, `{"embeddings":{"float":[%s]}}`, strings.TrimSuffix(strings.Repeat(vector+",", n), ","))
+	if _, err := fmt.Fprintf(w, `{"embeddings":{"float":[%s]}}`, strings.TrimSuffix(strings.Repeat(vector+",", n), ",")); err != nil {
+		t.Errorf("write the model vectors: %v", err)
+	}
 }
 
 func upkeepModelEnv(url string) map[string]string {
@@ -1215,7 +1249,7 @@ func heldUpkeepModelOf(t *testing.T, held func(texts []string) bool) *heldModel 
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		writeUpkeepVectors(w, len(request.Texts))
+		writeUpkeepVectors(t, w, len(request.Texts))
 	}))
 	t.Cleanup(s.Close)
 	t.Cleanup(m.open)

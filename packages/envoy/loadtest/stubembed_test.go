@@ -81,6 +81,7 @@ func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
 }
 
 func TestTheStubEmbedderHoldsEachAnswerItsLatency(t *testing.T) {
+	t.Parallel()
 	const key = "stub-key"
 	const latency = 20 * time.Second
 	args := []string{"-listen", "127.0.0.1:0", "-cert-out", filepath.Join(t.TempDir(), "stub.pem"),

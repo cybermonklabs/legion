@@ -89,6 +89,7 @@ func requireCoverageRoutes(t *testing.T, f *fixture, identity string) {
 }
 
 func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, true)
 	dev := embed.NewDev()
 	f.api(t, func(input *api.DepsInput) { input.Embedder = dev })
@@ -138,6 +139,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 }
 
 func TestAKeywordBacklogLeavesBothRoutesAnswering(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)
@@ -151,6 +153,7 @@ func TestAKeywordBacklogLeavesBothRoutesAnswering(t *testing.T) {
 }
 
 func TestTheOldestLackingOfAWindowStoredUnderAnotherModel(t *testing.T) {
+	t.Parallel()
 	dev := embed.NewDev()
 	for _, id := range []string{dev.Identity(), ""} {
 		t.Run(fmt.Sprintf("identity=%q", id), func(t *testing.T) {

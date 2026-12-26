@@ -654,6 +654,16 @@ func pgResetStatistics(ctx context.Context, db pgStatsDB) pgStatementsReset {
 	return r
 }
 
+func writeFlagUsage(fs *flag.FlagSet, usage string) error {
+	var defaults strings.Builder
+	output := fs.Output()
+	fs.SetOutput(&defaults)
+	fs.PrintDefaults()
+	fs.SetOutput(output)
+	_, err := fmt.Fprint(output, usage, defaults.String())
+	return err
+}
+
 func runPGStatements(args []string) error {
 	fs := flag.NewFlagSet("pg-statements", flag.ExitOnError)
 	step := fs.String("step", "", "the step directory the file is written in (required)")
@@ -670,12 +680,14 @@ func runPGStatements(args []string) error {
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top 50] [-interval 2s] [-window 0] [-keep <name>=<text>]... [-ready-file <path>] [-stop-file <path>]")
-		fmt.Fprintln(fs.Output(), "Resets "+pgStatementsExtension+" at the step's start, samples the lock waits of pg_locks")
-		fmt.Fprintln(fs.Output(), "until SIGTERM or the stop file, and then writes the window's slowest statements, the ones each")
-		fmt.Fprintln(fs.Output(), "-keep names and those waits as "+pgStatementsFileName+". Exits 3 when the database has no")
-		fmt.Fprintln(fs.Output(), pgStatementsExtension+" or a view it can read, 2 for a usage error and 1 for any other failure.")
-		fs.PrintDefaults()
+		if err := writeFlagUsage(fs,
+			"usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top 50] [-interval 2s] [-window 0] [-keep <name>=<text>]... [-ready-file <path>] [-stop-file <path>]\n"+
+				"Resets "+pgStatementsExtension+" at the step's start, samples the lock waits of pg_locks\n"+
+				"until SIGTERM or the stop file, and then writes the window's slowest statements, the ones each\n"+
+				"-keep names and those waits as "+pgStatementsFileName+". Exits 3 when the database has no\n"+
+				pgStatementsExtension+" or a view it can read, 2 for a usage error and 1 for any other failure.\n"); err != nil {
+			fmt.Fprintf(os.Stderr, "loadgen pg-statements: write usage: %v\n", err)
+		}
 	}
 	if err := parseArgs(fs, args); err != nil {
 		return err

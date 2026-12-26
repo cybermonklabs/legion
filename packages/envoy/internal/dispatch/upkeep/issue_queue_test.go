@@ -1,6 +1,8 @@
 package upkeep_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 )
 
 func TestPlanIssueQueueIsTheWorkersApplication(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, true)
 	f.api(t)
 	for qi, queue := range []string{"none", "pending", "dead"} {
@@ -176,6 +179,7 @@ func checkIssueQueuePlan(t *testing.T, f *fixture, queue string, stored bool, se
 }
 
 func TestTheSamplersStateReadTakesNoLock(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, true)
 	f.api(t)
 	key := f.create(t, "A", "").Key
@@ -185,7 +189,11 @@ func TestTheSamplersStateReadTakesNoLock(t *testing.T) {
 	ctx := t.Context()
 	tx, err := f.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	must(t, err)
-	defer tx.Rollback(ctx)
+	defer func() {
+		if err := tx.Rollback(context.Background()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the sampler snapshot: %v", err)
+		}
+	}()
 	keys := []string{key, other}
 	states, err := upkeep.ReadIssueTextStates(ctx, tx, keys, upkeep.IssueTextReadOptions{})
 	must(t, err)

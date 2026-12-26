@@ -301,10 +301,12 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	throttleEvery := fs.Int("throttle-every", 0, "answer 429 to every nth batch, to exercise the queue's throttle path; 0 never does")
 	latency := fs.Duration("latency", 0, "delay before answering a valid embeddings request; refusals are not delayed")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-latency 0s]")
-		fmt.Fprintln(fs.Output(), "Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's")
-		fmt.Fprintln(fs.Output(), "DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.")
-		fs.PrintDefaults()
+		if err := writeFlagUsage(fs,
+			"usage: loadgen stub-embed -key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-latency 0s]\n"+
+				"Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's\n"+
+				"DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.\n"); err != nil {
+			fmt.Fprintf(os.Stderr, "loadgen stub-embed: write usage: %v\n", err)
+		}
 	}
 	if err := parseArgs(fs, args); err != nil {
 		return stubEmbedOptions{}, err

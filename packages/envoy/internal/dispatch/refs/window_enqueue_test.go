@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -101,7 +102,11 @@ func inTransaction(t *testing.T, database *store.Store, what string, write func(
 	if err != nil {
 		t.Fatalf("begin %s: %v", what, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() {
+		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back %s: %v", what, err)
+		}
+	}()
 	if err := write(tx); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
@@ -216,7 +221,11 @@ func setWindowTemplate(t *testing.T, dropped bool) func(databaseURL string) erro
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback(ctx)
+		defer func() {
+			if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+				t.Errorf("roll back the window template fixture: %v", err)
+			}
+		}()
 		owner := createWindowOwners(t, tx, "SETW", "set-windows")[0]
 		for _, w := range setWindowFixture {
 			seedWindow(t, tx, owner, dropped, w)

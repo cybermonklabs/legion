@@ -653,7 +653,7 @@ type metaFile struct {
 	StubLatency    string                `json:"stub_latency,omitempty"`
 }
 
-func execute(cfg runConfig, sf seedFile) error {
+func execute(cfg runConfig, sf seedFile) (err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	logf, err := os.Create(filepath.Join(cfg.out, "run.log"))
@@ -727,7 +727,11 @@ func execute(cfg runConfig, sf seedFile) error {
 			stopSetup()
 			return fmt.Errorf("replay: connect for embedding backlog read: %w", err)
 		}
-		defer pendingConn.Close(context.Background())
+		defer func() {
+			if closeErr := pendingConn.Close(context.Background()); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}()
 		pendingQuery, err = replayPendingQuery(setup, pendingConn)
 		stopSetup()
 		if err != nil {

@@ -14,6 +14,7 @@ import (
 )
 
 func TestAPausedWorkerRecordsEachWriteUnderItsOwnTransaction(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"a replace delete and move", "b truncate", "b2 repeatable-read truncate", "c repeatable-read replacement", "d read-committed replacement", "e write during replay"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := openFixture(t, true)
@@ -136,6 +137,7 @@ func TestAPausedWorkerRecordsEachWriteUnderItsOwnTransaction(t *testing.T) {
 }
 
 func TestAVersionWriteWaitingOnASlotFollowsItsPrimaryArtifact(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)

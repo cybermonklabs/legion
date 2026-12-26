@@ -1,12 +1,14 @@
 package embedqueue
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -17,6 +19,7 @@ import (
 )
 
 func TestOneVersionOfAVectorRowForEachChangeOfText(t *testing.T) {
+	t.Parallel()
 	for _, schema := range []string{"expand", "contract"} {
 		t.Run(schema, func(t *testing.T) {
 			db := storetest.Open(t)
@@ -94,6 +97,7 @@ func TestOneVersionOfAVectorRowForEachChangeOfText(t *testing.T) {
 }
 
 func TestTheRecountRepairsAnAgeRowAWriteWithTriggersOffLeft(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                       string
 		replica, preserveWriteTime bool
@@ -132,7 +136,11 @@ func TestTheRecountRepairsAnAgeRowAWriteWithTriggersOffLeft(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() {
+					if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+						t.Errorf("roll back the replica-role vector write: %v", err)
+					}
+				}()
 				if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 					var pgErr *pgconn.PgError
 					if errors.As(err, &pgErr) && pgErr.Code == "42501" && os.Getenv("GITHUB_ACTIONS") == "" {
