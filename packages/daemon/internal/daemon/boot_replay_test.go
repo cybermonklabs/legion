@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -114,11 +115,16 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const budget, held = 500 * time.Millisecond, 1500 * time.Millisecond
+	diagnostic := newReplayBoundaryDiagnostic(t)
+	if deadline, ok := t.Deadline(); ok {
+		diagnostic.record(ctx, nil, "test.deadline", "", nil, map[string]any{"test_deadline": deadline.UTC().Format(time.RFC3339Nano)})
+	}
 	config, err := pg.PoolConfig(testpg.ClonePool(t, "legion_replay_queue_test").Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
 	config.MaxConns = 1
+	diagnostic.configure(config)
 	raw, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
@@ -128,28 +134,96 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	handler := &outboxFactHandler{}
 	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger()}
 	claims := terminalClaims(t, "legion", 4)
+	ids := make([]string, len(claims))
+	for i, c := range claims {
+		ids[i] = terminalEventID(c, c.State)
+	}
+	diagnostic.record(ctx, nil, "setup.complete", "", nil, map[string]any{"claims": claims, "event_ids": ids, "max_conns": config.MaxConns})
 
-	holding, ended := make(chan time.Time, 1), make(chan error, 1)
-	go func() {
-		ended <- store.Transact(pg.Worker(ctx, pg.ClassSupervise), pool, func(ctx context.Context, tx pgx.Tx) error {
-			holding <- time.Now()
-			_, err := tx.Exec(ctx, "select pg_sleep($1)", held.Seconds())
-			return err
+	t.Run("queued replay", func(t *testing.T) {
+		heldAt, finish := diagnostic.hold(t, diagnostic.context(ctx, "queued-holder"), pool, held)
+		replay := diagnostic.context(ctx, "queued-replay")
+		diagnostic.record(replay, nil, "replay.call", "", nil, nil)
+		err := w.replayTerminal(replay, claims, budget)
+		returned := time.Now()
+		diagnostic.record(replay, nil, "replay.return", "", err, map[string]any{
+			"returned_at": returned.UTC().Format(time.RFC3339Nano), "since_held_ns": returned.Sub(heldAt).Nanoseconds(),
+			"facts": handler.facts(), "fact_count": len(handler.facts()),
 		})
-	}()
-	heldAt := testwait.Receive(t, "the transaction to hold the pool's connection", holding)
-	if err := w.replayTerminal(ctx, claims, budget); err != nil {
-		t.Fatalf("a replay waiting %s behind the pool's one connection, on a %s budget = %v, want it done: the wait is not the budget's", held, budget, err)
-	}
-	if waited := time.Since(heldAt); waited < held {
-		t.Fatalf("the replay finished %s after the connection was taken, want after the %s it was held: it did not queue, so this proves nothing", waited, held)
-	}
-	if got := len(handler.facts()); got != len(claims) {
-		t.Fatalf("the replay applied %d facts, want %d", got, len(claims))
-	}
-	if err := <-ended; err != nil {
-		t.Fatalf("the transaction that held the connection: %v", err)
-	}
+		if err != nil {
+			t.Fatalf("a replay waiting %s behind the pool's one connection, on a %s budget = %v, want it done: the wait is not the budget's", held, budget, err)
+		}
+		if waited := returned.Sub(heldAt); waited < held {
+			t.Fatalf("the replay finished %s after the connection was taken, want after the %s it was held: it did not queue, so this proves nothing", waited, held)
+		}
+		if got := len(handler.facts()); got != len(claims) {
+			t.Fatalf("the replay applied %d facts, want %d", got, len(claims))
+		}
+		if err := finish(); err != nil {
+			t.Fatalf("the transaction that held the connection: %v", err)
+		}
+	})
+
+	t.Run("slow read-only work still reaches the 500ms deadline", func(t *testing.T) {
+		control := diagnostic.context(ctx, "slow-read-only-control")
+		bounded, cancel := pg.BoundAfterAcquire(control, replayAcquire, budget)
+		defer cancel()
+		entered := false
+		var callbackErr error
+		var callbackElapsed time.Duration
+		diagnostic.record(bounded, nil, "slow_read.call", "", nil, nil)
+		err := store.TransactWith(bounded, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(work context.Context, tx pgx.Tx) error {
+			entered = true
+			diagnostic.record(work, tx.Conn(), "slow_read.callback.start", "", nil, nil)
+			started := time.Now()
+			_, callbackErr = tx.Exec(work, "select pg_sleep($1)", held.Seconds())
+			callbackElapsed = time.Since(started)
+			diagnostic.record(work, tx.Conn(), "slow_read.callback.end", "", callbackErr, map[string]any{"work_elapsed_ns": callbackElapsed.Nanoseconds()})
+			return callbackErr
+		})
+		diagnostic.record(bounded, nil, "slow_read.return", "", err, nil)
+		var begun pg.BegunWriteError
+		if !entered || callbackErr == nil || !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &begun) || !begun.WriteBegun() {
+			t.Fatalf("a no-holder read-only sleep of %s with a %s work deadline = %v (callback entered %v, query %v), want a begun transaction cut by its work deadline", held, budget, err, entered, callbackErr)
+		}
+		if errors.Is(err, pg.ErrAcquireBound) {
+			t.Fatalf("a read-only query cut after BEGIN = %v, want a work timeout, not ErrAcquireBound", err)
+		}
+		if callbackElapsed >= held {
+			t.Fatalf("the read-only sleep returned after %s, want the %s work deadline before its %s sleep", callbackElapsed, budget, held)
+		}
+	})
+
+	t.Run("short acquire bound has no BEGIN", func(t *testing.T) {
+		_, finish := diagnostic.hold(t, diagnostic.context(ctx, "short-acquire-holder"), pool, held)
+		control := diagnostic.context(ctx, "short-acquire-control")
+		bounded, cancel := pg.BoundAfterAcquire(control, 300*time.Millisecond, budget)
+		defer cancel()
+		diagnostic.record(bounded, nil, "short_acquire.applied.call", "", nil, nil)
+		applied, err := intake.Applied(bounded, pool, terminalSource, ids)
+		diagnostic.record(bounded, nil, "short_acquire.applied.return", "", err, map[string]any{"applied": applied})
+		if !errors.Is(err, pg.ErrAcquireBound) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a read queued behind the one connection with a 300ms acquire bound = %v, want ErrAcquireBound naming the deadline", err)
+		}
+		var begun pg.BegunWriteError
+		begins, handouts := diagnostic.counts("short-acquire-control")
+		if (errors.As(err, &begun) && begun.WriteBegun()) || begins != 0 || handouts != 0 {
+			t.Fatalf("a read cut in acquisition = %v, BEGIN starts %d, handouts %d; want no begun transaction, BEGIN, or handout", err, begins, handouts)
+		}
+		if err := finish(); err != nil {
+			t.Fatalf("the transaction that held the connection: %v", err)
+		}
+	})
+
+	t.Run("unbounded no-holder Applied read is diagnostic only", func(t *testing.T) {
+		control := diagnostic.context(ctx, "unbounded-no-holder-read")
+		diagnostic.record(control, nil, "unbounded_no_holder.applied.call", "", nil, nil)
+		started := time.Now()
+		applied, err := intake.Applied(control, pool, terminalSource, ids)
+		elapsed := time.Since(started)
+		diagnostic.record(control, nil, "unbounded_no_holder.applied.return", "", err, map[string]any{"elapsed_read_ns": elapsed.Nanoseconds(), "applied": applied})
+		t.Logf("diagnostic only: unbounded no-holder Applied read in %s: applied=%v error=%v", elapsed, applied, err)
+	})
 }
 
 type slowFactHandler struct {
