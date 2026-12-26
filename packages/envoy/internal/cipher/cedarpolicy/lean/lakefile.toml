@@ -9,4 +9,4 @@ subDir = "cedar-lean"
 
 [[lean_lib]]
 name = "CipherProof"
-globs = ["CipherProof.Statements.+", "CipherProof.Proof.+", "CipherProof.Check"]
+globs = ["CipherProof.Statements.+", "CipherProof.Proof.+", "CipherProof.Controls.+", "CipherProof.Check"]
