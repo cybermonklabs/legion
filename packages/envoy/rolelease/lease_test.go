@@ -689,7 +689,7 @@ func realSweepCodec() sweepCodec {
 		encode: rolelease.EncodeLease,
 		sweep:  (*rolelease.Active).SweepWatermarkFor,
 		claim: func(read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
-			return rolelease.DecideClaim(context.Background(), read, req, presence, time.Time(leaseTime(40)), false)
+			return rolelease.DecideClaim(context.Background(), read, req, presence, leasetest.NoMarkOf(read), time.Time(leaseTime(40)), false)
 		},
 		release: func(read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error) {
 			return rolelease.DecideRelease(context.Background(), read, req, presence)

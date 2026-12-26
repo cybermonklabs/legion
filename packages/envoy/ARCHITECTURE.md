@@ -46,6 +46,7 @@ The three share one module, which pins their dependency versions, and one image;
   A decision that still owes a write stays owed in its record: every read of its copy takes the copy as decided, and it takes the project's one pending slot only behind the earlier undecided copies.
   A send's answer is selected once, before its copy is published, and its record and its copy's wrapper keep it with the holder and epoch pair observed then; no retry, move or recovery selects it again or takes the pair from the current lease.
   A send to a role that has no lease finishes in its own record: the record owes the loss's marker and notice, and an executed action's answer does not make it a canonical send, which only a move does.
+  A holder's suspend mark reaches the decisions as evidence that the role service qualifies; the core checks only that it names the holder and that its basis suffices, and what does not suffice grants, removes and refuses nothing.
   Each marker-collection pass obtains its age sample from an acknowledged conditional checkpoint write against fresh leader-observed stream history and bounds.
   The core selects the starting frontier; the runtime owns age samples, cancellation and purging.
   Role-gap constructors return templates; the runtime supplies a fresh leader-observed subject predecessor immediately before storage.

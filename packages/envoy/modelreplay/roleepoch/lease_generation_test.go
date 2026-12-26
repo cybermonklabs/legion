@@ -393,7 +393,7 @@ func (w *lrWorld) attemptStartStep(outcome) (string, error) {
 		d, err := rolelease.DecideClaim(w.ctx, read, rolelease.ClaimRequest{
 			Session: h.Session, ClientInstanceID: h.ClientInstanceID, Context: fmt.Sprintf("%064x", 0xa77e0000+w.k),
 			Projects: []string{lrProject("a"), lrProject("b")}, Mode: rolelease.ClaimHard, NativeSession: true, Coordinator: true,
-		}, w.presence, w.now(), false)
+		}, w.presence, rolelease.MarkEvidence{}, w.now(), false)
 		if err != nil {
 			return "", err
 		}

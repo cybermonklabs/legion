@@ -66,7 +66,9 @@ const (
 // SendAdmissionInput is a new send as the admission decision takes it: its verified sender, the
 // message's project, its delivery mode, the role's authority, the lease's holder, nil for none, and
 // whether its encoded role copy passes a limit of the mailbox or the server, which the caller
-// measures (SendCopy at MaxCounter) only once LookUpSend found no record of the send.
+// measures (SendCopy at MaxCounter) only once LookUpSend found no record of the send. ReadsMarked
+// is a daemon that takes a stored answer for a marked holder; its ordinary send to a lapsed holder
+// needs the holder's mark and, while that stands, whether it applies to the message's project.
 type SendAdmissionInput struct {
 	Sender    VerifiedSender
 	Project   string
@@ -74,6 +76,10 @@ type SendAdmissionInput struct {
 	Authority RoleAuthority
 	Holder    *HolderSnapshot
 	TooLarge  bool
+
+	ReadsMarked bool
+	Mark        MarkEvidence
+	MarkApplies MarkApplicability
 }
 
 // AdmissionChoice is the path that the admission decision selects for a new send.
@@ -91,12 +97,14 @@ const (
 )
 
 // SendAdmission is the admission decision of a new send: its path, the verified sending caller and
-// route that its record keeps, and for a canonical send or a refusal its selected answer.
+// route that its record keeps, for a canonical send or a refusal its selected answer, and for an
+// unavailable one what the decision waits for, if it is mark evidence.
 type SendAdmission struct {
-	Choice AdmissionChoice
-	Caller SendingCaller
-	Route  SenderRoute
-	Answer *SelectedAnswer
+	Choice   AdmissionChoice
+	Withheld Withheld
+	Caller   SendingCaller
+	Route    SenderRoute
+	Answer   *SelectedAnswer
 }
 
 // DecideSendAdmission selects the path of a new send from its verified identity only: a delegation
@@ -106,7 +114,9 @@ type SendAdmission struct {
 // leased role on either adapter stores canonically with the answer that SelectCanonical gives, apart
 // from a daemon's or a connected_only send with no live holder, which is refused unclaimed,
 // holder_lapsed or session_stopped, and a send whose copy is too large, which is refused too_large.
-// A refused send stores no copy.
+// A daemon that reads marks gets stored in place of holder_lapsed while the holder's mark stands for
+// the project, and unavailable, with no record, while either is unknown. A refused send stores no
+// copy.
 func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
 	caller, route, ok := SendingCallerOf(in.Sender)
 	if !ok {
@@ -127,6 +137,12 @@ func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
 			return SendAdmission{}, err
 		}
 		answer := selectAnswer(caller.Kind, in.Mode, in.Holder)
+		if answer.Reason == ReasonHolderLapsed && in.ReadsMarked {
+			if answer, admission.Withheld = in.markedAnswer(answer); admission.Withheld != "" {
+				admission.Choice = ChooseUnavailable
+				break
+			}
+		}
 		if answer.Outcome != OutcomeRefused && in.TooLarge {
 			answer = SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonTooLarge}
 		}

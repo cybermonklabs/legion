@@ -170,7 +170,7 @@ func classClaims(ctx context.Context, rec *classRecorder) error {
 		return err
 	}
 	synctest.Sleep(rolelease.LiveWindow)
-	reap, err := rolelease.DecideReap(ctx, w.read(), w.presence, time.Now())
+	reap, err := rolelease.DecideReap(ctx, w.read(), w.presence, leasetest.NoMark(s2Holder), time.Now())
 	if err := classNeed("the reap", reap.Write, err); err != nil {
 		return err
 	}
@@ -178,7 +178,7 @@ func classClaims(ctx context.Context, rec *classRecorder) error {
 		return err
 	}
 	w.presence.Heartbeat(s2Holder, s2Proc, time.Now())
-	claim, err := rolelease.DecideClaim(ctx, w.read(), lifeClaimRequest(s2Holder, s2Proc, rolelease.ClaimSoft), w.presence, time.Now(), false)
+	claim, err := rolelease.DecideClaim(ctx, w.read(), lifeClaimRequest(s2Holder, s2Proc, rolelease.ClaimSoft), w.presence, rolelease.MarkEvidence{}, time.Now(), false)
 	if err := classNeed("the claim", claim.Write, err); err != nil {
 		return err
 	}

@@ -28,6 +28,7 @@ go_library(
         "lease.go",
         "legacy.go",
         "legacy_end.go",
+        "mark.go",
         "markers.go",
         "owed.go",
         "positions.go",
@@ -86,6 +87,7 @@ go_test(
         "legacy_end_test.go",
         "legacy_test.go",
         "lifecycle_test.go",
+        "mark_test.go",
         "markers_test.go",
         "owed_test.go",
         "positions_test.go",
@@ -109,6 +111,7 @@ go_test(
     embed = [":rolelease"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/roleholder",

@@ -108,11 +108,16 @@ func (p holderPresence) fresh(now time.Time) bool {
 // live through LiveWindow of age inclusive, unresponsive after it, and gone at PresenceExpiry or,
 // for a holder with a non-empty client_instance_id, when the presence store holds no record. An
 // empty-id holder is weighed by its session's empty-id presence alone, and with none by its
-// ClaimedAt; no non-empty process's presence counts for it.
-func HolderStateOf(ctx context.Context, holder Holder, presence Presence, now time.Time) (HolderState, error) {
+// ClaimedAt; no non-empty process's presence counts for it. A holder reads gone only once mark, on
+// the basis of this decision's own fence, shows no standing suspend mark; without that it stays
+// unresponsive.
+func HolderStateOf(ctx context.Context, holder Holder, presence Presence, mark MarkEvidence, now time.Time) (HolderState, error) {
 	p, err := weighHolder(ctx, presence, &holder, now)
 	if err != nil {
 		return "", err
+	}
+	if p.gone && !mark.toTakeRole(holder.Session).clear() {
+		return HolderUnresponsive, nil
 	}
 	return p.state(now), nil
 }
@@ -308,8 +313,12 @@ func instanceMatches(stored, requested string) bool {
 // least E with O cleared. A soft claim by another process of the holder's session is refused
 // while the holder is fresher than LiveWindow; one by another session is refused while the
 // holder is live, unless it names the holder's session as its predecessor and the processes
-// match as today's instance match does. A hard claim takes the role whatever the holder's state.
-func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence Presence, now time.Time, firstUseMoves bool) (ClaimDecision, error) {
+// match as today's instance match does. A soft claim by another session that is not refused so
+// needs mark, the evidence of the holder's suspend mark on the basis of this decision's own fence:
+// a standing mark refuses it, whatever predecessor it names, and an unknown one makes it
+// unavailable, with the lease that was read. A hard claim takes the role whatever the holder's
+// state and mark.
+func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence Presence, mark MarkEvidence, now time.Time, firstUseMoves bool) (ClaimDecision, error) {
 	if err := req.check(); err != nil {
 		return ClaimDecision{}, err
 	}
@@ -370,6 +379,13 @@ func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence
 		return refuse(ClaimHeld)
 	case h.Session != req.Session && p.state(now) == HolderLive && (req.Predecessor != h.Session || !instanceMatches(h.ClientInstanceID, req.ClientInstanceID)):
 		return refuse(ClaimHeld)
+	case h.Session != req.Session:
+		switch marked := mark.toTakeRole(h.Session); {
+		case marked == MarkStanding:
+			return refuse(ClaimHeld)
+		case !marked.clear():
+			return refuse(ClaimUnavailable)
+		}
 	}
 	return r.grant(r.changedHolder(newHolder, req.Coordinator), req.Projects)
 }
@@ -549,10 +565,11 @@ func DecideReleaseAll(reads []LeaseRead, req ReleaseAllRequest) ([]ReleaseDecisi
 // ReapOutcome is the outcome of a reap decision.
 type ReapOutcome string
 
-// The reap outcomes.
+// The reap outcomes. Withheld keeps a holder that is due, for want of evidence of its suspend mark.
 const (
-	ReapReaped ReapOutcome = "reaped"
-	ReapKept   ReapOutcome = "kept"
+	ReapReaped   ReapOutcome = "reaped"
+	ReapKept     ReapOutcome = "kept"
+	ReapWithheld ReapOutcome = "withheld"
 )
 
 // ReapDecision is a reap decision: its outcome, the compare-and-set on the revision read (nil
@@ -565,9 +582,11 @@ type ReapDecision struct {
 
 // DecideReap decides the reaper's pass over one role with no claimant. A holder marked handed
 // back is reaped once its HandBackAgeBase is LiveWindow old, whatever its presence; an unmarked
-// holder is kept until it is gone. A reap makes the lease vacant as a release does. Anything but
-// a held Active lease is kept.
-func DecideReap(ctx context.Context, read LeaseRead, presence Presence, now time.Time) (ReapDecision, error) {
+// holder is kept until it is gone. A holder that is due so is still kept while mark, the evidence
+// of its suspend mark on the basis of this decision's own fence, stands, and withheld while that is
+// unknown. A reap makes the lease vacant as a release does. Anything but a held Active lease is
+// kept.
+func DecideReap(ctx context.Context, read LeaseRead, presence Presence, mark MarkEvidence, now time.Time) (ReapDecision, error) {
 	r, gate, err := read.gate()
 	if err != nil {
 		return ReapDecision{}, err
@@ -593,6 +612,12 @@ func DecideReap(ctx context.Context, read LeaseRead, presence Presence, now time
 		if !p.gone {
 			return kept, nil
 		}
+	}
+	switch marked := mark.toTakeRole(h.Session); {
+	case marked == MarkStanding:
+		return kept, nil
+	case !marked.clear():
+		return ReapDecision{Outcome: ReapWithheld, Lease: &current}, nil
 	}
 	next := r.changedHolder(nil, true)
 	write, err := r.write(WriteReap, next)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 func (w *s2World) inputReq(m s2Msg, attempt string) rolelease.InputClaimRequest {
@@ -173,14 +174,14 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 			if first == nil {
 				first = &read
 			}
-			d, err := rolelease.DecideClaim(context.Background(), *first, req, w.presence, time.Now(), false)
+			d, err := rolelease.DecideClaim(context.Background(), *first, req, w.presence, leasetest.NoMarkOf(*first), time.Now(), false)
 			d.Write = blindWrite(w, d.Write)
 			return d, err
 		}
 	})
 	staleWrites := s2Real().with(func(i *s2Impl) {
 		i.claim = func(w *s2World, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
-			d, err := rolelease.DecideClaim(context.Background(), read, req, w.presence, time.Now(), false)
+			d, err := rolelease.DecideClaim(context.Background(), read, req, w.presence, leasetest.NoMarkOf(read), time.Now(), false)
 			d.Write = blindWrite(w, d.Write)
 			return d, err
 		}
