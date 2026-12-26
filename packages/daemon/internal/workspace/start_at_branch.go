@@ -9,11 +9,25 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // WorkingCopyStart names the initial revision of a branch or the merge a next change starts from.
 type WorkingCopyStart struct {
 	Branch, From, Base, MergedHead string
+	AuthorizedRepository           ghrepo.Repository
+	AuthorizedOrigin               string
+}
+
+func WorkingCopyGitDir(dir string) (string, error) {
+	issue, err := layoutWorkspace(dir)
+	if err != nil {
+		return "", err
+	}
+	if _, err := guardWorkspace(issue.Dir, issue.Clone, true); err != nil {
+		return "", err
+	}
+	return filepath.Join(issue.Clone, ".git"), nil
 }
 
 // Prepare ensures the branch exists on origin. For the issue's first or next change it also
@@ -39,6 +53,20 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 	gitDir := filepath.Join(issue.Clone, ".git")
 	inGit := func(args ...string) (string, error) {
 		return run(append([]string{git, "--git-dir=" + gitDir}, args...)...)
+	}
+	repository := s.AuthorizedRepository
+	checkOrigin := func() error { return checkBranchOrigin(inGit, issue, gitDir) }
+	if repository.IsZero() {
+		repository = issue.Repo
+	} else {
+		effective, err := inGit("remote", "get-url", "origin")
+		if err != nil {
+			return StartedAt{}, err
+		}
+		if effective != s.AuthorizedOrigin {
+			return StartedAt{}, fmt.Errorf("the managed Git origin does not name the authorized repository %s", repository)
+		}
+		checkOrigin = func() error { return nil }
 	}
 	ref := "refs/heads/" + s.Branch
 	startRef := "HEAD"
@@ -75,14 +103,14 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 	var prepare func() error
 	if old == "" {
 		prepare = func() error {
-			if err := checkBranchOrigin(inGit, issue, gitDir); err != nil {
+			if err := checkOrigin(); err != nil {
 				return err
 			}
-			alreadyExists, err := create(issue.Repo.String(), ref, at)
+			alreadyExists, err := create(repository.String(), ref, at)
 			if err == nil {
 				return nil
 			}
-			refusal := fmt.Errorf("create %s at %s on %s: %w", ref, at, issue.Repo, err)
+			refusal := fmt.Errorf("create %s at %s on %s: %w", ref, at, repository, err)
 			if !alreadyExists {
 				return refusal
 			}
@@ -105,7 +133,7 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 		}
 		if move {
 			prepare = func() error {
-				if err := checkBranchOrigin(inGit, issue, gitDir); err != nil {
+				if err := checkOrigin(); err != nil {
 					return err
 				}
 				return moveOriginBranch(inGit, ref, old, at)

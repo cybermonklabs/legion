@@ -1,45 +1,34 @@
 import { expect, test } from "bun:test"
-import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises"
-import { createConnection, type Socket } from "node:net"
+import { mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
-import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
-import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled, until } from "@legion/test-fixtures/wait"
+import { until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
-import { queueCodexRelayDelivery, readCodexRelayDelivery, readRecoverableCodexRelayDeliveries } from "../src/codex/codex-cli"
+import {
+  queueCodexRelayDelivery,
+  readCodexRelayDelivery,
+  readRecoverableCodexRelayDeliveries,
+} from "../src/codex/codex-cli"
 import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
-import { collected } from "./row-deadline"
+import {
+  type Frame,
+  type ManagedCase,
+  modelName,
+  nativeRelayFixture,
+  ProviderInput,
+  Queued,
+  startNativeApp,
+  Text,
+  Thread,
+  TurnCompleted,
+  UserItem,
+} from "./codex-native-relay-fixture"
 
-const nativeBinary = process.env["LEGION_TEST_CODEX"]
-const socketPrefix = "cx-relay-"
-const scratch = temporaryDirectories(socketPrefix, {
-  root: socketRoot("the native relay fixture's socket", (root) =>
-    socketPathRefusal(join(root, `${socketPrefix}XXXXXX`, "second.sock")),
-  ),
-})
-const modelName = "gpt-5.5"
+const { nativeBinary, runManagedCase, scratch } = nativeRelayFixture()
+
 const consumedText = "First relay input, consumed before the app server dies."
 const pendingText = "Second relay input, accepted while the first turn is held."
-const Thread = z.object({ thread: z.object({ id: z.uuid(), path: z.string(), turns: z.array(z.unknown()) }) })
-const Frame = z.object({
-  id: z.union([z.string(), z.number()]).optional(),
-  method: z.string().optional(),
-  params: z.unknown().optional(),
-  error: z.unknown().optional(),
-  result: z.unknown().optional(),
-})
-const Text = z.object({ type: z.literal("text"), text: z.string() })
-const Queued = z.object({
-  data: z.array(z.object({ clientUserMessageId: z.string(), input: z.array(Text) })),
-})
-const UserItem = z.object({
-  threadId: z.string(),
-  turnId: z.string(),
-  item: z.object({ type: z.literal("userMessage"), id: z.string(), clientId: z.string().nullable(), content: z.array(Text) }),
-})
 const RolloutUserItem = z.object({
   type: z.literal("event_msg"),
   payload: z.object({
@@ -47,105 +36,8 @@ const RolloutUserItem = z.object({
     item: z.object({ type: z.literal("UserMessage"), id: z.string(), client_id: z.string(), content: z.array(Text) }),
   }),
 })
-const TurnCompleted = z.object({
-  threadId: z.string(),
-  turn: z.object({ id: z.string(), status: z.string() }),
-})
-const ProviderInput = z.object({
-  model: z.literal(modelName),
-  input: z.array(z.object({
-    role: z.string().optional(),
-    content: z.union([z.string(), z.array(z.object({ text: z.string().optional() }))]).nullish(),
-  })),
-})
 
 type ProviderPhase = "warmup" | "holding" | "resumed"
-
-interface NativeSocket {
-  on(event: "open" | "error" | "close", listener: () => void): void
-  on(event: "message", listener: (data: Buffer) => void): void
-  send(message: string): void
-  terminate(): void
-}
-
-const NativeWebSocket: new (url: string, options: { createConnection: () => Socket }) => NativeSocket = require("ws")
-
-async function startNativeApp(binary: string, home: string, workspace: string, socketPath: string) {
-  const remote = `unix://${socketPath}`
-  const app = Bun.spawn([binary, "app-server", "--listen", remote, "--disable", "plugins", "--disable", "hooks"], {
-    cwd: workspace,
-    env: { CODEX_HOME: home, HOME: home, PATH: process.env["PATH"] ?? "" },
-    stdout: "ignore",
-    stderr: "pipe",
-  })
-  const stderr = collected(app.stderr)
-  let socket: NativeSocket | undefined
-  let socketFailure: Error | undefined
-  const frames: z.output<typeof Frame>[] = []
-  const check = (): void => {
-    if (socketFailure !== undefined) throw socketFailure
-    if (app.exitCode !== null || app.signalCode !== null) {
-      throw new Error(`native Codex exited early: ${stderr.text()}`)
-    }
-  }
-  const kill = async (): Promise<void> => {
-    if (app.exitCode === null && app.signalCode === null) app.kill("SIGKILL")
-    await settled("the exact native app-server process to exit", app.exited)
-  }
-  const close = async (): Promise<void> => {
-    socket?.terminate()
-    await kill()
-    await stderr.ended
-  }
-  try {
-    await until("the actual native app-server Unix socket", async () => {
-      check()
-      try {
-        return (await stat(socketPath)).isSocket()
-      } catch (error) {
-        if (!hasErrnoCode(error, "ENOENT")) throw error
-        return false
-      }
-    })
-    const wire = new NativeWebSocket("ws://localhost/", { createConnection: () => createConnection(socketPath) })
-    socket = wire
-    let opened = false
-    wire.on("open", () => { opened = true })
-    wire.on("error", () => { socketFailure = new Error("the native fixture's control socket failed") })
-    wire.on("close", () => { socketFailure = new Error("the native fixture's control socket closed") })
-    wire.on("message", (data) => {
-      try {
-        frames.push(Frame.parse(JSON.parse(data.toString())))
-      } catch (error) {
-        socketFailure = new Error("the native fixture received an invalid frame", { cause: error })
-      }
-    })
-    await until("the native control WebSocket handshake", () => {
-      check()
-      return opened
-    })
-    let requestId = 0
-    const rpc = async (method: string, params: object): Promise<unknown> => {
-      const id = ++requestId
-      wire.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }))
-      const reply = await until(`native ${method} to answer`, () => {
-        check()
-        return frames.find((frame) => frame.id === id)
-      })
-      if (reply.error !== undefined) throw new Error(`${method}: ${JSON.stringify(reply.error)}`)
-      return reply.result
-    }
-    await rpc("initialize", {
-      clientInfo: { name: "legion-native-relay-recovery", version: "1" },
-      capabilities: { experimentalApi: true },
-    })
-    wire.send(JSON.stringify({ jsonrpc: "2.0", method: "initialized" }))
-    return { app, remote, frames, rpc, check, kill, close }
-  } catch (error) {
-    await close()
-    throw error
-  }
-}
 
 function nativeUserItems(frames: readonly z.output<typeof Frame>[]) {
   return frames.flatMap((frame) => {
@@ -373,3 +265,22 @@ test.skipIf(nativeBinary === undefined)(
   },
   60_000,
 )
+
+const managedCases = [
+  "pending before POST",
+  "pending after pre-commit 500",
+  "confirmed direct wait",
+  "ordinary idle delivery",
+  "ordinary hook-deferred delivery",
+  "ordinary consumption binds a wait declared after queueing",
+  "zero declaration fence recovers a wait observed by the consuming generation",
+  "zero declaration fence does not reuse a stale observation from another generation",
+] as const satisfies readonly ManagedCase[]
+
+for (const variant of managedCases) {
+  test.skipIf(nativeBinary === undefined)(
+    `managed Codex worker lifecycle boundary: ${variant}`,
+    () => runManagedCase(variant),
+    60_000,
+  )
+}
