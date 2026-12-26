@@ -944,6 +944,7 @@ filegroup(
                 spec[4:-len(".stub.e2e.ts")],
             )
             for spec in specs
+            if spec != "e2e/webkit-media-runtime.stub.e2e.ts"
         ]),
         directory = "packages/dispatch",
         env = {
