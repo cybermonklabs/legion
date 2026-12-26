@@ -15,9 +15,10 @@ tool_harness_test(
     data = [
         "delivery-intents-db.py",
         "loopback-dsn.py",
+        "loopback-dsn.sh",
         "loopback_dsn_test.py",
     ],
-    tools = ["postgresql"],
+    tools = ["loopback_libpq"],
 )
 
 bun_test(

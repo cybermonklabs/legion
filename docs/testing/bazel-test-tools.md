@@ -94,6 +94,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   For a headless page Playwright's `pw_run.sh` runs WebKit's WPE MiniBrowser, whose own launcher script sets its library path; the repository makes that script keep the declared directories after its own.
   Each has an x86_64 build alone, so a test that names one carries the `x86_64` tag.
 
+- `loopback_libpq` sets `LOOPBACK_LIBPQ` to the absolute runfile path of the locked PostgreSQL client library from `@postgresql`.
+  It declares the library and its system-library digests, but not the command-line clients.
+  A test that runs the PostgreSQL loopback guard names this tool, including when it does not run `psql`.
+  This tool does not change `PATH`, `PGBIN` or `LD_LIBRARY_PATH`.
+
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
