@@ -37,10 +37,17 @@ body: |-
   session has a role opening or pending follow on them. A topic recovered from the listener
   stays that session's own across another departure even when it was already live at recovery
   and its listener row cannot be read on the next return. An unheld saved opening is restored
-  only after its evidence check, before the first registration. An unknown role-holder read
-  preserves it only for the same listener role identity, including equivalent default-project
-  spellings, when every configured subject remains in both its saved local follows and known
-  listener row; the role's subjects do not become independently owned.
+  only after its evidence check, before the first registration. Saved opening proof is separate
+  from independent rights, so an unsubscribe that reports its topics kept cancels independent
+  ownership without erasing that proof. An unknown role-holder read preserves the opening
+  only for the same listener role identity, including equivalent default-project spellings,
+  when every configured subject remains in its saved opening proof and known listener row.
+  Its subjects do not become independently owned and end with the opening unless another
+  right survives. Recovery invalidates decisions superseded by cancellation, refusal or another
+  ownership change, even after the cancellation markers or operation credit retire. It refreshes
+  the listener row and current owner facts within the same pass deadline before following or
+  promoting ownership. If replacement evidence is unavailable, recovery stays owed instead of
+  restoring a cancelled or refused interest from an old row.
 time: 2026-12-25T00:47:47Z
 custom:
     Issue: INFRA-9352

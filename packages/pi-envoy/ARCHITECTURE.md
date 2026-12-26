@@ -25,22 +25,36 @@ claude-envoy is the same design for Claude Code.
   That step also empties the followed set, so a session never follows or registers a topic that only the session it left asked for.
   Only what something other than the left session holds may cross a switch: the agent subject of each session this process knows, and a held role's subjects until that hold ends.
 
+- Independent follow ownership is distinct from shared live follows and temporary role openings.
+  The host records independent topics only after their subscribe tool's final answer.
+  A registration credits only the waiting operations its send represented, at their call-time owners, for its captured public and qualifying private subjects.
+  Earlier acceptance remains operation-specific until the tool finishes.
+  Refusal removes the refused subjects and earlier credit of every waiting operation told that refusal, without cancelling distinct prior rights or later acquisitions.
+  Surviving terminal credit becomes accepted-but-unwritten ownership without retaining operation history.
+  Ledger writes project recorded and accepted-but-unwritten ownership, so another caller removing a shared live follow cannot erase its owner's record.
+  Listener-row recovery records qualifying independent ownership even when another caller already made the topic live.
+  A removal or unsubscribe cancels only the addressed session's pending, accepted, saved and recorded rights, even if the live follow is already absent.
+  Forgetting an agent subject cancels every session's rights to that subject.
+  Saved cancellation applies before eager restoration and writes only through its owning session's transcript.
+  Replayed removal cancels rights only after its addressed freshness gate accepts it.
+  Independently owned private follows saved on departure return only in the same process, never from a cold process's transcript.
+
+- A saved opening's proof is separate from independent public and private rights.
+  Cancelling independent ownership cannot erase proof for an opening that unsubscribe reports as kept.
+  An unheld opening is restored only after its evidence check, before the first registration.
+  With an unknown holder, the check requires the same listener role identity and every configured subject in the saved opening proof and known listener row.
+  A known different holder or incomplete row cannot restore that opening.
+  Restoring an opening or continuing a role hold grants no independent ownership.
+  Ending the opening or hold removes its role-derived subjects unless a separate right survives.
+
+- Recovery decisions remain valid only while their observed owner, operation and listener evidence remains current.
+  Changes during recovery invalidate its observation even after cancellation markers or operation credit retire.
+  Recovery then reads the listener again and recomputes current owner facts within the same pass and visit deadline.
+  It validates before each local follow mutation and after awaits before ownership promotion or cleanup.
+  An unknown replacement read fails the pass and leaves recovery owed rather than authorizing work from an old row.
+  The invalidation state belongs only to active recovery, not a durable ownership store or retained operation history.
+
 - The session file's delivery clocks date follows but do not name them, since a registration writes its topics there before it is sent.
-  The session file records independent topics only after their subscribe tool has its final answer; credit from an earlier accepted send stays with the waiting operation until then.
-  The host projects recorded and accepted-but-unwritten ownership into ledger writes, not the shared live set, so another caller making a topic non-live cannot erase its owner's record.
-  Saving a private local follow requires that departing session's recorded or accepted-but-unwritten ownership, not shared live membership.
-  These private follows return only within the same process; they are not restored from a cold process's transcript.
-  Recovering a qualifying listener-row topic records that session's ownership even when another caller already made the topic live.
-  A continuing role hold keeps its subjects live without making them independently owned by the arriving session.
-  Removing a live follow does not cancel ownership; a removal or unsubscribe cancels only the addressed session's pending, accepted, saved and recorded rights, even when the follow is already absent, while forgetting an agent subject cancels every session's rights to that subject.
-  Saved cancellation is applied before eager public or private restoration and remains process-local until the owning session can record it; it never writes through another session's transcript.
-  A replayed removal cancels those rights only after its addressed freshness gate accepts it, independently of whether the live set changes.
-  A registration's acceptance settles only the pending operations its send represented, at their call-time owners, for its captured subjects, including qualifying local-only subjects omitted from the wire.
-  A refusal invalidates the refused subjects and earlier earned credit of every waiting operation told that refusal, including an operation created after the refused send, without cancelling a distinct prior accepted interest or a future operation on the same subject.
-  Operation-specific earned credit is retired at the tool's terminal result; surviving credit becomes ordinary accepted-but-unwritten ownership without retaining operation history.
-  An unheld saved opening is restored only after its evidence check and before the first registration.
-  On a return with an unknown role holder, that check requires the same listener role identity, with every configured subject present in both that session's saved local follows and its known listener row.
-  Restoring that opening grants no independent ownership of its subjects.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
