@@ -4123,7 +4123,7 @@ for (const { cause, replaced } of [
   { cause: "a page's read starts and answers", replaced: false },
   { cause: "a read of all its pages replaces a page's read and answers", replaced: true },
 ]) {
-  test(`the Conversation reads on to its last page when ${cause} within one of TanStack's notifications`, async () => {
+  test(`the Conversation reads on to its last page when the reader reaches the oldest thread and ${cause} within one of TanStack's notifications`, async () => {
     const viewport = installIntersectionObserver();
     const written = (id: string, minute: number) =>
       comment(id, { created_at: `2026-09-20T00:0${minute}:00Z` });
@@ -4150,38 +4150,65 @@ for (const { cause, replaced } of [
     const queryClient = newQueryClient();
     const pagesKey = conversationCommentsQuery("CORE-1").queryKey;
     queryClient.setQueryData(pagesKey, { pageParams: [null], pages: [pages.first] });
-    const notifications = holdNotifications();
+    const user = userEvent.setup();
+    const reach = async () => {
+      const older = screen.getByRole("button", { name: "Load older conversations" });
+      const edge = older.parentElement;
+      if (edge === null) throw new Error("expected the oldest thread's edge");
+      viewport.show(edge);
+      await user.click(older);
+    };
+    let notifications: ReturnType<typeof holdNotifications> | undefined;
+    const anchorOf = () =>
+      screen
+        .getByRole("list", { name: "Conversation turns" })
+        .querySelector("[data-turn]")
+        ?.getAttribute("data-turn");
 
     try {
       render(tab({ "CORE-1": issueState() }, true, queryClient));
+      await screen.findByText(firstPage[0]?.body ?? "");
+      const anchor = anchorOf();
+      expect({ anchor, walk }).toEqual({ anchor: "comment:newest", walk: [] });
+
+      notifications = holdNotifications();
+      await reach();
       await waitFor(() => expect(walk).toEqual(["older-1"]));
       if (replaced) void queryClient.invalidateQueries({ queryKey: pagesKey });
       await waitFor(() => {
         const state = queryClient.getQueryState(pagesKey);
         expect({
-          held: notifications.held() > 0,
+          held: (notifications?.held() ?? 0) > 0,
           pages: state?.data?.pages.length,
           read: state?.fetchStatus,
         }).toEqual({ held: true, pages: replaced ? 1 : 2, read: "idle" });
       });
 
       notifications.tell();
+      for (let reaches = 0; reaches < 4; reaches += 1) {
+        await waitFor(() => expect(screen.queryByText("Loading older comments…")).toBeNull());
+        if (screen.queryByRole("button", { name: "Load older conversations" }) === null) break;
+        await reach();
+      }
       await waitFor(() =>
         expect({
+          anchor: anchorOf(),
           drawn: [...firstPage, ...secondPage, ...thirdPage]
             .filter((row) => screen.queryAllByText(row.body).length > 0)
             .map((row) => row.id),
           line: screen.queryByText("Loading older comments…") !== null,
-          walk,
+          older: screen.queryByRole("button", { name: "Load older conversations" }) !== null,
         }).toEqual({
+          anchor,
           drawn: ["newest", "newer", "older", "old", "earlier", "oldest"],
           line: false,
-          walk: [...(replaced ? ["older-1", "first"] : []), "older-1", "older-2"],
+          older: false,
         })
       );
+      expect(walk).toEqual([...(replaced ? ["older-1", "first"] : []), "older-1", "older-2"]);
     } finally {
       replacedRead.resolve();
-      notifications.tell();
+      notifications?.tell();
       await act(async () => {
         cleanup();
         queryClient.clear();
