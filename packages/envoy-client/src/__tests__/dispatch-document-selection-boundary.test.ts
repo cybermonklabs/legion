@@ -726,31 +726,15 @@ function recordedCommand(
   tool: "dispatch_read" | "dispatch_doc_read",
   options: {
     readonly args?: ExecuteDispatchToolInput["args"];
-    readonly reply?: (path: string) => Response | undefined;
+    readonly reply?: (path: string) => Response | Promise<Response> | undefined;
     readonly beforeResolve?: (client: DispatchClient, fetchImpl: typeof fetch) => Promise<void>;
     readonly probeRoute?: string;
   } = {}
 ) {
-  const probed = new Set<string>();
-  const resolved = new Set<string>();
-  const events: [kind: "probe" | "resolved", id: string][] = [];
+  let deliveredMetadata = false;
   const served: string[] = [];
   const refused: string[] = [];
-  function answer(request: Request): Response {
-    const url = new URL(request.url);
-    const wire = `${request.method} ${url.pathname}${url.search}`;
-    const artifact = classifyArtifactRequest(request.method, url);
-    if (artifact !== undefined) {
-      const { id, metadata } = artifact;
-      const allowed =
-        id === undefined ? metadata : (metadata && probed.delete(id)) || resolved.has(id);
-      if (!allowed) {
-        refused.push(wire);
-        throw new TypeError(`Unresolved document request: ${wire}`);
-      }
-      if (id !== undefined) served.push(wire);
-    }
-    const { pathname } = url;
+  function reply(pathname: string, wire: string): Response | Promise<Response> {
     const injected = options.reply?.(pathname);
     if (injected !== undefined) return injected;
     switch (pathname) {
@@ -769,6 +753,33 @@ function recordedCommand(
       default:
         throw new Error(`Unexpected fixture request: ${wire}`);
     }
+  }
+  async function answer(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const wire = `${request.method} ${url.pathname}${url.search}`;
+    const artifact = classifyArtifactRequest(request.method, url);
+    if (artifact !== undefined) {
+      const { id, metadata } = artifact;
+      const allowed =
+        id === undefined ? metadata : id === raw && (metadata || deliveredMetadata);
+      if (!allowed) {
+        refused.push(wire);
+        throw new TypeError(`Unresolved document request: ${wire}`);
+      }
+      if (id !== undefined) served.push(wire);
+    }
+    const response = await reply(url.pathname, wire);
+    if (artifact?.id === raw && artifact.metadata) {
+      const candidate = response.ok
+        ? ((await response.clone().json().catch(() => null)) as Artifact | null)
+        : null;
+      deliveredMetadata =
+        candidate?.id === raw &&
+        candidate.project === owner.project &&
+        candidate.issue_key === null &&
+        candidate.deleted_at === undefined;
+    }
+    return response;
   }
   const fetchImpl = Object.assign(
     (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -791,10 +802,6 @@ function recordedCommand(
     env: {},
     config: { url: "https://dispatch.test", credential: bearerCredential("secret") },
     fetchImpl,
-    onDocumentSelection: (kind, id) => {
-      events.push([kind, id]);
-      (kind === "probe" ? probed : resolved).add(id);
-    },
   };
   const result = (async () => {
     if (options.beforeResolve !== undefined)
@@ -806,17 +813,13 @@ function recordedCommand(
       throw new Error(`Document selection wire guard refused: ${refused.join(", ")}`);
     }
   });
-  return { result, served, events, refused };
+  return { result, served, refused };
 }
 
 test("dispatch read probes the exact ID before returning the owned document summary", async () => {
-  const { result, served, events } = recordedCommand("dispatch_read");
+  const { result, served } = recordedCommand("dispatch_read");
   expect((await result).text).toContain("Document: DSP / design.md");
   expect(served).toEqual([`GET ${metadata}`]);
-  expect(events).toEqual([
-    ["probe", raw],
-    ["resolved", raw],
-  ]);
 });
 
 const v2Document = `/api/v2/artifacts/${raw}`;
@@ -838,29 +841,24 @@ test.each([
   [`/ws/%64oc/${raw}`, false],
 ] as const)("document request classification at a real probe: %s", async (path, safe) => {
   const wire = `GET ${path}`;
-  const { result, served, events, refused } = recordedCommand("dispatch_read", {
+  const { result, served, refused } = recordedCommand("dispatch_read", {
     probeRoute: path,
     reply: (route) => (route === path.split("?")[0] ? Response.json(document) : undefined),
   });
   if (safe) {
     expect((await result).text).toContain("Document: DSP / design.md");
     expect(served).toEqual([wire]);
-    expect(events).toEqual([
-      ["probe", raw],
-      ["resolved", raw],
-    ]);
     expect(refused).toEqual([]);
   } else {
     await expect(result).rejects.toThrow(`Document selection wire guard refused: ${wire}`);
     expect(served).toEqual([]);
-    expect(events).toEqual([["probe", raw]]);
     expect(refused).toEqual([wire]);
   }
 });
 
 test("document request classification allows content for the exact resolved ID", async () => {
   const path = `/api/v2/artifacts/${raw}`;
-  const { result, served, events, refused } = recordedCommand("dispatch_read", {
+  const { result, served, refused } = recordedCommand("dispatch_read", {
     reply: (route) => (route === path ? Response.json({ markdown }) : undefined),
     beforeResolve: async (client) => {
       await resolveArtifact(client, owner, raw);
@@ -869,12 +867,6 @@ test("document request classification allows content for the exact resolved ID",
   });
   expect((await result).text).toContain("Document: DSP / design.md");
   expect(served).toEqual([`GET ${metadata}`, `GET ${path}?include=text`, `GET ${metadata}`]);
-  expect(events).toEqual([
-    ["probe", raw],
-    ["resolved", raw],
-    ["probe", raw],
-    ["resolved", raw],
-  ]);
   expect(refused).toEqual([]);
 });
 
@@ -964,15 +956,33 @@ test.each([
   ["live text", {}, body],
   ["a pinned version", { version: 1 }, `${metadata}/versions/1`],
 ] as const)("dispatch doc-read fetches %s after resolving the exact ID", async (_, args, path) => {
-  const { result, served, events } = recordedCommand("dispatch_doc_read", { args });
-  expect((await result).text).toContain(markdown);
-  expect([...served].sort()).toEqual(
-    [`GET ${metadata}`, `GET ${path}`, `GET ${metadata}/asks`, `GET ${metadata}/comments`].sort()
-  );
-  expect(events).toEqual([
-    ["probe", raw],
-    ["resolved", raw],
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { result, served, refused } = recordedCommand("dispatch_doc_read", {
+    args,
+    reply: (route) => {
+      if (route !== metadata) return undefined;
+      requested.resolve();
+      return release.promise.then(() => Response.json(document));
+    },
+  });
+  await Promise.race([
+    requested.promise,
+    result.then(() => {
+      throw new Error("The command returned before requesting metadata.");
+    }),
   ]);
+  try {
+    expect(served).toEqual([`GET ${metadata}`]);
+    expect(refused).toEqual([]);
+  } finally {
+    release.resolve();
+  }
+  expect((await result).text).toContain(markdown);
+  expect(served[0]).toBe(`GET ${metadata}`);
+  expect(served.slice(1).sort()).toEqual(
+    [`GET ${path}`, `GET ${metadata}/asks`, `GET ${metadata}/comments`].sort()
+  );
 });
 
 test.each([
@@ -983,16 +993,15 @@ test.each([
   ["a different returned ID", () => Response.json({ ...document, id: otherId })],
   ["the right ID on a different owner", () => Response.json({ ...document, project: "OTHER" })],
 ] as const)("dispatch doc-read cannot use %s", async (_, answer) => {
-  const { result, served, events } = recordedCommand("dispatch_doc_read", {
+  const { result, served } = recordedCommand("dispatch_doc_read", {
     reply: (path) => (path === metadata ? answer() : undefined),
   });
   await expect(result).rejects.toThrow(`document with ID "${raw}" not found on this project`);
   expect(served).toEqual([`GET ${metadata}`]);
-  expect(events).toEqual([["probe", raw]]);
 });
 
 test("dispatch doc-read does not resolve an ID before its selectors agree", async () => {
-  const { result, served, events } = recordedCommand("dispatch_doc_read", {
+  const { result, served } = recordedCommand("dispatch_doc_read", {
     args: { ref: "dispatch://DSP/artifact/other" },
     reply: (path) =>
       path === "/api/v1/projects/DSP/artifacts/other"
@@ -1001,11 +1010,10 @@ test("dispatch doc-read does not resolve an ID before its selectors agree", asyn
   });
   await expect(result).rejects.toThrow("Use only one selector.");
   expect(served).toEqual([`GET ${metadata}`]);
-  expect(events).toEqual([["probe", raw]]);
 });
 
 test("a typed 410 on the exact-ID probe does not release the document body", async () => {
-  const { result, served, events } = recordedCommand("dispatch_doc_read", {
+  const { result, served } = recordedCommand("dispatch_doc_read", {
     reply: (path) => {
       if (path === metadata) return markedDeleted();
       if (path === "/api/v1/projects/DSP/artifacts") {
@@ -1018,27 +1026,22 @@ test("a typed 410 on the exact-ID probe does not release the document body", asy
   });
   await expect(result).rejects.toMatchObject(deleted);
   expect(served).toEqual([`GET ${metadata}`]);
-  expect(events).toEqual([["probe", raw]]);
 });
 
 test("a typed 410 on the body is a refusal after successful selection", async () => {
-  const { result, served, events } = recordedCommand("dispatch_doc_read", {
+  const { result, served } = recordedCommand("dispatch_doc_read", {
     reply: (path) => (path === body ? markedDeleted() : undefined),
   });
   await expect(result).rejects.toMatchObject(deleted);
-  expect(served).toContain(`GET ${body}`);
-  expect(events).toEqual([
-    ["probe", raw],
-    ["resolved", raw],
-  ]);
+  expect(served.slice(0, 2)).toEqual([`GET ${metadata}`, `GET ${body}`]);
 });
 
 test.each([
   [
-    "queryless metadata without a probe",
-    metadata,
+    "metadata for a different ID",
+    `/api/v1/artifacts/${otherId}`,
     {},
-    (client: DispatchClient) => client.getArtifact(raw),
+    (client: DispatchClient) => client.getArtifact(otherId),
   ],
   [
     "generic route",
@@ -1054,7 +1057,7 @@ test.each([
   ],
 ] as const)("the wire guard catches a %s send before resolution", async (_, path, args, send) => {
   let commandError: unknown;
-  const { result, served, events, refused } = recordedCommand("dispatch_doc_read", {
+  const { result, served, refused } = recordedCommand("dispatch_doc_read", {
     args,
     beforeResolve: async (client) => {
       await send(client).catch((error: unknown) => {
@@ -1065,11 +1068,39 @@ test.each([
   await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${path}`);
   expect(refused).toEqual([`GET ${path}`]);
   expect(commandError).toBeInstanceOf(DispatchUnreachableError);
-  expect(served).toContain(`GET ${path}`);
-  expect(events).toEqual([
-    ["probe", raw],
-    ["resolved", raw],
-  ]);
+  expect(served[0]).toBe(`GET ${metadata}`);
+  expect(served).toContain(`GET ${"blocks" in args ? `${body}?blocks=true` : body}`);
+});
+
+test("the wire guard refuses a body request while metadata is held", async () => {
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { result, served, refused } = recordedCommand("dispatch_doc_read", {
+    reply: (path) => {
+      if (path !== metadata) return undefined;
+      requested.resolve();
+      return release.promise.then(() => Response.json(document));
+    },
+    beforeResolve: async (client) => {
+      const selecting = resolveArtifact(client, owner, raw);
+      await Promise.race([
+        requested.promise,
+        selecting.then(() => {
+          throw new Error("Selection returned without requesting metadata.");
+        }),
+      ]);
+      try {
+        await expect(client.readRoute(body)).rejects.toBeInstanceOf(DispatchUnreachableError);
+      } finally {
+        release.resolve();
+      }
+      await selecting;
+    },
+  });
+  await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${body}`);
+  expect(refused).toEqual([`GET ${body}`]);
+  expect(served.slice(0, 2)).toEqual([`GET ${metadata}`, `GET ${metadata}`]);
+  expect(served).toContain(`GET ${body}`);
 });
 
 test("resolving one ID does not authorize a v2 version request for another ID", async () => {
@@ -1086,7 +1117,7 @@ test("resolving one ID does not authorize a v2 version request for another ID", 
 });
 
 test("an exact-ID probe does not authorize a body read or a write", async () => {
-  const { result, served, events, refused } = recordedCommand("dispatch_doc_read", {
+  const { result, served, refused } = recordedCommand("dispatch_doc_read", {
     reply: (path) => {
       if (path === metadata) return markedDeleted();
       if (path === "/api/v1/projects/DSP/artifacts") return Response.json([]);
@@ -1105,8 +1136,4 @@ test("an exact-ID probe does not authorize a body read or a write", async () => 
   );
   expect(refused).toEqual([`GET ${body}`, `DELETE ${metadata}`]);
   expect(served).toEqual([`GET ${metadata}`, `GET ${metadata}`]);
-  expect(events).toEqual([
-    ["probe", raw],
-    ["probe", raw],
-  ]);
 });

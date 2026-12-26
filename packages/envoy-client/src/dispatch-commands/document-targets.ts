@@ -89,7 +89,6 @@ async function documentByWholeId(
   read: AsOfRead,
   owns: (artifact: Artifact) => boolean
 ): Promise<FoundDocument | undefined> {
-  client.noteDocumentSelection?.("probe", id);
   const found = await readOneDocument((opts) => client.getArtifact(id, opts), read, "exact-id");
   return found?.artifact.id === id && owns(found.artifact) ? found : undefined;
 }
@@ -121,17 +120,14 @@ export async function issueDocumentById(
   const owner: IssueOwner = { kind: "issue", issue };
   verifyIssueDocument(owner, found);
   if (found.retired || found.artifact.deleted_at !== undefined) return { owner };
-  client.noteDocumentSelection?.("resolved", found.artifact.id);
   return { owner, liveId: found.artifact.id };
 }
 
 function resolvedDocument(
-  client: DispatchClient,
   owner: Owner,
   found: FoundDocument,
   issue?: ResolvedArtifact["issue"]
 ): ResolvedArtifact {
-  client.noteDocumentSelection?.("resolved", found.artifact.id);
   return {
     owner,
     ...(issue === undefined ? {} : { issue }),
@@ -337,17 +333,16 @@ async function resolveDocumentSelection(
   if (!deleted && artifact.deleted_at !== undefined) {
     if (target.deletion !== undefined) throw target.deletion;
     // A restore could have raced the inventory read; ask Dispatch again by exact ID.
-    client.noteDocumentSelection?.("probe", artifact.id);
     const live = await client.getArtifact(artifact.id, read);
     if (live.id !== artifact.id) throw documentIdNotFound(artifact.id, owner);
-    return resolvedDocument(client, owner, listedDocument(live), issue);
+    return resolvedDocument(owner, listedDocument(live), issue);
   }
   if (!retired && target.found.retired) {
     throw new Error(
       `Dispatch retired ${artifact.name} (${artifact.id}) on ${ownerName(owner)}. It takes no new writes.`
     );
   }
-  return resolvedDocument(client, owner, target.found, issue);
+  return resolvedDocument(owner, target.found, issue);
 }
 
 function bareDocumentId({ kind, reference }: DocumentSelector): string | undefined {
