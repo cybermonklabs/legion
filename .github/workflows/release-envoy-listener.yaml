@@ -340,6 +340,10 @@ jobs:
                 .schemaVersion == 2 and .mediaType == "application/vnd.oci.image.index.v1+json"
                 and ([.manifests[].platform | [.os, .architecture]] | sort == [["linux","amd64"],["linux","arm64"]])
               ' > /dev/null
+              for arch in amd64 arm64; do
+                skopeo --override-os linux --override-arch "$arch" inspect --config "$postgres_source" |
+                  jq -e --arg arch "$arch" '.os == "linux" and .architecture == $arch' > /dev/null
+              done
               ;;
             false) ;;
             *) echo "::error::PostgreSQL recipe applicability was not determined."; exit 1 ;;

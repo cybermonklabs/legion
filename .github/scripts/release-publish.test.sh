@@ -237,8 +237,11 @@ def test_image_tags():
     listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
     steps = listener["jobs"]["publish_test_images"]["steps"]
     [source] = [s["run"] for s in steps if s.get("id") == "source"]
-    [postgres_recipe] = [s["run"] for s in steps if s.get("id") == "postgres"]
-    [publish] = [s["run"] for s in steps if s.get("name") == "Publish only commit-tagged test images"]
+    [recipe_step] = [s for s in steps if s.get("id") == "postgres"]
+    [publish_step] = [s for s in steps if s.get("name") == "Publish only commit-tagged test images"]
+    assert recipe_step["env"]["RELEASE_SHA"] == publish_step["env"]["RELEASE_SHA"] == "${{ steps.source.outputs.commit }}"
+    assert publish_step["env"]["POSTGRES_REQUIRED"] == "${{ steps.postgres.outputs.required }}"
+    postgres_recipe, publish = recipe_step["run"], publish_step["run"]
     repo = "example/project"
     sha = "1f3c11ddba500baf7e6fb54fa53c941ff1936b91"
     old = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7"
@@ -307,9 +310,17 @@ if [ "${0##*/}" = skopeo ]; then
     printf '%s\\n' '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
     exit 0
   fi
+  if [ "$1" = --override-os ]; then
+    [[ $2 = linux && $3 = --override-arch && $5 = inspect && $6 = --config &&
+       $7 = "oci:$RUNNER_TEMP/postgres-fixture-checked:fixture" ]] || exit 92
+    arch=$4
+    if [[ $arch = "${WRONG_CONFIG_FOR:-}" ]]; then arch=amd64; fi
+    printf '{"os":"linux","architecture":"%s"}\\n' "$arch"
+    exit 0
+  fi
   if [[ ${*: -1} = oci:* ]]; then
     [ "$5" = --digestfile ] && [ "$7" = "oci-archive:$RUNNER_TEMP/oci/postgres-fixture-oci/postgres-fixture.oci.tar" ] || exit 91
-    printf '%s\\n' "$POSTGRES_DIGEST" > "$6"
+    printf '%s\\n' "${LOCAL_FIXTURE_DIGEST:-$POSTGRES_DIGEST}" > "$6"
     exit "${LOCAL_FIXTURE_COPY_RC:-0}"
   fi
 fi
@@ -404,6 +415,8 @@ fi
         return rejected
 
     assert_no_writes(LOCAL_FIXTURE_COPY_RC="45")
+    assert_no_writes(LOCAL_FIXTURE_DIGEST=digest)
+    assert_no_writes(WRONG_CONFIG_FOR="arm64")
     postgres.write_bytes(b"not a tar archive")
     assert_no_writes()
     postgres.unlink()
