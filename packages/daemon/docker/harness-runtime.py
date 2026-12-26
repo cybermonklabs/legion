@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import contextlib
+import errno
 import fcntl
 import hashlib
 import http.server
@@ -9,6 +10,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -17,9 +19,10 @@ import threading
 import urllib.parse
 import urllib.request
 
+KERNEL_EXEC_REFUSED = 42
 
 OMP_RELEASES = 'https://github.com/cybermonklabs/oh-my-pi/releases/download'
-IMAGE_DEFAULTS = Path('/opt/omp/harness-defaults')
+IMAGE_DEFAULTS = Path('/opt/legion/harness-defaults')
 CLAUDE_REGISTRY = 'https://registry.npmjs.org'
 VERSION = r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 STAMP = r'(?:-sami\.([0-9]{8})-([0-9]{6}))?'
@@ -83,8 +86,17 @@ def extract(url, member, work):
     return binary
 
 
+def open_executable(path):
+    binary = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb')
+    info = os.fstat(binary.fileno())
+    if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_ARCHIVE_BYTES:
+        return binary
+    binary.close()
+    raise ValueError('harness executable is no bounded regular file')
+
+
 def executable_sha256(path):
-    with path.open('rb') as binary:
+    with open_executable(path) as binary:
         return hashlib.file_digest(binary, 'sha256').hexdigest()
 
 
@@ -109,18 +121,41 @@ def selection(tool, check_minimum=True, env=None):
     return version, digest
 
 
-def verify_version(binary, tool, version):
+class VerifiedExecRefusal(Exception):
+    pass
+
+
+def verify_version(binary, tool, version, digest):
     env = dict(os.environ, DISABLE_AUTOUPDATER='1')
-    output = subprocess.check_output([binary, '--version'], text=True, env=env, timeout=20).strip()
+    with sealed_executable(binary, tool, digest) as fd:
+        try:
+            output = subprocess.check_output([f'/proc/self/fd/{fd}', '--version'], text=True, env=env,
+                                             timeout=20, pass_fds=(fd,), stderr=subprocess.PIPE).strip()
+        except OSError as error:
+            if error.errno in (errno.ENOEXEC, errno.ELIBBAD):
+                raise VerifiedExecRefusal(str(error)) from error
+            raise
     expected = version if tool == 'claude' else 'omp/' + version.split('-')[0]
     if output.split()[:1] != [expected]:
         raise ValueError(f'{tool} executable reports {output!r}, expected {expected!r}')
 
 
-def cached_executable(tool, version, digest):
+def cache_root():
     root = os.environ.get('LEGION_HARNESS_CACHE_DIR') or str(
         Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'legion-harness')
-    return Path(root).resolve() / tool / version / digest / tool
+    return Path(root).resolve()
+
+
+def cached_executable(tool, version, digest):
+    return cache_root() / tool / version / digest / tool
+
+
+def prune_cache(root, keep):
+    tool = keep.name
+    others = (path for path in (root / tool).glob(f'*/*/{tool}') if path != keep and path.is_file())
+    ordered = sorted(others, key=lambda path: path.stat().st_mtime_ns, reverse=True)
+    for expired in ordered[1:]:
+        expired.unlink()
 
 
 def resolve(tool, version, expected, cache_url=None, *, verify=True):
@@ -148,7 +183,7 @@ def resolve(tool, version, expected, cache_url=None, *, verify=True):
                 raise ValueError(f'{tool} {version} executable digest mismatch: received {actual}, selected {expected}')
             received.chmod(0o555)
             if verify:
-                verify_version(received, tool, version)
+                verify_version(received, tool, version, expected)
             received.replace(target)
     return target, version, actual, cache
 
@@ -166,6 +201,7 @@ class CacheServer(http.server.ThreadingHTTPServer):
 
     def __init__(self, address):
         self.requests = threading.BoundedSemaphore(32)
+        self.fills = {tool: threading.Lock() for tool in ('omp', 'claude')}
         super().__init__(address, CacheRequest)
 
     def process_request(self, request, address):
@@ -189,24 +225,45 @@ class CacheServer(http.server.ThreadingHTTPServer):
 class CacheRequest(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/readyz':
+            try:
+                if not self.server.artifacts():
+                    raise ValueError('no configured harnesses')
+                root = cache_root()
+                root.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryFile(dir=root) as probe:
+                    probe.write(b'ready')
+                    probe.flush()
+            except (OSError, ValueError) as error:
+                self.log_error('harness cache is not ready: %s', error)
+                self.send_error(503, 'harness cache mounts unavailable')
+                return
             self.send_response(204)
             self.end_headers()
             return
-        try:
-            selected = self.server.artifacts().get(self.path)
-            if selected is None:
-                path, version, actual, cache = self.previous()
-                if path is None:
-                    self.send_error(404)
-                    return
-            else:
-                path, version, actual, cache = resolve(*selected, verify=False)
-        except (OSError, ValueError, tarfile.TarError, LookupError, subprocess.SubprocessError) as error:
-            self.log_error('harness cache fill failed: %s', error)
-            self.send_error(502, 'configured harness artifact unavailable')
-            return
-        self.log_message('release=%s executable_sha256=%s cache=%s', version, actual, cache)
-        with path.open('rb') as binary:
+        with contextlib.ExitStack() as resources:
+            try:
+                selected = self.server.artifacts().get(self.path)
+                if selected is None:
+                    path, version, actual, cache = self.previous()
+                    if path is None:
+                        self.send_error(404)
+                        return
+                    binary = resources.enter_context(open_executable(path))
+                else:
+                    with self.server.fills[selected[0]]:
+                        path, version, actual, cache = resolve(*selected, verify=False)
+                        binary = resources.enter_context(open_executable(path))
+                        os.utime(path, None)
+                        if cache == 'download':
+                            prune_cache(cache_root(), path)
+            except FileNotFoundError:
+                self.send_error(404)
+                return
+            except (OSError, ValueError, tarfile.TarError, LookupError) as error:
+                self.log_error('harness cache fill failed: %s', error)
+                self.send_error(502, 'configured harness artifact unavailable')
+                return
+            self.log_message('release=%s executable_sha256=%s cache=%s', version, actual, cache)
             self.send_response(200)
             self.send_header('Content-Type', 'application/octet-stream')
             self.send_header('Content-Length', str(os.fstat(binary.fileno()).st_size))
@@ -235,27 +292,81 @@ def serve(port):
         server.serve_forever()
 
 
+@contextlib.contextmanager
+def sealed_executable(path, tool, digest):
+    with os.fdopen(os.memfd_create('legion-harness-' + digest, os.MFD_ALLOW_SEALING), 'w+b') as binary:
+        with open_executable(path) as source_file:
+            while chunk := source_file.read(1024 * 1024):
+                if binary.tell() + len(chunk) > MAX_ARCHIVE_BYTES:
+                    raise ValueError(f'{tool} executable exceeds 512 MiB')
+                binary.write(chunk)
+        binary.flush()
+        binary.seek(0)
+        if hashlib.file_digest(binary, 'sha256').hexdigest() != digest:
+            raise ValueError(f'{tool} executable changed before launch')
+        os.fchmod(binary.fileno(), 0o555)
+        fcntl.fcntl(binary.fileno(), fcntl.F_ADD_SEALS,
+                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        yield binary.fileno()
+
+
+def exec_prepared(tool, version, digest, args):
+    given = os.environ.pop('LEGION_HARNESS_PREPARED_FD')
+    if not re.fullmatch('[0-9]+', given) or int(given) < 3:
+        raise ValueError('prepared harness descriptor must be a decimal file descriptor of at least 3')
+    fd = int(given)
+    required = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+    if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & required != required:
+        raise ValueError('prepared harness executable is not sealed')
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARCHIVE_BYTES:
+        raise ValueError('prepared harness executable is no bounded regular file')
+    with os.fdopen(os.dup(fd), 'rb') as binary:
+        binary.seek(0)
+        actual = hashlib.file_digest(binary, 'sha256').hexdigest()
+    if actual != digest:
+        raise ValueError(f'prepared harness executable digest mismatch: received {actual}, selected {digest}')
+    if tool == 'claude':
+        os.environ['DISABLE_AUTOUPDATER'] = '1'
+    print(f'legion harness {tool}: release={version} executable_sha256={actual} cache=prepared', file=sys.stderr)
+    if args[:1] == ['--']:
+        args.pop(0)
+    os.set_inheritable(fd, False)
+    os.execve(fd, [tool, *args], os.environ)
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == 'serve':
         serve(sys.argv[2])
         return
     if len(sys.argv) < 2 or sys.argv[1] not in ('omp', 'claude'):
-        sys.exit('usage: harness-runtime.py {omp|claude} [--path|-- ARGS...]')
+        sys.exit('usage: harness-runtime.py {omp|claude} [--path|--verify|-- ARGS...]')
     tool, *args = sys.argv[1:]
     try:
         version, digest = selection(tool)
+        if 'LEGION_HARNESS_PREPARED_FD' in os.environ and args not in (['--path'], ['--prepare-path'], ['--verify']):
+            exec_prepared(tool, version, digest, args)
+            return
         key = 'OMP' if tool == 'omp' else 'CLAUDE'
         cache_url = os.environ.get('LEGION_HARNESS_CACHE_URL') if os.environ.get(f'LEGION_HARNESS_{key}_VERSION') else None
-        path, version, digest, cache = resolve(tool, version, digest, cache_url)
+        path, version, digest, cache = resolve(tool, version, digest, cache_url,
+                                               verify=args not in (['--prepare-path'], ['--verify']))
         print(f'legion harness {tool}: release={version} executable_sha256={digest} cache={cache}', file=sys.stderr)
-        if args == ['--path']:
+        if args in (['--path'], ['--prepare-path']):
             print(path)
+        elif args == ['--verify']:
+            verify_version(path, tool, version, digest)
+            print(f'legion harness verified: {tool} {version} {digest}')
         else:
             if args[:1] == ['--']:
                 args.pop(0)
             if tool == 'claude':
                 os.environ['DISABLE_AUTOUPDATER'] = '1'
-            os.execv(path, [str(path), *args])
+            with sealed_executable(path, tool, digest) as fd:
+                os.execve(fd, [str(path), *args], os.environ)
+    except VerifiedExecRefusal as error:
+        print(f'legion harness {tool}: {error}', file=sys.stderr)
+        sys.exit(KERNEL_EXEC_REFUSED if args == ['--verify'] else 1)
     except (OSError, ValueError, tarfile.TarError, LookupError, subprocess.SubprocessError) as error:
         sys.exit(f'legion harness {tool}: {error}')
 

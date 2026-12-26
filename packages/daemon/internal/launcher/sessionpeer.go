@@ -2,8 +2,11 @@ package launcher
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -91,6 +94,22 @@ func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (strin
 	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
 		return "", nil
 	}
+	digest := shimwire.EnvValue(env, "LEGION_HARNESS_OMP_SHA256")
+	if digest == "" && command.AgentExecutable == shimwire.DefaultOMPExecutable {
+		installed, err := runtimeOMP()
+		if err != nil {
+			return "", err
+		}
+		if installed != nil {
+			digest = installed.SHA256
+		}
+	}
+	if digest != "" {
+		if raw, err := hex.DecodeString(digest); err != nil || len(raw) != sha256.Size || strings.ToLower(digest) != digest {
+			return "", errors.New("the selected Oh My Pi executable must name a lowercase SHA-256")
+		}
+		return harnessMemfdPrefix + digest + harnessMemfdSuffix, nil
+	}
 	switch {
 	case command.AgentExecutable == "":
 		return "", errors.New("an Oh My Pi start with the session writer token must name the agent's executable (agentExecutable), and this start names none")
@@ -123,7 +142,7 @@ func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.found {
-		agent, err := p.findAgent(active.pid)
+		agent, err := p.findAgent(active.pid, active.harness)
 		if err != nil {
 			return err
 		}
@@ -139,6 +158,9 @@ func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 	if start != p.start {
 		return fmt.Errorf("pid %d is another process now: it started at %d, and the agent of generation %d started at %d",
 			p.pid, start, p.generation, p.start)
+	}
+	if active.harness != nil && !active.harness.matches(p.proc, p.pid) {
+		return fmt.Errorf("pid %d no longer runs the prepared executable of generation %d", p.pid, p.generation)
 	}
 	if p.m.cfg.MicroVM {
 		return p.requireNotDumpable()
@@ -176,7 +198,7 @@ func ownerOf(path string) (uint32, error) {
 	return 0, fmt.Errorf("stat %s answered %T, not the *syscall.Stat_t of a Unix build", path, info.Sys())
 }
 
-func (p *sessionPeer) findAgent(roleInit int) (*memoryguard.Process, error) {
+func (p *sessionPeer) findAgent(roleInit int, harness *preparedHarness) (*memoryguard.Process, error) {
 	t, err := memoryguard.Scan(p.proc)
 	if err != nil {
 		return nil, fmt.Errorf("read the process table: %v", err)
@@ -186,10 +208,35 @@ func (p *sessionPeer) findAgent(roleInit int) (*memoryguard.Process, error) {
 		return nil, fmt.Errorf("the role-init of generation %d, pid %d, is not in the process table", p.generation, roleInit)
 	}
 	shim := roleShim(t, init, p.shim)
+	if isShim(p.shim, init) {
+		shim = init
+	}
 	if shim == nil {
 		return nil, fmt.Errorf("the role-init of generation %d, pid %d, has no shim", p.generation, roleInit)
 	}
+	if harness != nil {
+		if agent := preparedRoleAgent(t, shim, p.shim, p.proc, harness); agent != nil {
+			return agent, nil
+		}
+		return nil, fmt.Errorf("the shim of generation %d has no child executing the prepared artifact", p.generation)
+	}
 	if agent := roleAgent(t, shim, p.agent); agent != nil {
+		if digest, sealed := strings.CutPrefix(p.agent, harnessMemfdPrefix); sealed {
+			digest = strings.TrimSuffix(digest, harnessMemfdSuffix)
+			executable, err := os.Open(processExecutable(p.proc, agent.PID))
+			if err != nil {
+				return nil, fmt.Errorf("read the selected agent's executable: %w", err)
+			}
+			defer executable.Close()
+			hash := sha256.New()
+			size, err := io.Copy(hash, io.LimitReader(executable, maxExecutableSize+1))
+			if err != nil {
+				return nil, fmt.Errorf("hash the selected agent's executable: %w", err)
+			}
+			if size > maxExecutableSize || hex.EncodeToString(hash.Sum(nil)) != digest {
+				return nil, errors.New("the agent's actual executable does not match the selected SHA-256")
+			}
+		}
 		return agent, nil
 	}
 	return nil, fmt.Errorf("the shim of generation %d, pid %d, has no direct child that runs %s", p.generation, shim.PID, p.agent)

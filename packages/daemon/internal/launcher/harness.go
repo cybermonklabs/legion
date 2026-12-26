@@ -1,0 +1,163 @@
+package launcher
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
+
+const harnessDefaults = "/opt/legion/harness-defaults"
+const harnessMemfdPrefix = "/memfd:legion-harness-"
+const harnessMemfdSuffix = " (deleted)"
+
+func processExecutable(proc string, pid int) string {
+	return filepath.Join(proc, strconv.Itoa(pid), "exe")
+}
+
+const maxExecutableSize = 512 << 20
+
+func runtimeOMP() (*shimwire.HarnessIdentity, error) {
+	if _, err := os.Stat(filepath.Join(harnessDefaults, "runtime")); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(harnessDefaults, "omp"))
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) != 2 {
+		return nil, errors.New("runtime image has no complete default Oh My Pi executable identity")
+	}
+	h := &shimwire.HarnessIdentity{Tool: "omp", Version: fields[0], SHA256: fields[1]}
+	return h, h.Validate()
+}
+
+func selectedHarness(tool string, env []string) (shimwire.HarnessIdentity, error) {
+	selected, err := shimwire.HarnessSelections(env)
+	if err != nil {
+		return shimwire.HarnessIdentity{}, err
+	}
+	for _, h := range selected {
+		if h.Tool == tool {
+			return h, nil
+		}
+	}
+	return shimwire.HarnessIdentity{}, nil
+}
+
+func startHarnessTool(env []string) string {
+	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
+		return "claude"
+	}
+	return "omp"
+}
+
+type preparedHarness struct {
+	request shimwire.LauncherPrepareHarness
+	file    *os.File
+	info    os.FileInfo
+}
+
+func (p *preparedHarness) close() {
+	if p != nil {
+		_ = p.file.Close()
+	}
+}
+
+func (p *preparedHarness) matches(proc string, pid int) bool {
+	info, err := os.Stat(processExecutable(proc, pid))
+	return err == nil && os.SameFile(p.info, info)
+}
+
+func (m *manager) prepareHarness(ctx context.Context, command shimwire.LauncherPrepareHarness, defaultOMP *shimwire.HarnessIdentity) (*preparedHarness, shimwire.LauncherPrepareHarnessResult) {
+	answer := shimwire.LauncherPrepareHarnessResult{ID: command.ID}
+	refuse := func(err error) (*preparedHarness, shimwire.LauncherPrepareHarnessResult) {
+		answer.Error = err.Error()
+		return nil, answer
+	}
+	if err := command.Validate(); err != nil {
+		return refuse(err)
+	}
+	selected, _ := selectedHarness(command.Harness.Tool, command.Env)
+	if selected.Tool == "" && (defaultOMP == nil || *defaultOMP != command.Harness) {
+		return refuse(errors.New("the image does not declare this default Oh My Pi executable"))
+	}
+	m.mu.Lock()
+	stale := command.Generation <= m.lastStop || m.lastExit != nil && command.Generation <= m.lastExit.Generation || m.child != nil && command.Generation <= m.child.generation
+	m.mu.Unlock()
+	if stale {
+		return refuse(fmt.Errorf("cannot prepare generation %d after it started or ended", command.Generation))
+	}
+	path := m.cfg.harnessRuntime
+	if path == "" {
+		path = shimwire.HarnessRuntimeExecutable
+	}
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(bounded, path, command.Harness.Tool, "--prepare-path")
+	cmd.Env = mergeEnv(withoutHarnessSelection(os.Environ()), command.Env)
+	cmd.Stderr = m.stderr
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return refuse(fmt.Errorf("prepare %s %s in this pod: %w", command.Harness.Tool, command.Harness.Version, err))
+	}
+	artifact := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(artifact) || strings.ContainsAny(artifact, "\r\n") {
+		return refuse(errors.New("harness runtime returned no absolute executable path"))
+	}
+	file, info, err := sealHarness(artifact, command.Harness.SHA256)
+	if err != nil {
+		return refuse(fmt.Errorf("seal %s %s for generation %d: %w", command.Harness.Tool, command.Harness.Version, command.Generation, err))
+	}
+	if err := bounded.Err(); err != nil {
+		_ = file.Close()
+		return refuse(err)
+	}
+	answer.OK, answer.Harness = true, command.Harness
+	return &preparedHarness{request: command, file: file, info: info}, answer
+}
+
+func withoutHarnessSelection(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		return shimwire.HarnessSelectionVariable(name) || name == shimwire.PreparedHarnessFDVariable || name == shimwire.HarnessConfigFileVariable
+	})
+}
+
+func (p *preparedHarness) checkStart(command shimwire.LauncherStart) error {
+	if p == nil || command.PreparedHarness != p.request.ID || command.Generation != p.request.Generation {
+		return errors.New("the launcher holds no matching harness preparation for this generation")
+	}
+	tool := startHarnessTool(command.Env)
+	want, err := selectedHarness(tool, command.Env)
+	if err != nil {
+		return err
+	}
+	if want == (shimwire.HarnessIdentity{}) && tool == "omp" && command.AgentExecutable == shimwire.DefaultOMPExecutable {
+		defaultOMP, err := runtimeOMP()
+		if err != nil {
+			return err
+		}
+		if defaultOMP != nil {
+			want = *defaultOMP
+		}
+	}
+	if want != p.request.Harness {
+		return errors.New("the start names a different harness from the prepared executable")
+	}
+	return nil
+}

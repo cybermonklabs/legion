@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -61,11 +62,26 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
 	ctx = launching(ctx)
-	l, err := r.prepare(spec)
+	preflight, _ := ctx.Value(harnessStartKey{}).(*harnessStart)
+	var snapshot [][]corev1.EnvVar
+	if preflight != nil && preflight.generation == spec.Generation && preflight.claim == spec.Claim {
+		snapshot = append(snapshot, preflight.selection)
+	} else {
+		preflight = nil
+	}
+	previousUntouched := true
+	defer func() {
+		if failed != nil && previousUntouched && preflight != nil && preflight.id != "" {
+			failed = &runtime.HarnessStartPreserved{Previous: preflight.previous, Cause: failed}
+		}
+	}()
+	l, err := r.prepare(spec, snapshot...)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	r.forget(spec.Claim)
+	if err := r.validateHarnesses(ctx, l.harnesses); err != nil {
+		return runtime.Locator{}, fmt.Errorf("launch %s: check its selected harnesses before relaunch: %w", spec.Claim, err)
+	}
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
@@ -326,15 +342,20 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		l.spec.Plugins = r.plugins
 	}
 	if replace {
+		if r.selectedHarnessKeepsLivePod(l, pod, preflight) {
+			return fail("replace its pod", errors.New("a selected harness must be prepared in the replacement pod; the live pod still has a running generation"))
+		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
+		r.forget(spec.Claim)
 		taken := r.launchTaken(bounded, l, s, pod, kind, replacement, took, live)
 		if taken != nil && r.launchTakes != nil {
 			if err := r.launchTakes(bounded, *taken); err != nil {
 				return fail("record what its replacement takes", err)
 			}
 		}
+		previousUntouched = false
 		switch {
 		case live:
 			suspended, err := r.suspendDisplacing(bounded, s, pod, kind)
@@ -420,6 +441,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
 	defer cancel()
 	if ended {
+		r.forget(spec.Claim)
 		r.join(loc)
 		return loc, nil
 	}
@@ -428,10 +450,46 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
 	}
+	preparingLauncher, err := r.launchers.await(starting, spec.Claim, string(pod.UID))
+	if err != nil {
+		return fail("read its role launcher's capabilities", err)
+	}
+	harness, err := r.launchHarness(l.harnesses, l.spec.Backend, preparingLauncher.defaultOMP)
+	if err != nil {
+		return fail("read its selected harness", err)
+	}
+	var preparation string
+	if preflight != nil && preflight.id != "" && (harness == nil || preflight.harness != *harness) {
+		return fail("use its prepared executable", errors.New("the role's selected harness changed during the start"))
+	}
+	var replaceEarlier *shimwire.LauncherStop
+	if harness != nil {
+		l.prepareDefaultOMP = !l.runsClaude() && !l.selectedHarness("OMP")
+		if preflight != nil && sameHarnessLauncher(preflight.session, preparingLauncher) && preflight.harness == *harness {
+			preparation = preflight.id
+		} else {
+			preparation, err = r.launchers.prepareHarness(starting, preparingLauncher, spec.Generation, *harness, r.harnessFetchEnvironment(l.harnesses))
+			if err != nil {
+				return fail("prepare its selected executable", err)
+			}
+		}
+		defer func() {
+			if failed != nil {
+				r.launchers.discardHarness(ctx, preparingLauncher, spec.Generation, preparation)
+			}
+		}()
+	} else {
+		r.forget(spec.Claim)
+	}
 	if state, connected := r.launchers.state(spec.Claim, string(pod.UID)); connected && state.Child != nil && state.Child.Generation < spec.Generation {
-		stale := state.Child.Generation
-		if err := r.launchers.stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
-			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
+		stop := r.stopFrame(state.Child.Generation)
+		if preparation != "" {
+			replaceEarlier = &stop
+		} else {
+			previousUntouched = false
+			if err := r.launchers.stop(starting, spec.Claim, string(pod.UID), stop); err != nil {
+				return fail(fmt.Sprintf("stop its earlier generation %d", stop.Generation), err)
+			}
 		}
 	}
 	carried := l.secrets[dispatchTokenKey] != ""
@@ -499,15 +557,29 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
+	if preparation != "" && !sameHarnessLauncher(preparingLauncher, session) {
+		return fail("use its prepared executable", errors.New("the role launcher changed after preparing it"))
+	}
 	command := launcherCommand(l, r)
+	command.PreparedHarness, command.Replace = preparation, replaceEarlier
+	if preparation != "" {
+		command.ID += "-" + preparation
+	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
 	}
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
 		return fail("record its pod with its kept volume", err)
 	}
+	previousUntouched = false
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
+	}
+	if preflight != nil && preparation == preflight.id {
+		preflight.used = true
+	}
+	if preparation != "" {
+		r.forget(spec.Claim)
 	}
 	if l.kept != nil && len(l.kept.leftOut) > 0 {
 		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced",
@@ -518,6 +590,133 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	r.launchedDispatchToken(loc, carried)
 	r.join(loc)
 	return loc, nil
+}
+
+type harnessStartKey struct{}
+
+type harnessStart struct {
+	claim      claim.Token
+	generation uint64
+	selection  []corev1.EnvVar
+	previous   runtime.Locator
+	session    *launcherSession
+	harness    shimwire.HarnessIdentity
+	id         string
+	used       bool
+}
+
+// PrepareHarnessStart holds the selected executable before supervision retires the current generation.
+func (r *Runtime) PrepareHarnessStart(ctx context.Context, previous runtime.Locator, generation uint64, backend func(context.Context) (runtime.Backend, error)) (func(context.Context) context.Context, func(), error) {
+	selection, err := r.harnessEnvironment()
+	if err != nil {
+		return nil, nil, err
+	}
+	held := &harnessStart{claim: previous.Claim, previous: previous, generation: generation, selection: selection}
+	apply := func(ctx context.Context) context.Context { return context.WithValue(ctx, harnessStartKey{}, held) }
+	if previous.Sandbox == nil {
+		return apply, nil, nil
+	}
+	pod := r.storedPod(previous.Sandbox.Name)
+	if pod == nil || string(pod.UID) != previous.Sandbox.PodUID {
+		return apply, nil, nil
+	}
+	r.launchers.mu.Lock()
+	session := r.launchers.sessions[previous.Claim]
+	r.launchers.mu.Unlock()
+	if len(selection) == 0 && (session == nil || session.defaultOMP == nil) {
+		return apply, nil, nil
+	}
+	if err := r.validateHarnesses(ctx, selection); err != nil {
+		return nil, nil, fmt.Errorf("check the replacement's selected harnesses: %w", err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, r.bootTimeout)
+	defer cancel()
+	session, err = r.launchers.await(bounded, previous.Claim, previous.Sandbox.PodUID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the current role launcher before preparing its replacement: %w", err)
+	}
+	tool, err := backend(bounded)
+	if err != nil {
+		return nil, nil, err
+	}
+	harness, err := r.launchHarness(selection, tool, session.defaultOMP)
+	if err != nil || harness == nil {
+		return apply, nil, err
+	}
+	id, err := r.launchers.prepareHarness(bounded, session, generation, *harness, r.harnessFetchEnvironment(selection))
+	if err != nil {
+		return nil, nil, fmt.Errorf("prepare the replacement's selected executable: %w", err)
+	}
+	held.session, held.harness, held.id = session, *harness, id
+	return apply, func() {
+		if !held.used {
+			r.launchers.discardHarness(ctx, session, generation, id)
+		}
+	}, nil
+}
+
+func (r *Runtime) launchHarness(selection []corev1.EnvVar, backend runtime.Backend, defaultOMP *shimwire.HarnessIdentity) (*shimwire.HarnessIdentity, error) {
+	selects, err := shimwire.HarnessSelections(r.harnessFetchEnvironment(selection))
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range selects {
+		if h.Tool == string(runtime.Of(backend)) {
+			return &h, nil
+		}
+	}
+	if runtime.Of(backend) == runtime.BackendOmp && r.agent[0] == shimwire.DefaultOMPExecutable {
+		return defaultOMP, nil
+	}
+	return nil, nil
+}
+
+func (r *Runtime) harnessFetchEnvironment(selection []corev1.EnvVar) []string {
+	var env []string
+	for _, entry := range selection {
+		env = append(env, entry.Name+"="+entry.Value)
+	}
+	for _, name := range []string{"LEGION_HARNESS_CACHE_URL", "LEGION_HARNESS_CACHE_DIR", "LEGION_HARNESS_OMP_MIRROR", "LEGION_HARNESS_CLAUDE_MIRROR"} {
+		if value, set := r.pod.Env[name]; set {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
+}
+
+func sameHarnessLauncher(first, second *launcherSession) bool {
+	return first != nil && second != nil && first.id == second.id && first.podUID == second.podUID
+}
+
+func (r *Runtime) selectedHarnessKeepsLivePod(l launch, pod *corev1.Pod, preflight *harnessStart) bool {
+	if pod == nil || terminal(pod) {
+		return false
+	}
+	var defaultOMP bool
+	if preflight != nil && preflight.id != "" && preflight.previous.Sandbox != nil && preflight.previous.Sandbox.PodUID == string(pod.UID) {
+		defaultOMP = preflight.harness.Tool == "omp"
+		state, connected := r.launchers.state(l.spec.Claim, string(pod.UID))
+		if !connected || state.Child != nil {
+			return true
+		}
+	}
+	if !defaultOMP && !l.selectedHarness(strings.ToUpper(string(runtime.Of(l.spec.Backend)))) {
+		return false
+	}
+	r.launchers.mu.Lock()
+	defer r.launchers.mu.Unlock()
+	for _, session := range r.launchers.sessions {
+		if session.podUID != string(pod.UID) {
+			continue
+		}
+		session.mu.Lock()
+		running := session.state.Child != nil
+		session.mu.Unlock()
+		if running {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) bool {

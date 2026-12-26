@@ -3,19 +3,27 @@
 package launcher
 
 import (
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
@@ -203,6 +211,218 @@ func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	}
 	if dumpableAsTheCheckReads(t, agent.PID) {
 		t.Errorf("the agent, pid %d, of a microVM pod's generation is dumpable; want its preload's stand-in to have made it not dumpable", agent.PID)
+	}
+}
+
+func TestASealedRolesExecutableKeepsTheWriterAndMemoryIdentity(t *testing.T) {
+	t.Parallel()
+	for _, microVM := range []bool{false, true} {
+		t.Run(fmt.Sprintf("microVM=%t", microVM), func(t *testing.T) {
+			if microVM && !inMicroVMStage(t) {
+				return
+			}
+			g := startPeerGenerationUsing(t, microVM, true)
+			defer g.release()
+			table, agent := g.requireAgentAdmittedAndChildRefused()
+			g.m.mu.Lock()
+			active := g.m.child
+			harness := active.harness
+			g.m.mu.Unlock()
+			if harness == nil || !harness.matches("/proc", agent.PID) {
+				t.Fatal("the SQL writer is not executing the launcher's verified sealed executable")
+			}
+			init, _ := table.Get(active.pid)
+			shim := roleShim(table, init, g.exe)
+			found := preparedRoleAgent(table, shim, g.exe, "/proc", harness)
+			if found == nil || found.PID != agent.PID {
+				t.Fatalf("the memory classifier found %v, want admitted agent pid %d", found, agent.PID)
+			}
+			if !strings.HasPrefix(agent.Exe, harnessMemfdPrefix) {
+				t.Fatalf("the writer executes %s, want a sealed executable", agent.Exe)
+			}
+		})
+	}
+}
+
+func TestPreparingTheReplacementLeavesTheOldProcessUntilVerifiedStart(t *testing.T) {
+	t.Parallel()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(sleep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cached, helper := filepath.Join(dir, "cached"), filepath.Join(dir, "helper")
+	if err := os.WriteFile(cached, body, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(helper, []byte(fmt.Sprintf("#!/bin/sh\n[ \"$1 $2\" = 'omp --prepare-path' ] || exit 2\nprintf '%%s\\n' %q\n", cached)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var storeDown atomic.Bool
+	dialer := &sessionDialer{addr: idleUpstream(t), check: func() error {
+		if storeDown.Load() {
+			return errors.New("the session database refused the candidate")
+		}
+		return nil
+	}}
+	g := newSessionRig(t, Config{harnessRuntime: helper, SessionDatabase: testDatabase, SessionDialer: dialer.build})
+	old := shimwire.LauncherStart{ID: "old", Generation: 1, Argv: []string{sleep, "600"}, Files: map[string]string{"old": "old generation file"}}
+	if result := g.start(old); !result.OK || g.latest.Child == nil {
+		t.Fatalf("earlier process did not start: %+v", result)
+	}
+	pid := g.latest.Child.PID
+	assertOld := func() {
+		t.Helper()
+		if g.latest.Child == nil || g.latest.Child.PID != pid {
+			t.Fatalf("launcher state = %+v, want old process %d", g.latest, pid)
+		}
+		if executable, err := os.Readlink(processExecutable("/proc", pid)); err != nil || filepath.Base(executable) != "sleep" {
+			t.Fatalf("earlier process %d no longer runs sleep: %q, %v", pid, executable, err)
+		}
+		if file, err := os.ReadFile(filepath.Join(g.generationDir(1), "old")); err != nil || string(file) != "old generation file" {
+			t.Fatalf("the earlier process's file changed: %q, %v", file, err)
+		}
+		conn, err := net.Dial("unix", filepath.Join(g.generationDir(1), ompsessions.SocketName))
+		if err != nil {
+			t.Fatalf("the earlier process's session proxy stopped: %v", err)
+		}
+		_ = conn.Close()
+	}
+	want := shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
+	wrong := want
+	wrong.SHA256 = strings.Repeat("a", 64)
+	if got := g.answer(shimwire.LauncherPrepareHarness{ID: "wrong", Generation: 2, Harness: wrong, Env: wrong.Environment()}).(shimwire.LauncherPrepareHarnessResult); got.OK || !strings.Contains(got.Error, "does not match the selected SHA-256") {
+		t.Fatalf("preparing wrong bytes answered %+v", got)
+	}
+	assertOld()
+	candidate := shimwire.LauncherStart{ID: "missing-preparation", Generation: 2, Argv: []string{"/proc/self/fd/3", "600"},
+		Env: want.Environment(), PreparedHarness: "wrong", Replace: &shimwire.LauncherStop{ID: "replace-1", Generation: 1, GraceMs: 1000}}
+	if got := g.start(candidate); got.OK {
+		t.Fatalf("unprepared replacement answered %+v", got)
+	}
+	assertOld()
+	storeDown.Store(true)
+	if got := g.answer(shimwire.LauncherPrepareHarness{ID: "store-down", Generation: 2, Harness: want, Env: want.Environment()}).(shimwire.LauncherPrepareHarnessResult); !got.OK {
+		t.Fatalf("preparing the executable with the store down answered %+v", got)
+	}
+	candidate.ID, candidate.PreparedHarness = "refused-by-database", "store-down"
+	if got := g.start(candidate); got.OK || got.PreservedGeneration != 1 {
+		t.Fatalf("replacement refused by the session store answered %+v", got)
+	}
+	assertOld()
+	if _, err := os.Lstat(g.generationDir(2)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("candidate left files or a session proxy behind: %v", err)
+	}
+	storeDown.Store(false)
+	if got := g.answer(shimwire.LauncherPrepareHarness{ID: "right", Generation: 2, Harness: want, Env: want.Environment()}).(shimwire.LauncherPrepareHarnessResult); !got.OK || got.Harness != want {
+		t.Fatalf("preparing the selected bytes answered %+v", got)
+	}
+	assertOld()
+	if err := os.WriteFile(cached, []byte("wrong executable"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = g.conn.Close()
+	g.accept()
+	assertOld()
+	candidate.ID, candidate.PreparedHarness = "replace", "right"
+	if got := g.start(candidate); !got.OK || g.latest.Child.Generation != 2 {
+		t.Fatalf("start with prepared bytes answered %+v, state %+v", got, g.latest)
+	}
+	conn, err := net.Dial("unix", filepath.Join(g.generationDir(2), ompsessions.SocketName))
+	if err != nil {
+		t.Fatalf("the replacement could not open its final session socket: %v", err)
+	}
+	_ = conn.Close()
+	process := g.latest.Child.PID
+	testwait.Eventually(t, "generation 2 to exec the prepared executable", func() bool {
+		actual, err := os.ReadFile(processExecutable("/proc", process))
+		return err == nil && sha256.Sum256(actual) == sha256.Sum256(body)
+	})
+}
+
+func TestACommittedPreparedStartFinishesAfterADaemonReconnect(t *testing.T) {
+	t.Parallel()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(sleep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cached, helper := filepath.Join(dir, "cached"), filepath.Join(dir, "helper")
+	if err := os.WriteFile(cached, body, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(helper, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q\n", cached)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := ownToken("launcher-token")
+	endpoint := listenForLauncher(t, token)
+	managers, err := newManagers(Config{Connect: "tcp://" + endpoint.Addr().String(), Token: token,
+		Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t),
+		Stderr: &lockedBuffer{}, StopGrace: time.Second, harnessRuntime: helper}, &pidGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := managers[0]
+	t.Cleanup(m.stopActive)
+	marks := make(chan startMark, 2)
+	m.childStarting = func(mark startMark) { marks <- mark }
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	served := make(chan error, 2)
+	accept := func() *roleConn {
+		go func() { _, err := m.serve(ctx, endpoint.Addr().String()); served <- err }()
+		g := acceptRole(t, endpoint)
+		g.acknowledge()
+		return g
+	}
+	g := accept()
+	began, stopping, release := filepath.Join(dir, "began"), filepath.Join(dir, "stopping"), filepath.Join(dir, "release")
+	old := shimwire.LauncherStart{ID: "old", Generation: 1, Argv: []string{"/bin/sh", "-c",
+		`trap 'touch "$1"; while [ ! -f "$2" ]; do sleep 0.01; done; exit 0' TERM; touch "$3"; while :; do sleep 0.01; done`,
+		"wait-at-stop", stopping, release, began}}
+	if got := g.start(old); !got.OK {
+		t.Fatalf("start old generation: %+v", got)
+	}
+	testwait.Receive(t, "the old launch's start mark", marks)
+	testwait.Eventually(t, "the old generation to install its TERM handler", func() bool {
+		_, err := os.Stat(began)
+		return err == nil
+	})
+	want := shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
+	if got := g.answer(shimwire.LauncherPrepareHarness{ID: "selected", Generation: 2, Harness: want, Env: want.Environment()}).(shimwire.LauncherPrepareHarnessResult); !got.OK {
+		t.Fatalf("prepare: %+v", got)
+	}
+	credential := credentialFor("ghs_fixture", 3*time.Second)
+	candidate := shimwire.LauncherStart{ID: "candidate", Generation: 2, Argv: []string{"/proc/self/fd/3", "600"},
+		Env:              append(want.Environment(), "LEGION_GH_OWNERS_DIR="+credentialFiles(t, "ghs_fixture", "implement")),
+		GitHubCredential: credential,
+		PreparedHarness:  "selected", Replace: &shimwire.LauncherStop{ID: "stop-old", Generation: 1, GraceMs: 10000}}
+	g.send(candidate)
+	testwait.Eventually(t, "the selected start to cross the old-stop commit", func() bool {
+		_, err := os.Stat(stopping)
+		return err == nil
+	})
+	_ = g.conn.Close()
+	mark := testwait.Receive(t, "the candidate's start mark", marks)
+	testwait.Returns(t, "the launcher to read the disconnected daemon's EOF", func() { <-mark.connectionEnded })
+	testwait.Eventually(t, "the already-satisfied credential wait deadline to pass during drain", func() bool {
+		return time.Since(mark.received) >= time.Duration(credential.WaitMs)*time.Millisecond
+	})
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the first launcher connection to return", served)
+	g = accept()
+	if got := g.start(candidate); !got.OK || g.latest.Child == nil || g.latest.Child.Generation != 2 {
+		t.Fatalf("replayed prepared start after the stop commit: %+v, state %+v", got, g.latest)
 	}
 }
 

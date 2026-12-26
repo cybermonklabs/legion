@@ -204,6 +204,10 @@ func (k *claudeKeeper) takeSeams(cfg Config) {
 }
 
 func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) error {
+	return k.openForStart(parent, conn, true)
+}
+
+func (k *claudeKeeper) openForStart(parent context.Context, conn *ompsessions.Conn, restore bool) error {
 	if k == nil {
 		closeSessions(conn)
 		return nil
@@ -221,6 +225,82 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 		}
 	}
 	k.conn = conn
+	if !restore {
+		return k.checkRestoreForStart(ctx)
+	}
+	return k.restoreForStart(ctx)
+}
+
+func (k *claudeKeeper) checkRestoreForStart(ctx context.Context) error {
+	if k.transcript.path == "" {
+		return nil
+	}
+	restoreTranscript := false
+	for _, f := range [...]*keptFile{k.transcript, k.record} {
+		row, found, err := ompsessions.Read(ctx, k.conn, f.path)
+		if err != nil {
+			return fmt.Errorf("keep Claude Code session %s: read %s before replacement: %w", k.session, f.path, err)
+		}
+		if !found {
+			continue
+		}
+		replace, _, err := restoresFile(f.path, row)
+		if err == nil && replace {
+			err = checkRestoreDirectory(filepath.Dir(f.path), true)
+		}
+		if err != nil {
+			return fmt.Errorf("keep Claude Code session %s: restore %s before replacement: %w", k.session, f.path, err)
+		}
+		if f == k.transcript {
+			restoreTranscript = replace
+		}
+	}
+	marker := k.transcript.path + SavedMarkerSuffix
+	info, err := os.Lstat(marker)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		err = checkRestoreDirectory(filepath.Dir(marker), restoreTranscript)
+	case err == nil && !info.Mode().IsRegular():
+		err = fmt.Errorf("is a %s", rolefile.Kind(info.Mode()))
+	case err == nil:
+		err = unix.Access(marker, unix.W_OK)
+	}
+	if err != nil {
+		return fmt.Errorf("keep Claude Code session %s: check saved marker %s before replacement: %w", k.session, marker, err)
+	}
+	return nil
+}
+
+func checkRestoreDirectory(dir string, create bool) error {
+	for {
+		info, err := os.Stat(dir)
+		switch {
+		case err == nil && info.IsDir():
+			if err := unix.Access(dir, unix.W_OK|unix.X_OK); err != nil {
+				return fmt.Errorf("write in %s: %w", dir, err)
+			}
+			return nil
+		case err == nil:
+			return fmt.Errorf("%s is not a directory", dir)
+		case !create || !errors.Is(err, os.ErrNotExist):
+			return err
+		}
+		if _, linkErr := os.Lstat(dir); linkErr == nil {
+			return err
+		} else if !errors.Is(linkErr, os.ErrNotExist) {
+			return linkErr
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return err
+		}
+		dir = parent
+	}
+}
+
+func (k *claudeKeeper) restoreForStart(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, k.sessions.lookup.bound())
+	defer cancel()
 	if k.transcript.path == "" {
 		return nil
 	}
@@ -258,16 +338,14 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 		return err
 	}
 	f.saved, f.tail = int64(len(row)), lastWindow(row)
-	local, err := readHead(f.path, len(row)+1)
-	switch {
-	case errors.Is(err, os.ErrNotExist) || err == nil && len(local) < len(row) && bytes.HasPrefix(row, local):
+	replace, extends, err := restoresFile(f.path, row)
+	if err != nil || !extends {
+		return err
+	}
+	if replace {
 		if err := writeRestored(f.path, row); err != nil {
 			return err
 		}
-	case err != nil:
-		return err
-	case !bytes.HasPrefix(local, row):
-		return nil
 	}
 	info, err := os.Lstat(f.path)
 	if err != nil {
@@ -276,6 +354,20 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	f.extends = true
 	f.dev, f.ino = fileID(info)
 	return nil
+}
+
+func restoresFile(path string, row []byte) (replace, extends bool, err error) {
+	local, err := readHead(path, len(row)+1)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return true, true, nil
+	case err != nil:
+		return false, false, err
+	case len(local) < len(row) && bytes.HasPrefix(row, local):
+		return true, true, nil
+	default:
+		return false, bytes.HasPrefix(local, row), nil
+	}
 }
 
 func (k *claudeKeeper) run() {

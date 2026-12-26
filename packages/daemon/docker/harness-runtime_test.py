@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import concurrent.futures
+import fcntl
 import hashlib
 import http.server
 import io
@@ -13,6 +14,8 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from unittest.mock import patch
 
 
@@ -34,6 +37,89 @@ def executable(version):
 
 
 class HarnessRuntime(unittest.TestCase):
+    def test_execution_uses_the_bytes_validated_before_exec(self):
+        seal = runpy.run_path(str(SCRIPT))['sealed_executable']
+        good = Path('/usr/bin/true').read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            live = Path(tmp) / 'executable'
+            live.write_bytes(Path('/usr/bin/false').read_bytes())
+            live.chmod(0o755)
+            digest = hashlib.sha256(good).hexdigest()
+            with self.assertRaisesRegex(ValueError, 'changed before launch'):
+                with seal(live, 'omp', digest):
+                    self.fail('changed bytes reached the execution path')
+            live.write_bytes(good)
+            with seal(live, 'omp', digest) as fd:
+                live.write_bytes(Path('/usr/bin/false').read_bytes())
+                self.assertTrue(fcntl.fcntl(fd, fcntl.F_GET_SEALS) & fcntl.F_SEAL_WRITE)
+                result = subprocess.run([f'/proc/self/fd/{fd}'], pass_fds=(fd,), timeout=5)
+                self.assertEqual(result.returncode, 0)
+            self.assertNotEqual(subprocess.run([str(live)], timeout=5).returncode, 0)
+
+    def test_prepared_descriptor_starts_offline_only_with_the_selected_sealed_bytes(self):
+        seal = runpy.run_path(str(SCRIPT))['sealed_executable']
+        digest = hashlib.sha256(Path('/usr/bin/true').read_bytes()).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            def launch(fd, expected):
+                env = dict(os.environ, LEGION_HARNESS_PREPARED_FD=str(fd), LEGION_HARNESS_CACHE_DIR=tmp,
+                           LEGION_HARNESS_OMP_VERSION='1.2.3', LEGION_OMP_MIN_VERSION='1.2.3',
+                           LEGION_HARNESS_OMP_SHA256=expected,
+                           LEGION_HARNESS_OMP_MIRROR='http://127.0.0.1:1', LEGION_HARNESS_CACHE_URL='')
+                return subprocess.run([sys.executable, SCRIPT, 'omp', '--'], pass_fds=(fd,), env=env,
+                                      text=True, capture_output=True, timeout=5)
+            with seal(Path('/usr/bin/true'), 'omp', digest) as fd:
+                wrong = launch(fd, '0' * 64)
+                self.assertNotEqual(wrong.returncode, 0)
+                self.assertIn('digest mismatch', wrong.stderr)
+                prepared = launch(fd, digest)
+                self.assertEqual(prepared.returncode, 0, prepared.stderr)
+            fd = os.memfd_create('unsealed', os.MFD_ALLOW_SEALING)
+            try:
+                os.write(fd, Path('/usr/bin/true').read_bytes())
+                unsealed = launch(fd, digest)
+                self.assertNotEqual(unsealed.returncode, 0)
+                self.assertIn('not sealed', unsealed.stderr)
+            finally:
+                os.close(fd)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_only_a_verified_kernel_exec_refusal_returns_the_terminal_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            version = '1.2.3'
+            for binary, expected_status in ((b'not an executable', 42), (b'#!/bin/sh\nexit 42\n', 1)):
+                digest = hashlib.sha256(binary).hexdigest()
+                cached = Path(tmp) / 'omp' / version / digest / 'omp'
+                cached.parent.mkdir(parents=True)
+                cached.write_bytes(binary)
+                cached.chmod(0o755)
+                env = dict(os.environ, LEGION_HARNESS_CACHE_DIR=tmp, LEGION_HARNESS_OMP_VERSION=version,
+                           LEGION_OMP_MIN_VERSION=version, LEGION_HARNESS_OMP_SHA256=digest)
+                result = subprocess.run([sys.executable, SCRIPT, 'omp', '--verify'], env=env,
+                                        text=True, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, expected_status, result.stderr)
+
+    def test_cache_keeps_the_current_and_previous_version_per_tool(self):
+        module = runpy.run_path(str(SCRIPT))
+        prune = module['prune_cache']
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LEGION_HARNESS_CACHE_DIR=tmp):
+            root = Path(tmp)
+            paths = []
+            for index in range(4):
+                path = module['cached_executable']('omp', f'1.2.{index}', str(index) * 64)
+                path.parent.mkdir(parents=True)
+                path.write_bytes(str(index).encode())
+                os.utime(path, (index + 1, index + 1))
+                paths.append(path)
+            vendor = module['cached_executable']('claude', '2.1.311', 'f' * 64)
+            vendor.parent.mkdir(parents=True)
+            vendor.write_bytes(b'vendor')
+            prune(root, paths[2])
+            self.assertTrue(paths[2].is_file())
+            self.assertTrue(paths[3].is_file())
+            self.assertTrue(vendor.is_file())
+            self.assertFalse(paths[0].exists())
+            self.assertFalse(paths[1].exists())
+
     def test_fetch_reuse_and_rollback(self):
         floor = '18.18.6-sami.20261225-051717'
         next_version = '18.18.6-sami.20261226-171551'
@@ -116,6 +202,14 @@ class HarnessRuntime(unittest.TestCase):
                         regional_thread.start()
                         endpoint = f'http://127.0.0.1:{regional.server_port}'
                         try:
+                            selected.write_text('{')
+                            with self.assertRaises(urllib.error.HTTPError) as refused:
+                                urllib.request.urlopen(endpoint + '/readyz', timeout=5)
+                            self.assertEqual(refused.exception.code, 503)
+                            self.assertFalse(requests)
+                            select(floor, digest)
+                            with urllib.request.urlopen(endpoint + '/readyz', timeout=5) as ready:
+                                self.assertEqual(ready.status, 204)
                             denied = launch(next_version, cache=str(Path(tmp) / 'denied'), cache_url=endpoint)
                             self.assertIn('404', denied.stderr)
                             self.assertFalse(requests)

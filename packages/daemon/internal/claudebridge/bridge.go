@@ -134,6 +134,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path)
+	if cfg.PreparedHarness != nil {
+		cmd.ExtraFiles = []*os.File{cfg.PreparedHarness}
+	}
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -151,7 +154,11 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		return 1, fmt.Errorf("read %s output: %w", cfg.Argv[0], err)
 	}
 	cmd.Stdout = childStdout
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	if cfg.PreparedHarness != nil {
+		_ = cfg.PreparedHarness.Close()
+	}
+	if err != nil {
 		_ = stdout.Close()
 		_ = childStdout.Close()
 		return 1, fmt.Errorf("start %s: %w", cfg.Argv[0], err)

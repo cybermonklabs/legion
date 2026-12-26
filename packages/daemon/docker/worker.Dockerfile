@@ -8,6 +8,8 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 ARG OMP_SHA256=0f819e10e54453fe515e656a6fd2403a2017d6c2436dec60d937768c601ef5a5
+ARG OMP_MIN_VERSION=18.18.6-sami.20261225-051717
+ARG CLAUDE_MIN_VERSION=2.1.311
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -920,6 +922,11 @@ RUN --mount=type=bind,from=tar-checked,source=/out/openat2-enosys,target=/tmp/ta
 
 FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
+ARG OMP_MIN_VERSION
+ARG CLAUDE_MIN_VERSION
+LABEL dev.legion.harness-mode=baked \
+      dev.legion.omp-min-version=${OMP_MIN_VERSION} \
+      dev.legion.claude-code-min-version=${CLAUDE_MIN_VERSION}
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
 RUN set -eu; \
@@ -981,16 +988,17 @@ COPY --from=plugin-deps /opt/omp-plugins /opt/omp-plugins
 COPY --from=tools /opt/omp /opt/omp
 COPY --chmod=0555 packages/daemon/docker/harness-runtime.py /opt/legion/bin/harness-runtime
 COPY --chmod=0555 packages/daemon/docker/omp-runtime.sh /opt/legion/lib/omp-runtime
+COPY --chmod=0555 packages/daemon/docker/claude-runtime.sh /opt/legion/bin/claude-runtime
 RUN --mount=type=bind,source=.omp-pin,target=/tmp/omp-pin \
     --mount=type=bind,source=packages/daemon/docker/claude-code/package.json,target=/tmp/claude-code.json \
     set -eu; \
     pin="$(cat /tmp/omp-pin)"; \
     claude="$(python3 -c 'import json; print(json.load(open("/tmp/claude-code.json"))["dependencies"]["@anthropic-ai/claude-code"])')"; \
-    install -d -m 0755 /opt/omp/harness-defaults; \
+    install -d -m 0755 /opt/legion/harness-defaults; \
     hash="$(sha256sum /opt/omp/bin/omp)"; \
-    printf '%s %s\n' "${pin##*@}" "${hash%% *}" > /opt/omp/harness-defaults/omp; \
-    printf '%s\n' "${pin##*@}" > /opt/omp/harness-defaults/min-omp; \
-    printf '%s\n' "$claude" > /opt/omp/harness-defaults/min-claude
+    printf '%s %s\n' "${pin##*@}" "${hash%% *}" > /opt/legion/harness-defaults/omp; \
+    printf '%s\n' "$OMP_MIN_VERSION" > /opt/legion/harness-defaults/min-omp; \
+    printf '%s\n' "$CLAUDE_MIN_VERSION" > /opt/legion/harness-defaults/min-claude
 COPY --chmod=555 packages/daemon/docker/legion-testpg /usr/local/bin/legion-testpg
 RUN install -m 0444 -o root -g root /dev/null /var/run/legion/testpg.log
 RUN /usr/bin/git config --system core.packedGitWindowSize 32m \

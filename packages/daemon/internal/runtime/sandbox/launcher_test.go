@@ -398,6 +398,67 @@ func TestAStartKeepsItsHarnessSelectionAcrossAConfigChange(t *testing.T) {
 	}
 }
 
+func TestDirectHarnessSelectionIsSnapshottedAndCannotMixWithTheFile(t *testing.T) {
+	t.Parallel()
+	const version = "LEGION_HARNESS_OMP_VERSION"
+	const digest = "LEGION_HARNESS_OMP_SHA256"
+	want := strings.Repeat("a", 64)
+	opts := goldenOptions()
+	opts.Pod.Env = map[string]string{version: "1.2.3", digest: want}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := launchOf(t, r, workerSpec(t))
+	if selected := l.harnesses; len(selected) != 2 || envOf(corev1.Container{Env: selected})[digest] != want {
+		t.Fatalf("direct settings did not reach the image probe input: %v", selected)
+	}
+	opts.Pod.Env[harnessConfigFile] = filepath.Join(t.TempDir(), "selection.json")
+	if _, err := configure(opts); err == nil {
+		t.Fatal("configuration accepted both a projected file and direct selection")
+	}
+	delete(opts.Pod.Env, harnessConfigFile)
+	delete(opts.Pod.Env, digest)
+	if _, err := configure(opts); err == nil {
+		t.Fatal("configuration accepted an incomplete harness selection")
+	}
+}
+
+func TestAnOlderLauncherGetsNeitherPrepareNorStopForASelectedHarness(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "selected.json")
+	if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newRig(t, nil, withOptions(func(o *Options) { o.Pod.Env = map[string]string{harnessConfigFile: file} }))
+	spec := workerSpec(t)
+	previous := g.spawn(spec)
+	if err := os.WriteFile(file, []byte(`{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"`+strings.Repeat("a", 64)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	selection, err := g.r.harnessEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.r.harnessProbeMu.Lock()
+	g.r.harnessVerified = selection
+	g.r.harnessProbeMu.Unlock()
+	before := len(g.sent(spec.Claim))
+	_, release, err := g.r.PrepareHarnessStart(g.ctx, previous, spec.Generation+1, func(context.Context) (runtime.Backend, error) {
+		return runtime.BackendOmp, nil
+	})
+	if release != nil || err == nil || !strings.Contains(err.Error(), "did not advertise harness preparation") {
+		t.Fatalf("attempt to prepare with an earlier launcher answered %v", err)
+	}
+	if sent := g.sent(spec.Claim); len(sent) != before {
+		t.Fatalf("the unsupported launcher received frames %v", sent[before:])
+	}
+	state, connected := g.r.launchers.state(spec.Claim, previous.Sandbox.PodUID)
+	if !connected || state.Child == nil || state.Child.Generation != spec.Generation {
+		t.Fatalf("the earlier launcher no longer reports generation %d running: %+v", spec.Generation, state)
+	}
+}
+
 func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())

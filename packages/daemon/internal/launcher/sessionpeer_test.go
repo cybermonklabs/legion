@@ -3,6 +3,7 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -235,6 +236,24 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	}
 	if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
 		t.Fatalf("the agent behind the installed wrapper was refused: %v", err)
+	}
+}
+
+func TestTheSessionPeerRefusesAnUnverifiedExecutableWithTheSelectedName(t *testing.T) {
+	t.Parallel()
+	r := newPeerRig(t)
+	digest := strings.Repeat("a", 64)
+	executable := "/memfd:legion-harness-" + digest + " (deleted)"
+	r.pod.add(guardProcess{
+		pid: peerAgent, ppid: peerShim, exe: executable,
+		args: []string{"omp", "--mode", "rpc"}, ns: testerNamespace,
+	})
+	check, err := newSessionPeer(r.manager, r.start, []string{"LEGION_HARNESS_OMP_SHA256=" + digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err == nil {
+		t.Fatal("the peer's executable name was accepted without checking its bytes")
 	}
 }
 
@@ -598,9 +617,10 @@ const (
 )
 
 type peerPlan struct {
-	DSNFile  string
-	RolesDir string
-	End      time.Time
+	DSNFile    string
+	RolesDir   string
+	End        time.Time
+	Executable string
 }
 
 const (
@@ -625,7 +645,14 @@ func sessionPeerShim() int {
 	}
 	args := reentryUntil(plan.End, "TestSessionPeerStandInHelper")
 	agent := exec.Command(self, args...)
+	if os.Getenv(shimwire.PreparedHarnessFDVariable) != "" {
+		harness := os.NewFile(shimwire.PreparedHarnessFD, "prepared harness")
+		defer harness.Close()
+		agent = exec.Command("/proc/self/fd/3", args...)
+		agent.ExtraFiles = []*os.File{harness}
+	}
 	agent.Env = append(shimwire.PreloadedAgentEnv(os.Environ(), nil, os.Getpid()), peerStandInEnv+"=agent")
+	agent.Env = shimwire.WithoutEnv(agent.Env, shimwire.PreparedHarnessFDVariable)
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
 	if err := agent.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "shim stand-in:", err)
@@ -669,11 +696,7 @@ func TestSessionPeerStandInHelper(t *testing.T) {
 		}
 		exitHelper(t)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		fail(err)
-	}
-	child := exec.Command(self, reentry(t, "TestSessionPeerStandInHelper")...)
+	child := exec.Command(plan.Executable, reentry(t, "TestSessionPeerStandInHelper")...)
 	child.Env = append(os.Environ(), peerStandInEnv+"=child")
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	if err := child.Start(); err != nil {
@@ -773,6 +796,10 @@ type peerGeneration struct {
 }
 
 func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGeneration {
+	return startPeerGenerationUsing(t, microVM, false, env...)
+}
+
+func startPeerGenerationUsing(t *testing.T, microVM, sealed bool, env ...string) *peerGeneration {
 	t.Helper()
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
@@ -794,16 +821,35 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 	g.m.cfg.MicroVM = microVM
 	t.Cleanup(g.m.stopActive)
 	plan, err := json.Marshal(peerPlan{
-		DSNFile:  filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), 1), ompsessions.DSNFileName),
-		RolesDir: g.rolesDir,
-		End:      reentryEnd(t),
+		DSNFile:    filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), 1), ompsessions.DSNFileName),
+		RolesDir:   g.rolesDir,
+		End:        reentryEnd(t),
+		Executable: exe,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := g.m.start(context.Background(), shimwire.LauncherStart{
-		ID: "start-1", Generation: 1, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...), AgentExecutable: exe,
-	}, startMark{}); !got.OK {
+	command := shimwire.LauncherStart{
+		ID: "start-1", Generation: 1, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...),
+		AgentExecutable: exe,
+	}
+	var prepared *preparedHarness
+	if sealed {
+		content, err := os.ReadFile(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		harness := shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}
+		file, info, err := sealHarness(exe, harness.SHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		command.Env = append(command.Env, harness.Environment()...)
+		command.PreparedHarness = "prepared-peer"
+		prepared = &preparedHarness{request: shimwire.LauncherPrepareHarness{ID: command.PreparedHarness, Generation: 1, Harness: harness}, file: file, info: info}
+	}
+	if got := g.m.startPrepared(context.Background(), command, startMark{}, prepared); !got.OK {
 		t.Fatalf("start = %#v; the launcher's log: %s", got, g.log.String())
 	}
 	g.said(peerAgentSaw)

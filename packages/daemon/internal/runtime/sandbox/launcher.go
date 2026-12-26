@@ -54,15 +54,17 @@ type launchers struct {
 }
 
 type launcherSession struct {
-	owner            *launchers
-	token            claim.Token
-	issue            string
-	keptSince        time.Time
-	id               string
-	podUID           string
-	resumesBySession bool
-	readsWorkspace   bool
-	credentialWait   bool
+	owner             *launchers
+	token             claim.Token
+	issue             string
+	keptSince         time.Time
+	id                string
+	podUID            string
+	resumesBySession  bool
+	readsWorkspace    bool
+	credentialWait    bool
+	preparesHarnesses bool
+	defaultOMP        *shimwire.HarnessIdentity
 
 	mu                 sync.Mutex
 	conn               net.Conn
@@ -85,7 +87,8 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait,
+		preparesHarnesses: hello.PreparesHarnesses, defaultOMP: hello.DefaultOMP}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -135,6 +138,8 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 				s.state.Child = &shimwire.LauncherChild{Generation: value.RunningGeneration}
 			}
 			s.mu.Unlock()
+			s.deliver(value.ID, value)
+		case shimwire.LauncherPrepareHarnessResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherStopResult:
 			s.deliver(value.ID, value)
@@ -382,12 +387,14 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 	return d.requestSession(ctx, session, frame, id)
 }
 
+var errLauncherUnsent = errors.New("launcher connection closed before sending the command")
+
 func (d *launchers) requestSession(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string) (shimwire.Frame, *launcherSession, error) {
 	waiter := make(chan shimwire.Frame, 1)
 	session.mu.Lock()
 	if session.closed || session.write == nil {
 		session.mu.Unlock()
-		return nil, nil, errors.New("launcher connection closed")
+		return nil, nil, errLauncherUnsent
 	}
 	session.waiters[id] = waiter
 	deadline := time.Now().Add(apiTimeout)
@@ -477,12 +484,59 @@ func (e startRefusal) Unwrap() error {
 	return nil
 }
 
+func (d *launchers) prepareHarness(ctx context.Context, session *launcherSession, generation uint64, harness shimwire.HarnessIdentity, env []string) (string, error) {
+	if !session.preparesHarnesses {
+		return "", fmt.Errorf("launcher %s did not advertise harness preparation for %s %s", session.token, harness.Tool, harness.Version)
+	}
+	preparation := shimwire.LauncherPrepareHarness{ID: rand.Text(), Generation: generation, Harness: harness, Env: env}
+	answer, _, err := d.requestSession(ctx, session, preparation, preparation.ID)
+	if err != nil {
+		return "", err
+	}
+	result, ok := answer.(shimwire.LauncherPrepareHarnessResult)
+	if !ok {
+		return "", fmt.Errorf("launcher %s harness preparation answered with %T", session.token, answer)
+	}
+	if !result.OK {
+		return "", errors.New(result.Error)
+	}
+	if result.Harness != harness {
+		return "", fmt.Errorf("launcher %s prepared %v, want %v", session.token, result.Harness, harness)
+	}
+	return preparation.ID, nil
+}
+
+func (d *launchers) discardHarness(ctx context.Context, launcher *launcherSession, generation uint64, id string) {
+	bounded, cancel := call(context.WithoutCancel(ctx))
+	defer cancel()
+	d.mu.Lock()
+	session := d.sessions[launcher.token]
+	d.mu.Unlock()
+	if sameHarnessLauncher(launcher, session) {
+		_, _, _ = d.requestSession(bounded, session, shimwire.LauncherDiscardHarness{ID: id, Generation: generation}, id)
+	}
+}
+
 func (d *launchers) start(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
 	if d.beforeStart != nil {
 		d.beforeStart(ctx, token)
 	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
+	unsent := errors.Is(err, errLauncherUnsent)
+	if err != nil && command.PreparedHarness != "" && ctx.Err() == nil {
+		reconnected, awaitErr := d.await(ctx, token, session.podUID)
+		if awaitErr == nil && sameHarnessLauncher(session, reconnected) && session != reconnected {
+			answer, _, err = d.requestSession(ctx, reconnected, command, command.ID)
+			unsent = unsent && errors.Is(err, errLauncherUnsent)
+		}
+	}
 	if err != nil {
+		if command.PreparedHarness != "" && command.Replace != nil && unsent {
+			return &runtime.HarnessStartPreserved{
+				Previous: runtime.Locator{Claim: token, Sandbox: &runtime.SandboxLocator{PodUID: session.podUID, Generation: command.Replace.Generation}},
+				Cause:    err,
+			}
+		}
 		return err
 	}
 	result, ok := answer.(shimwire.LauncherStartResult)
@@ -490,6 +544,12 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 		return fmt.Errorf("launcher %s start: got %T", token, answer)
 	}
 	if !result.OK {
+		if command.PreparedHarness != "" && command.Replace != nil && result.PreservedGeneration == command.Replace.Generation {
+			return &runtime.HarnessStartPreserved{
+				Previous: runtime.Locator{Claim: token, Sandbox: &runtime.SandboxLocator{PodUID: session.podUID, Generation: result.PreservedGeneration}},
+				Cause:    startRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session},
+			}
+		}
 		return startRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session}
 	}
 	if result.RunningGeneration != command.Generation {
@@ -780,10 +840,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if l.runsClaude() {
 		key = "CLAUDE"
 	}
-	selected := slices.ContainsFunc(l.harnesses, func(v corev1.EnvVar) bool {
-		return v.Name == "LEGION_HARNESS_"+key+"_VERSION" || v.Name == "LEGION_HARNESS_"+key+"_SHA256"
-	})
-	if selected {
+	if l.selectedHarness(key) || l.prepareDefaultOMP {
 		agentArgv = selectedHarnessArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup, agent, lockWait)
 	} else {
 		agentArgv = startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup, agent, lockWait)

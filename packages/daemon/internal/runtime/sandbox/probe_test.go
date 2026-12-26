@@ -340,6 +340,100 @@ func TestProbeImagePassesOnTheOKLineConfirmingTheContract(t *testing.T) {
 	g.eventually("the probe Sandbox to be deleted", func() bool { return g.sandbox(probeSandboxName) == nil })
 }
 
+func TestProbeImageRefusesAStaleSelectedHarnessReceipt(t *testing.T) {
+	t.Parallel()
+	const release = "18.18.6-sami.20261225-051717"
+	const wanted = "8a939a7265bdd233ec2a87998f65cd4b3033dc6da126197eac084bcb88627640"
+	const stale = "932ee072a5c3fe0b6700bb4f08212ab308d80b8d8f17bed0dc07381981a33120"
+	for _, tc := range []struct {
+		name, receipt string
+		pass          bool
+	}{
+		{name: "missing"},
+		{name: "helper cache log", receipt: "legion harness omp: release=" + release + " executable_sha256=" + wanted + " cache=local-hit"},
+		{name: "stale digest", receipt: "legion harness verified: omp " + release + " " + stale},
+		{name: "stale full version", receipt: "legion harness verified: omp 18.18.6-sami.20261225-051716 " + wanted},
+		{name: "current", receipt: "legion harness verified: omp " + release + " " + wanted, pass: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newProbeRig(t, nil)
+			p := probeOptions(t)
+			p.harnesses = []corev1.EnvVar{
+				{Name: "LEGION_HARNESS_OMP_VERSION", Value: release},
+				{Name: "LEGION_HARNESS_OMP_SHA256", Value: wanted},
+			}
+			output := okLine(p.Contract) + "\n"
+			if tc.receipt != "" {
+				output = tc.receipt + "\n" + output
+			}
+			g.succeeds(output)
+			err := g.probe(p)
+			if tc.pass && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.pass {
+				wantContains(t, err, "no matching executable receipt", wanted)
+			}
+		})
+	}
+}
+
+func TestAHarnessFailureUsesOnlyTheSelectedProbeTermination(t *testing.T) {
+	t.Parallel()
+	const version = "18.18.6-sami.20261225-051717"
+	hash := strings.Repeat("8", 64)
+	selected := []corev1.EnvVar{{Name: "LEGION_HARNESS_OMP_VERSION", Value: version}, {Name: "LEGION_HARNESS_OMP_SHA256", Value: hash}}
+	image := "example.invalid/worker@sha256:" + testDigestHex
+	evidence := bootprobe.HarnessFailure{PodUID: "probe-uid", Harness: "omp", Version: version,
+		ExecutableSHA256: hash, Reason: "launcher_binary_failed", Stage: "verify_exec"}
+	pod := func(message bootprobe.HarnessFailure, code int32, container string) *corev1.Pod {
+		body, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "probe-uid"},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: probeContainer, Image: image}}},
+			Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{
+				Name: container, Image: image, ImageID: image,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Message: string(body)}},
+			}},
+		}}
+	}
+	for _, tc := range []struct {
+		name string
+		make func() *corev1.Pod
+		pass bool
+	}{
+		{"matching", func() *corev1.Pod { return pod(evidence, 42, probeContainer) }, true},
+		{"agent output", func() *corev1.Pod { return pod(evidence, 42, "roles") }, false},
+		{"ordinary failure", func() *corev1.Pod { return pod(evidence, 1, probeContainer) }, false},
+		{"wrong pod UID", func() *corev1.Pod { e := evidence; e.PodUID = "earlier"; return pod(e, 42, probeContainer) }, false},
+		{"stale digest", func() *corev1.Pod {
+			e := evidence
+			e.ExecutableSHA256 = strings.Repeat("a", 64)
+			return pod(e, 42, probeContainer)
+		}, false},
+		{"unknown infrastructure", func() *corev1.Pod { e := evidence; e.Reason = "network"; return pod(e, 42, probeContainer) }, false},
+		{"wrong image ID", func() *corev1.Pod {
+			p := pod(evidence, 42, probeContainer)
+			p.Status.ContainerStatuses[0].ImageID = "example.invalid/worker@sha256:" + strings.Repeat("3", 64)
+			return p
+		}, false},
+		{"wrong requested image", func() *corev1.Pod {
+			p := pod(evidence, 42, probeContainer)
+			p.Spec.Containers[0].Image = "example.invalid/worker@sha256:" + strings.Repeat("4", 64)
+			return p
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, observed, ok := harnessProbeFailure(tc.make(), selected, image)
+			if ok != tc.pass || ok && observed.ImageID != image {
+				t.Fatalf("failure accepted=%v observed=%v, want accepted=%v", ok, observed, tc.pass)
+			}
+		})
+	}
+}
+
 func TestProbeImagePassesTheRemainingAttemptBudgetToItsCommand(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil)
