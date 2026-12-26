@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "ghreqtype_test",
+    size = "small",  # keep
     srcs = [
         "ghreqtype_test.go",
         "segments_test.go",

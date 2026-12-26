@@ -15,6 +15,7 @@ go_binary(
 
 go_test(
     name = "github-permissions-fetch_test",
+    size = "small",  # keep
     srcs = ["main_test.go"],
     embed = [":github-permissions-fetch_lib"],
 )

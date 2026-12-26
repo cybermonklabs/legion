@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_test(
     name = "cedarconvert_test",
+    size = "small",  # keep
     srcs = [
         "convert_test.go",
         "request_machine_test.go",

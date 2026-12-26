@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "policyrev_test",
+    size = "small",  # keep
     srcs = ["rows_test.go"],
     embed = [":policyrev"],
 )

@@ -32,6 +32,7 @@ go_library(
 
 go_test(
     name = "cedarpolicy_test",
+    size = "small",  # keep
     srcs = [
         "decide_test.go",
         "parse_test.go",

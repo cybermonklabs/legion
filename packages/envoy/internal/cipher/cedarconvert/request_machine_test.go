@@ -61,6 +61,7 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 			machine := &requests.Machine{Store: db, Policy: current, Secrets: local, Persons: enr, Replay: enr.Replay, Audience: audience, Skew: time.Minute, PendingTTL: time.Hour, Judge: func(requests.PendingRequest) {}}
 			machine.Chain = requests.NewChainVerifier(db, audience, time.Minute, current)
 			enrollment, key := ciphertest.InsertSession(t, db.Pool, owner)
+			principal := ciphertest.Principal(t, machine, enrollment)
 			if tc.withheld {
 				if _, err := db.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id,name) values ($1,$2),($1,$3)`, enrollment, testApp, untagged); err != nil {
 					t.Fatal(err)
@@ -80,7 +81,7 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				reply, err := machine.Create(t.Context(), enrollment, compact, "")
+				reply, err := machine.Create(t.Context(), principal, compact, "")
 				if err != nil || reply.State != tc.state || reply.LifetimeSeconds == nil || *reply.LifetimeSeconds != test.want {
 					got := 0
 					if reply.LifetimeSeconds != nil {

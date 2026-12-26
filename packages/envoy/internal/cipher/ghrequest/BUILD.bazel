@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "ghrequest_test",
+    size = "small",  # keep
     srcs = [
         "decide_test.go",
         "refusal_test.go",
