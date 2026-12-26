@@ -1,4 +1,4 @@
-import { shellQuote } from "../scripts/shell-quote";
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { startStacks, stopStacks } from "./harness-pool";
 import { armsStopListener } from "./signal-ignores";
 
