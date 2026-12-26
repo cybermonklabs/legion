@@ -2172,6 +2172,8 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     await ours.goto(document.path);
     await expect(documentEditor(ours)).toContainText(savedEditText);
     const originals = rows.map((row) => ({ ...row, artifactId: document.id }));
+    const parkedMessage = `the rows ${builds.a}'s page typed on the lost edit, kept and marked parked`;
+    expect(new Set(originals.map(rowName)).size, parkedMessage).toBe(originals.length);
     let parked: StoredEditRow[] = [];
     await expect
       .poll(
@@ -2183,7 +2185,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
             parked.filter((row) => hasSavedEdit([row], original)).map((row) => row.parked === true)
           );
         },
-        { message: `the rows ${builds.a}'s page typed on the lost edit, kept and marked parked` }
+        { message: parkedMessage }
       )
       .toEqual(originals.map(() => [true]));
     await ours.close();
@@ -4012,6 +4014,10 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
     expect(stored, "doc_updates holds only the original text and the two count-1 edits").toBe(
       typeAtCountOne ? `${expected}\n${written.pageAt1}` : expected
     );
+    await expect(
+      editor,
+      "the editor's editability agrees with the fleet's schema reading"
+    ).toHaveAttribute("contenteditable", String(writable));
     if (admission === undefined) unknown("build A's document socket did not answer authentication");
     expect(
       admission,
@@ -4384,13 +4390,13 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
 
 async function expectNoStoredTextB(
   document: SavedEditDocument,
-  typed: string,
+  expected: string,
   clocks: readonly ClientClockRange[],
   when: string
 ): Promise<string> {
   return checkedStoredDocument(document, when, (stored, text) => {
     expect(clocksIn(stored, clocks), "text B is not in doc_updates").toEqual([]);
-    expect(text, "text B is not in doc_updates").not.toContain(typed);
+    expect(text, "text B is not in doc_updates").toBe(expected);
     return text;
   });
 }
@@ -4411,6 +4417,8 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
   const settledMarkdown = `${versionedMarkdown}\n\n${unsettledA}`;
   const textB = "Bravo typed only offline";
   const textC = "Charlie typed after the restore";
+  const storedA = `${heading}\n${versionedA}\n${unsettledA}`;
+  const storedAC = `${storedA}\n${textC}`;
   const newer = await splitContext(browser, "a", "a");
   const earlier = await splitContext(browser, "b", "a");
   try {
@@ -4448,7 +4456,7 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
     expect(before, "before the delete, the version contains only text A as written").toBe(
       versionedMarkdown
     );
-    await expectNoStoredTextB(document, textB, textBClocks, "while B was offline");
+    await expectNoStoredTextB(document, storedA, textBClocks, "while B was offline");
     const openBeforeDelete = await waitForReading(async () => {
       const open = (await documentSockets(baseUrl, document.id)).filter((socket) => socket.open);
       return open.length > 0 ? open : undefined;
@@ -4510,7 +4518,7 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
       await sameEditor();
       expectEarlierPage(named);
       await checkedStoredText(document, "after the replay", (text) => text.includes(textB));
-      await expectNoStoredTextB(document, textB, textBClocks, "after the replay");
+      await expectNoStoredTextB(document, storedA, textBClocks, "after the replay");
     }
     expectEarlierPage(named);
     await rowsStay(offline, document.id, rows, "text B stays in the earlier page's saved rows");
@@ -4525,7 +4533,7 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
     await fresh.close();
     const stored = await expectNoStoredTextB(
       document,
-      textB,
+      storedAC,
       textBClocks,
       "after text C was stored"
     );
@@ -4562,7 +4570,7 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
         clocksIn(loaded, textBClocks),
         "text B is not in the room loaded from Postgres"
       ).toEqual([]);
-      expect(text, "text B is not in the room loaded from Postgres").not.toContain(textB);
+      expect(text, "text B is not in the room loaded from Postgres").toBe(storedAC);
     } finally {
       loaded.destroy();
       await room.close();
@@ -4738,6 +4746,7 @@ test("safe delete: pages", async ({ browser }) => {
   try {
     if (generationControl) await setSafeDeleteSwitches("a", { generation_check_off: true });
     const { issue, document, name } = await releaseSmokeDocument("Pages across releases");
+    const originalText = `${name}\n${document.shows}`;
     const editsPath = `/api/v1/artifacts/${document.id}/edits`;
     const queued = `Queued before delete ${randomUUID()}`;
     expect(
@@ -4832,7 +4841,7 @@ test("safe delete: pages", async ({ browser }) => {
     });
     note("captured count-0 batch", JSON.stringify({ key, answer: captured }));
     const stored = await checkedStoredText(document, "after the queued batch answered");
-    expect(stored, "doc_updates holds no stale write").not.toContain(queued);
+    expect(stored, "doc_updates holds no stale write").toBe(originalText);
     expect(captured).toMatchObject({
       status: 409,
       text: expect.stringContaining("DOCUMENT_DELETED_SINCE_READ"),
@@ -4845,7 +4854,8 @@ test("safe delete: pages", async ({ browser }) => {
         .toBeGreaterThan(before[api]);
       await expect(connectedDot(page)).toHaveText("connected");
       const present = await storedRows(page, document.id);
-      await checkedStoredDocument(document, "after the page reconnected", (doc) => {
+      await checkedStoredDocument(document, "after the page reconnected", (doc, text) => {
+        expect(text, "doc_updates holds no stale write").toBe(originalText);
         const inPostgres = updateMembership(doc);
         for (const row of rows) {
           const stored = inPostgres(Uint8Array.from(row.update));
