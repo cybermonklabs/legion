@@ -1,8 +1,15 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "policyrev",
     srcs = ["policyrev.go"],
     importpath = "github.com/sjawhar/envoy/internal/cipher/policyrev",
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "policyrev_test",
+    size = "small",  # keep
+    srcs = ["rows_test.go"],
+    embed = [":policyrev"],
 )

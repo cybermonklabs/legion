@@ -2306,47 +2306,64 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes nine subcommands, `end-sessions`, `versions` ([A migration recorded under
-another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
-rolling `BROKER_DISPATCH_SIGNIN` back, above), `issuer-keys` ([Rotating the token-signing
-key](#rotating-the-token-signing-key)), `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
-log entries, `policy-config`, which reads a settings file and no setting
-([Ordering a profiles change](#ordering-a-profiles-change)), `policy-head`, which prints the
-committed policy head's identity ([The committed policy head](#the-committed-policy-head)), and
-`policy-addresses`, which lists or retires the addresses the revision fence waits at ([The
-revision fence](#the-revision-fence)); the removed `airlock-check` is refused naming `profiles
-check`, anything else is refused with a usage line, and `envoy-broker` with no argument serves.
-The first four, `policy-head` and `policy-addresses` read the broker's database, sign in to it as
-the server does, and bind no listener. `end-sessions` and `versions` read the broker's settings,
-so either runs in any one-off process of the image that has what the serving broker has, all
-three items below. `revoke-dispatch-signins`, `issuer-keys`, `policy-head` and `policy-addresses`
-read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so each needs the first
-item alone, signing in by RDS IAM token or by password as that item says:
+The broker takes these subcommands:
+
+- `end-sessions` ends sessions for one person.
+
+- `versions` lists migrations ([A migration recorded under another file](#a-migration-recorded-under-another-file)).
+
+- `revoke-dispatch-signins` revokes Dispatch sign-ins (step 3 of rolling `BROKER_DISPATCH_SIGNIN` back, above).
+
+- `issuer-keys` stages, activates, or lists token-signing keys ([Rotating the token-signing key](#rotating-the-token-signing-key)).
+
+- `profiles check` reads the file `BROKER_PROFILES_FILE` names.
+
+- `approvals count` reads a file of log entries.
+
+- `policy-config` reads a settings file ([Ordering a profiles change](#ordering-a-profiles-change)).
+
+- `policy-head` prints the committed policy head's identity ([The committed policy head](#the-committed-policy-head)).
+
+- `judge-dispatch-check` checks the broker's Dispatch reader.
+
+- `policy-addresses` lists or retires recorded broker addresses ([The revision fence](#the-revision-fence)).
+
+- `policy gate github-apps` compares old and converted GitHub App access rules ([The policy gates](#the-policy-gates)).
+
+The broker refuses the removed `airlock-check` command and names `profiles check` instead.
+It prints usage if it does not recognize the command.
+With no arguments, `envoy-broker` starts the server.
+`end-sessions`, `versions`, `revoke-dispatch-signins`, `issuer-keys`, `policy-head`, and `policy-addresses` sign in to the database as the server does, but do not bind a listener.
+The policy gate does the same except in `--owners-only` mode.
+`end-sessions` and `versions` need all three items below.
+`revoke-dispatch-signins`, `issuer-keys`, `policy-head`, and `policy-addresses` need only `BROKER_DATABASE_URL`, with the database credentials described in the first item:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
   where that URL is an RDS IAM one, the AWS identity the broker mints its tokens from, through the
   AWS SDK's default credential chain; where it signs in by password and the URL holds none, the
   password from `PGPASSWORD` or a passfile;
+
 - `BROKER_PUBLIC_URL` and the secret store's settings, as the serving broker has them
   (`BROKER_SECRETS_STORE`, `BROKER_SECRETS_PREFIX` and that store's key setting), which every
-  process of the image that reads the broker's settings requires;
-- `BROKER_SIGNIN=off`, in place of the serving broker's sign-in: no subcommand signs anyone
-  in. `BROKER_SIGNIN=off` refuses to start beside any sign-in or judge setting, so leave unset the
-  four of the sign-in client, `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_DEVICE_AUDIENCE`,
-  and the model settings (`BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`,
-  `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE` and `BROKER_JUDGE_MODEL_ACCOUNT`),
-  since a broker that signs no one in runs no judge. The Dispatch reader can still serve the assignee lookup.
+  process of the image that loads the broker's full settings requires;
+
+- `BROKER_SIGNIN=off`, in place of the serving broker's sign-in.
+  No subcommand signs anyone in.
+  With `BROKER_SIGNIN=off`, leave the four sign-in client settings, `BROKER_SIGNIN_SESSION_SECONDS`, and `BROKER_SIGNIN_DEVICE_AUDIENCE` unset.
+  Also leave the model settings unset: `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`, `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE`, and `BROKER_JUDGE_MODEL_ACCOUNT`.
+  The Dispatch reader can still serve the assignee lookup.
 
 Take those from wherever your deployment keeps them, and run the subcommand wherever it lets you
 run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
-one-off pod, job or container of the image with those settings in its environment. `end-sessions`
-writes through that login, and `revoke-dispatch-signins` and `issuer-keys` through the broker
-itself; `versions` and `policy-head` write nothing. Run `end-sessions`, `revoke-dispatch-signins`
-and `issuer-keys` with the image that serves now, `versions` with the image you mean to roll out,
-and `policy-head` with a released image, never a build of a branch.
+one-off pod, job or container of the image with those settings in its environment.
+`end-sessions` writes through that login, and `revoke-dispatch-signins` and `issuer-keys` write through the broker itself.
+`policy-addresses --retire <address>` deletes the recorded address from the broker database.
+`versions`, `policy-head`, and the policy gate write nothing to the broker database or store.
+Run `end-sessions`, `revoke-dispatch-signins`, and `issuer-keys` with the image that serves now.
+Run `versions` with the image you mean to roll out.
+Run `policy-head` with a released image, not a branch build.
 
 ### A broker that signs nobody in
 
@@ -3365,6 +3382,84 @@ equal), `reference` (the identity from the file, byte for byte) and `head` (the 
 identity); exits 2 and 3 print an error and no such line. A consumer decides by the exit status,
 or by `result` and `differs`, and defines no digest or canonicalizer of its own. Run it, as
 `policy-config`, from the released image the broker ships, never from a build of a branch.
+
+### The policy gates
+
+Before converting GitHub App credentials to Cedar, run the gate from the released broker image with the settings and read access of the broker that serves those credentials.
+It does not change the database or the secret store, apply migrations, or start a listener.
+For a profile with no repository list, it samples repositories with a metadata-only GitHub installation token and revokes the token after the read.
+It samples up to two repositories per installation and reports the reason if it cannot read the sample.
+The gate compares each GitHub request on its grant's profile, each App operation on the caller's binding, and each by-name credential decision.
+It does not choose among Apps.
+
+```sh
+BROKER_POLICY_GATE_PERSONS=group:people@example.com \
+  BROKER_POLICY_GATE_OWNERS=/path/to/owners.json \
+  envoy-broker policy gate github-apps --controls --report gate.json
+```
+
+`BROKER_POLICY_GATE_PERSONS` is required.
+Use `group:<email>` to read the members of a group that covers the people in the deployment.
+The gate uses the broker's existing group member reader and does not list directory users.
+Use `records` only without a directory account; the gate then compares the people named by settings, policy and records, plus outsiders.
+`--controls` injects faults into copies of the deployment's conversion and checks that each fault changes a compared answer.
+It also checks that removing an owner or replacing one with `shared` refuses conversion and names the affected credential in `owner_controls`.
+If a deployment has no case that can expose a fault, the gate adds a case to the copied inputs before it converts them.
+
+An evaluation prints one canonical JSON summary line.
+In Kubernetes, the gate requires `/dev/termination-log` and fails if it cannot write the line there.
+Run the gate in its own pod or Job, not with `kubectl exec` in a serving broker pod, because it writes that container's termination log.
+Local runs can proceed without a writable termination log.
+With `--report`, the gate writes the full report before it prints the summary.
+The report path must not refer to the termination log.
+Without `--report`, the full report follows the summary on standard output.
+The report counts the cases by route and profile, apart from the fault controls.
+It compares which requests can go, their App and installation slot, and the permissions and repositories requested from the minter.
+It compares the release evaluation of a pre-conversion grant without creating or releasing a live grant.
+The full report names credentials the broker could not compare because it refused their stored value or binding.
+It reports pending or malformed App values as unknown, not as unchanged refusals.
+Both the summary and full report count installation tokens minted and revoked.
+If GitHub does not confirm a revocation, the report names the installation and the gate exits 1.
+
+- Exit 0: no blocking difference.
+
+- Exit 1: a difference, a missed control, or an unconfirmed token revocation.
+
+- Exit 2: invalid arguments or settings.
+
+- Exit 3: a required input is unknown or an App has no valid owner.
+
+An unread or empty group is reported as unknown.
+An unread people source does not block the gate if the database has no stored decisions or live grants.
+Other required inputs can still block the gate on an empty database, including an unread installation repository sample.
+The gate uses `BROKER_JUDGE_MODEL_URL` from the serving configuration to tell whether the broker routes eligible requests to a judge.
+It does not call the judge or read the judge's credentials.
+`BROKER_POLICY_GATE_OWNERS` is a required path to the approved owner table.
+The file is one JSON object mapping each App credential name to a person email or `group:<lowercase email>`, for example `{"WIDGETS_APP":"ada@example.com","REVIEW_APP":"group:reviewers@example.com"}`.
+Keys must be unique.
+Keep any existing person or group owner unchanged in the table.
+Write group owners in the table as `group:<lowercase email>`.
+The gate compares eligible table values with legacy tags after trimming whitespace and lowercasing.
+An email and a group with the same address are different owners.
+The full gate exits 3 if the owner table is unset, unreadable, or not valid JSON with unique keys and string values.
+It also exits 3 if an App is missing from the table, a table entry has an invalid owner, or a table key names no listed App.
+No such failure produces conversion rows, even on an empty database.
+Do not re-tag the stored credentials for conversion.
+The report lists two allowed differences: approval moving from anyone to the table owner on a shared credential, and Cedar refusing an unreadable request that the legacy proxy would forward.
+Other changes in credential use block conversion.
+The report names each App's owner and whether it came from its tag or from the table.
+An App the legacy broker refused stays refused and receives a credential row with no use permit.
+A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.
+At a higher generation it reports the changed configuration members and uses its own configuration.
+
+With `BROKER_POLICY_GATE_OWNERS` set, `envoy-broker policy gate github-apps --owners-only` checks the table's JSON syntax and owner values without credentials, a database, or directory access.
+It writes nothing to standard output.
+It exits 2 and names invalid owner values on standard error.
+Add `--listing listing.json` to check the table against saved `agent-secrets secret list --json` output.
+The file is a JSON array of rows with `name`, `type`, and `owner` fields; the command skips rows with a `deleted` timestamp.
+This form prints only the report's `owners` object on success.
+An invalid table file, including a duplicate key, exits 2.
+An unresolved owner or extra table key is named on standard error and exits 3.
 
 ### The revision fence
 

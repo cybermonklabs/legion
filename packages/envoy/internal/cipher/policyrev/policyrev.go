@@ -54,3 +54,59 @@ type Candidate struct {
 	Full                bool
 	Started             time.Time
 }
+
+type CredentialRow struct {
+	Name       string               `json:"name"`
+	StoreID    string               `json:"store_id"`
+	Attributes CredentialAttributes `json:"attributes"`
+}
+
+type CredentialAttributes struct {
+	Kind            string            `json:"kind"`
+	Owner           string            `json:"owner"`
+	Tier            string            `json:"tier"`
+	Admin           bool              `json:"admin"`
+	Project         string            `json:"project"`
+	ProjectChannels string            `json:"project_channels"`
+	Proxied         bool              `json:"proxied"`
+	Accounts        []string          `json:"accounts"` // lowercase GitHub logins, sorted
+	AppID           string            `json:"app_id"`
+	Legacy          map[string]string `json:"legacy"` // type, proxy, proxy-narrowed, default-grant, superseded-by, guidance
+}
+
+type ProfileRow struct {
+	Name         string          `json:"name"`
+	Credential   string          `json:"credential"`
+	GitHub       json.RawMessage `json:"github"` // encoded policy.GitHubBlock, without importing policy
+	Allow        json.RawMessage `json:"allow"`  // null if the profile leaves the kind's rules unchanged
+	ProxyKind    string          `json:"proxy_kind"`
+	Tier         string          `json:"tier,omitempty"` // empty inherits the credential's tier
+	BindingAppID string          `json:"binding_app_id,omitempty"`
+}
+
+type PolicyRow struct {
+	ID          string   `json:"id"`
+	Effect      string   `json:"effect"`
+	Credentials []string `json:"credentials"`
+	Text        string   `json:"text"` // the Cedar text, with no @id annotation
+}
+
+type RowKey struct {
+	Item string `json:"item"` // credential, profile or policy
+	Key  string `json:"key"`
+}
+
+// Rows is the policy store's content at one revision, each list sorted by key.
+type Rows struct {
+	Credentials []CredentialRow `json:"credentials"`
+	Profiles    []ProfileRow    `json:"profiles"`
+	Policies    []PolicyRow     `json:"policies"`
+}
+
+type PolicyChange struct {
+	Name    string   `json:"name"` // set for a conversion, empty for a person's change
+	Author  string   `json:"author"`
+	Via     string   `json:"via"`
+	Put     Rows     `json:"put"`
+	Removed []RowKey `json:"removed"`
+}
