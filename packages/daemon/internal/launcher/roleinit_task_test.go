@@ -134,16 +134,17 @@ func testRoleStartsInTheTaskCopy(t *testing.T, virtual bool) {
 
 func TestR44RoleReportsUnopenableWorkspaceBeforeReviewSetup(t *testing.T) {
 	root := t.TempDir()
-	fixture := newReadFixture(t, root, t.TempDir())
-	if err := os.Rename(filepath.Join(fixture.ws, ".jj"), filepath.Join(fixture.ws, "held-jj")); err != nil {
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	_, ws := layIssueDisk(t, fixture, root)
+	if err := os.Rename(filepath.Join(ws, ".jj"), filepath.Join(ws, "held-jj")); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LEGION_WORKSPACE", fixture.ws)
+	t.Setenv("LEGION_WORKSPACE", ws)
 	t.Setenv(workspace.TaskCheckoutRequestEnv, "confirmed-review")
 	t.Setenv(workspace.TaskCopyBranchEnv, "")
 	t.Setenv(workspace.ReviewHeadEnv, "also-invalid-to-check-precedence")
 	err := roleWorkspaceWithReviewCover(testwait.Context(t), func(string) error { return nil })
-	if !errors.Is(err, workspace.ErrWorkspaceUnopenable) || !strings.Contains(err.Error(), fixture.ws) {
-		t.Fatalf("workspace and review setup were both invalid, got %v; want workspace-open failure for %s", err, fixture.ws)
+	if !errors.Is(err, workspace.ErrWorkspaceUnopenable) || !strings.Contains(err.Error(), ws) {
+		t.Fatalf("workspace and review setup were both invalid, got %v; want workspace-open failure for %s", err, ws)
 	}
 }
