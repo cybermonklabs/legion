@@ -22,7 +22,11 @@ body: |-
   contribute available events and drops from before confirmation through shutdown, including failed
   confirmation; replacement confirmation does not block healthy-current readiness. Combined losses
   retain their earliest and latest contributed bounds. Terminal diagnostics exclude minutes before
-  their connection became current. Renewal schedules conservatively
+  their connection became current.
+  With the unmodified NATS client, final accounting retains subscription overflow-status history and
+  samples before and after local close. A proved no-new-overflow close invents no drop; an uncertain
+  rising bound marks every undecided minute since the last successful sample, through actual observation.
+  Renewal schedules conservatively
   from admission bounds and applies a limiting-token condition to the credential presented to CONNECT.
   Account-move refusals keep the stream named in their subject. The source harness distinguishes an
   unanswered initial request from a refusal or admitted transfer failure, retains supplied API codes

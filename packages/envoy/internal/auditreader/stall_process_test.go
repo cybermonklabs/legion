@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/auditreader/audithub"
@@ -507,6 +508,8 @@ func runStalledReaderProcess(settings string) error {
 	if err != nil {
 		return err
 	}
+	connection.status = connection.sub.StatusChanged(nats.SubscriptionSlowConsumer, nats.SubscriptionActive)
+	r.countDrops(connection)
 	if _, err := connection.confirm(); err != nil {
 		return err
 	}

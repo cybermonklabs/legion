@@ -33,6 +33,9 @@ The three share one module, which pins their dependency versions, and one image;
   A coverage heartbeat accounts the messages that preceded a PONG of the current connection, asked for after the minute, and those of a connection that a handover retired; an independent close before retirement writes its genuine gap instead, before the heartbeat where that gap starts before the minute ends.
   Every subscription contributes available events and drops from before confirmation through final disposal, including failed confirmation; its lack of a coverage-proof obligation does not exempt accounting.
   The reader owns a subscription before it can deliver, and a replacement's remote confirmation never holds ordinary readiness or accounting.
+  Final accounting uses the unmodified client's subscription count and overflow-status history; only uncertain overflow permits a conservative received-minus-taken-minus-queued bound after count access ends.
+  A rising bound spoils every still-undecided minute since the last successful sample, including time elapsed before the actual observation; a failed read never moves that interval's start.
+  A proved no-new-overflow close adds no drop, and excluded discards stay within the README's existing gap, non-counting-minute or independent-current-read cases and unchanged loss limits.
   A failed terminal fence leaves each minute unproved through final event and drop accounting and connection close, including a minute entered while that work waits.
   Its diagnostics name only minutes that intersect that connection's actual current interval.
   This fence establishes the connection's preceding message prefix, not global publication or route completeness, and does not assume synchronized server and reader clocks.

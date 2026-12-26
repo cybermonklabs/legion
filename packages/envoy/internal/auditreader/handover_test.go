@@ -42,9 +42,11 @@ func (d *driven) link(t *testing.T, confirmed string) *link {
 	events := make(chan *nats.Msg, 8)
 	sub, err := conn.ChanSubscribe(nats.NewInbox(), events)
 	require.NoError(t, err)
+	status := sub.StatusChanged(nats.SubscriptionSlowConsumer, nats.SubscriptionActive)
 	require.NoError(t, conn.FlushTimeout(2*time.Second))
 	return &link{
-		conn: conn, sub: sub, events: events, closed: make(chan closure, 1), lame: make(chan struct{}, 1),
+		conn: conn, sub: sub, status: status,
+		events: events, closed: make(chan closure, 1), lame: make(chan struct{}, 1),
 		started: at(confirmed), connected: at(confirmed), confirmed: at(confirmed), checked: at(confirmed), ids: map[string]struct{}{}, missing: map[string]struct{}{},
 	}
 }
@@ -87,7 +89,6 @@ func (d *driven) confirmedDial(t *testing.T) dialled {
 	d.acceptDial(t.Context(), made)
 	made = testwait.Receive(t, "the replacement's subscription confirmation", d.dialled)
 	require.NoError(t, made.err)
-	made.link.confirmed = made.confirmed
 	return made
 }
 
@@ -133,14 +134,14 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 				require.NoError(t, made.err)
 				t.Cleanup(made.link.close)
 				after := made.link
-				after.started, after.confirmed, after.checked = at("57.5s"), at("57.5s"), at("57.5s")
+				after.started, after.checked, made.confirmed = at("57.5s"), at("57.5s"), at("57.5s")
 				d.runs(oldRead)
 				oldEvent := audited("X", "$JS.API.INFO")
 				oldEvent.Data = append([]byte(`{"timestamp":"`+at("1s").Format(time.RFC3339Nano)+`",`), oldEvent.Data[1:]...)
 				d.read(before, oldEvent)
 				d.resume()
 				d.at, d.dialling = at("60.2s"), false
-				d.adopt(made)
+				d.acceptDial(t.Context(), made)
 				d.reads(after, "60.5s", "Y")
 				d.reads(before, "60.5s", "Y")
 				d.tends(t, "62.5s")
@@ -376,12 +377,12 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 			made := d.confirmedDial(t)
 			require.NoError(t, made.err)
 			t.Cleanup(made.link.close)
-			made.link.started, made.link.confirmed, made.link.checked = noon.Add(boundary+time.Second), noon.Add(boundary+time.Second), noon.Add(boundary+time.Second)
+			made.link.started, made.link.checked, made.confirmed = noon.Add(boundary+time.Second), noon.Add(boundary+time.Second), noon.Add(boundary+time.Second)
 			d.at = noon.Add(boundary)
 			d.tend(t.Context())
 			d.at = noon.Add(boundary + time.Second)
 			d.dialling = false
-			d.adopt(made)
+			d.acceptDial(t.Context(), made)
 			d.at = noon.Add(boundary + 4*time.Second)
 			d.read(d.current, audited(fmt.Sprintf("GENERATION_%d", generation), "$JS.API.STREAM.DELETE.RECONNECTED"))
 			d.resume()
@@ -405,7 +406,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 		made := d.confirmedDial(t)
 		require.NoError(t, made.err)
 		t.Cleanup(made.link.close)
-		made.link.started, made.link.confirmed, made.link.checked = at("58s"), at("58s"), at("58s")
+		made.link.started, made.link.checked, made.confirmed = at("58s"), at("58s"), at("58s")
 		d.at = at("59s")
 		d.read(d.current, audited("DELAYED_RENEWAL", "$JS.API.STREAM.DELETE.SHARED"))
 		old := d.current
@@ -422,7 +423,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 		d.at = at("121s")
 		made.link.events <- audited("DELAYED_RENEWAL", "$JS.API.STREAM.DELETE.SHARED")
 		d.dialling = false
-		d.adopt(made)
+		d.acceptDial(t.Context(), made)
 		d.read(d.current, <-d.current.messages())
 		d.resume()
 		require.Len(t, d.out.lines(t, "write"), 1)

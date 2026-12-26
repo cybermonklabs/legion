@@ -156,9 +156,11 @@ func newFenceLink(t *testing.T, capacity int) (*link, *fencePeer) {
 	events := make(chan *nats.Msg, capacity)
 	sub, err := conn.ChanSubscribe("audit", events)
 	require.NoError(t, err)
+	status := sub.StatusChanged(nats.SubscriptionSlowConsumer, nats.SubscriptionActive)
 	require.NoError(t, conn.FlushTimeout(2*time.Second))
 	return &link{
-		conn: conn, sub: sub, server: conn.ConnectedServerName(), events: events, closed: closed, lame: make(chan struct{}, 1),
+		conn: conn, sub: sub, status: status,
+		server: conn.ConnectedServerName(), events: events, closed: closed, lame: make(chan struct{}, 1),
 		started: noon, confirmed: noon, checked: noon, ids: map[string]struct{}{}, missing: map[string]struct{}{},
 	}, peer
 }
@@ -264,6 +266,189 @@ func requireFenceDiagnostic(t *testing.T, log *bytes.Buffer, connection *link, e
 
 func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 	t.Parallel()
+	t.Run("a late count marks each undecided minute", dropHistoryMarksEachUndecidedMinuteOfALateRise)
+	t.Run("failed counts preserve the attribution floor", dropHistoryKeepsTheStartOfItsIntervalAcrossAFailedCount)
+	t.Run("a count includes time elapsed since the caller sample", dropSampleIncludesTimeElapsedBeforeItsCountRead)
+	t.Run("successful confirmation preserves the first unsampled drop interval", func(t *testing.T) {
+		for _, drop := range []bool{false, true} {
+			t.Run(fmt.Sprint(drop), func(t *testing.T) {
+				t.Parallel()
+				d, _, _ := fenceDriven(t)
+				url, peer := newFencePeer(t)
+				peer.block()
+				d.config.Servers, d.config.Token, d.buffer = []string{url}, tokenText("synthetic-token"), 1
+				d.config.Timing.Ping = time.Hour
+				d.at, d.dialNext, d.current.lameDuck = at("55s"), time.Time{}, true
+				d.tend(t.Context())
+				d.acceptDial(t.Context(), testwait.Receive(t, "B's CONNECT before SUB", d.dialled))
+				t.Cleanup(d.pending.close)
+				testwait.Receive(t, "B's pending subscription PONG", peer.subscriptionPing)
+				peer.send("W")
+				if drop {
+					peer.send("V")
+				}
+				peer.barrier(t)
+				peer.unblock()
+				made := testwait.Receive(t, "B's successful confirmation before any drop sample", d.dialled)
+				require.NoError(t, made.err)
+				made.confirmed = at("60.1s")
+				d.at = at("60.3s")
+				d.acceptDial(t.Context(), made)
+				d.ledger.heartbeatFrom = noon
+				d.ledger.roll(d.at)
+				beats := d.out.lines(t, "heartbeat")
+				require.Len(t, beats, 1)
+				if drop {
+					require.Positive(t, beats[0]["events_dropped"], "successful confirmation must not reset the pre-SUB lower bound")
+					require.Equal(t, at("55s").Format(time.RFC3339Nano), d.out.lines(t, "gap")[0]["start"])
+				} else {
+					require.Zero(t, beats[0]["events_dropped"])
+					require.Empty(t, d.out.gaps(t))
+				}
+			})
+		}
+	})
+	t.Run("pending output reconciles the current close before its heartbeat", func(t *testing.T) {
+		for _, lastRead := range []string{"50s", "59s"} {
+			t.Run(lastRead, func(t *testing.T) {
+				t.Parallel()
+				d, currentPeer, _ := fenceDriven(t)
+				d.receives(t, currentPeer, lastRead, "A_LAST")
+				testwait.Receive(t, "A's setup subscription confirmation", currentPeer.subscriptionPing)
+				url, pendingPeer := newFencePeer(t)
+				pendingPeer.block()
+				d.config.Servers, d.config.Token = []string{url}, tokenText("synthetic-token")
+				d.config.Timing.Ping = time.Hour
+				d.at, d.dialNext, d.current.lameDuck = at(lastRead), time.Time{}, true
+				d.tend(t.Context())
+				d.acceptDial(t.Context(), testwait.Receive(t, "B's CONNECT", d.dialled))
+				t.Cleanup(d.pending.close)
+				testwait.Receive(t, "B's pending confirmation", pendingPeer.subscriptionPing)
+				var clock atomic.Int64
+				clock.Store(at("60s").UnixNano())
+				d.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+				currentPeer.block()
+				d.ledger.out = advancingOutput{written: d.out, before: func() {
+					clock.Store(at("61s").UnixNano())
+					currentPeer.mu.Lock()
+					currentPeer.closeAt = at("61s")
+					err := currentPeer.conn.Close()
+					currentPeer.mu.Unlock()
+					require.NoError(t, err)
+					closed := testwait.Receive(t, "A's close queued during pending output", d.current.closed)
+					d.current.closed <- closed
+					d.ledger.out = d.out
+				}}
+				rolled := make(chan struct{})
+				go func() {
+					d.ledger.roll(at("60.3s"))
+					close(rolled)
+				}()
+				testwait.Receive(t, "A's post-end PING with its PONG held in transit", currentPeer.subscriptionPing)
+				clock.Store(at("60.2s").UnixNano())
+				pendingPeer.send("B_UNIQUE")
+				pendingPeer.barrier(t)
+				clock.Store(at("60.3s").UnixNano())
+				currentPeer.unblock()
+				testwait.Receive(t, "the minute decision after pending output", rolled)
+				var order []string
+				for text := range strings.Lines(d.out.String()) {
+					var line struct {
+						Kind       string
+						Start, End time.Time
+					}
+					require.NoError(t, json.Unmarshal([]byte(text), &line))
+					if line.Kind == kindGap || line.Kind == kindHeartbeat {
+						order = append(order, line.Kind+" "+line.Start.Format("15:04:05")+" to "+line.End.Format("15:04:05"))
+					}
+				}
+				if lastRead == "50s" {
+					require.Equal(t, []string{"gap 12:00:50 to 12:01:00", "heartbeat 12:00:00 to 12:01:00"}, order)
+				} else {
+					require.Equal(t, []string{"heartbeat 12:00:00 to 12:01:00"}, order, "a future-only gap does not hold the earlier heartbeat")
+				}
+				require.NoError(t, d.ledger.err)
+			})
+		}
+	})
+	t.Run("pending qualification survives deferred successful confirmation", func(t *testing.T) {
+		for _, mode := range []string{"settled readable", "unsettled", "unreadable", "failed confirmation", "closed consumption"} {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				d, currentPeer, _ := fenceDriven(t)
+				url, pendingPeer := newFencePeer(t)
+				pendingPeer.block()
+				d.config.Servers, d.config.Token = []string{url}, tokenText("synthetic-token")
+				d.config.Timing.Ping = time.Hour
+				d.at, d.dialNext, d.current.lameDuck = at("55s"), time.Time{}, true
+				d.tend(t.Context())
+				d.acceptDial(t.Context(), testwait.Receive(t, "B's CONNECT result", d.dialled))
+				pending := d.pending
+				t.Cleanup(pending.close)
+				testwait.Receive(t, "B's subscription before confirmation", pendingPeer.subscriptionPing)
+				var made dialled
+				currentPeer.send("W")
+				msg := testwait.Receive(t, "A's write that blocks output", d.current.events)
+				d.ledger.out = advancingOutput{written: d.out, before: func() {
+					if mode != "failed confirmation" {
+						pendingPeer.unblock()
+						made = testwait.Receive(t, "B's completed confirmation while output waits", d.dialled)
+						require.NoError(t, made.err)
+						made.confirmed = at("57.2s")
+						if mode == "unsettled" {
+							made.confirmed = at("59.2s")
+						}
+					}
+					currentPeer.send("X")
+					require.NoError(t, d.current.flush())
+					if mode == "unreadable" {
+						pendingPeer.sendAnswer("X", `{}`)
+					} else {
+						pendingPeer.send("X")
+					}
+					pendingPeer.barrier(t)
+					if mode == "closed consumption" {
+						pending.close()
+					}
+					d.at = at("60.2s")
+				}}
+				d.at = at("57s")
+				d.read(d.current, msg)
+				d.ledger.out = d.out
+				d.resume()
+				require.Equal(t, 1, pending.taken, "consume X while confirmation has not been applied")
+				if mode == "failed confirmation" {
+					pendingPeer.mu.Lock()
+					err := pendingPeer.conn.Close()
+					pendingPeer.mu.Unlock()
+					require.NoError(t, err)
+					made = testwait.Receive(t, "B's failed confirmation after live consumption", d.dialled)
+					require.Error(t, made.err)
+				}
+				d.at = at("60.3s")
+				d.acceptDial(t.Context(), made)
+				currentPeer.mu.Lock()
+				currentPeer.closeAt = at("61s")
+				err := currentPeer.conn.Close()
+				currentPeer.mu.Unlock()
+				require.NoError(t, err)
+				closed := testwait.Receive(t, "A's independent close before comparison completes", d.current.closed)
+				d.at = at("61s")
+				d.lose(closed)
+				d.resume()
+				if mode == "settled readable" {
+					require.Same(t, pending, d.current)
+					require.Equal(t, at("60.2s"), pending.qualified)
+					require.Equal(t, at("61s"), pending.earned, "qualification does not backdate promotion")
+					require.True(t, d.ledger.isReading(), "quiet B needs no later event to retain its consumed qualification")
+				} else {
+					require.True(t, pending.qualified.IsZero())
+					require.False(t, d.ledger.isReading())
+				}
+				require.NoError(t, d.ledger.err)
+			})
+		}
+	})
 	t.Run("subscription delivery is accounted before confirmation", func(t *testing.T) {
 		for _, outcome := range []string{"success drop", "success no drop", "failure drop", "stop pending"} {
 			t.Run(outcome, func(t *testing.T) {
@@ -373,6 +558,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 				var err error
 				before.sub, err = before.conn.ChanSubscribe("$JS.EVENT.ADVISORY.API", before.events)
 				require.NoError(t, err)
+				before.status = before.sub.StatusChanged(nats.SubscriptionSlowConsumer, nats.SubscriptionActive)
 				require.NoError(t, before.flush())
 				d.current = before
 				d.reads(before, "3s", "INITIAL")
@@ -382,7 +568,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 				made := d.confirmedDial(t)
 				after := made.link
 				t.Cleanup(after.close)
-				after.started, after.confirmed, after.checked = at("55s"), at("55s"), at("55s")
+				after.started, after.checked, made.confirmed = at("55s"), at("55s"), at("55s")
 				require.NoError(t, before.conn.Publish("$JS.EVENT.ADVISORY.API", audited("W", "$JS.API.STREAM.DELETE.W").Data))
 				require.NoError(t, after.flush())
 				first := testwait.Receive(t, "W on the current subscription", before.events)
@@ -1360,6 +1546,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 
 func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 	t.Parallel()
+	t.Run("cleanup Close has its own final drop read", retirementReadsDropsAfterItsCleanupClose)
 	t.Run("terminal diagnostics start within the promoted current interval", func(t *testing.T) {
 		for _, promoted := range []string{"58s", "61s"} {
 			t.Run(promoted, func(t *testing.T) {
@@ -1811,7 +1998,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 				require.True(t, unread.qualified.IsZero())
 				require.False(t, d.ledger.isReading())
 				require.Error(t, d.ledger.ready(d.at))
-				d.readDrops(d.at)
+				d.readDrops()
 				replacement, nextPeer := newFenceLink(t, 8)
 				replacement.started, replacement.confirmed = at("66s"), at("66s")
 				d.adopt(dialled{link: replacement})
@@ -2016,6 +2203,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		var err error
 		d.current.sub, err = d.current.conn.ChanSubscribe("audit", d.current.events)
 		require.NoError(t, err)
+		d.current.status = d.current.sub.StatusChanged(nats.SubscriptionSlowConsumer, nats.SubscriptionActive)
 		require.NoError(t, d.current.conn.FlushTimeout(2*time.Second))
 		peer.mu.Lock()
 		peer.terminal = []string{"FINAL_ONE", "FINAL_TWO", "DROP_ONE", "DROP_TWO", "DROP_THREE"}

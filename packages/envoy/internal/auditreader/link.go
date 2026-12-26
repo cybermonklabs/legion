@@ -21,6 +21,7 @@ type link struct {
 	events chan *nats.Msg
 	closed chan closure
 	lame   chan struct{}
+	status <-chan nats.SubStatus
 
 	server      string
 	started     time.Time
@@ -31,6 +32,7 @@ type link struct {
 	lameDuck     bool
 	lastEvent    time.Time
 	qualified    time.Time
+	eligible     time.Time
 	currentSince time.Time
 	earned       time.Time
 	ended        bool
@@ -38,6 +40,9 @@ type link struct {
 	taken        int
 	dropped      int
 	checked      time.Time
+	sampled      bool
+	overflowOpen bool
+	uncertain    bool
 
 	ids, missing map[string]struct{}
 	shared       bool
@@ -52,6 +57,7 @@ type closure struct {
 const (
 	connectTimeout = 5 * time.Second
 	eventBuffer    = 1 << 15
+	statusBuffer   = 10
 	pingsOut       = 2
 	fenceTimeout   = 2 * time.Second
 )
@@ -179,5 +185,21 @@ func (l *link) earnReading() {
 	l.earned = l.qualified
 	if l.currentSince.After(l.earned) {
 		l.earned = l.currentSince
+	}
+}
+
+func (l *link) drainStatus() {
+	for drained := 1; ; drained++ {
+		select {
+		case status, open := <-l.status:
+			if !open {
+				l.status = nil
+				return
+			}
+			l.overflowOpen = status == nats.SubscriptionSlowConsumer || drained >= statusBuffer
+			l.uncertain = l.uncertain || l.overflowOpen
+		default:
+			return
+		}
 	}
 }

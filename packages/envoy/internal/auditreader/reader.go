@@ -186,13 +186,12 @@ func (r *Reader) Ready(ctx context.Context) error {
 func (r *Reader) tend(ctx context.Context) {
 	r.takeDial(ctx)
 	r.ledger.roll(r.now())
-	now := r.now()
-	r.readDrops(now)
+	r.readDrops()
 	if closed, ok := r.closed(r.next); ok {
 		r.loseNext(closed)
 	}
 	r.resume()
-	now = r.now()
+	now := r.now()
 	if r.next != nil {
 		overlap := 2 * r.config.Timing.Settle
 		compared := now.Sub(r.next.comparing)
@@ -283,6 +282,10 @@ func (r *Reader) acceptDial(ctx context.Context, made dialled) {
 	if made.err != nil || r.pending != nil {
 		if made.link != nil {
 			made.link.confirmed = made.confirmed
+			if made.err == nil && made.link.settled(made.link.eligible, r.config.Timing.Settle) {
+				made.link.qualified = made.link.eligible
+			}
+			made.link.eligible = time.Time{}
 		}
 		r.adopt(made)
 		return
@@ -295,6 +298,8 @@ func (r *Reader) acceptDial(ctx context.Context, made dialled) {
 		r.adopt(dialled{link: r.pending, err: err})
 		return
 	}
+	r.pending.status = r.pending.sub.StatusChanged(nats.SubscriptionSlowConsumer, nats.SubscriptionActive)
+	r.countDrops(r.pending)
 	go func(l *link) {
 		confirmed, err := l.confirm()
 		select {
@@ -311,11 +316,10 @@ func (r *Reader) endDial() *link {
 }
 
 func (r *Reader) discard(l *link) {
+	r.finish(l)
 	l.ended = true
 	l.close()
-	if l.sub != nil {
-		r.finish(l)
-	}
+	r.finish(l)
 }
 
 func (r *Reader) adopt(made dialled) {
@@ -375,6 +379,9 @@ func (r *Reader) read(l *link, msg *nats.Msg) {
 	}
 	write, is, err := event.StreamWrite()
 	l.read(now, event.Time)
+	if l == r.pending && l.confirmed.IsZero() && live && err == nil {
+		l.eligible = now
+	}
 	settle := r.config.Timing.Settle
 	if l.settled(now, settle) && live && err == nil {
 		if l.qualified.IsZero() {
@@ -569,9 +576,7 @@ func (r *Reader) retire(l *link) {
 	r.finish(l)
 	l.ended = true
 	l.close()
-	if err != nil {
-		r.finish(l)
-	}
+	r.finish(l)
 	r.releasePrefixes(l.prefixes)
 	l.prefixes = nil
 	if err != nil && l == r.current {
@@ -590,56 +595,65 @@ func (r *Reader) finish(l *link) {
 		return
 	}
 	r.readWaiting(l)
-	r.countDrops(l, r.now())
+	r.countDrops(l)
 }
 
-func (r *Reader) readDrops(now time.Time) {
-	r.countDrops(r.current, now)
-	r.countDrops(r.next, now)
-	r.countDrops(r.pending, now)
+func (r *Reader) readDrops() {
+	r.countDrops(r.current)
+	r.countDrops(r.next)
+	r.countDrops(r.pending)
 }
 
-func (r *Reader) countDrops(l *link, now time.Time) {
-	if l == nil {
+func (r *Reader) countDrops(l *link) {
+	if l == nil || l.sub == nil {
 		return
 	}
+	l.drainStatus()
+	sampledAt := r.now()
 	dropped, err := l.sub.Dropped()
 	if err != nil {
+		l.drainStatus()
+		if l.sampled && !l.uncertain {
+			return
+		}
 		dropped = int(l.conn.Stats().InMsgs) - l.taken - len(l.events)
 	}
 	if dropped > l.dropped {
-		r.ledger.dropped(l.checked, now, dropped-l.dropped)
+		r.ledger.dropped(l.checked, r.now(), dropped-l.dropped)
 		l.dropped = dropped
 	}
-	l.checked = now
+	if err == nil {
+		l.sampled, l.uncertain, l.checked = true, l.overflowOpen, sampledAt
+	}
 }
 
 func (r *Reader) fence(end time.Time) bool {
 	fenced := true
-	for r.current != nil {
+	for {
 		if r.loseClosed() {
 			continue
 		}
-		l := r.current
-		err := l.flush()
-		if err != nil && r.loseClosed() {
-			continue
+		if l := r.current; l != nil {
+			err := l.flush()
+			if err != nil && r.loseClosed() {
+				continue
+			}
+			if err != nil && l.currentSince.Before(end) {
+				r.unfenced(l, end, "minute", err)
+				fenced = false
+			}
+			r.finish(l)
+			if err == nil {
+				r.releasePrefixes(l.prefixes)
+				l.prefixes = nil
+			}
+			r.finish(r.next)
 		}
-		if err != nil && l.currentSince.Before(end) {
-			r.unfenced(l, end, "minute", err)
-			fenced = false
-		}
-		r.finish(l)
-		if err == nil {
-			r.releasePrefixes(l.prefixes)
-			l.prefixes = nil
-		}
-		r.finish(r.next)
+		r.finish(r.pending)
 		if !r.loseClosed() {
 			break
 		}
 	}
-	r.finish(r.pending)
 	return fenced
 }
 

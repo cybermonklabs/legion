@@ -109,6 +109,16 @@ Where it could not, as while its output takes no line, it cannot tell which of t
 Then it shares them out over those minutes, at least one to each, so none of them counts as read.
 When several subscriptions contribute to one minute's loss, its gap spans the earliest lower bound and latest upper bound, regardless of sampling order.
 
+The reader uses the pinned, unmodified NATS client.
+It registers the subscription's slow-consumer and active status changes before its initial drop sample.
+If the client refuses a count after close, a successful sample with no open overflow episode and no later slow-consumer status proves that the saved count still applies.
+Otherwise the reader subtracts taken and queued messages from that connection's received total, reporting only a previously unreported increase as a conservative bound.
+An empty status drain preserves the episode state; a drain of at least ten events is incomplete until a later nonempty, shorter drain ends active.
+Every undecided minute since the last successful sample receives a positive drop count when that bound rises.
+A failed sample never advances the interval's start, and its end includes the actual observation time, not just an earlier caller clock sample.
+Final accounting reads drops both before and after a reader-initiated close.
+Neither a status nor connection-total subtraction establishes a missing terminal PONG.
+
 Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
 For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
 A replacement that is not yet current has no coverage-proof obligation, but its available events and drops still contribute to accounting.
@@ -191,6 +201,12 @@ A deployment runs two readers or more, so that one covers losses within these li
 
 The minute in which a reader dies has no heartbeat, and neither has a minute in which no process runs.
 A route that breaks between two servers of the hub hides each one's events from the readers on the other.
+
+A frame discarded after subscription closure is not a channel overflow when the saved-count rule above excludes new overflow.
+Each such loss must be inside a written gap, within the accepted seconds at its start, in a minute without counting coverage, or independently read by the current connection.
+The permitted non-counting minutes are those before the first whole reading minute, withheld for an existing failed proof, with zero reads or a real overflow or undecoded drop, or ending after the fixed stop.
+These cases add no reason to suppress a heartbeat, extend a gap or widen either loss limit.
+An independent close still writes its genuine gap and heartbeat.
 
 ## Test it against a hub
 
