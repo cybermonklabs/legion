@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -52,6 +53,7 @@ func TestNativeParkedReopenRecoversWithheldCloseAndFailureBeforeAdvancing(t *tes
 			r.store(failed)
 			r.store(parked)
 			delivered := parked
+			history := []busEvent{closed, failed, parked}
 			labels := []string{"legion"}
 			if tc.removeLabel {
 				labels = []string{}
@@ -60,6 +62,7 @@ func TestNativeParkedReopenRecoversWithheldCloseAndFailureBeforeAdvancing(t *tes
 				delivered.Payload["labels"] = labels
 				delivered.Payload["legion_label_change"] = "removed"
 				r.store(delivered)
+				history = append(history, delivered)
 			}
 			r.board.show(key, "backlog")
 			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
@@ -68,6 +71,22 @@ func TestNativeParkedReopenRecoversWithheldCloseAndFailureBeforeAdvancing(t *tes
 					_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
 						Issue: key, Project: r.cfg.Project, Revision: delivered.Seq, Status: "backlog", Open: true, Labeled: !tc.removeLabel,
 					})
+					return true
+				}
+				if after := req.URL.Query().Get("after"); req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+key+"/events" && after != "" {
+					revision, err := strconv.ParseInt(after, 10, 64)
+					if err != nil {
+						t.Errorf("invalid event page cursor %q: %v", after, err)
+						w.WriteHeader(http.StatusBadRequest)
+						return true
+					}
+					page := make([]json.RawMessage, 0, len(history))
+					for _, event := range history {
+						if event.Seq > revision {
+							page = append(page, event.raw())
+						}
+					}
+					_ = json.NewEncoder(w).Encode(page)
 					return true
 				}
 				if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+key {

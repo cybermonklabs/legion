@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -51,8 +52,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if recorded := records[fact.Key]; fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
-			if !recoverClose && recorded.VerifyingRootNeedsHistory(fact.Seq) {
+			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
 				closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
+				if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
+					continue
+				}
 				if err != nil {
 					w.log.Warn("could not verify the status history of the root before admitting it", "issue", fact.Key, "error", err)
 					w.taskIssues.deferRead(hint)
@@ -60,6 +64,15 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				}
 				recoverClose = closed.Event != 0
 				if !recoverClose {
+					current, err := w.taskRootIssueAt(ctx, fact.Key, w.dispatchProject, fact.Status, fact.Seq)
+					if err != nil {
+						w.log.Warn("could not confirm root membership before admitting it", "issue", fact.Key, "error", err)
+						w.taskIssues.deferRead(hint)
+						continue
+					}
+					if current.Parent != nil || !current.HandedOver {
+						continue
+					}
 					fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
 				}
 			}
@@ -97,6 +110,18 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
 	})
+}
+
+func (w *workflowRuntime) taskRootIssueAt(ctx context.Context, key, project, status string, revision int64) (dispatch.Issue, error) {
+	issue, err := w.dispatch.IssueRow(ctx, key)
+	if err != nil {
+		return dispatch.Issue{}, err
+	}
+	if issue.Key != key || issue.Project != project || issue.LastSeq != revision || issue.Status != status {
+		return dispatch.Issue{}, fmt.Errorf("Dispatch issue %s in %s at revision %d with status %s does not match %s in %s at revision %d with status %s",
+			issue.Key, issue.Project, issue.LastSeq, issue.Status, key, project, revision, status)
+	}
+	return issue, nil
 }
 
 func (w *workflowRuntime) readAdmittedTask(issue string) {

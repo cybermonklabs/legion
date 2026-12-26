@@ -191,6 +191,7 @@ go_test(
         "task_closed_period_test.go",
         "task_parked_reopen_test.go",
         "task_reopen_anchor_test.go",
+        "task_reopen_latest_admission_test.go",
         "task_reopen_recovery_test.go",
         "task_result_retraction_test.go",
         "task_review_source_test.go",

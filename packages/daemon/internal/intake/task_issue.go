@@ -52,10 +52,11 @@ func TaskRootReopened(ctx context.Context, issue string, revision int64) bool {
 }
 
 type TaskIssueLifecycle struct {
-	RemovedLabel bool
-	Parked       bool
-	Resumed      bool
-	Reopened     bool
+	ParentChanged bool
+	RemovedLabel  bool
+	Parked        bool
+	Resumed       bool
+	Reopened      bool
 }
 
 type taskLifecyclePayload struct {
@@ -153,18 +154,19 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	if !ok {
 		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch lifecycle event %d carries no issue fact", event.ID)
 	}
+	change := TaskIssueLifecycle{ParentChanged: slices.Contains(payload.Changed, "parent")}
 	if payload.LegionLabelChange == "removed" {
-		return TaskIssueLifecycle{RemovedLabel: true}, issue, nil
+		change.RemovedLabel = true
+		return change, issue, nil
 	}
 	if !statusChanged(event.Type, payload.Changed) {
-		return TaskIssueLifecycle{}, issue, nil
+		return change, issue, nil
 	}
 	personOrController := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
-	return TaskIssueLifecycle{
-		Parked:   personOrController && taskIssueParked(payload.Status),
-		Resumed:  personOrController && payload.Status == "todo",
-		Reopened: personOrController && payload.Status == "todo" && slices.Contains(payload.Changed, "closed_at"),
-	}, issue, nil
+	change.Parked = personOrController && taskIssueParked(payload.Status)
+	change.Resumed = personOrController && payload.Status == "todo"
+	change.Reopened = change.Resumed && slices.Contains(payload.Changed, "closed_at")
+	return change, issue, nil
 }
 
 // TaskReopenRecovery holds the stored authorized event and the failures in its preceding verified closed period.
@@ -203,6 +205,9 @@ func TaskFailureInClosedPeriod(ctx context.Context, fact DispatchResultChanged, 
 }
 
 var errVerifiedTaskCloseUnavailable = errors.New("the recorded verified close is unavailable in the issue history")
+
+// ErrTaskRootMembershipChanged means the closed root's stored membership changed before recovery.
+var ErrTaskRootMembershipChanged = errors.New("root membership changed after its verified close")
 
 // ReadTaskReopenRecovery reads a complete issue history from the recorded close through the roster revision.
 func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
@@ -275,14 +280,14 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				if err != nil {
 					return TaskReopenRecovery{}, err
 				}
-				if change.Parked || change.RemovedLabel || fact.Parent != "" {
+				if change.ParentChanged || fact.Parent != "" {
+					return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s at revision %d: %w", issue, event.Seq, ErrTaskRootMembershipChanged)
+				}
+				if change.Parked || change.RemovedLabel {
 					recovered.Hint, recovered.Issue, recovered.Change = IssueHint{}, DispatchIssue{}, TaskIssueLifecycle{}
 				}
 				if !fact.StatusChanged {
 					continue
-				}
-				if fact.Parent != "" {
-					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized root reopen", event.Seq, issue)
 				}
 				hint := IssueHint{Issue: issue, Revision: event.Seq, Event: event.ID, Kind: event.Type, Lifecycle: true}
 				if recovered.Reopen.Event == 0 {
@@ -404,44 +409,85 @@ func ReadTaskResultRetraction(ctx context.Context, read func(context.Context, st
 // ReadUnobservedTaskClose checks every revision between local verification and the current todo fact.
 func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
 	var verified TaskCloseObservation
-	for after < through {
-		start := after
-		page, err := read(ctx, issue, after)
-		if err != nil {
-			return TaskCloseObservation{}, err
-		}
-		for _, raw := range page.Events {
-			if after == through {
-				return verified, nil
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		switch event.Type {
+		case "issue.updated":
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return err
 			}
-			var event dispatchEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
-				return TaskCloseObservation{}, err
+			if slices.Contains(payload.Changed, "parent") {
+				return ErrTaskRootMembershipChanged
 			}
-			if event.ID <= 0 || event.IssueKey != issue || event.Seq != after+1 {
-				return TaskCloseObservation{}, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
-			}
-			after = event.Seq
-			if event.Type != "issue.closed" {
-				continue
-			}
+		case "issue.closed":
 			if verified.Event != 0 {
-				return TaskCloseObservation{}, fmt.Errorf("a second close of %s at revision %d supersedes an unobserved verified close", issue, event.Seq)
+				return fmt.Errorf("a second close of %s at revision %d supersedes an unobserved verified close", issue, event.Seq)
 			}
 			fact, err := taskCloseFactOf(event)
 			if err != nil {
-				return TaskCloseObservation{}, err
+				return err
 			}
 			closed := fact.(DispatchIssue)
 			if closed.VerifiedCloseAt != nil && closed.Parent == "" {
 				verified = TaskCloseObservation{Event: event.ID, Fact: closed}
 			}
 		}
-		if after < through && (!page.More || page.Last != after || after == start) {
-			return TaskCloseObservation{}, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
-		}
+		return nil
+	})
+	if err != nil {
+		return TaskCloseObservation{}, err
 	}
 	return verified, nil
+}
+
+// TaskAdmissionSuperseded reports whether a later stored change displaced the admission event.
+func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	var superseded bool
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		switch event.Type {
+		case "issue.closed":
+			superseded = true
+		case "issue.updated":
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return err
+			}
+			superseded = superseded || statusChanged(event.Type, payload.Changed) ||
+				slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
+		}
+		return nil
+	})
+	return superseded, err
+}
+
+func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(dispatchEvent) error) error {
+	for after < through {
+		start := after
+		page, err := read(ctx, issue, after)
+		if err != nil {
+			return err
+		}
+		for _, raw := range page.Events {
+			if after == through {
+				return nil
+			}
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return err
+			}
+			if event.ID <= 0 || event.IssueKey != issue || event.Seq != after+1 {
+				return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+			}
+			after = event.Seq
+			if err := observe(event); err != nil {
+				return err
+			}
+		}
+		if after < through && (!page.More || page.Last != after || after == start) {
+			return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+		}
+	}
+	return nil
 }
 
 // TaskCloseObservation is a stored close or check result in one issue's closed period.

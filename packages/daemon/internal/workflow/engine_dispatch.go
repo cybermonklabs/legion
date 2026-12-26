@@ -30,7 +30,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
-	if e.TaskRootTodoWaitsForHistory(*issue, fact) ||
+	if e.TaskRootStatusWaitsForHistory(*issue, fact) ||
 		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
 		return intake.Result{}, nil
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -78,10 +79,12 @@ func (e *Engine) NeedsTaskRootReopen(issue record.Issue) bool {
 		issue.ClosedOnChecksAt != nil && issue.Phase == phase.Done && issue.MergeReadWaits)
 }
 
-// TaskRootTodoWaitsForHistory reports whether a verifying root's todo can still overtake a stored close.
-func (e *Engine) TaskRootTodoWaitsForHistory(issue record.Issue, fact intake.DispatchIssue) bool {
+// TaskRootStatusWaitsForHistory reports whether an admission or stop could overtake a stored close.
+func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.DispatchIssue) bool {
 	read := fact.TaskRootHistory
-	return e.taskSynchronize && fact.Status == "todo" && issue.VerifyingRootNeedsHistory(fact.Seq) &&
+	admissionOrStop := fact.Status == "todo" || dispatch.Parked(fact.Status) || fact.Status == "triage" ||
+		fact.Status != record.DoneStatus && !fact.HandedOver
+	return e.taskSynchronize && admissionOrStop && issue.TaskRootNeedsHistory(fact.Seq) &&
 		(read == nil || read.After != issue.LastDispatchSeq || read.Through != fact.Seq)
 }
 
