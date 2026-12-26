@@ -406,6 +406,31 @@ func (e dispatchEvent) daemonActor() bool {
 	return e.Actor.Kind == "session" && e.Actor.ID == dispatch.DaemonSession(e.IssueKey)
 }
 
+func (e dispatchEvent) foldedCloseSeq(status string, raw json.RawMessage) int64 {
+	if e.Type != "issue.closed" || status != record.DoneStatus || e.Seq <= 0 {
+		return 0
+	}
+	var close struct {
+		Disposition string          `json:"disposition"`
+		FoldedInto  string          `json:"folded_into"`
+		Reason      string          `json:"reason"`
+		Actor       dispatch.Actor  `json:"actor"`
+		RequestID   json.RawMessage `json:"request_id"`
+	}
+	if err := json.Unmarshal(raw, &close); err != nil {
+		return 0
+	}
+	// Dispatch omits the target and reason together for a reader who cannot see the target.
+	if close.Disposition != "cancelled" || close.Actor.Kind != "session" || close.Actor.ID == "" || string(close.RequestID) != "null" {
+		return 0
+	}
+	if (close.FoldedInto != "" || close.Reason != "") &&
+		(!claim.IsIssueKey(close.FoldedInto) || close.FoldedInto == e.IssueKey || strings.TrimSpace(close.Reason) == "") {
+		return 0
+	}
+	return e.Seq
+}
+
 type dispatchDecoded struct {
 	fact    Fact
 	unread  []string
@@ -482,6 +507,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			BlockedBy        []string                   `json:"blocked_by"`
 			Claim            json.RawMessage            `json:"claim"`
 			ExternalLinks    json.RawMessage            `json:"external_links"`
+			Close            json.RawMessage            `json:"close"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -516,7 +542,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			StatusChanged: statusChanged(event.Type, issue.Changed), FoldedCloseSeq: event.foldedCloseSeq(issue.Status, issue.Close)}, nil
 	}
 	switch event.Type {
 	case report.Event:

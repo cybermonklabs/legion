@@ -25,6 +25,7 @@ type TaskSlot struct {
 	Attempt                string                 `json:"attempt,omitempty"`
 	TeamRun                string                 `json:"team_run,omitempty"`
 	ReleaseID              string                 `json:"release_id,omitempty"`
+	ReleaseRequired        bool                   `json:"release_required,omitempty"`
 	ClosedAt               *time.Time             `json:"closed_at,omitempty"`
 	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
 	Cancelled              bool                   `json:"cancelled"`
@@ -103,6 +104,7 @@ type TaskAttempt struct {
 	protectedTestEvidence *protectedTestEvidence
 	failureRound          string
 	launchRoleTypes       map[int64]string
+	revokedByFold         bool
 }
 
 func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
@@ -189,6 +191,7 @@ type TaskWorkflow struct {
 	CIFailures             []TaskCIFailure               `json:"ci_failures" nullable:"false"`
 	Plan                   *Plan                         `json:"-"`
 	OpeningGitHubReference *model.OpeningGitHubReference `json:"opening_github_reference,omitempty"`
+	cancelledClose         bool
 	byAttempt              map[string]int
 	byTaskKey              map[string]int
 	bySlug                 map[string]int
@@ -226,8 +229,7 @@ func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*Task
 	}
 	if held := w.Attempt(w.PlanCustody.Attempt); held != nil {
 		held.Current = w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled
-		w.PlanCustody.TeamRun = held.TeamRun
-		w.PlanCustody.LaunchReady = w.LaunchAllowed(held)
+		w.deriveHeldTaskSlot(w.PlanCustody, held)
 	}
 	w.PlanCustody.Ready = w.Open && w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled && w.PlanCustody.Attempt == ""
 	return w, nil
@@ -239,8 +241,14 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 		byAttempt: map[string]int{}, byTaskKey: map[string]int{}, bySlug: map[string]int{}}
 	if err := q.QueryRow(ctx, `
 		select i.project_key, i.closed_at is null, i.last_seq, i.status,
+		       case when i.closed_at is null then false else coalesce((
+		           select (e.payload->>'closed_at')::timestamptz = i.closed_at
+		                  and e.payload->'close'->>'disposition' = $2
+		           from events e where e.issue_key = i.key and e.type = 'issue.closed'
+		           order by e.seq desc limit 1), false) end,
 		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
-		from issues i where i.key = $1`, issue).Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.blockedBy); err != nil {
+		from issues i where i.key = $1`, issue, model.IssueCloseCancelled).
+		Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.cancelledClose, &w.blockedBy); err != nil {
 		return nil, err
 	}
 	var err error
@@ -411,6 +419,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		}
 		a.Definition, a.Authority, a.TeamIssue = stored.PlanTask, stored.TaskAuthority, stored.TeamIssue
 		a.launchRoleTypes = stored.LaunchRoleTypes
+		a.revokedByFold = stored.RevokedByFold
 		w.addAttempt(a)
 		return nil
 	}); err != nil {
@@ -713,8 +722,7 @@ func (w *TaskWorkflow) derive() {
 			continue
 		}
 		if a := w.Attempt(slot.Attempt); a != nil {
-			slot.TeamRun = a.TeamRun
-			slot.LaunchReady = w.LaunchAllowed(a)
+			w.deriveHeldTaskSlot(slot, a)
 		}
 		if dependency, ok := w.dependencies[slot.Key]; ok {
 			slot.DependencyInputs = slices.Clone(dependency.inputs)
@@ -725,9 +733,15 @@ func (w *TaskWorkflow) derive() {
 		}
 		if task := w.PlanTask(slot.ID); task != nil {
 			slot.Role = task.Role
-			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && w.ReadyToTake(slot, *task)
+			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
 		}
 	}
+}
+
+func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
+	slot.TeamRun = held.TeamRun
+	slot.LaunchReady = w.LaunchAllowed(held)
+	slot.ReleaseRequired = held.revokedByFold
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {

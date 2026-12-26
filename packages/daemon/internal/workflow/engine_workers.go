@@ -12,13 +12,18 @@ import (
 )
 
 func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, cutsTurn bool, reason string, except ...claim.Token) error {
+	return e.superviseIssueClaims(ctx, tx, issue, record.SuperviseRequest{Op: op, Reason: reason, CutsTurn: cutsTurn}, except...)
+}
+
+func (e *Engine) superviseIssueClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, request record.SuperviseRequest, except ...claim.Token) error {
 	targets, err := e.claimTargets(ctx, tx, issue, except...)
 	if err != nil {
 		return err
 	}
+	request.Tree, request.Generation = issue.Tree, issue.Generation
 	for _, target := range targets {
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
-			Generation: issue.Generation, Reason: reason, CutsTurn: cutsTurn}); err != nil {
+		request.Role, request.Claim = target.role, target.token
+		if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
 			return err
 		}
 	}

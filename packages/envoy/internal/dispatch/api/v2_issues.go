@@ -280,7 +280,7 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 		fields.Assignee != nil ||
 		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
 		fields.Advances != nil || fields.AdvancesRevision != nil ||
-		fields.Components != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
+		fields.Components != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren || fields.FoldedInto != nil || fields.FoldReason != nil {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
 	input := statusChangeInput{
@@ -753,6 +753,10 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var gates []issueDesignGate
 	if body.DesignGates != nil {
+		if body.FoldedInto != nil || body.FoldReason != nil {
+			s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "a fold cannot also write design_gates"))
+			return
+		}
 		valid, err := validDesignGates(r, *body.DesignGates)
 		if err != nil {
 			s.writeHandlerError(w, r, err)

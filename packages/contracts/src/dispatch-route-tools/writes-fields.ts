@@ -155,13 +155,13 @@ export const issueFieldWrites = ({
         "delivers it, a run, a document), set its " +
         "route, set or clear its parent (--clear-parent clears it), replace the priorities it advances, attach it to " +
         "architecture components, set the repository it targets, set or clear its due date, or move " +
-        "it in the one board order across every project. expected_sequence, the issue's last_seq as your own read of it " +
-        "gave it, makes Dispatch refuse the write with 409 ISSUE_CHANGED when the issue has had an " +
-        "event since that read. A sequence already stale when the call arrives changes nothing; with " +
-        "include_children or unlink_children, the status change route checks it again at each " +
+        "it in the one board order across every project. expected_sequence comes from the issue's last_seq in your own read. " +
+        "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
+        "With include_children or unlink_children, the status change route checks the sequence again at each " +
         "step, so another writer's event on the issue between steps stops the call at the next " +
         "step with 409 ISSUE_CHANGED, and the steps that committed before it stay, which the " +
-        "refusal names. expected_sequence never goes with reason or status done. " +
+        "refusal names. A fold requires expected_sequence and records its reason in the close. If the reply is lost, repeat the same fold with the original sequence. " +
+        "An ordinary close cannot use expected_sequence. " +
         "Change blocked-by links with dispatch issue blocker add and dispatch issue blocker remove. Status is one of " +
         `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
         "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
@@ -177,14 +177,12 @@ export const issueFieldWrites = ({
         "remove_external_link never goes with external_links, reason or status done. On the going " +
         "catalogue it is CLI-only: the catalogue refuses it with 400 GOING_INPUT, naming dispatch " +
         "issue-update --remove-external-link. " +
-        "components replaces the issue's own attachment. Closing an issue " +
-        "(status done) requires reason, the note that says why: it is posted on the issue as a " +
-        "message, then the issue closes, so the close carries its note; closing an issue that is " +
-        "already closed is refused (ISSUE_CLOSED) before anything is posted. Reason goes only " +
-        "with status done. Closing an issue withdraws every open ask " +
+        "components replaces the issue's own attachment. Status done requires a reason. An ordinary close posts " +
+        "the reason as a message before closing. An ordinary close of an already closed issue returns ISSUE_CLOSED " +
+        "before posting a message. Reason goes only with status done. Closing an issue withdraws every open ask " +
         "it holds (resolution kind withdrawn, naming the closer), and reopening it brings exactly " +
         "those asks back. " +
-        "A close of an issue with a merged pull request is refused with " +
+        "An ordinary close of an issue with a merged pull request is refused with " +
         "409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, " +
         "does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
         "could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. " +
@@ -242,7 +240,14 @@ export const issueFieldWrites = ({
         reason: z
           .string()
           .describe(
-            `Required with status done, and only with it: why the issue is closing. Posted on the issue as a message before it closes. ${BODY_BLOCK_RULE}`
+            `Required with status done, and only with it: why the issue is closing. A fold records the reason on the close event. An ordinary close posts it as a message first. ${BODY_BLOCK_RULE}`
+          )
+          .optional(),
+        folded_into: z
+          .string()
+          .describe(
+            "The issue that carries the work of a cancelled child. From its current parent's proven session, run " +
+              "dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>."
           )
           .optional(),
         include_children: z
@@ -339,7 +344,11 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children or unlink_children, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It goes with every field of the update, and with include_children and unlink_children. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
+            "The issue's last event sequence (last_seq) from dispatch api --path /api/v1/issues/<KEY>. " +
+              "A fold requires this value on the first attempt. If the reply is lost, repeat the same fold with the original value. " +
+              "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
+              "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
+              "An ordinary close posts its reason first, so it cannot use a sequence. Alone the sequence changes nothing."
           )
           .optional(),
         components: componentsArgument(z).optional(),

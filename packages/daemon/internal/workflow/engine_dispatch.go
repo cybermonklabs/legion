@@ -63,11 +63,23 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) && fact.Status == record.DoneStatus &&
+		fact.FoldedCloseSeq > 0 && fact.FoldedCloseSeq <= fact.Seq {
+		if issue.Outdates(record.EventSeq, fact.FoldedCloseSeq) {
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
+		if fact.LinksKnown {
+			if _, err := e.takeLinks(ctx, tx, *issue, fact.Links, false, true); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		return intake.Result{}, e.leaveFoldedChild(ctx, tx, *issue, fact)
+	}
 	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
 	if fact.LinksKnown {
-		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
+		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true, false)
 		if err != nil || moved {
 			return intake.Result{}, err
 		}

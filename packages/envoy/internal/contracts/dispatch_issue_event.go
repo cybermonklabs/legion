@@ -149,6 +149,19 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 			changed = true
 		}
 	}
+	if raw := payload["close"]; kind == "issue.closed" && len(raw) != 0 {
+		var close map[string]json.RawMessage
+		if json.Unmarshal(raw, &close) == nil && hiddenKey(close["folded_into"]) {
+			delete(close, "folded_into")
+			delete(close, "reason")
+			encoded, err := json.Marshal(close)
+			if err != nil {
+				return nil, err
+			}
+			payload["close"] = encoded
+			changed = true
+		}
+	}
 	if raw := payload["forced"]; len(raw) != 0 {
 		var forced map[string]json.RawMessage
 		if json.Unmarshal(raw, &forced) == nil && redactIssueEventList(forced, "past", hiddenKey) {

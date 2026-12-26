@@ -67,6 +67,9 @@
     "release_id": {
       "type": "string"
     },
+    "release_required": {
+      "type": "boolean"
+    },
     "role": {
       "type": "string"
     },

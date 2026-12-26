@@ -47,6 +47,20 @@ type storedTaskDefinition struct {
 	PlanTask
 	TaskAuthority
 	LaunchRoleTypes map[int64]string `json:"launch_role_types,omitempty"`
+	RevokedByFold   bool             `json:"revoked_by_fold,omitempty"`
+}
+
+// RevokeFoldedTaskAttempts fences the source issue's selected attempts while leaving their release grants in place.
+// The caller holds the issue owner lock and records the fold in the same transaction.
+func RevokeFoldedTaskAttempts(ctx context.Context, tx pgx.Tx, issue string) error {
+	_, err := tx.Exec(ctx, `update workflow_task_attempts a
+		set task = jsonb_set(a.task, '{revoked_by_fold}', 'true'::jsonb)
+		from workflow_task_slots s
+		where s.issue_key = $1 and not s.cancelled
+		  and a.issue_key = s.issue_key and a.task_key = s.task_key and a.id = s.attempt
+		  and coalesce(nullif(a.task->>'team_issue', ''), a.issue_key) = a.issue_key
+		  and a.task->'revoked_by_fold' is distinct from 'true'::jsonb`, issue)
+	return err
 }
 
 func (authority TaskAuthority) matches(other TaskAuthority) bool {
@@ -80,6 +94,10 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if slot == nil || task == nil || slot.Key != task.TaskKey() {
 		return TaskGrant{}, false, ErrTaskMissing
 	}
+	previous := w.Attempt(slot.Attempt)
+	if previous != nil && previous.revokedByFold {
+		return TaskGrant{}, false, ErrTaskStale
+	}
 	var keptTask, keptTeam, keptProject, attempt string
 	var revision int64
 	err := tx.QueryRow(ctx, `select task_key, team_run::text, team_project, readiness_revision, attempt::text
@@ -106,7 +124,6 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	case !errors.Is(err, pgx.ErrNoRows):
 		return TaskGrant{}, false, err
 	}
-	previous := w.Attempt(slot.Attempt)
 	if previous != nil && (previous.TeamProject != project || previous.TeamRun != take.TeamRun || !previous.Authority.matches(authority)) {
 		return TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
 	}
@@ -261,19 +278,39 @@ func (w *TaskWorkflow) OutsideGrantRecoverable(a *TaskAttempt) bool {
 	if a != nil && a.TaskKey == PlanningTaskKey && w.Plan != nil && a.LatestLaunch() == nil {
 		slot := w.PlanCustody
 		return w.Open && slot.Attempt == a.ID && slot.ClosedAt == nil && !slot.Cancelled &&
-			a.Current && a.Report == nil && !w.InputsHeld(a.TaskKey, a.ID, a.Inputs)
+			a.Current && !a.revokedByFold && a.Report == nil && !w.InputsHeld(a.TaskKey, a.ID, a.Inputs)
 	}
 	return w.LaunchAllowed(a)
 }
 
-func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
-	if a == nil || !a.Current || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
+// RetainsOutsideLaunch identifies a confirmed launch that still belongs to a different
+// executing issue after its source is cancelled. The caller checks that team's authority.
+func (w *TaskWorkflow) RetainsOutsideLaunch(a *TaskAttempt, number int64) bool {
+	if !w.cancelledClose || a == nil || !a.Current || a.revokedByFold || a.Report != nil ||
+		a.TeamIssue == "" || a.TeamIssue == w.Issue {
 		return false
 	}
-	if w.HeldRetro(a) {
+	latest := a.LatestLaunch()
+	return latest != nil && latest.Number == number && latest.Session != "" && !latest.Retired
+}
+
+// RetainedOutsideLaunchReady checks that the original execution can keep using its inputs.
+func (w *TaskWorkflow) RetainedOutsideLaunchReady(a *TaskAttempt, number int64) bool {
+	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().EndedAt == nil && w.launchAllowed(a, true)
+}
+
+func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
+	return w.launchAllowed(a, false)
+}
+
+func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool {
+	if a == nil || !a.Current || a.revokedByFold || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
+		return false
+	}
+	if w.HeldRetro(a) || retainedOutside && a.IsGeneratedRetro() {
 		return true
 	}
-	if !w.Open {
+	if !w.Open && !retainedOutside {
 		return false
 	}
 	if a.TaskKey == PlanningTaskKey {
@@ -529,7 +566,7 @@ func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt st
 }
 
 func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch) error {
-	if !w.LaunchAllowed(a) {
+	if !w.LaunchAllowed(a) && !w.RetainedOutsideLaunchReady(a, launch.Number) {
 		return ErrTaskStale
 	}
 	latest := a.LatestLaunch()

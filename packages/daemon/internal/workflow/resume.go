@@ -263,7 +263,7 @@ func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, rea
 	if read.Seq != 0 && read.Seq < issue.LastDispatchSeq {
 		return false, nil
 	}
-	if _, err := e.takeLinks(ctx, tx, *issue, read.Links, queueReads); err != nil {
+	if _, err := e.takeLinks(ctx, tx, *issue, read.Links, queueReads, false); err != nil {
 		return false, err
 	}
 	return true, nil

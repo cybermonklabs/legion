@@ -30,9 +30,10 @@ import (
 
 type eventLogDispatch struct {
 	chainDispatch
-	logs     map[string][]json.RawMessage
-	logErrs  map[string]error
-	logReads map[string]int
+	logs         map[string][]json.RawMessage
+	logErrs      map[string]error
+	logReads     map[string]int
+	foldCloseSeq map[string]int64
 }
 
 func (d *eventLogDispatch) EventsAfter(_ context.Context, key string, _ int64) ([]json.RawMessage, error) {
@@ -44,6 +45,15 @@ func (d *eventLogDispatch) EventsAfter(_ context.Context, key string, _ int64) (
 		return nil, err
 	}
 	return d.logs[key], nil
+}
+
+func (d *eventLogDispatch) FoldCloseSequence(_ context.Context, key string) (int64, int64, error) {
+	for _, summary := range d.listed {
+		if summary.Key == key {
+			return d.foldCloseSeq[key], summary.LastSeq, nil
+		}
+	}
+	return 0, 0, fmt.Errorf("no close receipt for %s", key)
 }
 
 func (d *eventLogDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {

@@ -108,6 +108,7 @@ const facts = z.object({
       serves: key.nullable(),
       merge_occurrence: key.nullable(),
       readiness_revision: revision,
+      release_required: z.boolean().optional(),
       ready: z.boolean(),
       launch_ready: z.boolean(),
       child: issueState.nullable(),
