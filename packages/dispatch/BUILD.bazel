@@ -1181,6 +1181,29 @@ _BUILT_RUNFILES = {
 
 _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
 
+_RELEASE_BROWSER_DATA = [
+    "e2e/cross-build-driver.ts",
+    "e2e/tools/dispatch-release-chromium.sh",
+    ":cross-build-chromium-netlink.so",
+]
+
+_RELEASE_BROWSER_ENV = {
+    "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+    "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
+}
+
+e2e_import_closure(
+    name = "e2e_release_web_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
+    specs = [
+        "e2e/tools/retention-pair.ts",
+        "e2e/two-builds.multiprocess.e2e.ts",
+    ],
+    stack = "real",
+)
+
 _MULTIPROCESS_DASHBOARD_SHARDS = 12
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
@@ -1225,6 +1248,23 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+_RELEASE_WEB_WALK_A = "every route renders with its page from Dispatch A and every asset from Dispatch B"
+
+_RELEASE_WEB_WALK_B = "every route renders with its page from Dispatch B and every asset from Dispatch A"
+
+_RELEASE_WEB_ROLL_TO_A = "a tab of (?:build B|the retention build R) loads each of its lazy files from build A"
+
+_RELEASE_WEB_PHASES = [
+    ("1", "--grep", _RELEASE_WEB_WALK_A),
+    ("2", "--grep", _RELEASE_WEB_WALK_B),
+    (
+        "3_roll_to_b",
+        "--grep-invert",
+        _RELEASE_WEB_WALK_A + "|" + _RELEASE_WEB_WALK_B + "|" + _RELEASE_WEB_ROLL_TO_A,
+    ),
+    ("3_roll_to_a", "--grep", _RELEASE_WEB_ROLL_TO_A),
+]
+
 _MULTIPROCESS_PHASES = [
     (
         "dashboard_%d" % shard,
@@ -1256,17 +1296,15 @@ _MULTIPROCESS_PHASES = [
     ),
 ] + [
     (
-        "two_builds_%d" % shard,
+        "two_builds_" + shard,
         [
             "two-builds",
-            "--shard=%d/3" % shard,
+            filter_flag,
+            shell.quote(pattern),
         ],
-        [
-            "e2e/two-builds.multiprocess.e2e.ts",
-            _MULTIPROCESS_RELEASE,
-        ],
+        [_MULTIPROCESS_RELEASE],
     )
-    for shard in range(1, 4)
+    for shard, filter_flag, pattern in _RELEASE_WEB_PHASES
 ]
 
 # If this test fails because it is brittle, delete it.
@@ -1275,21 +1313,30 @@ _MULTIPROCESS_PHASES = [
         name = "e2e_multiprocess_" + phase,
         size = "small",
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
-        data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs,
+        data = (_BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
+            ":e2e_group_inputs",
+            "//packages/contracts:dist",
+        ] if phase.startswith("two_builds_") else _MULTIPROCESS_DATA) + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
-        env = _BUILT_RUNFILES | ({
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-        } if phase.startswith("two_builds_") else {}),
+        env = _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {}),
         env_inherit = _SEALED_BROWSER_ENV,
-        overlay = API_GENERATED,
+        overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc"],
+        tools = _HOST_BROWSER_TOOLS + ([] if phase.startswith("two_builds_") else ["cc"]),
     )
     for phase, args, inputs in _MULTIPROCESS_PHASES
 ]
+
+test_suite(
+    name = "e2e_multiprocess_two_builds_3",
+    tests = [
+        ":e2e_multiprocess_two_builds_3_roll_to_a",
+        ":e2e_multiprocess_two_builds_3_roll_to_b",
+    ],
+)
 
 test_suite(
     name = "e2e_multiprocess",
@@ -1453,10 +1500,8 @@ _CROSS_BUILD_PHASES = [
             filter_flag,
             shell.quote(pattern),
         ],
-        data = _BUILT_DATA + _REAL_BROWSER_DATA + [
-            "e2e/cross-build-driver.ts",
+        data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
-            ":cross-build-chromium-netlink.so",
             ":cross-build-previous-pg.sha256",
             ":cross-build-previous-pg.tar.gz",
             ":cross_build_previous_pg_key",
@@ -1465,13 +1510,11 @@ _CROSS_BUILD_PHASES = [
             "//packages/contracts:dist",
         ],
         directory = "packages/dispatch",
-        env = _BUILT_RUNFILES | {
-            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+        env = _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-previous-pg.sha256)",
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
         },
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = ":e2e_cross_build_closure",

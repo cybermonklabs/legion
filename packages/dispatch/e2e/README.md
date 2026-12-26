@@ -37,7 +37,7 @@ input and load it through their private workspace's `node_modules`.
 Before running Playwright directly, run `bun run build:contracts` once.
 If Playwright has not downloaded a browser the run needs, the hook names
 `bun run e2e:install` and the download size. For a normal local run this check
-precedes stack startup. The Bazel cross-build launcher stops its private stack
+precedes stack startup. The Bazel release launchers stop their private stacks
 if the browser check fails.
 `e2e/run-server.sh` builds the server
 with the caller's `go` into `packages/envoy/dispatch-e2e` and execs it, so a
@@ -507,8 +507,13 @@ To list the test targets in the suite:
 bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 ```
 
-Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
-The dashboard tests set up the disk stall that the read-mark test needs.
+The previous-release web app uses four shards. `e2e_multiprocess_two_builds_1` and
+`e2e_multiprocess_two_builds_2` run the route walks. `e2e_multiprocess_two_builds_3`
+selects the recovery targets `e2e_multiprocess_two_builds_3_roll_to_a` and
+`e2e_multiprocess_two_builds_3_roll_to_b`. The second also tests tab focus and the
+404 response for a missing asset. Each target uses Bazel's declared Chromium and starts
+its own PostgreSQL from Bazel's declared binaries. The dashboard tests set up the disk
+stall that the read-mark test needs.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -519,7 +524,9 @@ DISPATCH_E2E_PG_BIN=/path/to/postgres/bin \
 ```
 
 The local command builds the contracts and the dashboard (`web/dist`), then runs Playwright with `DISPATCH_E2E_PROCESSES=2`.
-`bun run e2e:multiprocess:run` runs only the Playwright step. Bazel supplies the prebuilt `//packages/dispatch:web_dist` through `DISPATCH_E2E_WEB_DIST`.
+`bun run e2e:multiprocess:run` runs only the Playwright step. Bazel supplies the prebuilt
+`//packages/dispatch:web_dist` through `DISPATCH_E2E_WEB_DIST`. The previous-release
+targets start their private stack while Playwright loads.
 The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving this tree's web dist (`DISPATCH_E2E_WEB_DIST`, else `web/dist`), Dispatch B on `DISPATCH_E2E_PORT_B` serving `DISPATCH_E2E_WEB_DIST_B` (A's dist where it is unset), and `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, which alternates requests and websockets between them.
 As every harness port, each is used as given when set and chosen by the OS when unset.
 The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.
@@ -607,16 +614,24 @@ B then runs that envoy-dispatch and serves that web dist (both paths absolute or
 That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
-The Bazel comparison runs in the test sandbox. Chromium preloads a library built from
-`e2e/chromium-netlink.c` so address changes do not interrupt page requests. A build action boots the
-selected B release on an empty PostgreSQL database, stops both processes, and archives the database.
-Each target restores its own copy, starts B, then runs A's migrations while B is live. Playwright
-loads in parallel, imports the built contracts without transforming them again, and runs its
-normal preflight against that target's stack. The launcher stops the stack on exit. Runs outside
-Bazel start from an empty database instead.
+The Bazel release comparisons preload the compiled Chromium network shim and load
+the built contracts without transforming them again. Playwright loads while the
+launcher starts a private stack, then checks that stack before the first test.
+The launcher stops the whole stack when either side exits.
+Both release comparisons use `/dev/shm` for Playwright's private transform cache
+and require at least 1 GiB free on that memory-backed filesystem for each private
+PostgreSQL cluster.
 
-The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server. To supply B's web app outside Bazel:
+For the binary comparison, a build action boots the selected B release on an empty
+PostgreSQL database, stops both processes, and archives the database. Each target
+restores its own copy, starts B, then runs A's migrations while B is live. Runs
+outside Bazel start from an empty database instead.
+
+The `e2e_multiprocess_two_builds_*` targets require a lazy file unique to each
+declared web build before running Playwright. They then run two current server
+executables with different web distributions and a fresh database. They do not
+use the earlier-binary archive.
+To supply B's web app outside Bazel:
 
 ```bash
 DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
@@ -626,7 +641,6 @@ Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) 
 It is one build where B's web dist holds the same files with the same bytes as A's, and two builds otherwise, with each direction's witnesses: the lazily loaded files only the outgoing build of a roll holds.
 The walk and focus rows run either kind.
 The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
-The Bazel shards require a lazy file unique to each build and fail before running Playwright if either is missing.
 Outside Bazel, where the pair lacks a witness in either direction, the retention rows use
 `DISPATCH_E2E_RETENTION_BUILD` or run `e2e/tools/retention-pair.ts` to find an earlier release with
 witnesses both ways. The tool prints the pair's verdict and builds candidate release tags from newest
@@ -1435,7 +1449,7 @@ no stack - is the hook's, and it reads the variable itself, by then knowing that
 
 `stub`:
 Playwright first evaluates `e2e/playwright.config.ts` without a stack's ports.
-The setup hook starts the stacks, or receives the private stack from the Bazel cross-build
+The setup hook starts the stacks, or receives the private stack from a Bazel release
 launcher, checks them, and writes their ports to the worker environment. Each worker then
 re-evaluates the configuration to set `use.baseURL` and the other import-time origins
 (e2e/api.ts, e2e/plain-http-origin.ts). The four refusals `e2e/playwright.config.ts` used to make - the unset
@@ -2319,8 +2333,8 @@ and keeps none of them.
 
 `globalSetup`:
 The setup hook checks the stacks before any row (e2e/global-setup.ts). It normally starts them,
-and the teardown hook stops them (e2e/global-teardown.ts). The Bazel cross-build launcher owns
-its stack; the hook checks that stack but does not manage its lifetime. A stub-only run and a
+and the teardown hook stops them (e2e/global-teardown.ts). The Bazel release launchers own
+their stacks. The hook checks them but does not manage their lifetimes. A stub-only run and a
 run that reuses servers start no stack. A deployed run starts only its local fake services.
 Before any of that, in every run, it builds the library every Chromium preloads (`projects`
 below) with `cc`, in a directory it makes for the run under the machine's temporary directory,

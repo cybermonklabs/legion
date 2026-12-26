@@ -17,7 +17,7 @@ import {
   timingFileWithoutProject,
   verifiedGithubSpecs,
 } from "./configurations";
-import { previousPgTemplateVariable } from "./cross-build-channel";
+import { supervisedStackVariable } from "./cross-build-channel";
 import { expectTimeout } from "./expect-timeout";
 import { baseUrlOf } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -398,7 +398,7 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
-  build: process.env[previousPgTemplateVariable]
+  build: process.env[supervisedStackVariable]
     ? { external: ["**/packages/contracts/dist/**"] }
     : undefined,
   captureGitInfo: { commit: false, diff: false },
