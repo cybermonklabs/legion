@@ -1,9 +1,24 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
+import { DELIVERY_LEDGER_TTL_MS } from "@legion/envoy-client/delivery-ledger";
 import { customData } from "@legion/pi-shared/custom-entry";
 import { grownFold } from "@legion/pi-shared/grown-fold";
-import type { HostModel } from "@legion/pi-shared/pi-types";
+import type {
+  HistoryFence,
+  HostEntry,
+  HostModel,
+  SessionReducer,
+} from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
-import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
+import {
+  DROPPED_SLICES_FORMAT,
+  type DroppedSlice,
+  isDroppedSlices,
+  mayHaveDroppedIn,
+  sliceLive,
+  withDroppedSlices,
+} from "./dropped-slices";
+import { branchRecordTime, REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
+import { entryTime } from "./session-records";
 
 export const MATERIAL_WAIT_MS = 15 * 60_000;
 
@@ -23,7 +38,7 @@ export interface CardAgesDeps {
   readonly record?: (sessionID: string, entry: CardDelivered) => void;
 }
 
-interface Delivery {
+export interface Delivery {
   readonly at: number;
   readonly clockOffset: number | undefined;
   readonly lateOffset?: boolean;
@@ -45,22 +60,39 @@ export class CardAges {
     this.#startedAt = deps.now();
   }
 
-  written(message: unknown, sessionID: string, branch: () => readonly unknown[]): void {
+  writtenEvents(message: unknown, sessionID: string): string[] {
+    const eventID = writtenCardIdentity(message)?.event_id;
+    return eventID === undefined || this.#delivered.has(deliveryKey(sessionID, eventID))
+      ? []
+      : [eventID];
+  }
+
+  written(message: unknown, sessionID: string, times: CardTimes): void {
     const eventID = writtenCardIdentity(message)?.event_id;
     if (eventID === undefined) return;
     const key = deliveryKey(sessionID, eventID);
     if (this.#delivered.has(key)) return;
-    this.#fromSession(key, sessionID, eventID, sessionReads(branch), () => this.#deps.now());
+    this.#fromSession(key, sessionID, eventID, times, () => this.#deps.now());
+  }
+
+  requestEvents(messages: readonly unknown[], sessionID: string): string[] {
+    const events = new Set<string>();
+    for (const message of messages) {
+      const eventID = cardText(message)?.eventID;
+      if (eventID !== undefined && !this.#delivered.has(deliveryKey(sessionID, eventID))) {
+        events.add(eventID);
+      }
+    }
+    return [...events];
   }
 
   annotate(
     messages: readonly unknown[],
-    branch: () => readonly unknown[],
+    times: CardTimes,
     sessionID: string,
     model?: HostModel
   ): unknown[] | undefined {
     const appendOnly = isAppendOnlyModel(model);
-    const reads = sessionReads(branch);
     let changed = false;
     const annotated = messages.map((message) => {
       const card = cardText(message);
@@ -68,7 +100,7 @@ export class CardAges {
       const key = deliveryKey(sessionID, card.eventID);
       let delivered =
         this.#delivered.get(key) ??
-        this.#fromSession(key, sessionID, card.eventID, reads, () => this.#handedHere(message));
+        this.#fromSession(key, sessionID, card.eventID, times, () => this.#handedHere(message));
       if (delivered === undefined) return message;
       if (!appendOnly && delivered.clockOffset === undefined) {
         const clockOffset = this.#deps.clockOffset?.();
@@ -91,12 +123,12 @@ export class CardAges {
     key: string,
     sessionID: string,
     eventID: string,
-    reads: SessionReads,
+    times: CardTimes,
     otherwise: () => number | undefined
   ): Delivery | undefined {
-    const recorded = reads.recorded().get(eventID);
+    const recorded = times.recorded.get(eventID);
     if (recorded !== undefined) return this.#remember(key, recorded);
-    const at = reads.times().get(eventID) ?? otherwise();
+    const at = times.times.get(eventID) ?? otherwise();
     return at === undefined ? undefined : this.#fix(key, sessionID, eventID, at);
   }
 
@@ -147,26 +179,280 @@ function deliveryKey(sessionID: string, eventID: string): string {
   return `${sessionID}\n${eventID}`;
 }
 
-interface SessionReads {
-  readonly recorded: () => Map<string, Delivery>;
-  readonly times: () => Map<string, number>;
+export interface CardTimes {
+  readonly recorded: ReadonlyMap<string, Delivery>;
+  readonly times: ReadonlyMap<string, number>;
 }
 
-function sessionReads(branch: () => readonly unknown[]): SessionReads {
-  let entries: readonly unknown[] | undefined;
-  let recorded: Map<string, Delivery> | undefined;
-  let times: Map<string, number> | undefined;
+export const NO_CARD_TIMES: CardTimes = { recorded: new Map(), times: new Map() };
+
+export function cardTimes(branch: readonly unknown[], events: readonly string[]): CardTimes {
+  const deliveries = recordedDeliveries(branch);
+  const positions = branchTimes(branch);
+  const recorded = new Map<string, Delivery>();
+  const times = new Map<string, number>();
+  for (const event of events) {
+    const delivery = deliveries.get(event);
+    if (delivery !== undefined) recorded.set(event, delivery);
+    else {
+      const at = positions.get(event);
+      if (at !== undefined) times.set(event, at);
+    }
+  }
+  return { recorded, times };
+}
+
+interface WholeCardTimes {
+  readonly deliveries: Map<string, Delivery>;
+  readonly ledger: Map<string, number>;
+  readonly positions: Map<string, number>;
+}
+
+type CardTimeSource = "delivery" | "ledger" | "card";
+
+type CardTimesRow = [
+  event: string,
+  source: CardTimeSource,
+  at: number,
+  clockOffset: number | null,
+  lateOffset: boolean,
+  returned: boolean,
+  touched: number | null,
+];
+
+export interface CardTimesState {
+  rows: CardTimesRow[];
+  newest: number | null;
+  clock: number | null;
+  slices: DroppedSlice[];
+  whole?: WholeCardTimes;
+}
+
+const KEPT_EVENTS = 1_536;
+
+const SOFT_KEPT_EVENTS = 1_024;
+
+const rowIndexes = new WeakMap<CardTimesRow[], Map<string, CardTimesRow>>();
+
+function rowIndex(rows: CardTimesRow[]): Map<string, CardTimesRow> {
+  let index = rowIndexes.get(rows);
+  if (index === undefined) {
+    index = new Map(rows.map((row) => [row[0], row]));
+    rowIndexes.set(rows, index);
+  }
+  return index;
+}
+
+function isCardTimesRow(value: unknown): value is CardTimesRow {
+  return (
+    Array.isArray(value) &&
+    value.length === 7 &&
+    typeof value[0] === "string" &&
+    (value[1] === "delivery" || value[1] === "ledger" || value[1] === "card") &&
+    Number.isFinite(value[2]) &&
+    (value[3] === null || Number.isFinite(value[3])) &&
+    typeof value[4] === "boolean" &&
+    typeof value[5] === "boolean" &&
+    (value[6] === null || Number.isFinite(value[6]))
+  );
+}
+
+function isWholeCardTimes(value: unknown): value is WholeCardTimes {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "deliveries" in value &&
+    value.deliveries instanceof Map &&
+    "ledger" in value &&
+    value.ledger instanceof Map &&
+    "positions" in value &&
+    value.positions instanceof Map
+  );
+}
+
+export function cardTimesReducer(
+  fence: HistoryFence
+): SessionReducer<CardTimesState, CardTimes, readonly string[]> {
+  const take = (state: CardTimesState, event: string): CardTimesRow | undefined => {
+    const index = rowIndex(state.rows);
+    const row = index.get(event);
+    if (row === undefined) return undefined;
+    state.rows.splice(state.rows.indexOf(row), 1);
+    index.delete(event);
+    return row;
+  };
+  const put = (state: CardTimesState, row: CardTimesRow): void => {
+    row[6] = state.clock;
+    state.rows.push(row);
+    rowIndex(state.rows).set(row[0], row);
+  };
+  const settle = (state: CardTimesState): void => {
+    const { rows, clock } = state;
+    let leaving = Math.max(0, rows.length - KEPT_EVENTS);
+    if (clock !== null) {
+      const young = clock - DELIVERY_LEDGER_TTL_MS;
+      while (leaving < rows.length - SOFT_KEPT_EVENTS) {
+        const touched = rows[leaving]?.[6];
+        if (touched === undefined || (touched !== null && touched > young)) break;
+        leaving += 1;
+      }
+    }
+    if (leaving === 0) return;
+    const index = rowIndex(rows);
+    const left = rows.splice(0, leaving);
+    for (const [event] of left) index.delete(event);
+    state.slices = withDroppedSlices(
+      state.slices,
+      left.map(([event]) => ({ at: clock, keys: [event] })),
+      clock ?? Number.NEGATIVE_INFINITY
+    );
+  };
+  const returned = (state: CardTimesState, event: string, row: CardTimesRow | undefined) =>
+    row?.[5] ?? mayHaveDroppedIn(state.slices, [event]);
+  const note = (state: CardTimesState, entry: HostEntry): void => {
+    const { whole, newest, clock } = state;
+    if (entry.type === "custom_message") {
+      const event = writtenCardIdentity(entry)?.event_id;
+      if (event === undefined) return;
+      if (whole !== undefined && newest !== null && !whole.positions.has(event)) {
+        whole.positions.set(event, newest);
+      }
+      const row = take(state, event);
+      if (row !== undefined) put(state, row);
+      else if (newest !== null) {
+        put(state, [event, "card", newest, null, false, returned(state, event, row), clock]);
+      }
+      return;
+    }
+    const time = branchRecordTime(customData(entry, REPLAY_DELIVERED_ENTRY));
+    if (time !== undefined) {
+      const { event, at } = time;
+      if (whole !== undefined && !whole.ledger.has(event)) whole.ledger.set(event, at);
+      const row = take(state, event);
+      if (row !== undefined && row[1] !== "card") put(state, row);
+      else if (Number.isFinite(at)) {
+        put(state, [event, "ledger", at, null, false, returned(state, event, row), clock]);
+      } else {
+        state.slices = withDroppedSlices(
+          state.slices,
+          [{ at: null, keys: [event] }],
+          clock ?? Number.NEGATIVE_INFINITY
+        );
+      }
+      return;
+    }
+    const data = customData(entry, CARD_DELIVERED_ENTRY);
+    if (!isCardDelivered(data)) return;
+    const event = data.event_id;
+    if (whole !== undefined) {
+      whole.deliveries.set(event, nextDelivery(whole.deliveries.get(event), data));
+    }
+    const row = take(state, event);
+    const delivery = nextDelivery(
+      row?.[1] === "delivery"
+        ? { at: row[2], clockOffset: row[3] ?? undefined, lateOffset: row[4] }
+        : undefined,
+      data
+    );
+    const afterForgotten =
+      row === undefined &&
+      data.clock_offset !== undefined &&
+      clock !== null &&
+      data.at <= clock - DELIVERY_LEDGER_TTL_MS;
+    put(state, [
+      event,
+      "delivery",
+      delivery.at,
+      delivery.clockOffset ?? null,
+      delivery.lateOffset === true,
+      afterForgotten || returned(state, event, row),
+      clock,
+    ]);
+  };
   return {
-    recorded: () => {
-      entries ??= branch();
-      recorded ??= recordedDeliveries(entries);
-      return recorded;
+    id: "pi-envoy.card-times",
+    version: 7,
+    scope: "path",
+    retains: `a row of each card event an entry named, least recently named first, of the entries since it last entered the rows: its newest recorded delivery including its late-offset flag, else its first ledger record time, else its first card time on the branch, whether entries before the row may be missing from it (a slice may have held its event when it began, or it began with a delivery with a clock difference dated 72 hours or more before the clock), and the clock at its last touch; at most ${KEPT_EVENTS} rows, and past ${SOFT_KEPT_EVENTS} rows none touched 72 hours or more before the clock; the newest message time; the clock, the newest time of any entry; and each event moved out of the rows in ${DROPPED_SLICES_FORMAT}, by the clock when it left`,
+    init: () => ({
+      rows: [],
+      newest: null,
+      clock: null,
+      slices: [],
+      whole: { deliveries: new Map(), ledger: new Map(), positions: new Map() },
+    }),
+    step(state, entry: HostEntry) {
+      const stamp = entryTime(entry);
+      if (stamp !== null) {
+        if (entry.type === "message" || entry.type === "custom_message") {
+          state.newest = Math.max(state.newest ?? stamp, stamp);
+        }
+        if (state.clock === null || stamp > state.clock) {
+          state.clock = stamp;
+          const oldest = state.slices[0];
+          if (oldest !== undefined && !sliceLive(oldest[0], stamp)) {
+            state.slices = state.slices.filter(([through]) => sliceLive(through, stamp));
+          }
+        }
+      }
+      note(state, entry);
+      settle(state);
     },
-    times: () => {
-      entries ??= branch();
-      times ??= branchTimes(entries);
-      return times;
+    bound: ({ rows, newest, clock, slices }) => ({ rows, newest, clock, slices }),
+    read(state, _now, events) {
+      const recorded = new Map<string, Delivery>();
+      const times = new Map<string, number>();
+      const whole = state.whole;
+      if (whole !== undefined) {
+        for (const event of events) {
+          const delivery = whole.deliveries.get(event);
+          if (delivery !== undefined) recorded.set(event, delivery);
+          else {
+            const at = whole.ledger.get(event) ?? whole.positions.get(event);
+            if (at !== undefined) times.set(event, at);
+          }
+        }
+        return { recorded, times };
+      }
+      const index = rowIndex(state.rows);
+      for (const event of events) {
+        const row = index.get(event);
+        if (row === undefined ? mayHaveDroppedIn(state.slices, [event]) : row[5]) {
+          throw fence(
+            `read pi-envoy.card-times (the delivery and times of card event ${event}, displaced from the ${KEPT_EVENTS} card events named most recently)`
+          );
+        }
+        if (row === undefined) continue;
+        if (row[1] === "delivery") {
+          recorded.set(event, { at: row[2], clockOffset: row[3] ?? undefined, lateOffset: row[4] });
+        } else times.set(event, row[2]);
+      }
+      return { recorded, times };
     },
+    validate: (state): state is CardTimesState =>
+      typeof state === "object" &&
+      state !== null &&
+      "rows" in state &&
+      Array.isArray(state.rows) &&
+      state.rows.every(isCardTimesRow) &&
+      "newest" in state &&
+      (state.newest === null || Number.isFinite(state.newest)) &&
+      "clock" in state &&
+      (state.clock === null || Number.isFinite(state.clock)) &&
+      "slices" in state &&
+      isDroppedSlices(state.slices) &&
+      (!("whole" in state) || isWholeCardTimes(state.whole)),
+  };
+}
+
+function nextDelivery(previous: Delivery | undefined, data: CardDelivered): Delivery {
+  return {
+    at: data.at,
+    clockOffset: data.clock_offset,
+    lateOffset:
+      data.clock_offset !== undefined &&
+      previous?.at === data.at &&
+      (previous.clockOffset === undefined || previous.lateOffset === true),
   };
 }
 
@@ -175,12 +461,7 @@ const recordedDeliveries = grownFold<Map<string, Delivery>>(
   (recorded, entry) => {
     const data = customData(entry, CARD_DELIVERED_ENTRY);
     if (!isCardDelivered(data)) return;
-    const previous = recorded.get(data.event_id);
-    const lateOffset =
-      data.clock_offset !== undefined &&
-      previous?.at === data.at &&
-      (previous.clockOffset === undefined || previous.lateOffset === true);
-    recorded.set(data.event_id, { at: data.at, clockOffset: data.clock_offset, lateOffset });
+    recorded.set(data.event_id, nextDelivery(recorded.get(data.event_id), data));
   }
 );
 
@@ -208,10 +489,8 @@ const foldBranchTimes = grownFold<BranchTimes>(
   (times, entry) => {
     if (typeof entry !== "object" || entry === null || !("type" in entry)) return;
     if (entry.type === "message" || entry.type === "custom_message") {
-      const stamp = Date.parse(
-        "timestamp" in entry && typeof entry.timestamp === "string" ? entry.timestamp : ""
-      );
-      if (!Number.isNaN(stamp)) times.newest = Math.max(times.newest, stamp);
+      const stamp = entryTime(entry);
+      if (stamp !== null) times.newest = Math.max(times.newest, stamp);
     }
     if (entry.type === "custom_message") {
       const eventID = writtenCardIdentity(entry)?.event_id;
@@ -220,12 +499,8 @@ const foldBranchTimes = grownFold<BranchTimes>(
       }
       return;
     }
-    const data = customData(entry, REPLAY_DELIVERED_ENTRY);
-    if (typeof data !== "object" || data === null) return;
-    const eventID = "event_id" in data ? data.event_id : undefined;
-    const at = "at" in data ? data.at : undefined;
-    if (typeof eventID !== "string" || typeof at !== "number" || times.ledger.has(eventID)) return;
-    times.ledger.set(eventID, at);
+    const time = branchRecordTime(customData(entry, REPLAY_DELIVERED_ENTRY));
+    if (time !== undefined && !times.ledger.has(time.event)) times.ledger.set(time.event, time.at);
   }
 );
 
@@ -234,11 +509,6 @@ function branchTimes(entries: readonly unknown[]): Map<string, number> {
   const times = new Map(ledger);
   for (const [eventID, at] of positions) if (!times.has(eventID)) times.set(eventID, at);
   return times;
-}
-
-export async function readCardTimesAhead(entries: readonly unknown[]): Promise<void> {
-  await recordedDeliveries.advance(entries);
-  await foldBranchTimes.advance(entries);
 }
 
 function cardText(message: unknown): CardText | undefined {

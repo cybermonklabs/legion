@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+    Each filter a resumed session's record keeps takes each of its seven positions per key from its
+    own 32-bit word of the key's SHA-256 digest. They were two words combined modulo the filter's
+    size, so in a 2 KiB filter two keys shared all seven positions about once in 130 million pairs,
+    and a replayed session built one record from every entry when a new card's event read as
+    dropped. A key a filter never held now reads as held only at the rate seven independent
+    positions give. Records stored before this release are rebuilt once from every entry. Reducer
+    versions: command receipts 2, handled attempts 2, user turn origins 2, and those the other notes
+    name.
+time: 2026-12-19T18:00:00Z
+custom:
+    Issue: INFRA-7923

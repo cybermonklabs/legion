@@ -19,8 +19,12 @@ module: skills/legion-worker
   with it (`/legion/harness`, `$TMPDIR`).
 - When unpushed work is lost, rebuild it before you redo it. Under
   `OMP_SESSION_STORAGE` with a SQL store, each `task` subagent's transcript is a row group in
-  `omp_session_files_parts` (path `…/<parent-session-id>/<AgentName>.jsonl`, joined in
-  `start_offset` order). Read the DSN from `$OMP_SESSION_SQL_DSN_FILE`.
+  `omp_session_files_parts` under its own path (`…/<parent-session-id>/<AgentName>.jsonl`). Read a
+  subagent's rows by that exact path (`SELECT content FROM public.omp_session_files_parts WHERE
+  path = '<path>' ORDER BY start_offset`, after its `omp_session_files` row's `content`, read by
+  the same `WHERE path = '<path>'`), never by a pattern or a scan of the parts table, through the
+  deployment's read-only reader login, never the agent login whose URL
+  `$OMP_SESSION_SQL_DSN_FILE` names.
 - Replay only successful `write` and `edit` tool calls: skip any whose `toolResult` has `isError`.
   An edit tool's `PUT N.=M` is relative to the file as it stood then, so apply them in order. The
   edit tool also auto-repairs a duplicated boundary line, which a plain replay does not, so build

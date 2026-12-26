@@ -145,6 +145,11 @@ interface AttachedHistory {
   announcedUnwatchedThrough: number | undefined;
 }
 
+interface PendingOrder {
+  readonly read: () => Iterable<unknown> | undefined;
+  readonly isCurrent: () => boolean;
+}
+
 interface TranscriptWalk {
   readonly order: ConversationOrder;
   readonly walked: Map<string, number>;
@@ -665,7 +670,7 @@ export class AgentStreamPublisher {
   #historySource: AttachedHistory | undefined;
   #historyEvicted = false;
   #order = new ConversationOrder();
-  #pendingOrder: (() => Iterable<unknown> | undefined) | undefined;
+  #pendingOrder: PendingOrder | undefined;
   #ordering: Generator<undefined, boolean> | undefined;
   #armWhenOrdered = false;
   #observedThrough = 0;
@@ -744,6 +749,10 @@ export class AgentStreamPublisher {
     return this.#deps.now() < this.#watchedUntil;
   }
 
+  get ordersOnArm(): boolean {
+    return this.#pendingOrder !== undefined;
+  }
+
   attachHistory<M, Body>(
     sessionID: string,
     source: AgentStreamHistorySource<M, Body>,
@@ -755,10 +764,9 @@ export class AgentStreamPublisher {
       hasEarlier,
       readPage: async (boundary) => {
         const transcript = await source.read();
-        if (transcript === undefined || this.#attachedHistory() !== history || !this.watched) {
-          return undefined;
-        }
-        return this.#transcriptPage(history, boundary, transcript);
+        if (transcript === undefined || !this.#pageLive(history, transcript)) return undefined;
+        const page = await this.#transcriptPage(history, boundary, transcript);
+        return this.#pageLive(history, transcript) ? page : undefined;
       },
       secret: randomBytes(32),
       sessionID,
@@ -774,6 +782,10 @@ export class AgentStreamPublisher {
     return framesSubject === undefined || history?.framesSubject === framesSubject
       ? history
       : undefined;
+  }
+
+  #pageLive(history: AttachedHistory, read?: { readonly current?: () => boolean }): boolean {
+    return this.#attachedHistory() === history && this.watched && read?.current?.() !== false;
   }
 
   #needsTranscript(history: AttachedHistory): boolean {
@@ -1114,10 +1126,16 @@ export class AgentStreamPublisher {
     );
   }
 
+  /**
+   * `whole`, the whole transcript, is read once a viewer arms the ring, in slices of the event loop.
+   * The walk checks `isCurrent` after each slice and gives up, publishing nothing, once it answers
+   * false: the transcript it reads belongs to a session the host has left.
+   */
   restore<M>(
     messages: Iterable<M>,
     dispatchMessageIdOf?: (message: M) => string | undefined,
-    whole?: () => Iterable<M> | undefined
+    whole?: () => Iterable<M> | undefined,
+    isCurrent: () => boolean = () => true
   ): boolean {
     const walk = transcriptWalk();
     const placed = this.#placed(messages, walk);
@@ -1137,7 +1155,9 @@ export class AgentStreamPublisher {
     }
     this.#order.adopt(walk.order);
     this.#restoreSlots(slots, dispatchMessageIdOf);
-    if (whole !== undefined && this.#attachedHistory() !== undefined) this.#pendingOrder = whole;
+    if (whole !== undefined && this.#attachedHistory() !== undefined) {
+      this.#pendingOrder = { read: whole, isCurrent };
+    }
     this.#ordering = undefined;
     if (!this.watched && !this.#armWhenOrdered) return false;
     if (this.#pendingOrder === undefined) {
@@ -1178,7 +1198,8 @@ export class AgentStreamPublisher {
   #continueOrdering(announce: boolean): boolean {
     const pending = this.#pendingOrder;
     if (pending === undefined) return false;
-    this.#ordering ??= this.#orderWalk(pending);
+    if (this.#ordering !== undefined && !pending.isCurrent()) return this.#ordered(false, announce);
+    this.#ordering ??= this.#orderWalk(pending.read);
     const walk = this.#ordering;
     const slice = new LoopSlice();
     try {
@@ -1565,10 +1586,9 @@ export class AgentStreamPublisher {
     const boundary = readHistoryCursor(history.secret, before);
     if (boundary === undefined) return undefined;
 
-    const page = this.#needsTranscript(history)
-      ? await history.readPage(boundary)
-      : await this.#ringPage(history, boundary);
-    return this.#attachedHistory() === history && this.watched ? page : undefined;
+    if (this.#needsTranscript(history)) return history.readPage(boundary);
+    const page = await this.#ringPage(history, boundary);
+    return this.#pageLive(history) ? page : undefined;
   }
 
   #ringPage(
@@ -1582,11 +1602,11 @@ export class AgentStreamPublisher {
     );
   }
 
-  async #indexed<M>(
+  async #indexed<M, Body>(
     history: AttachedHistory,
-    messages: readonly M[],
-    positionOf: ((message: M) => { readonly at: number } | undefined) | undefined
+    transcript: AgentStreamHistoryRead<M, Body>
   ): Promise<PageIndex | undefined> {
+    const { messages, positionOf } = transcript;
     let index = this.#pageIndex;
     if (
       index === undefined ||
@@ -1612,7 +1632,10 @@ export class AgentStreamPublisher {
       index.read = position + 1;
       if (!slice.spent) continue;
       await slice.next();
-      if (this.#attachedHistory() !== history || !this.watched) return undefined;
+      if (!this.#pageLive(history, transcript)) {
+        if (this.#pageIndex === index) this.#pageIndex = undefined;
+        return undefined;
+      }
     }
     return index;
   }
@@ -1623,8 +1646,8 @@ export class AgentStreamPublisher {
     transcript: AgentStreamHistoryRead<M, Body>
   ): Promise<AgentStreamHistoryPage | undefined> {
     const messages = transcript.messages;
-    const index = await this.#indexed(history, messages, transcript.positionOf);
-    if (index === undefined) return undefined;
+    const index = await this.#indexed(history, transcript);
+    if (index === undefined || !this.#pageLive(history, transcript)) return undefined;
     const selection = selectHistoryPage(
       [...this.#history.values(), ...index.rows.page(boundary, this.#history)],
       boundary
@@ -1632,16 +1655,16 @@ export class AgentStreamPublisher {
     if (selection === undefined) return undefined;
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry) => {
+        if (!this.#pageLive(history, transcript)) return Promise.resolve(undefined);
         if (!("position" in entry)) {
           return Promise.resolve(frameFor(entry, this.#cleared, undefined, true));
         }
         const raw = messages[entry.position];
         if (raw === undefined) return Promise.resolve(undefined);
         return materialize(raw).then((body) => {
+          if (!this.#pageLive(history, transcript)) return undefined;
           const message = readMessage(body, entry.at);
-          if (message === null || this.#attachedHistory() !== history || !this.watched) {
-            return undefined;
-          }
+          if (message === null) return undefined;
           return frameFor(
             {
               ...entry,

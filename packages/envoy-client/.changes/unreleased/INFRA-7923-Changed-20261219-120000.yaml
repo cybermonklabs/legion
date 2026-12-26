@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    `DeliveryLedger.restore` takes an optional second argument, `LedgerOmissions`: what a host's
+    bounded record left out of the snapshot. `DeliveryLedger.delivered` now returns
+    `boolean | Promise<boolean>`. For a frame the omissions may hold, it returns a promise and never
+    `false` at once: the ledger loads every entry once (`LedgerOmissions.load`), takes them in place
+    of the restored entries, keeps the entries it recorded since, and answers from them. The promise
+    rejects when the load fails. While the omissions could hold so many entries that the ledger's
+    20,000-entry limit would apply, a frame the ledger holds also waits for that load.
+    `createConsumerDelivery` holds such a frame at the head of the queue until the answer comes:
+    it hands the frame to the host only when the answer is that it was not written, answers it
+    `done` when it was, and answers it `nak` when the answer could not be read.
+time: 2026-12-19T12:00:00Z
+custom:
+    Issue: INFRA-7923

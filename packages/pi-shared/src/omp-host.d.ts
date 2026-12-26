@@ -1,6 +1,10 @@
 declare module "@oh-my-pi/pi-coding-agent" {
   export function copyToClipboard(text: string): Promise<void>;
 
+  export class SessionHistoryNotLoadedError extends Error {
+    constructor(operation: string);
+  }
+
   export type AgentKind = "main" | "sub" | "advisor";
   export interface AgentRef {
     readonly id: string;
@@ -12,7 +16,19 @@ declare module "@oh-my-pi/pi-coding-agent" {
       readonly sessionManager: {
         getSessionId(): string;
         getBranch?(): readonly unknown[];
-      };
+        isHistoryLoaded?(): boolean;
+        loadHistory?(reason?: string): Promise<void>;
+      } & (
+        | { readonly readReducer?: undefined }
+        | {
+            getEntries(): readonly unknown[];
+            readonly readReducer: <State, Answer, Query>(
+              reducer: import("./pi-types").SessionReducer<State, Answer, Query>,
+              query: Query,
+              now?: number
+            ) => Answer;
+          }
+      );
       readonly slashCommands?: readonly { readonly name: string; readonly description: string }[];
       readonly promptTemplates?: readonly { readonly name: string; readonly description: string }[];
       readonly model?: { readonly provider: string; readonly id: string };

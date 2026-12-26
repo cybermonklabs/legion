@@ -29,47 +29,67 @@ type Backfill struct {
 }
 
 func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
-	titled, err := ompsessions.Titles(ctx, conn)
+	listed, err := ompsessions.List(ctx, conn)
 	if err != nil {
 		return err
 	}
-	sessions := make(map[string]struct{}, len(titled))
-	for _, session := range titled {
+	sessions := make(map[string]struct{}, len(listed))
+	for _, session := range listed {
 		sessions[session.Path] = struct{}{}
 	}
-	for _, session := range titled {
-		parent := enclosingSession(session.Path)
-		if _, subagent := sessions[parent]; subagent {
-			b.skip(session.Path, subagentSession(parent))
-			continue
-		}
-		role, issue, why := b.qualify(session.Description)
-		if why != "" {
-			b.skip(session.Path, why)
-			continue
-		}
-		content, found, err := ompsessions.Read(ctx, conn, session.Path)
-		switch {
-		case err != nil:
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			b.skip(session.Path, fmt.Sprintf("its content could not be read: %v", err))
-			continue
-		case !found:
-			b.skip(session.Path, "the session table no longer holds it")
-			continue
-		}
-		source, _ := seanceSource(bytes.NewReader(content))
-		if source != "" {
-			b.skip(session.Path, seanceConsult(source))
-			continue
-		}
-		d := session.Description
-		d.RoleClaim = ompsessions.Describe(content).RoleClaim
-		if err := b.recordOMP(ctx, session.Path, d, role, issue); err != nil {
+	for _, session := range listed {
+		if err := b.tableSession(ctx, conn, session, sessions); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (b Backfill) tableSession(ctx context.Context, conn *ompsessions.Conn, session ompsessions.Listed, sessions map[string]struct{}) error {
+	parent := enclosingSession(session.Path)
+	if _, subagent := sessions[parent]; subagent {
+		b.skip(session.Path, subagentSession(parent))
+		return nil
+	}
+	if session.Titled {
+		if _, _, why := parseTitle(session.Title); why != "" {
+			b.skip(session.Path, why)
+			return nil
+		}
+	}
+	d, found, err := ompsessions.DescribeHead(ctx, conn, session.Path)
+	if err != nil || !found {
+		return b.unread(ctx, session.Path, err)
+	}
+	if session.Titled {
+		d.Title, d.TitleSource = session.Title, session.TitleSource
+	}
+	role, issue, why := b.qualify(d)
+	if why != "" {
+		b.skip(session.Path, why)
+		return nil
+	}
+	content, found, err := ompsessions.Read(ctx, conn, session.Path)
+	if err != nil || !found {
+		return b.unread(ctx, session.Path, err)
+	}
+	source, _ := seanceSource(bytes.NewReader(content))
+	if source != "" {
+		b.skip(session.Path, seanceConsult(source))
+		return nil
+	}
+	d.RoleClaim = ompsessions.Describe(content).RoleClaim
+	return b.recordOMP(ctx, session.Path, d, role, issue)
+}
+
+func (b Backfill) unread(ctx context.Context, path string, err error) error {
+	switch {
+	case err == nil:
+		b.skip(path, "the session table no longer holds it")
+	case ctx.Err() != nil:
+		return ctx.Err()
+	default:
+		b.skip(path, fmt.Sprintf("its content could not be read: %v", err))
 	}
 	return nil
 }

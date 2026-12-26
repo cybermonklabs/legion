@@ -1,7 +1,7 @@
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 
-import { type CardDelivery, CardWake, type CardWakeContext } from "../src/card-wake";
+import { type CardDelivery, CardWake, type CardWakeContext, unreadCards } from "../src/card-wake";
 
 type HostMessage = { readonly role: string } & Record<string, unknown>;
 
@@ -32,13 +32,24 @@ export function cardWakeHarness(
   options: {
     readonly reportsIdle?: boolean;
     readonly mode?: NonNullable<SessionContext["mode"]> | null;
+    readonly partial?: boolean;
   } = {}
 ) {
   let clock = 1_000;
   let idle = false;
   const sent: Sent[] = [];
   let mark: EnvoyPluginInterface["startupTurn"];
+  const load = Promise.withResolvers<void>();
+  let historyLoaded = options.partial !== true;
+  const loadHistory = (): void => {
+    historyLoaded = true;
+    load.resolve();
+  };
   const wake = new CardWake({
+    unreadCards: (host, cards, owed) => {
+      const read = () => unreadCards(host.sessionManager.getBranch?.() ?? [], cards, owed);
+      return historyLoaded ? read() : load.promise.then(read);
+    },
     now: () => clock,
     sendMessage: (message, sendOptions) => {
       sent.push({ message, options: sendOptions });
@@ -57,7 +68,11 @@ export function cardWakeHarness(
       timers.push(callback);
       delays.push(delayMs);
     },
-    sessionManager: { getBranch: () => branch },
+    sessionManager: {
+      getBranch: () => branch,
+      getEntries: () => branch,
+      getSessionId: () => OWN_SESSION,
+    },
   };
   let step = 0;
   const card = (label: string, targeted = false): SentCard => {
@@ -109,6 +124,7 @@ export function cardWakeHarness(
     reply,
     sent,
     wake,
+    loadHistory,
     setIdle: (value: boolean) => {
       idle = value;
     },

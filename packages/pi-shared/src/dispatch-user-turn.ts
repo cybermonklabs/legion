@@ -20,7 +20,7 @@ export function handledAttemptKey(messageId: string, attempt: number): string {
   return `${messageId}#${attempt}`;
 }
 
-function handledRecord(
+export function handledRecord(
   entry: unknown
 ): { readonly messageId: string; readonly attempt: number } | undefined {
   const data = customData(entry, HANDLED_ATTEMPT_ENTRY);

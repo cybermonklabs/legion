@@ -336,8 +336,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     pump();
   };
 
-  const alreadyWritten = (identity: DedupeIdentity | undefined): boolean =>
-    identity !== undefined && ledger.delivered(identity);
+  const alreadyWritten = (identity: DedupeIdentity | undefined): boolean | Promise<boolean> =>
+    identity === undefined ? false : ledger.delivered(identity);
 
   const failed = (entry: Entry, error: unknown) => {
     if (entry.settled) return;
@@ -451,6 +451,22 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     );
   };
 
+  const awaitWritten = (entry: Entry, written: Promise<boolean>) => {
+    blocking = entry;
+    written.then(
+      (seen) => {
+        if (blocking !== entry) return;
+        if (seen) settle(entry, "done");
+        else handOff(entry);
+      },
+      (error: unknown) => {
+        if (blocking !== entry) return;
+        log(`frame ${entry.frame.streamSeq} could not be checked against the ledger`, error);
+        settle(entry, "nak");
+      }
+    );
+  };
+
   function pump() {
     if (pumping) return;
     pumping = true;
@@ -459,7 +475,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         const entry = queue.shift();
         if (entry === undefined) return;
         if (entry.settled) continue;
-        if (alreadyWritten(entry.identity)) {
+        const known = alreadyWritten(entry.identity);
+        if (known instanceof Promise) {
+          awaitWritten(entry, known);
+          return;
+        }
+        if (known) {
           settle(entry, "done");
           continue;
         }
@@ -538,7 +559,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     const since = followedAt(frame.subject);
     const unfollowed = since === undefined || frame.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS;
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
-    if (unfollowed || alreadyWritten(identity)) {
+    const known = alreadyWritten(identity);
+    if (known instanceof Promise) void known.catch(() => undefined);
+    if (unfollowed || known === true) {
       send(frame.reply, "done");
       held.delete(frame.streamSeq);
       written = Math.max(written ?? 0, frame.streamSeq);

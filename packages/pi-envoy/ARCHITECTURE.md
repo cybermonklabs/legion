@@ -27,10 +27,11 @@ claude-envoy is the same design for Claude Code.
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
 
-- Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names.
-  The plugin registers no session reducer, so Oh My Pi reads the whole session before the plugin's hooks run, and the plugin's readers never take the record's copies.
-  So the extension declares, where the host offers `registerCarryRule`, that the record carries none of each kind the plugin writes or once wrote (`extensions/envoy.ts`, `src/carry-rules.ts`), and a new kind joins that list.
-  If the plugin registers a session reducer, or a host stops reading the whole session for it, these rules must be decided again from what each reader takes back.
+- Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names, and once the plugin registers a session reducer, a resumed session's hooks read from the newest compaction on; no reader is handed those copies, which the host keeps only to build the next record.
+  So the extension declares, once per process from the copy that registered its reducers (`declareSessionReducers` in `packages/pi-shared/src/session-reducers.ts`), the carry rule `none` for each kind it writes or once wrote, and the record holds none of the thousands of entries a long session writes.
+  On a host with session reducers, every reader of those kinds reads a reducer, whose state the record stores, the turn-end stale-ask check included: its reducer keeps the newest valid ledger of each session (`pi-envoy.stale-asks` in `src/stale-ask-ledgers.ts`).
+  On a host with carry rules and no session reducers, the plugin keeps full-history admission, so no reader takes a copy either.
+  A new kind joins `ENVOY_UNCARRIED` (`src/session-reducers.ts`), the list the extension declares beside `MESSAGE_TAKEN_ENTRY`, and its readers read a session reducer: a raw read of a resumed session's entries stops at the host's history fence.
 
 - These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
@@ -49,8 +50,9 @@ claude-envoy is the same design for Claude Code.
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch message is first checked against Dispatch's stored copy.
 
 - Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): a typed turn's tag and a card's details are read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
-  A model request's card ages and failed replies, and a history page's handled deliveries and history start, are walked only over the entries the session gained since the last walk (pi-shared's grown fold).
-  Before a main-loop request reads its branch, the walk of its cards' ages is advanced over what the branch gained in slices that yield the event loop, one request after another so each still decides in the order it came (`readCardTimesAhead`): the first request after a resume would otherwise read every entry of a long session in one block.
+  A model request's card ages and a history page's turn origins read their session reducers, which fold only the entries the session gained since the last read: the host's own fold, or, on a host without session reducers, `readReducer`'s fallback fold (`packages/pi-shared/src/session-reducers.ts`).
+  A history page's handled deliveries and history start are walked only over the entries the session gained since the last walk (pi-shared's grown fold).
+  Before a main-loop request reads its card times, a host without session reducers has that reducer's fallback fold advanced over what the session gained in slices that yield the event loop, one request after another so each still decides in the order it came (`readReducersAhead`): the first request after a resume would otherwise fold every entry of a long session in one block.
   A request whose host moved to another session while it waited on that walk writes nothing into the session the host moved to.
 
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.

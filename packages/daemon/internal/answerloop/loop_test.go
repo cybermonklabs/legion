@@ -1007,7 +1007,9 @@ func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, 
 		t.Fatal(err)
 	}
 	for path, at := range rows {
-		if _, err := ompsessions.Import(context.Background(), conn, path, []byte("{}\n"), at); err != nil {
+		stem := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		header := `{"type":"session","version":3,"id":"` + stem[strings.LastIndex(stem, "_")+1:] + `"}` + "\n"
+		if _, err := ompsessions.Import(context.Background(), conn, path, []byte(header), at); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    Legion's live instruction trial hooks read the session's `experiments` journal from bounded
+    session-reducer state, so a session resumed from its newest compaction no longer fails each
+    prompt, or each provider request of a Task child, on the host's history fence. The resume
+    record keeps the keys of the 16 trial records journaled last and a 1 KiB filter of the keys
+    that window displaced. A record whose key the filter may hold reads the session's whole history
+    before the hook decides whether to journal it. Reducer version: trial journal 1.
+time: 2026-12-22T20:33:55Z
+custom:
+    Issue: INFRA-7923

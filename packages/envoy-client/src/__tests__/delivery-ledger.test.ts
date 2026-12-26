@@ -212,6 +212,91 @@ describe("the frames a session was shown", () => {
   });
 });
 
+describe("a restore that left entries out", () => {
+  const HOUR = 3_600_000;
+  const kept = { event_id: "evt-kept", at: T0 - 1 };
+  const old = { event_id: "evt-old", at: T0 - HOUR };
+  function omissions(maybe: ReadonlySet<string>, whole: LedgerSnapshot, live = 2) {
+    const gate = Promise.withResolvers<void>();
+    const loads: string[] = [];
+    return {
+      gate,
+      loads,
+      omitted: {
+        mayHold: (identity: { readonly event_id?: string }) =>
+          identity.event_id !== undefined && maybe.has(identity.event_id),
+        live: () => live,
+        load: async () => {
+          loads.push("load");
+          await gate.promise;
+          return whole;
+        },
+      },
+    };
+  }
+
+  test("answers a frame the omissions may hold only after one load of every entry", async () => {
+    const left = omissions(new Set(["evt-old", "evt-maybe"]), { ledger: [kept, old] });
+    ledger.restore({ ledger: [kept] }, left.omitted);
+
+    expect(ledger.delivered({ event_id: "evt-kept" })).toBe(true);
+    expect(ledger.delivered({ event_id: "evt-new" })).toBe(false);
+    const held = ledger.delivered({ event_id: "evt-old" });
+    const unheld = ledger.delivered({ event_id: "evt-maybe" });
+    expect(held).toBeInstanceOf(Promise);
+    expect(unheld).toBeInstanceOf(Promise);
+
+    left.gate.resolve();
+    expect(await held).toBe(true);
+    expect(await unheld).toBe(false);
+    expect(left.loads).toEqual(["load"]);
+    expect(ledger.delivered({ event_id: "evt-old" })).toBe(true);
+    expect(ledger.delivered({ event_id: "evt-maybe" })).toBe(false);
+  });
+
+  test("keeps what it recorded while the load ran, and a load that fails is tried again", async () => {
+    const failing = omissions(new Set(["evt-old"]), { ledger: [kept, old] });
+    failing.omitted.load = async () => {
+      failing.loads.push("load");
+      throw new Error("the session's entries could not be read");
+    };
+    ledger.restore({ ledger: [kept] }, failing.omitted);
+    await expect(ledger.delivered({ event_id: "evt-old" })).rejects.toThrow("could not be read");
+
+    const left = omissions(new Set(["evt-old"]), { ledger: [kept, old] });
+    ledger.restore({ ledger: [kept] }, left.omitted);
+    const waiting = ledger.delivered({ event_id: "evt-old" });
+    await ledger.recordDelivered({ event_id: "evt-during" });
+    left.gate.resolve();
+    expect(await waiting).toBe(true);
+    expect(ledger.delivered({ event_id: "evt-during" })).toBe(true);
+    expect(failing.loads).toEqual(["load"]);
+    expect(left.loads).toEqual(["load"]);
+  });
+
+  test("a restore during the load answers from what it restored, not from the load", async () => {
+    const left = omissions(new Set(["evt-old"]), { ledger: [kept, old] });
+    ledger.restore({ ledger: [kept] }, left.omitted);
+    const waiting = ledger.delivered({ event_id: "evt-old" });
+    ledger.restore({ ledger: [{ event_id: "evt-other", at: T0 - 1 }] });
+    left.gate.resolve();
+
+    expect(await waiting).toBe(false);
+    expect(ledger.delivered({ event_id: "evt-kept" })).toBe(false);
+    expect(ledger.delivered({ event_id: "evt-other" })).toBe(true);
+  });
+
+  test("a kept frame waits for the load once the entries left out could pass the limit", async () => {
+    const left = omissions(new Set(), { ledger: [kept] }, DELIVERY_LEDGER_LIMIT);
+    ledger.restore({ ledger: [kept] }, left.omitted);
+    const waiting = ledger.delivered({ event_id: "evt-kept" });
+
+    expect(waiting).toBeInstanceOf(Promise);
+    left.gate.resolve();
+    expect(await waiting).toBe(true);
+  });
+});
+
 describe("the topics the ledger persists", () => {
   test("are the host's followed subjects, written as they change and not again", async () => {
     await ledger.followedChanged();

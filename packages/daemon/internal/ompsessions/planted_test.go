@@ -135,8 +135,14 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				"CREATE TABLE " + login + ".omp_session_files_parts (path text)",
 			}
 		})
-		if titled, err := Titles(ctx, db.conn); titled != nil || err != nil {
-			t.Errorf("Titles before CreateTables = %+v, %v; want nil, nil: public holds no table, whatever the planted schema holds", titled, err)
+		if content, found, err := Read(ctx, db.conn, podSessionFile); content != nil || found || err != nil {
+			t.Errorf("Read before CreateTables = %q, %t, %v; want nil, false, nil: public holds no table, whatever the planted schema holds", content, found, err)
+		}
+		if listed, err := List(ctx, db.conn); listed != nil || err != nil {
+			t.Errorf("List before CreateTables = %+v, %v; want nil, nil: public holds no table, whatever the planted schema holds", listed, err)
+		}
+		if d, found, err := DescribeHead(ctx, db.conn, podSessionFile); d != (Description{}) || found || err != nil {
+			t.Errorf("DescribeHead before CreateTables = %+v, %t, %v; want none, false, nil: public holds no table, whatever the planted schema holds", d, found, err)
 		}
 		if err := CreateTables(ctx, db.conn); err != nil {
 			t.Fatal(err)
@@ -244,9 +250,15 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			_, _, err := Read(ctx, reading, podSessionFile)
 			refused(t, "Read", err)
 		})
-		t.Run("Titles", func(t *testing.T) {
-			_, err := Titles(ctx, reading)
-			refused(t, "Titles", err)
+		t.Run("List", func(t *testing.T) {
+			trace.take()
+			_, err := List(ctx, reading)
+			refused(t, "List", err)
+		})
+		t.Run("DescribeHead", func(t *testing.T) {
+			trace.take()
+			_, _, err := DescribeHead(ctx, reading, podSessionFile)
+			refused(t, "DescribeHead", err)
 		})
 	})
 
@@ -303,9 +315,13 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			_, _, err := Read(ctx, db.conn, podSessionFile)
 			restricted(t, "Read", err)
 		})
-		t.Run("Titles", func(t *testing.T) {
-			_, err := Titles(ctx, db.conn)
-			restricted(t, "Titles", err)
+		t.Run("List", func(t *testing.T) {
+			_, err := List(ctx, db.conn)
+			restricted(t, "List", err)
+		})
+		t.Run("DescribeHead", func(t *testing.T) {
+			_, _, err := DescribeHead(ctx, db.conn, podSessionFile)
+			restricted(t, "DescribeHead", err)
 		})
 		t.Run("Replace", func(t *testing.T) {
 			restricted(t, "Replace", Replace(ctx, db.conn, claudeTranscript, Absent, []byte("{}\n"), time.Now()))
@@ -331,7 +347,7 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		}
 	})
 	if _, err := db.admin.Exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4)",
-		podSessionFile, session, podSessionWritten, len(session)); err != nil {
+		podSessionFile, podSession, podSessionWritten, len(podSession)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -392,15 +408,23 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		}},
 		{"Read", func(t *testing.T) error {
 			content, found, err := Read(ctx, db.conn, podSessionFile)
-			if err == nil && (!found || string(content) != session) {
+			if err == nil && (!found || string(content) != podSession) {
 				t.Errorf("Read = %q, %t; want the row's content", content, found)
 			}
 			return err
 		}},
-		{"Titles", func(t *testing.T) error {
-			titled, err := Titles(ctx, db.conn)
-			if err == nil && (len(titled) != 1 || titled[0].Path != podSessionFile || titled[0].ID != "0001") {
-				t.Errorf("Titles = %+v; want the row's session, %s, with its header's id 0001", titled, podSessionFile)
+		{"List", func(t *testing.T) error {
+			listed, err := List(ctx, db.conn)
+			if want := []Listed{{Path: podSessionFile}}; err == nil && !slices.Equal(listed, want) {
+				t.Errorf("List = %+v; want %+v, the row's session with no title", listed, want)
+			}
+			return err
+		}},
+		{"DescribeHead", func(t *testing.T) error {
+			d, found, err := DescribeHead(ctx, db.conn, podSessionFile)
+			want := Description{ID: podSessionID, Cwd: "/legion/workspaces/cybermonklabs/legion/infra-4108"}
+			if err == nil && (!found || d != want) {
+				t.Errorf("DescribeHead = %+v, %t; want %+v, the row's header", d, found, want)
 			}
 			return err
 		}},

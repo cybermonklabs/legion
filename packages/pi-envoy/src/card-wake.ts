@@ -1,8 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import type {
+  HistoryFence,
+  PiApi,
+  SessionContext,
+  SessionReducer,
+} from "@legion/pi-shared/pi-types";
+import type { HISTORY_MOVED, HistoryManager } from "@legion/pi-shared/session-history";
+import type { ReducerManager } from "@legion/pi-shared/session-reducers";
 import { shorterInterval } from "@legion/pi-shared/shorter-interval";
+import {
+  DROPPED_SLICES_FORMAT,
+  type DroppedSlice,
+  isDroppedSlices,
+  mayHaveDroppedIn,
+  sliceHorizon,
+  withDroppedSlices,
+} from "./dropped-slices";
+import { findRow, pushRow, rowAt } from "./keyed-rows";
+import { entryTime } from "./session-records";
 
 export const STARTUP_CARD_CAP_MS = 30_000;
 
@@ -35,9 +52,7 @@ export interface CardWakeContext {
   readonly isIdle?: SessionContext["isIdle"];
   readonly mode?: SessionContext["mode"];
   readonly setTimeout: SessionContext["setTimeout"];
-  readonly sessionManager: {
-    readonly getBranch?: SessionContext["sessionManager"]["getBranch"];
-  };
+  readonly sessionManager: ReducerManager & HistoryManager;
 }
 
 export interface CardDelivery {
@@ -53,6 +68,11 @@ export interface CardWakeDeps {
   readonly isOwnSession: (session: string) => boolean;
   readonly startupTurnCapMs?: number | undefined;
   readonly record?: ((step: CardWakeStep) => void) | undefined;
+  readonly unreadCards: (
+    context: CardWakeContext,
+    cards: ReadonlySet<string>,
+    owed: ReadonlySet<string>
+  ) => number | Promise<number | typeof HISTORY_MOVED>;
 }
 
 export type CardWakeStep =
@@ -116,6 +136,143 @@ export function unreadCards(
     }
   }
   return unread + unplaced.size;
+}
+
+interface CardReadsState {
+  order: number;
+  assistant: number;
+  ending: number;
+  afterTurn: number;
+  newest: number | null;
+  cards: [id: string, order: number][];
+  seen: [id: string, at: number | null][];
+  slices: DroppedSlice[];
+}
+
+const cardIdOf = (row: CardReadsState["cards"][number]) => row[0];
+
+const KEPT_CARDS = 64;
+const KEPT_CARD_BYTES = 8_192;
+
+export function cardReadsReducer(
+  fence: HistoryFence
+): SessionReducer<
+  CardReadsState,
+  number,
+  { readonly cards: ReadonlySet<string>; readonly owed: ReadonlySet<string> }
+> {
+  return {
+    id: "pi-envoy.card-reads",
+    version: 4,
+    scope: "path",
+    retains: `the branch's reading status, its newest message time, the newest ${KEPT_CARDS} card ids with their places within ${KEPT_CARD_BYTES} JSON bytes, and every card id shown by its card's time in ${DROPPED_SLICES_FORMAT}, a slice past that going into the slice of no time, ages counted from the earlier of the record's time and the newest message time before its cut`,
+    init: () => ({
+      order: 0,
+      assistant: -1,
+      ending: -1,
+      afterTurn: -1,
+      newest: null,
+      cards: [],
+      seen: [],
+      slices: [],
+    }),
+    step(state, entry) {
+      const order = state.order++;
+      if (entry.type === "message" || entry.type === "custom_message") {
+        const stamp = entryTime(entry);
+        if (stamp !== null) state.newest = Math.max(state.newest ?? stamp, stamp);
+      }
+      if (
+        entry.type === "message" &&
+        typeof entry.message === "object" &&
+        entry.message !== null &&
+        "role" in entry.message &&
+        entry.message.role === "assistant"
+      ) {
+        state.afterTurn = state.ending;
+        state.assistant = order;
+        if (endsModelTurn(entry.message)) state.ending = order;
+      } else if (entry.type === "custom_message") {
+        const marker = envoyCardMarker(entry.details);
+        if (marker === undefined) return;
+        state.seen.push([marker.envoyCard, entryTime(entry)]);
+        const index = rowAt(state.cards, cardIdOf, marker.envoyCard);
+        const row: CardReadsState["cards"][number] = [marker.envoyCard, order];
+        if (index === undefined) pushRow(state.cards, row);
+        else state.cards[index] = row;
+      }
+    },
+    bound(state, builtAt) {
+      const newestFirst = state.cards.toSorted((left, right) => right[1] - left[1]);
+      const kept: CardReadsState["cards"] = [];
+      let bytes = 0;
+      for (const row of newestFirst) {
+        const size = Buffer.byteLength(JSON.stringify(row));
+        if (kept.length === KEPT_CARDS || bytes + size > KEPT_CARD_BYTES) break;
+        kept.push(row);
+        bytes += size;
+      }
+      return {
+        ...state,
+        cards: kept.reverse(),
+        seen: [],
+        slices: withDroppedSlices(
+          state.slices,
+          state.seen.map(([id, at]) => ({ at, keys: [id] })),
+          sliceHorizon(builtAt, state.newest),
+          "keep"
+        ),
+      };
+    },
+    read(state, _now, query) {
+      let unread = 0;
+      for (const id of query.cards) {
+        const position = findRow(state.cards, cardIdOf, id)?.[1];
+        if (position === undefined && mayHaveDroppedIn(state.slices, [id])) {
+          throw fence(`read pi-envoy.card-reads (card ${id} before its retained ids)`);
+        }
+        if (
+          position === undefined ||
+          position >= (query.owed.has(id) ? state.afterTurn : state.assistant)
+        )
+          unread++;
+      }
+      return unread;
+    },
+    validate: (state): state is CardReadsState =>
+      typeof state === "object" &&
+      state !== null &&
+      "order" in state &&
+      typeof state.order === "number" &&
+      "assistant" in state &&
+      typeof state.assistant === "number" &&
+      "ending" in state &&
+      typeof state.ending === "number" &&
+      "afterTurn" in state &&
+      typeof state.afterTurn === "number" &&
+      "newest" in state &&
+      (state.newest === null || Number.isFinite(state.newest)) &&
+      "cards" in state &&
+      Array.isArray(state.cards) &&
+      state.cards.every(
+        (row: unknown) =>
+          Array.isArray(row) &&
+          row.length === 2 &&
+          typeof row[0] === "string" &&
+          typeof row[1] === "number"
+      ) &&
+      "seen" in state &&
+      Array.isArray(state.seen) &&
+      state.seen.every(
+        (row: unknown) =>
+          Array.isArray(row) &&
+          row.length === 2 &&
+          typeof row[0] === "string" &&
+          (row[1] === null || typeof row[1] === "number")
+      ) &&
+      "slices" in state &&
+      isDroppedSlices(state.slices),
+  };
 }
 
 export class CardWake {
@@ -220,14 +377,14 @@ export class CardWake {
     this.#checkGeneration += 1;
     this.#checkDue = due;
     const generation = this.#checkGeneration;
-    context.setTimeout(() => {
+    context.setTimeout(async () => {
       if (generation !== this.#checkGeneration) return;
       this.#checkDue = undefined;
-      this.#check(context);
+      await this.#check(context);
     }, delayMs);
   }
 
-  #check(context: CardWakeContext): void {
+  async #check(context: CardWakeContext): Promise<void> {
     let wait: { readonly ms: number; readonly sentAt: number } | undefined;
     const now = this.#deps.now();
     for (const [id, sentAt] of this.#unseenStartup) {
@@ -264,10 +421,20 @@ export class CardWake {
     const pending = new Set(
       this.#seen.filter((card) => card.startup || card.run === this.#run).map((card) => card.id)
     );
-    const unread =
-      pending.size === 0
-        ? 0
-        : unreadCards(context.sessionManager.getBranch?.() ?? [], pending, this.#owed);
+    const session = context.sessionManager.getSessionId();
+    const unread = pending.size === 0 ? 0 : this.#deps.unreadCards(context, pending, this.#owed);
+    if (unread instanceof Promise) {
+      const generation = this.#checkGeneration;
+      const answer = await unread;
+      if (
+        typeof answer === "number" &&
+        generation === this.#checkGeneration &&
+        context.sessionManager.getSessionId() === session
+      ) {
+        this.#arm(context);
+      }
+      return;
+    }
     this.#seen = [];
     this.#owed.clear();
     this.#startupPhase = false;

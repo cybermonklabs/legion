@@ -220,7 +220,6 @@ func leftSession(n int) (path, id string) {
 }
 
 var (
-	leftFirst      = []byte("{\"type\":\"session\",\"version\":3,\"id\":\"left\"}\n{\"type\":\"message\",\"message\":{\"content\":\"grüß dich\"}}\n")
 	leftAppended   = []byte("{\"type\":\"message\",\"message\":{\"content\":\"größer\"}}\n")
 	leftReplaced   = []byte("{\"type\":\"session\",\"version\":3,\"id\":\"left\"}\n{\"type\":\"compaction\",\"summary\":\"über alles\"}\n")
 	leftNUL        = []byte("{\"type\":\"session\"}\x00\n")
@@ -228,6 +227,10 @@ var (
 	leftAppendedAt = leftFirstAt.Add(time.Minute)
 	leftReplacedAt = leftFirstAt.Add(2 * time.Minute)
 )
+
+func leftFirst(id string) []byte {
+	return []byte("{\"type\":\"session\",\"version\":3,\"id\":\"" + id + "\"}\n{\"type\":\"message\",\"message\":{\"content\":\"grüß dich\"}}\n")
+}
 
 var poolerResets = []string{"DateStyle", "client_encoding", "TimeZone", "standard_conforming_strings", "application_name", "IntervalStyle"}
 
@@ -645,6 +648,7 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 	t.Helper()
 	ctx := context.Background()
 	path, id := r.session()
+	first := leftFirst(id)
 	refused := strings.TrimSuffix(path, ".jsonl") + "-nul.jsonl"
 	if _, err := r.admin.Exec(ctx, "DROP TABLE IF EXISTS public.omp_session_files, public.omp_session_files_parts"); err != nil {
 		t.Fatalf("drop the tables: %v", err)
@@ -671,10 +675,10 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 	if err := client.createTables(ctx); err != nil {
 		o.fail(condOperations, "CreateTables = %v", err)
 	}
-	if outcome, err := client.importSession(ctx, path, leftFirst, leftFirstAt); err != nil || outcome != Copied {
+	if outcome, err := client.importSession(ctx, path, first, leftFirstAt); err != nil || outcome != Copied {
 		o.fail(condOperations, "Import = %q, %v; want %q", outcome, err, Copied)
 	}
-	if got, want := stored(ctx, r.admin, path), storedRow(string(leftFirst), len(leftFirst), leftFirstAt); got != want {
+	if got, want := stored(ctx, r.admin, path), storedRow(string(first), len(first), leftFirstAt); got != want {
 		o.fail(condData, "after Import the tables hold %s; want %s", got, want)
 	}
 	if at, found, err := client.written(ctx, path); err != nil || !found || !at.Equal(leftFirstAt) {
@@ -684,8 +688,8 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 		o.fail(condOperations, "FindByID(%q) = %q, %t, %v; want %q", id, got, found, err, path)
 	}
 	content, found, err := client.read(ctx, path)
-	if err != nil || !found || !bytes.Equal(content, leftFirst) {
-		o.fail(condOperations, "Read = %q, %t, %v; want %q", content, found, err, leftFirst)
+	if err != nil || !found || !bytes.Equal(content, first) {
+		o.fail(condOperations, "Read = %q, %t, %v; want %q", content, found, err, first)
 	}
 	if _, err := client.importSession(ctx, refused, leftNUL, leftFirstAt); err == nil ||
 		!strings.Contains(err.Error(), "invalid byte sequence") {
@@ -708,15 +712,15 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 			o.fail(condIsolation, "inside the client's transaction transaction_isolation reads %q, want read committed", isolation)
 		}
 	}
-	waited, shown, err := r.heldAppend(ctx, client, path, o, timed)
+	waited, shown, err := r.heldAppend(ctx, client, path, int64(len(first)), o, timed)
 	if err != nil {
 		o.fail(condApp, "pg_stat_activity never showed a backend waiting for the row the admin held (%v)", err)
 	} else if shown != clientName {
 		o.fail(condApp, "while it waited for the row, pg_stat_activity showed backend %d's application_name as %q, want %q", waited, shown, clientName)
 	}
-	saved := int64(len(leftFirst))
-	if got, want := stored(ctx, r.admin, path), storedRow(string(leftFirst), len(leftFirst)+len(leftAppended), leftAppendedAt,
-		[2]string{strconv.Itoa(len(leftFirst)), string(leftAppended)}); got != want {
+	saved := int64(len(first))
+	if got, want := stored(ctx, r.admin, path), storedRow(string(first), len(first)+len(leftAppended), leftAppendedAt,
+		[2]string{strconv.Itoa(len(first)), string(leftAppended)}); got != want {
 		o.fail(condData, "after Append the tables hold %s; want %s", got, want)
 	}
 	saved += int64(len(leftAppended))
@@ -732,7 +736,7 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 	return inside, waited, begin
 }
 
-func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path string, o *leftOutcome, timed bool) (uint32, string, error) {
+func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path string, saved int64, o *leftOutcome, timed bool) (uint32, string, error) {
 	lock, err := r.admin.Begin(ctx)
 	if err != nil {
 		return 0, "", err
@@ -741,13 +745,13 @@ func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path str
 	var one int
 	if err := lock.QueryRow(ctx, "SELECT 1 FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&one); err != nil {
 		_ = lock.Rollback(ctx)
-		if err := client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt); err != nil {
+		if err := client.appendTo(ctx, path, saved, leftAppended, leftAppendedAt); err != nil {
 			o.fail(condOperations, "Append = %v", err)
 		}
 		return 0, "", fmt.Errorf("hold the session's row: %w", err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
+	go func() { done <- client.appendTo(ctx, path, saved, leftAppended, leftAppendedAt) }()
 	var appended, unseen, read error
 	returned, seen, shown, waited := false, false, "", uint32(0)
 	for watching := time.Now(); !seen && !returned; {
@@ -1019,7 +1023,7 @@ func (r *leftRun) readOnlyDefault(t *testing.T) *leftOutcome {
 	if err != nil {
 		t.Fatalf("read the client's backend: %v", err)
 	}
-	path, _ := r.session()
+	path, id := r.session()
 	refused := func(what string, err error) {
 		var refusal *ReadOnlyDefaultError
 		if !errors.As(err, &refusal) {
@@ -1027,7 +1031,7 @@ func (r *leftRun) readOnlyDefault(t *testing.T) *leftOutcome {
 		}
 	}
 	refused("CreateTables", client.createTables(ctx))
-	_, err = client.importSession(ctx, path, leftFirst, leftFirstAt)
+	_, err = client.importSession(ctx, path, leftFirst(id), leftFirstAt)
 	refused("Import", err)
 	refused("Append", client.appendTo(ctx, readOnlySession, int64(len(readOnlyContent)), leftAppended, leftAppendedAt))
 	refused("Replace", client.replace(ctx, readOnlySession, int64(len(readOnlyContent)), leftReplaced, leftReplacedAt))

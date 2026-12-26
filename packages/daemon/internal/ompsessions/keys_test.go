@@ -1,0 +1,380 @@
+package ompsessions
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	idTable = []string{
+		"CREATE TABLE IF NOT EXISTS public.omp_session_files_ids (path TEXT PRIMARY KEY, session_id TEXT NOT NULL)",
+		"CREATE INDEX IF NOT EXISTS omp_session_files_sid ON public.omp_session_files_ids (session_id)",
+	}
+	refTables = []string{
+		"CREATE TABLE IF NOT EXISTS public.omp_session_files_blobs (sha256 TEXT PRIMARY KEY, content BYTEA NOT NULL, " +
+			"byte_len BIGINT NOT NULL, mime_type TEXT, created_ms BIGINT NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS public.omp_session_files_refs (path TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY (path, sha256))",
+		"CREATE INDEX IF NOT EXISTS omp_session_files_rhash ON public.omp_session_files_refs (sha256)",
+	}
+)
+
+func connectWithKeys(t *testing.T, statements ...[]string) (*Conn, *pgx.Conn) {
+	t.Helper()
+	conn, dsn := connectWithTables(t)
+	fixture := connectFor(t, dsn)
+	for _, statement := range slices.Concat(statements...) {
+		if _, err := fixture.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	return conn, fixture
+}
+
+func idOf(t *testing.T, fixture *pgx.Conn, path string) (string, bool) {
+	t.Helper()
+	rows, err := fixture.Query(context.Background(), "SELECT session_id FROM omp_session_files_ids WHERE path = $1", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := column(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) == 0 {
+		return "", false
+	}
+	return ids[0], true
+}
+
+func refsOf(t *testing.T, fixture *pgx.Conn, path string) []string {
+	t.Helper()
+	rows, err := fixture.Query(context.Background(), "SELECT sha256 FROM omp_session_files_refs WHERE path = $1 ORDER BY sha256 COLLATE \"C\"", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := column(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return refs
+}
+
+func blobHash(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+func putBlobs(t *testing.T, fixture *pgx.Conn, hashes ...string) {
+	t.Helper()
+	for _, hash := range hashes {
+		if _, err := fixture.Exec(context.Background(), "INSERT INTO omp_session_files_blobs (sha256, content, byte_len, mime_type, created_ms) "+
+			"VALUES ($1, '\\x00'::bytea, 1, 'image/png', 0)", hash); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func imageLine(hashes ...string) string {
+	var images []string
+	for _, hash := range hashes {
+		images = append(images, `{"type":"image","data":"blob:sha256:`+hash+`","mimeType":"image/png"}`)
+	}
+	return `{"type":"message","message":{"role":"user","content":[` + strings.Join(images, ",") + `]}}` + "\n"
+}
+
+const titleSlot = `{"type":"title","v":1,"title":"Legion tester · INFRA-7923","source":"auto","updatedAt":"2026-12-05T00:00:00.000Z","pad":"   "}` + "\n"
+
+func TestTheHeaderIDIsTheStoresRule(t *testing.T) {
+	for _, row := range []struct {
+		name, head, want string
+		ok               bool
+	}{
+		{"a header", header("Abc-1"), "Abc-1", true},
+		{"a header after a title slot", titleSlot + header("abc-1"), "abc-1", true},
+		{"a header ended by CRLF", `{"type":"session","id":"abc-1"}` + "\r\n", "abc-1", true},
+		{"a title slot whose v is 1.0", strings.Replace(titleSlot, `"v":1`, `"v":1.0`, 1) + header("abc-1"), "abc-1", true},
+		{"a title slot whose source is null, which is no title slot", strings.Replace(titleSlot, `"auto"`, "null", 1) + header("abc-1"), "", false},
+		{"a title slot alone", titleSlot, "", false},
+		{"a header with no newline after it", `{"type":"session","id":"abc-1"}`, "", false},
+		{"a blank line before the header", "\n" + header("abc-1"), "", false},
+		{"another record first", `{"type":"message"}` + "\n" + header("abc-1"), "", false},
+		{"keys in another case", `{"TYPE":"session","ID":"abc-1"}` + "\n", "", false},
+		{"an id that is null", `{"type":"session","id":null}` + "\n", "", false},
+		{"an id that is a number", `{"type":"session","id":7}` + "\n", "", false},
+		{"no JSON", "not json\n", "", false},
+	} {
+		if id, ok := headerID([]byte(row.head)); id != row.want || ok != row.ok {
+			t.Errorf("%s: headerID = %q, %t; want %q, %t", row.name, id, ok, row.want, row.ok)
+		}
+	}
+}
+
+const baseFindByID = "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1"
+
+func explain(t *testing.T, fixture *pgx.Conn, statement string, arguments ...any) []string {
+	t.Helper()
+	rows, err := fixture.Query(context.Background(), "EXPLAIN (COSTS OFF) "+statement, arguments...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := column(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) {
+	ctx := context.Background()
+	conn, fixture := connectWithKeys(t, idTable, refTables)
+	if _, err := fixture.Exec(ctx, "INSERT INTO omp_session_files (path, content, mtime_ms, byte_len) "+
+		"SELECT $1::text || '/--other-' || (g % 40) || '--/2026-11-19T22-12-27-829Z_' || md5(g::text) || '.jsonl', c, $2::bigint + g, octet_length(c) "+
+		"FROM generate_series(1, 4000) g, LATERAL (SELECT '{\"type\":\"session\",\"version\":3,\"id\":\"' || md5(g::text) || '\"}' || E'\\n' AS c) s",
+		podSessions, podSessionWritten); err != nil {
+		t.Fatalf("seed the other sessions: %v", err)
+	}
+	if _, err := fixture.Exec(ctx, "INSERT INTO omp_session_files_ids (path, session_id) "+
+		"SELECT path, (split_part(content, E'\\n', 1)::json)->>'id' FROM omp_session_files"); err != nil {
+		t.Fatalf("seed the other sessions' id rows: %v", err)
+	}
+	finds := func(t *testing.T, id, want string) {
+		t.Helper()
+		if path, found, err := FindByID(ctx, conn, id); err != nil || !found || path != want {
+			t.Errorf("FindByID(%q) = %q, %t, %v; want %s", id, path, found, err, want)
+		}
+	}
+	at := func(minutes int) time.Time {
+		return time.UnixMilli(podSessionWritten).Add(time.Duration(minutes) * time.Minute)
+	}
+	named := func(folder, stamp string) string {
+		return podSessions + "/--" + folder + "--/2026-11-19T" + stamp + "Z_" + podSessionID + ".jsonl"
+	}
+
+	if err := Replace(ctx, conn, podSessionFile, Absent, []byte(podSession), at(0)); err != nil {
+		t.Fatal(err)
+	}
+	finds(t, podSessionID, podSessionFile)
+
+	imported := named("imported", "22-13-27-829")
+	if _, err := Import(ctx, conn, imported, []byte(titleSlot+podSession), at(1)); err != nil {
+		t.Fatal(err)
+	}
+	finds(t, podSessionID, imported)
+
+	tieA, tieB := named("tie-a", "22-14-27-829"), named("tie-b", "22-14-27-829")
+	for _, path := range []string{tieB, tieA} {
+		if err := Replace(ctx, conn, path, Absent, []byte(podSession), at(2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finds(t, podSessionID, tieA)
+
+	foreign := named("state-workspaces-cybermonklabs-legion-infra-4108", "23-12-27-829")
+	other := podSessionID[:30] + "28aa01"
+	if err := Replace(ctx, conn, foreign, Absent, []byte(header(other)), at(3)); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := idOf(t, fixture, foreign); !ok || id != other {
+		t.Fatalf("Replace of a file whose header names %s left the id row %q, %t; want %s", other, id, ok, other)
+	}
+	for _, statement := range []string{
+		"UPDATE omp_session_files_ids SET session_id = $1 WHERE path = $2",
+		"INSERT INTO omp_session_files_ids (path, session_id) VALUES ($2 || '.gone', $1)",
+	} {
+		if _, err := fixture.Exec(ctx, statement, podSessionID, foreign); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if _, err := fixture.Exec(ctx, "ANALYZE omp_session_files, omp_session_files_ids"); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("the newest file whose header names the id, passing over another session's", func(t *testing.T) {
+		finds(t, podSessionID, tieA)
+		finds(t, strings.ToUpper(podSessionID), tieA)
+	})
+
+	t.Run("the id table is read through its index", func(t *testing.T) {
+		plan := explain(t, fixture, byIDTable, podSessionID)
+		t.Logf("EXPLAIN of FindByID's candidates:\n%s", strings.Join(plan, "\n"))
+		if !slices.ContainsFunc(plan, func(line string) bool {
+			return strings.Contains(line, "Index") && strings.Contains(line, "omp_session_files_sid")
+		}) {
+			t.Errorf("the plan of FindByID's candidates reads no index omp_session_files_sid")
+		}
+		if slices.ContainsFunc(plan, func(line string) bool { return strings.Contains(line, "Seq Scan") }) {
+			t.Errorf("the plan of FindByID's candidates scans a table whole")
+		}
+	})
+
+	t.Run("control: the statement before the id table answers the other session's file and scans the table", func(t *testing.T) {
+		suffix := "_" + podSessionID + ".jsonl"
+		var path string
+		if err := fixture.QueryRow(ctx, baseFindByID, utf8.RuneCountInString(suffix), suffix).Scan(&path); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("control: the statement before the id table answers %s", path)
+		if path != foreign {
+			t.Errorf("the statement before the id table answers %s, want %s, the newer file of another session: the fixture shows nothing", path, foreign)
+		}
+		plan := explain(t, fixture, baseFindByID, utf8.RuneCountInString(suffix), suffix)
+		t.Logf("control: EXPLAIN of the statement before the id table:\n%s", strings.Join(plan, "\n"))
+		if !slices.ContainsFunc(plan, func(line string) bool { return strings.Contains(line, "Seq Scan on omp_session_files") }) {
+			t.Errorf("the plan of the statement before the id table does not scan omp_session_files whole")
+		}
+	})
+}
+
+func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
+	ctx := context.Background()
+	conn, fixture := connectWithKeys(t, idTable, refTables)
+	h1, h2, h3, absent := blobHash("one"), blobHash("two"), blobHash("three"), blobHash("absent")
+	putBlobs(t, fixture, h1, h2, h3)
+	sorted := func(hashes ...string) []string { return slices.Sorted(slices.Values(hashes)) }
+	keeps := func(t *testing.T, what, path, wantID string, wantRefs []string) {
+		t.Helper()
+		id, ok := idOf(t, fixture, path)
+		if wantID == "" && ok || wantID != "" && (!ok || id != wantID) {
+			t.Errorf("after %s the id row of %s is %q (%t); want %q", what, path, id, ok, wantID)
+		}
+		if refs := refsOf(t, fixture, path); !slices.Equal(refs, wantRefs) {
+			t.Errorf("after %s the references of %s are %q; want %q", what, path, refs, wantRefs)
+		}
+	}
+
+	path := podSessions + "/--keys--/2026-12-05T00-00-00-000Z_mixed.jsonl"
+	content := titleSlot + header("Mixed-Case-ID") + imageLine(h1, absent) + imageLine(h1)
+	if err := Replace(ctx, conn, path, Absent, []byte(content), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	keeps(t, "a first whole write", path, "mixed-case-id", []string{h1})
+	saved := int64(len(content))
+
+	appended := header("another") + imageLine(h2)
+	if err := Append(ctx, conn, path, saved, []byte(appended), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	keeps(t, "an append past offset 0", path, "mixed-case-id", sorted(h1, h2))
+	saved += int64(len(appended))
+
+	content = header("second") + imageLine(h3)
+	if err := Replace(ctx, conn, path, saved, []byte(content), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	keeps(t, "a whole write over it", path, "second", []string{h3})
+	saved = int64(len(content))
+
+	content = `{"type":"message"}` + "\n"
+	if err := Replace(ctx, conn, path, saved, []byte(content), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	keeps(t, "a whole write that names no session and no blob", path, "", nil)
+
+	imported := podSessions + "/--keys--/2026-12-05T00-01-00-000Z_imported.jsonl"
+	for _, statement := range []string{
+		"INSERT INTO omp_session_files_ids (path, session_id) VALUES ($1, 'stale')",
+		"INSERT INTO omp_session_files_refs (path, sha256) VALUES ($1, '" + h1 + "')",
+	} {
+		if _, err := fixture.Exec(ctx, statement, imported); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if _, err := Import(ctx, conn, imported, []byte(header("imported-id")+imageLine(h2, absent)), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	keeps(t, "an Import", imported, "imported-id", []string{h2})
+	if found, ok, err := FindByID(ctx, conn, "imported-id"); err != nil || !ok || found != imported {
+		t.Errorf("FindByID of the imported session = %q, %t, %v; want %s", found, ok, err, imported)
+	}
+
+	empty := podSessions + "/--keys--/2026-12-05T00-02-00-000Z_empty.jsonl"
+	if err := Replace(ctx, conn, empty, Absent, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	keeps(t, "an empty whole write", empty, "", nil)
+	if err := Append(ctx, conn, empty, 0, []byte(header("first-line")+imageLine(h1)), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	keeps(t, "an append at offset 0", empty, "first-line", []string{h1})
+
+	t.Run("a database with no id table", func(t *testing.T) {
+		conn, fixture := connectWithKeys(t, refTables)
+		putBlobs(t, fixture, h1)
+		if err := Replace(ctx, conn, path, Absent, []byte(header("no-ids")+imageLine(h1)), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if refs := refsOf(t, fixture, path); !slices.Equal(refs, []string{h1}) {
+			t.Errorf("the references are %q; want %q", refs, []string{h1})
+		}
+	})
+
+	t.Run("a database with no reference table", func(t *testing.T) {
+		conn, fixture := connectWithKeys(t, idTable)
+		if err := Replace(ctx, conn, path, Absent, []byte(header("no-refs")+imageLine(h1)), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if id, ok := idOf(t, fixture, path); !ok || id != "no-refs" {
+			t.Errorf("the id row is %q (%t); want no-refs", id, ok)
+		}
+	})
+}
+
+func TestAWriteThatRollsBackLeavesNeitherTheIDRowNorTheReferences(t *testing.T) {
+	ctx := context.Background()
+	conn, inspect := connectWithKeys(t, idTable, refTables)
+	h1 := blobHash("one")
+	putBlobs(t, inspect, h1)
+	empty := podSessions + "/--rollback--/2026-12-05T00-00-00-000Z_append.jsonl"
+	if err := Replace(ctx, conn, empty, Absent, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	const refusal = "the test refuses this commit"
+	for _, statement := range []string{
+		"CREATE FUNCTION public.refuse_commit() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION '" + refusal + "'; END$$",
+		"CREATE CONSTRAINT TRIGGER refuse_commit AFTER INSERT ON public.omp_session_files_refs " +
+			"DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.refuse_commit()",
+	} {
+		if _, err := inspect.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	content := []byte(header("rolled-back") + imageLine(h1))
+	for _, write := range []struct {
+		name, path string
+		run        func(path string) error
+		row        bool
+	}{
+		{"Import", podSessions + "/--rollback--/2026-12-05T00-00-00-000Z_import.jsonl", func(path string) error {
+			_, err := Import(ctx, conn, path, content, time.Now())
+			return err
+		}, false},
+		{"Replace", podSessions + "/--rollback--/2026-12-05T00-00-00-000Z_replace.jsonl", func(path string) error {
+			return Replace(ctx, conn, path, Absent, content, time.Now())
+		}, false},
+		{"an Append at offset 0", empty, func(path string) error { return Append(ctx, conn, path, 0, content, time.Now()) }, true},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			if err := write.run(write.path); err == nil || !strings.Contains(err.Error(), refusal) {
+				t.Fatalf("%s whose COMMIT the trigger refused = %v; want it refused naming %q", write.name, err, refusal)
+			}
+			if id, ok := idOf(t, inspect, write.path); ok {
+				t.Errorf("%s that rolled back left the id row %q", write.name, id)
+			}
+			if refs := refsOf(t, inspect, write.path); len(refs) > 0 {
+				t.Errorf("%s that rolled back left the references %q", write.name, refs)
+			}
+			if read, found, err := Read(ctx, conn, write.path); err != nil || found != write.row || len(read) != 0 {
+				t.Errorf("%s that rolled back left %q (row %t, %v); want %s", write.name, read, found, err,
+					map[bool]string{true: "the empty row it found", false: "no row"}[write.row])
+			}
+		})
+	}
+}

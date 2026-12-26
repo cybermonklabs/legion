@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The recreated-workspace notice filter a resumed session's record keeps takes each of its seven
+    positions per key from its own 32-bit word of the key's SHA-256 digest, so a key the filter
+    never held reads as held only at the rate seven independent positions give. Records stored
+    before this release are rebuilt once from every entry.
+time: 2026-12-19T18:00:00Z
+custom:
+    Issue: INFRA-7923

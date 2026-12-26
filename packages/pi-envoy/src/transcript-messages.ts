@@ -1,7 +1,15 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
+import {
+  DROPPED_KEYS_FORMAT,
+  isDroppedKeys,
+  mayHaveDropped,
+  withDropped,
+} from "@legion/pi-shared/dropped-keys";
+import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
+import { pushRow, rowAt } from "./keyed-rows";
 
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
@@ -307,37 +315,67 @@ function userTurnKey(message: NativeUserTurn): string {
   return `${message.role}:${String(message.timestamp)}:${storedTag(message) ?? ""}`;
 }
 
+function isTurnOrigin(value: unknown): value is UserTurnOrigin {
+  return (
+    value === "legion-daemon" ||
+    value === "interactive" ||
+    value === "dispatch" ||
+    value === "rpc" ||
+    value === "ordinary"
+  );
+}
+
+function originRecord(raw: unknown): UserTurnOriginRecord | undefined {
+  const entry = fields(raw);
+  if (entry?.type !== "custom" || entry.customType !== USER_TURN_ORIGIN_ENTRY) return undefined;
+  const data = fields(entry.data);
+  const origin = data?.origin;
+  return typeof data?.message_entry_id === "string" && isTurnOrigin(origin)
+    ? { message_entry_id: data.message_entry_id, origin }
+    : undefined;
+}
+
+export interface TurnOrigin {
+  readonly place?: number;
+  readonly origin?: UserTurnOrigin;
+}
+
+export interface TurnOrigins {
+  readonly turns: number;
+  readonly of: ReadonlyMap<string, TurnOrigin>;
+}
+
+export function journalUserTurnIds(entries: readonly unknown[]): string[] {
+  return entries.flatMap((entry) => {
+    const id = journalUserTurn(entry) === undefined ? undefined : transcriptEntryId(entry);
+    return id === undefined ? [] : [id];
+  });
+}
+
+export function transcriptTags(entries: readonly unknown[]): string[] {
+  return entries.flatMap((raw) => {
+    const entry = fields(raw);
+    const tag = entry?.type === "message" ? storedTag(entry.message) : storedTag(entry);
+    return tag === undefined ? [] : [tag];
+  });
+}
+
 export class UserTurnOrigins {
   readonly #written = new Map<string, UserTurnOrigin>();
+  readonly #places = new Map<string, number>();
   readonly #observed = new Map<string, { origin: UserTurnOrigin; bound: boolean }>();
-  #historicalTerminalTurns: Set<string> | undefined;
+  #historicalTerminalTurns: number | undefined;
 
-  restore(entries: readonly unknown[], managedTerminal: boolean): void {
-    const historical =
-      managedTerminal && this.#historicalTerminalTurns === undefined
-        ? new Set<string>()
-        : undefined;
-    this.#historicalTerminalTurns ??= historical;
+  restore(origins: TurnOrigins, managedTerminal: boolean): void {
+    if (managedTerminal) this.#historicalTerminalTurns ??= origins.turns;
     this.#written.clear();
-    for (const raw of entries) {
-      const entry = fields(raw);
-      if (historical !== undefined && journalUserTurn(entry) !== undefined) {
-        const id = transcriptEntryId(entry);
-        if (id !== undefined) historical.add(id);
-      }
-      if (entry?.type !== "custom" || entry.customType !== USER_TURN_ORIGIN_ENTRY) continue;
-      const data = fields(entry.data);
-      const origin = data?.origin;
-      if (
-        typeof data?.message_entry_id === "string" &&
-        (origin === "legion-daemon" ||
-          origin === "interactive" ||
-          origin === "dispatch" ||
-          origin === "rpc" ||
-          origin === "ordinary")
-      ) {
-        this.#written.set(data.message_entry_id, origin);
-      }
+    this.learn(origins);
+  }
+
+  learn(origins: TurnOrigins): void {
+    for (const [id, { place, origin }] of origins.of) {
+      if (origin !== undefined) this.#written.set(id, origin);
+      if (place !== undefined) this.#places.set(id, place);
     }
   }
 
@@ -354,16 +392,23 @@ export class UserTurnOrigins {
 
   bindIfCommitted(
     message: NativeUserTurn,
-    readBranch: () => readonly unknown[],
+    newestFirst: Iterable<unknown>,
     write: (data: UserTurnOriginRecord) => void
   ): boolean {
     const key = userTurnKey(message);
     const observed = this.#observed.get(key);
     if (observed === undefined || observed.bound) return true;
-    const entry = readBranch().findLast((raw) => {
+    const stamped = typeof message.timestamp === "number" ? message.timestamp : undefined;
+    let entry: unknown;
+    for (const raw of newestFirst) {
       const turn = journalUserTurn(raw);
-      return turn !== undefined && userTurnKey(turn) === key;
-    });
+      if (turn !== undefined && userTurnKey(turn) === key) {
+        entry = raw;
+        break;
+      }
+      const written = fields(raw);
+      if (stamped !== undefined && written !== undefined && entryTime(written) < stamped) break;
+    }
     if (entry === undefined) return false;
     this.originOf(entry, message, write, observed.origin === "dispatch");
     return true;
@@ -385,14 +430,95 @@ export class UserTurnOrigins {
       return "legion-controller";
     }
     if (existing !== undefined) return dispatch ? "dispatch" : existing;
+    const place = this.#places.get(id);
     const newTerminalTurn =
-      this.#historicalTerminalTurns !== undefined && !this.#historicalTerminalTurns.has(id);
+      this.#historicalTerminalTurns !== undefined &&
+      (place === undefined || place >= this.#historicalTerminalTurns);
     if (observed === undefined && !newTerminalTurn) return dispatch ? "dispatch" : undefined;
     const origin = dispatch ? "dispatch" : (observed?.origin ?? "interactive");
     write({ message_entry_id: id, origin });
     this.#written.set(id, origin);
     return origin;
   }
+}
+
+const TURNS_KEPT = 256;
+
+type TurnRow = [id: string, place: number | null, origin: UserTurnOrigin | null];
+
+interface TurnOriginsState {
+  turns: number;
+  rows: TurnRow[];
+  dropped: string;
+}
+
+const turnOf = (row: TurnRow) => row[0];
+
+export function userTurnOriginsReducer(
+  fence: HistoryFence
+): SessionReducer<TurnOriginsState, TurnOrigins, readonly string[]> {
+  return {
+    id: "pi-envoy.user-turn-origins",
+    version: 2,
+    scope: "file",
+    retains: `the count of the user turns of every branch, the place and recorded origin of the newest ${TURNS_KEPT}, and ${DROPPED_KEYS_FORMAT} of the older turns' entry ids`,
+    init: () => ({ turns: 0, rows: [], dropped: "" }),
+    step(state, entry) {
+      const record = originRecord(entry);
+      if (record !== undefined) {
+        const at = rowAt(state.rows, turnOf, record.message_entry_id);
+        const row = at === undefined ? undefined : state.rows[at];
+        if (row === undefined) pushRow(state.rows, [record.message_entry_id, null, record.origin]);
+        else row[2] = record.origin;
+        return;
+      }
+      const id = journalUserTurn(entry) === undefined ? undefined : transcriptEntryId(entry);
+      if (id === undefined) return;
+      if (rowAt(state.rows, turnOf, id) === undefined) pushRow(state.rows, [id, state.turns, null]);
+      state.turns += 1;
+    },
+    bound: (state) => ({
+      turns: state.turns,
+      rows: state.rows.slice(-TURNS_KEPT),
+      dropped: withDropped(state.dropped, state.rows.slice(0, -TURNS_KEPT).map(turnOf)),
+    }),
+    read(state, _now, ids) {
+      const of = new Map<string, TurnOrigin>();
+      for (const id of ids) {
+        const at = rowAt(state.rows, turnOf, id);
+        const row = at === undefined ? undefined : state.rows[at];
+        if (row !== undefined) {
+          const [, place, origin] = row;
+          of.set(id, {
+            ...(place !== null && { place }),
+            ...(origin !== null && { origin }),
+          });
+        } else if (mayHaveDropped(state.dropped, id)) {
+          throw fence(
+            `read pi-envoy.user-turn-origins (user turn ${id}, older than the newest ${TURNS_KEPT})`
+          );
+        }
+      }
+      return { turns: state.turns, of };
+    },
+    validate: (state): state is TurnOriginsState =>
+      typeof state === "object" &&
+      state !== null &&
+      "turns" in state &&
+      typeof state.turns === "number" &&
+      Number.isSafeInteger(state.turns) &&
+      "rows" in state &&
+      Array.isArray(state.rows) &&
+      state.rows.every(
+        (row: unknown) =>
+          Array.isArray(row) &&
+          typeof row[0] === "string" &&
+          (row[1] === null || (typeof row[1] === "number" && Number.isSafeInteger(row[1]))) &&
+          (row[2] === null || isTurnOrigin(row[2]))
+      ) &&
+      "dropped" in state &&
+      isDroppedKeys(state.dropped),
+  };
 }
 
 function legionTurn(

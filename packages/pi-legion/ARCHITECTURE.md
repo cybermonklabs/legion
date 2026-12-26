@@ -16,6 +16,8 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 - `preload/`: the Bun preload a microVM pod's worker shim names by path, so the agent's process is not dumpable before its own code runs and no command it runs can act as it through ptrace.
   The shim cannot set this itself, since an exec makes a process dumpable again.
 
+- The session reducers (`src/session-reducers.ts`): the entry's readers of a session's history, for the phase stall, the workspace notice and the live instruction trial's `experiments` journal, declared to the host.
+
 ## Invariants
 
 - In a Legion session the entry exits, which the daemon sees as a failed launch, when no pi-envoy is loaded, the loaded one speaks another interface version, or the pre-split package is still installed: every role claims through pi-envoy.

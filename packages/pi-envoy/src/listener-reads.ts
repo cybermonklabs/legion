@@ -45,7 +45,7 @@ export function createListenerReads(deps: ListenerReadsDeps): {
   return {
     readRoleHolder: async (role) => {
       deps.guard();
-      return deps
+      const read = await deps
         .client()
         .getRole(role)
         .then(
@@ -57,10 +57,12 @@ export function createListenerReads(deps: ListenerReadsDeps): {
             return { known: false };
           }
         );
+      deps.guard();
+      return read;
     },
     readInterest: async (sessionID) => {
       deps.guard();
-      return deps
+      const read = await deps
         .client()
         .getInterest(sessionID)
         .then(
@@ -72,6 +74,8 @@ export function createListenerReads(deps: ListenerReadsDeps): {
             return { known: false };
           }
         );
+      deps.guard();
+      return read;
     },
     unregisterTopics: async (sessionID, topics, warnings, options) => {
       deps.guard();

@@ -15,6 +15,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 
+- The session reducers through which both plugins read a session's history: bounded state a compaction's resume record stores, in place of a walk of the whole transcript.
+
 - The harness both plugins' tests share, which runs them on a real Oh My Pi host.
 
 ## The interface between the plugins
@@ -54,6 +56,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - A reader that walks a session's entries on every model request or history page walks only the entries the session gained since it last walked that array (`src/grown-fold.ts`): in a tree of entries, an array that holds the entry a walk ended at, at the place it ended, holds every entry before it.
   A model request of a long session otherwise walks hundreds of thousands of entries for each such reader, and together they block the loop for most of a second.
+  A session reducer read on a host without session reducers (upstream Oh My Pi, older builds, the test stand-ins) keeps the same bound: `readReducer` keeps one fold per reducer over the entry arrays it last folded, steps only the entries they gained, and folds from `init()` again on any change it cannot show is an append (`src/session-reducers.ts`).
+  That fold is the one reducer state pi-shared keeps rather than the host, since such a host keeps none; `readReducersAhead` advances it in slices of the event loop, so a reader that runs it before its reads does not fold a long session in one block.
 
 - While the history source hands the same array of messages, a page after the first reads only its own rows and the rows the array gained: the agent stream places the transcript's rows once, keeps them in place order and walks only the rows that array gains (`AgentStreamPublisher`'s page index); a source that hands a new array has its rows placed again.
 
@@ -72,6 +76,10 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   An empty answer does not end the asking: a timer that finds a worker owes nothing, or an architect's that finds no task, asks again at the reminder's interval and reports no wake, so the daemon's silence rule reads the claim's quiet as before.
   The daemon keeps the record of each step and its task and sends no task because an agent is silent.
   No task is read while a declared wait stands.
+
+- A session reducer answers only from what its bounded state holds: a read that needs more, a key the fixed-size omitted-key filter (`src/dropped-keys.ts`) may hold or a position inside a dropped timestamp span included, throws the host's history fence, and the caller loads the older entries and reads again.
+  A false positive of the filter costs a full read, never an answer from a shorter history.
+  A reducer's fence says the bound left the history out by design (`pastBound`), unless the state or the entries the caller holds do not match.
 
 ## Build and deploy
 

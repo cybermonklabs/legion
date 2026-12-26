@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+    `ompsessions.FindByID`, the role launcher's lookup of a session named by its id alone, reads
+    its candidates from the id table `omp_session_files_ids` through its `session_id` index, newest
+    by `mtime_ms`, then the least path. It reads each candidate's first bytes and answers the first
+    whose session header names the id, so it never hands Oh My Pi a file that holds another
+    session. A database with no id table is read by name, as before, with the same header check.
+    The answer loop resumes the row `FindByID` finds whatever its name, such as `current.jsonl`;
+    it used to refuse a row whose name does not end in `_<id>.jsonl`.
+    `Import`, `Append` and `Replace` write, in their own transaction, the id row and the blob
+    references Oh My Pi's store writes for the content, where the database holds those tables.
+    `ompsessions.Titles` is removed: its one caller outside its tests, the agent-history backfill,
+    now lists the session table by path and title alone (`ompsessions.List`) and reads a session's
+    head or content only where neither its path nor its title rules it out.
+
+    Plugin interface version 12: pi-envoy and pi-legion share their session reducer registrations
+    through the interface, which version 11 of main's releases does not carry. The boot gate
+    refuses a pane whose two plugins speak different versions, so a worker image installs both
+    releases built from this daemon's commit.
+time: 2026-12-05T10:03:08Z
+custom:
+    Issue: INFRA-7923

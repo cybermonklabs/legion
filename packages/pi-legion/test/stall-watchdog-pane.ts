@@ -30,6 +30,8 @@ import {
 import { stallExitsFile } from "../src/stall-exits";
 import { awaitSettled, transcriptEntries } from "./transcript-entries";
 
+export type { StallWatchRecord };
+
 const ompNats = ompNatsGuard();
 
 export const skip = ompNats.skip;
@@ -175,7 +177,7 @@ export function warmedWedge(
   };
 }
 
-const gateExtension = (pidFile: string): string => `import { writeFileSync } from "node:fs";
+export const gateExtension = (pidFile: string): string => `import { writeFileSync } from "node:fs";
 export default function gate(pi) {
   pi.on("tool_execution_start", (event) => {
     if (!JSON.stringify(event.args ?? {}).includes(${JSON.stringify(pidFile)})) return;

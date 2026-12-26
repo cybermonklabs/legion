@@ -139,12 +139,14 @@ const CLEAR: DueChoice = { kind: "clear" };
 const RETRY: DueChoice = { kind: "retry" };
 const ASK: DueChoice = { kind: "ask" };
 
+export const PHASE_REMINDER_MESSAGE = "legion-phase-reminder";
+
 export function ompReminderSender(
   pi: Pick<PiApi, "sendMessage">
 ): (reminder: string, failed: (error: unknown) => void) => void {
   return (reminder, failed) => {
     const sent = pi.sendMessage(
-      { customType: "legion-phase-reminder", content: reminder, display: true },
+      { customType: PHASE_REMINDER_MESSAGE, content: reminder, display: true },
       { deliverAs: "steer", triggerTurn: true }
     );
     Promise.resolve(sent).catch(failed);

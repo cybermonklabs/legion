@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -331,10 +332,19 @@ const (
 
 var podSessionWritten = time.Date(2026, 11, 19, 22, 12, 27, 829_000_000, time.UTC).UnixMilli()
 
-func putSession(t *testing.T, fixture *pgx.Conn, path string, mtimeMs int64) {
+const podSession = `{"type":"session","version":3,"id":"` + podSessionID + `","cwd":"/legion/workspaces/cybermonklabs/legion/infra-4108"}
+{"type":"message","id":"a1","message":{"role":"user","content":"remember the nonce — BETA"}}
+`
+
+func header(id string) string {
+	return `{"type":"session","version":3,"id":"` + id + `"}` + "\n"
+}
+
+func putSession(t *testing.T, fixture *pgx.Conn, path, id string, mtimeMs int64) {
 	t.Helper()
+	content := header(id)
 	if _, err := fixture.Exec(context.Background(), "INSERT INTO omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4)",
-		path, "{}\n", mtimeMs, 3); err != nil {
+		path, content, mtimeMs, len(content)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -360,8 +370,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
 		newer := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T23-12-27-829Z_" + podSessionID + ".jsonl"
-		putSession(t, fixture, podSessionFile, podSessionWritten)
-		putSession(t, fixture, newer, later)
+		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
+		putSession(t, fixture, newer, podSessionID, later)
 		finds(t, conn, podSessionID, newer)
 	})
 
@@ -369,8 +379,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
 		greater := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
-		putSession(t, fixture, greater, podSessionWritten)
-		putSession(t, fixture, podSessionFile, podSessionWritten)
+		putSession(t, fixture, greater, podSessionID, podSessionWritten)
+		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
 		finds(t, conn, podSessionID, podSessionFile)
 	})
 
@@ -378,17 +388,18 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
 		other := podSessionID[:30] + "28aa01"
-		putSession(t, fixture, podSessionFile, podSessionWritten)
-		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z_"+other+".jsonl", later)
+		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
+		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z_"+other+".jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, podSessionFile)
+		putSession(t, fixture, podSessions+"/--elsewhere--/2026-11-19T23-12-27-829Z_"+other+".jsonl", podSessionID[:30], later)
 		findsNone(t, conn, podSessionID[:30])
 	})
 
 	t.Run("a subagent's file under the session's own folder", func(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
-		putSession(t, fixture, podSessionFile, podSessionWritten)
-		putSession(t, fixture, strings.TrimSuffix(podSessionFile, ".jsonl")+"/0-scout.jsonl", later)
+		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
+		putSession(t, fixture, strings.TrimSuffix(podSessionFile, ".jsonl")+"/0-scout.jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, podSessionFile)
 		if _, err := fixture.Exec(ctx, "DELETE FROM omp_session_files WHERE path = $1", podSessionFile); err != nil {
 			t.Fatal(err)
@@ -400,16 +411,31 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
 		literal := podSessions + "/--legion-workspaces-cyber_monk%labs-legion-infra-4108--/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
-		putSession(t, fixture, literal, podSessionWritten)
-		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z-"+podSessionID+".jsonl", later)
+		putSession(t, fixture, literal, podSessionID, podSessionWritten)
+		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z-"+podSessionID+".jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, literal)
-		findsNone(t, conn, strings.Replace(podSessionID, "-", "_", 1))
-		findsNone(t, conn, podSessionID[:24]+"%")
+		for _, id := range []string{strings.Replace(podSessionID, "-", "_", 1), podSessionID[:24] + "%"} {
+			putSession(t, fixture, podSessions+"/--wildcard-"+strconv.Itoa(len(id))+"--/2026-11-19T21-12-27-829Z_"+podSessionID+".jsonl", id, later)
+			findsNone(t, conn, id)
+		}
+	})
+
+	t.Run("a newer row named for the session whose header names another session", func(t *testing.T) {
+		conn, dsn := connectWithTables(t)
+		fixture := connectFor(t, dsn)
+		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
+		foreign := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T23-12-27-829Z_" + podSessionID + ".jsonl"
+		putSession(t, fixture, foreign, podSessionID[:30]+"28aa01", later)
+		finds(t, conn, podSessionID, podSessionFile)
+		if _, err := fixture.Exec(ctx, "DELETE FROM omp_session_files WHERE path = $1", podSessionFile); err != nil {
+			t.Fatal(err)
+		}
+		findsNone(t, conn, podSessionID)
 	})
 
 	t.Run("a table holding no row of it", func(t *testing.T) {
 		conn, dsn := connectWithTables(t)
-		putSession(t, connectFor(t, dsn), podFolder+"/2026-11-19T23-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e28aa01.jsonl", later)
+		putSession(t, connectFor(t, dsn), podFolder+"/2026-11-19T23-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e28aa01.jsonl", podSessionID, later)
 		findsNone(t, conn, podSessionID)
 	})
 

@@ -1,0 +1,37 @@
+kind: Changed
+body: |-
+    The replay ledger, card times, card reads and held notices that a compaction stores for a
+    resumed session no longer grow with the session's length.
+    The replay ledger keeps its newest 128 records and written cards (16 KiB at most). It puts each
+    older one younger than 72 hours into one of nine time slices of 9 hours, each a 2 KiB filter,
+    and drops a slice once every entry it can hold is 72 hours old. A frame a slice may hold, or a
+    written card that a dropped record may name, waits for one load of the session's whole history,
+    and then the ledger answers from every entry. The delivery never treats such a frame as unseen
+    before that load. A new `state` read gives the newest replay state alone and never needs the
+    session's history.
+    Card times keep one row of each card event an entry named, the delivery, ledger time or card
+    time its reads take. Each entry that names an event moves its row to the newest end, touched
+    at the newest time of any entry, so a delivery recorded before its card's message after an idle
+    gap is as young as its own time. After each step, rows leave from the least recently named end
+    into a time slice like the ledger's: past 1,536 rows whatever their age, and past 1,024 rows
+    each one touched 72 hours or more before that time. A slice is forgotten 72 hours after it
+    left. A card shown again answers from its row with no load of the session's history, and a
+    quiet session under 1,024 rows keeps every row however old it is. An event named again while
+    a slice may hold it starts a fresh row whose reads load the session's history, as does a clock
+    difference recorded with a delivery time 72 hours or more old for an event with no row. Each
+    step decides from the entries alone, so a record built on the previous record is always the
+    one built from every entry.
+    Card reads keep the newest 64 card ids (8 KiB at most) and every card id shown in the same kind
+    of time slices. A slice 72 hours old goes into one slice that is never forgotten, so a check
+    that asks about a card no longer among the 64, however old, loads the session's history rather
+    than counting the card unread. The 72 hours count back from the record's time, or from the
+    newest message before its cut when that is earlier. Held notices keep the 16 notice ids
+    handed last, a notice handed again moving to the end, and a 1 KiB filter of every id that
+    window displaced; a notice held again after its id was displaced is read from the whole
+    history, never taken as handed. A notice held or handed again changes a record built on the
+    previous record as it changes one built from every entry, so it never makes the host build a
+    record from every entry.
+    Reducer versions: replay ledger 4, card times 7, card reads 4, held notices 4.
+time: 2026-12-19T12:00:00Z
+custom:
+    Issue: INFRA-7923

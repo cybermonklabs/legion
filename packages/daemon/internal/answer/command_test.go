@@ -425,9 +425,9 @@ func TestARequestNamesTheRowItsDatabaseStoreResumes(t *testing.T) {
 		{"a database store naming no row", Store{DSNFile: dsnFile}, "names a DSN file and no session table key to resume"},
 		{"a files store naming a row", Store{SessionDir: "/state/sessions/INFRA-7", SessionFile: row}, "names the session table key " + strconv.Quote(row) + " under a files store"},
 		{"a relative session table key", Store{DSNFile: dsnFile, SessionFile: strings.TrimPrefix(row, "/")}, "the session table key " + strconv.Quote(strings.TrimPrefix(row, "/")) + " is not absolute"},
-		{"a row of another session", Store{DSNFile: dsnFile, SessionFile: folder + "/2026-11-19T22-12-27-829Z_01a22637-d184-752b-8683-7fca0ee608ae.jsonl"}, "is no row of session " + session},
-		{"a subagent's file of the session", Store{DSNFile: dsnFile, SessionFile: strings.TrimSuffix(row, ".jsonl") + "/0-scout.jsonl"}, "is no row of session " + session},
-		{"a key ending in a slash", Store{DSNFile: dsnFile, SessionFile: row + "/"}, "is no row of session " + session},
+		{"a database store naming a row the id table found under another name", Store{DSNFile: dsnFile, SessionFile: folder + "/current.jsonl"}, ""},
+		{"a key ending in a slash", Store{DSNFile: dsnFile, SessionFile: row + "/"}, "names no session file"},
+		{"a key that names no session file", Store{DSNFile: dsnFile, SessionFile: folder + "/.jsonl"}, "names no session file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := Request{

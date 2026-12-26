@@ -305,8 +305,7 @@ id, and, on a host without `sendUserInput`, where the record finds a turn by its
 run ends, a Send the host runs as a turn of its own after the run's `agent_end` and a prompt
 template or file command, whose stream carries the expanded text. A turn read back from the
 transcript (below) is tagged by the tag the host wrote on it, where the transcript records that
-the session handled that Dispatch message (`handledMessages` in
-`@legion/pi-shared/dispatch-user-turn`); a `!command` report, which the host never writes as a
+the session handled that Dispatch message; a `!command` report, which the host never writes as a
 turn, is not read back, and the page shows the person's line and the session's reply from
 Dispatch's store instead.
 
@@ -386,6 +385,68 @@ millisecond after the message before it, whichever is later. A viewer that order
 time alone therefore draws them in journal order, messages the session wrote in one millisecond
 included. A message the live view shows before the journal holds it, such as an answer as it
 streams, moves to that place once the journal holds it.
+
+On a host with `registerSessionReducer`, the extension declares its historical readers synchronously at factory load.
+The first copy registers each reducer id once per process and shares its registered object through interface version 12 in `@legion/pi-shared`.
+Later factory bindings and same-interface plugin copies, including independent bundles, hand the host that object instead of registering their own, add no carry rule, and read through those canonical objects on their own session managers.
+The host registers the object again for a later binding of its owner, and joins it for a copy at another path where the host has the join, so their hooks read from the newest compaction on as the first copy's do.
+An older host refuses a copy at another path with its ownership error; the copy catches only that refusal and declares nothing.
+The first owner's module hashes and the host's reducer digest rules stay in force.
+A copy that finds another interface version declares nothing, leaving the first publisher and the existing warn-once behavior intact.
+The copy that registered the reducers also declares that a compaction's resume record keeps no entry of any Envoy entry kind (carry rule `none`): on a host with session reducers every reader of those kinds reads a reducer, whose state the record keeps, and on a host with carry rules and no session reducers the plugin keeps full-history admission.
+Version-11 objects may lack the reducer contract; a version-11/version-12 pair is refused before a worker claims or exposes the `legion` tool.
+A copy at another path on an older host is not marked reducer-backed: the host still admits full history before hooks of an extension that registered no reducer, and unrelated extensions still cannot take a reducer id.
+Each reads its own derived state and the loaded tail through `readReducer`, not a transcript rebuilt from picked entries.
+Path reducers exclude abandoned branches; file reducers retain their file-wide behavior.
+Handled attempts, command receipts, replay topics and sparse consumer follows have no new expiry.
+Handled-attempt keys and command receipts keep a 72-hour storage window.
+The replay ledger keeps its newest 128 records and written cards, within 16 KiB, and puts each older one younger than 72 hours in one of nine 9-hour slices, each a 2 KiB filter, dropped once everything it can hold is 72 hours old.
+Card times keep one row of each card event an entry named, the delivery, ledger time or card time its reads take; each entry that names an event moves its row to the newest end, touched at the reducer's clock, the newest time of any entry, so a delivery recorded before its card's message after an idle gap is as young as its own time.
+After each step, rows leave from the least recently named end, into a slice of the same kind by the clock then: past 1,536 rows whatever their age, and past 1,024 rows each one touched 72 hours or more before the clock, a slice being forgotten once the clock is 72 hours past it.
+An event named again while a slice may hold it starts a fresh row whose reads load full history, as does a clock difference recorded with a delivery time 72 hours or more before the clock for an event with no row, whose earlier delivery may have been forgotten; the step decides each move from the entries alone, so a record built on the one before is always the one built from every entry, and a quiet session under 1,024 rows keeps every row however old it is.
+Card-wake status keeps the newest 64 card ids within 8 KiB and every card id shown in such slices, so a card shown again never makes the next record rebuild from every entry; a slice 72 hours old, counted back from the record's time or from the newest message before its cut when that is earlier, goes into one slice that is never forgotten, so a check that asks about an older card no longer among the 64 loads full history rather than counting it unread.
+For card times, the stream keeps a message 72 hours, so it shows a card again only within them.
+Held notices keep the 16 ids handed last, a notice handed again moving to the end, and a 1 KiB filter of every id that window displaced; a notice held again after its id was displaced is read from the whole history.
+The stale-ask ledgers keep the newest valid ledger of each session id the file's ledgers name, with no bound: a ledger replaces its session's, and names only the asks that session had open when it was written.
+These are storage bounds, not reader limits: a query that might need dropped state throws the host's `SessionHistoryNotLoadedError`, loads full history and retries only that pure read before effects.
+Card folds use keyed indexes without changing duplicate ordering or persisted JSON keys.
+The stream and picture readers use the live context without reading pre-cut message bodies.
+A read of the stream's branch alone reads no message body.
+The pictures read the live bodies only when a reader asks for them, inside that reader's history read.
+The live-context reducer, version 3, also keeps metadata of the entries before the cut.
+It keeps their count, the latest `/clear`'s place and id, the live view's navigation marker after it, whether a message follows that `/clear`, and the newest Dispatch instructions entry after it, which the live view shows first when the live context starts after it.
+So a resumed session names the same conversation as a read of its whole branch, and it observes the same `/clear` and navigation moves.
+A viewer's first watch of a ring restored behind the cut, a rebuild of a ring a viewer watches, and a page of older turns wait for the session's older entries before they read them.
+A branch refresh or a viewer's answer that waits for them acts only while its session is still the one the host has open.
+The stream's own restore at the session's start reads none of those entries.
+The start still loads them first where another reducer's declared bound cannot answer its read, such as a live turn's tag first handled more than 72 hours before the resume record.
+The host package remains external to the bundle so the fence has one constructor.
+Older hosts run the same reducers over full history and keep their existing carry behavior.
+
+`extensions/session-reducer-copies-omp.test.ts` runs two independently bundled copies of both real plugins on a reducer-capable Oh My Pi, then repeats with hard-linked bundles.
+It forwards and counts actual host registrations, checks for load errors, seeds nonempty role and phase-stall records in the real session, and compares both copies' host reads and canonical-object identities.
+It checks that each later copy, and each copy a task subagent binds again, hands the host the object the first copy registered, never its own lookalike.
+The host registers that object again for the owner that registered it.
+A host with the join registers it for a copy at another path too; an older host refuses it with its ownership error, which the plugin catches, and the case accepts either answer.
+Run the focused copy check from the repository root with `LEGION_TEST_OMP` naming the host:
+
+```sh
+bun test --preload @legion/test-fixtures/row-deadline --timeout 375000 packages/pi-envoy/extensions/session-reducer-copies-omp.test.ts
+```
+
+For the source control, prepare a private source-bound assembled tree and a new evidence path under `/legion/scratch/tmp`, outside that tree.
+With `LEGION_TEST_OMP` naming the host and `LEGION_TEST_OMP_SHA256` its checksum, run:
+
+```sh
+bun packages/pi-envoy/test/session-reducer-copies-control.ts <private-tree> <new-evidence-directory>
+```
+
+The helper removes only the block that hands the host the shared object, runs the same whole test file, restores the exact source bytes even on failure, and reruns it.
+It accepts the control only when both cases fail on the actual host's refusal of the second `pi-envoy.role-record` owner, then both restored cases pass.
+It records each arm's exact command, exit, stdout, stderr, bundle hashes, read/registration reports and host binary hash.
+Its before/arm/after inventories cover regular source files in the three plugin packages, plus `bun.lock`, `package.json` and `biome.json`.
+It leaves the host and every existing test unchanged.
+It does not replace `test/resume-real-host-omp.test.ts`.
 
 ## A `task` subagent
 
@@ -479,7 +540,11 @@ aborts first. So neither a mandatory stop that discards continuations, nor a con
 drops after announcing it (it then publishes the same `agent_end` again without `willContinue`),
 nor one cancelled before it runs silences asks the agent did not see. Reading across every branch
 of the session file preserves the cooldown across resume and branch navigation, while a `/fork`
-mints a new session id and inherits no cooldown. Multiple loaded copies of the plugin coordinate
+mints a new session id and inherits no cooldown. The check reads the cooldown through a session
+reducer (`pi-envoy.stale-asks`), so a session opened from its newest compaction reads the one a
+read of every entry gives; where the resume record cannot answer, the check first loads the
+session's older entries, and acts only if the host still has the same session open, not shutting
+down, with the pass not aborted. Multiple loaded copies of the plugin coordinate
 in-process so one stop makes at most one read and one continuation. The check runs in Legion
 sessions as well, stays quiet after a session answers `ready_for_update` until its next run
 starts, and skips `task` subagents, headless runs (`!hasUI`) and continuation stops

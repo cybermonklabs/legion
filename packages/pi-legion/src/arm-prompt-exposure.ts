@@ -232,10 +232,6 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
   });
 }
 
-export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown): boolean {
-  return trialJournal(entries).some((row) => Bun.deepEquals(row.data, data));
-}
-
 export function readLaunchTrialPrompt(
   manifestPath: string,
   bootTokenPath: string,

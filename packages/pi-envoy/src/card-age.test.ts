@@ -1,8 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger";
-import type { HostModel } from "@legion/pi-shared/pi-types";
-import { CardAges, MATERIAL_WAIT_MS } from "./card-age";
+import { mayHaveDropped } from "@legion/pi-shared/dropped-keys";
+import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
+import type { HostEntry, HostModel } from "@legion/pi-shared/pi-types";
+import { generatedHistory } from "@legion/pi-shared/test/session-reducers";
+import { FullHistoryCardAges as CardAges } from "../test/card-age-session";
+import {
+  CARD_DELIVERED_ENTRY,
+  type CardTimesState,
+  cardTimes,
+  cardTimesReducer,
+  type Delivery,
+  MATERIAL_WAIT_MS,
+} from "./card-age";
 import { REPLAY_DELIVERED_ENTRY } from "./missed-messages";
 import { ServerClock } from "./server-clock";
 
@@ -1015,5 +1026,364 @@ describe("a card whose two clocks disagree", () => {
     expect(measured).not.toContain("waited:");
     expect(measured).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
     expect(again).toBe(measured);
+  });
+});
+
+describe("card times a compaction stores", () => {
+  const HOUR = 3_600_000;
+  const START = Date.parse("2026-12-01T00:00:00.000Z");
+  class Fence extends Error {}
+  const reducer = cardTimesReducer((operation) => new Fence(operation));
+  const stamp = (hours: number) => new Date(START + hours * HOUR).toISOString();
+  const cardOf = (event: string) => ({
+    type: "custom_message",
+    customType: ENVOY_MESSAGE,
+    content: `envoy:\n  id: ${event}\n---\ncard`,
+    display: true,
+    details: { event_id: event },
+  });
+  const ledgerOf = (event: string, at: number) => ({
+    type: "custom",
+    customType: REPLAY_DELIVERED_ENTRY,
+    data: { event_id: event, at },
+  });
+  const deliveryOf = (event: string, at: number, clockOffset?: number) => ({
+    type: "custom",
+    customType: CARD_DELIVERED_ENTRY,
+    data: {
+      event_id: event,
+      at,
+      ...(clockOffset === undefined ? {} : { clock_offset: clockOffset }),
+    },
+  });
+  const reply = { type: "message", message: { role: "assistant", content: "reply" } };
+
+  const onOneBranch = (rows: readonly Record<string, unknown>[]): HostEntry[] =>
+    rows.map((row, index) => ({
+      id: `m${index}`,
+      parentId: index === 0 ? null : `m${index - 1}`,
+      ...row,
+    }));
+  const folded = (state: CardTimesState, entries: readonly HostEntry[]): CardTimesState => {
+    for (const entry of entries) reducer.step(state, entry, { onPath: true });
+    return state;
+  };
+  const stored = (state: CardTimesState): string =>
+    JSON.stringify(reducer.bound?.(state, START) ?? state);
+  const decoded = (text: string): CardTimesState => {
+    const state: unknown = JSON.parse(text);
+    if (!reducer.validate(state)) throw new Error("card times refused a record's state");
+    return state;
+  };
+
+  test("an event named between each of 1,635 others is never displaced while 100 of them are, and its reads load no history", () => {
+    const rows: Record<string, unknown>[] = [
+      { ...cardOf("in-use"), timestamp: stamp(0) },
+      { ...deliveryOf("in-use", START), timestamp: stamp(0) },
+    ];
+    for (let index = 0; index < 1_635; index++) {
+      const timestamp = stamp(index / 30);
+      const touch = [
+        cardOf("in-use"),
+        ledgerOf("in-use", START),
+        deliveryOf("in-use", START, index),
+      ][index % 3];
+      rows.push({ ...cardOf(`other-${index}`), timestamp }, { ...touch, timestamp });
+    }
+    const entries = onOneBranch(rows);
+    const expected = cardTimes(entries, ["in-use"]);
+    expect(expected.recorded.get("in-use")?.lateOffset).toBe(true);
+    let record = stored(reducer.init());
+    let from = 0;
+    for (let cut = 300; cut < entries.length; cut += 300) {
+      record = stored(folded(decoded(record), entries.slice(from, cut)));
+      from = cut;
+      const kept = decoded(record);
+      expect(kept.rows.some(([event, , , , , returned]) => event === "in-use" && !returned)).toBe(
+        true
+      );
+      expect(kept.slices.some(([, , filter]) => mayHaveDropped(filter, "in-use"))).toBe(false);
+      expect(reducer.read(folded(kept, entries.slice(cut)), 0, ["in-use"])).toEqual(expected);
+    }
+    const last = folded(decoded(record), entries.slice(from));
+    expect(last.slices.reduce((sum, [, count]) => sum + count, 0)).toBe(100);
+    expect(last.slices.some(([, , filter]) => mayHaveDropped(filter, "other-0"))).toBe(true);
+  });
+
+  test("an event of a quiet session under 1,024 rows, older than 72 hours by the newest message, keeps its row, and its reads load no history", () => {
+    const entries = onOneBranch([
+      { ...cardOf("quiet"), timestamp: stamp(0) },
+      { ...ledgerOf("quiet", START), timestamp: stamp(0) },
+      { ...deliveryOf("quiet", START + 1_000), timestamp: stamp(0) },
+      { ...reply, timestamp: stamp(1) },
+      { type: "custom", customType: "cut", timestamp: stamp(2) },
+      { ...reply, timestamp: stamp(100) },
+      { type: "custom", customType: "cut", timestamp: stamp(101) },
+      { ...reply, timestamp: stamp(400) },
+      { ...cardOf("later"), timestamp: stamp(401) },
+      { type: "custom", customType: "cut", timestamp: stamp(402) },
+    ]);
+    const query = ["quiet", "later"];
+    const expected = cardTimes(entries, query);
+    expect(expected.recorded.get("quiet")?.at).toBe(START + 1_000);
+    let record = stored(reducer.init());
+    let from = 0;
+    for (const cut of [4, 6, 9]) {
+      record = stored(folded(decoded(record), entries.slice(from, cut)));
+      from = cut;
+      expect(reducer.read(folded(decoded(record), entries.slice(cut)), 0, query)).toEqual(expected);
+    }
+  });
+
+  test("a busy session past 1,024 rows lets rows touched 72 hours before go, and keeps every younger row up to 1,536", () => {
+    const rows: Record<string, unknown>[] = [];
+    const name = (prefix: string, count: number, from: number, minutes: number) => {
+      for (let index = 0; index < count; index++) {
+        const hours = from + (index * minutes) / 60;
+        const timestamp = stamp(hours);
+        rows.push(
+          { ...cardOf(`${prefix}-${index}`), timestamp },
+          { ...deliveryOf(`${prefix}-${index}`, START + hours * HOUR), timestamp }
+        );
+      }
+    };
+    name("old", 1_200, 0, 0.5);
+    rows.push({ ...reply, timestamp: stamp(100) });
+    name("young", 1_600, 100, 0.25);
+    const entries = onOneBranch(rows);
+    const state = reducer.init();
+    const kept = (prefix: string) =>
+      state.rows.filter(([event]) => event.startsWith(`${prefix}-`)).length;
+    for (const [place, entry] of entries.entries()) {
+      folded(state, [entry]);
+      const young = (state.clock ?? 0) - 72 * HOUR;
+      expect(state.rows.length).toBeLessThanOrEqual(1_536);
+      if (state.rows.length > 1_024) {
+        expect(
+          state.rows.every(([, , , , , , touched]) => touched !== null && touched > young)
+        ).toBe(true);
+      }
+      if (place === 2_400) {
+        expect(state.rows).toHaveLength(1_024);
+        expect(state.rows[0]?.[0]).toBe("old-176");
+      }
+      if (place > 2_400) {
+        const named = Math.floor((place - 2_401) / 2) + 1;
+        expect(kept("young")).toBe(Math.min(named, 1_536));
+        expect(state.rows).toHaveLength(Math.max(1_024, Math.min(named, 1_536)));
+      }
+    }
+    expect(kept("old")).toBe(0);
+    expect(state.rows[0]?.[0]).toBe("young-64");
+    const record = decoded(stored(state));
+    for (const event of ["young-64", "young-1599"]) {
+      expect(reducer.read(record, 0, [event])).toEqual(cardTimes(entries, [event]));
+    }
+    for (const event of ["old-0", "old-1199", "young-63"]) {
+      expect(() => reducer.read(record, 0, [event])).toThrow(Fence);
+    }
+  });
+
+  test("deliveries recorded after an idle gap, before any message dated after it, keep their rows past 1,024", () => {
+    const entries = onOneBranch([
+      { ...reply, timestamp: stamp(0) },
+      ...Array.from({ length: 1_100 }, (_, index) => ({
+        ...deliveryOf(`event-${index}`, START + 100 * HOUR),
+        timestamp: stamp(100),
+      })),
+      { ...reply, timestamp: stamp(100) },
+    ]);
+    const state = folded(reducer.init(), entries);
+    expect(state.rows).toHaveLength(1_100);
+    expect(state.slices).toEqual([]);
+    const record = decoded(stored(state));
+    for (const event of ["event-0", "event-1099"]) {
+      expect(reducer.read(record, 0, [event])).toEqual(cardTimes(entries, [event]));
+    }
+  });
+
+  test("a clock difference recorded after its delivery's event was forgotten fences its read, and a new event's first difference answers", () => {
+    const rows: Record<string, unknown>[] = [
+      { ...cardOf("event-0"), timestamp: stamp(0) },
+      { ...deliveryOf("event-0", START), timestamp: stamp(0) },
+      ...Array.from({ length: 1_099 }, (_, index) => ({
+        ...cardOf(`event-${index + 1}`),
+        timestamp: stamp(1),
+      })),
+      { ...reply, timestamp: stamp(100) },
+      { type: "custom", customType: "cut", timestamp: stamp(100) },
+      { ...reply, timestamp: stamp(200) },
+      { ...deliveryOf("event-0", START, 1_234), timestamp: stamp(200) },
+      { ...cardOf("fresh"), timestamp: stamp(200) },
+      { ...deliveryOf("fresh", START + 200 * HOUR, 1_234), timestamp: stamp(200) },
+      { ...deliveryOf("event-1099", START + HOUR), timestamp: stamp(200) },
+      { ...deliveryOf("event-1099", START + HOUR, 1_234), timestamp: stamp(200) },
+    ];
+    const entries = onOneBranch(rows);
+    const cut = entries.findIndex((entry) => entry.customType === "cut");
+    const expected = cardTimes(entries, ["event-0", "fresh", "event-1099"]);
+    expect(expected.recorded.get("event-0")?.lateOffset).toBe(true);
+    expect(expected.recorded.get("event-1099")?.lateOffset).toBe(true);
+    const record = decoded(stored(folded(reducer.init(), entries.slice(0, cut))));
+    expect(record.rows.some(([event]) => event === "event-0")).toBe(false);
+    const resumed = folded(record, entries.slice(cut));
+    expect(resumed.slices.some(([, , filter]) => mayHaveDropped(filter, "event-0"))).toBe(false);
+    expect(() => reducer.read(resumed, 0, ["event-0"])).toThrow(Fence);
+    for (const event of ["fresh", "event-1099"]) {
+      expect(reducer.read(resumed, 0, [event])).toEqual(cardTimes(entries, [event]));
+    }
+    expect(reducer.read(folded(reducer.init(), entries), 0, ["event-0"])).toEqual(
+      cardTimes(entries, ["event-0"])
+    );
+  });
+
+  test("records built each on the one before, across both caps, equal those built from every entry byte for byte, and each read answers as the full read or fences", () => {
+    expect(reducer.exact).toBeUndefined();
+    let answered = 0;
+    let fenced = 0;
+    let returnedRows = 0;
+    let atHardCap = 0;
+    let atSoftCap = 0;
+    const timeOf = (index: number) =>
+      START +
+      Math.min(index, 6_000) * 10_000 +
+      Math.max(0, index - 6_000) * 5 * 60_000 +
+      (index >= 7_000 ? 100 * HOUR : 0);
+    for (let seed = 1; seed <= 3; seed++) {
+      let events = 0;
+      const first: number[] = [];
+      let shownLately = 0;
+      const delivered = new Map<string, number>();
+      const unwritten: string[] = [];
+      const generated = generatedHistory(seed, 9_000, START, 60_000, (index, random) => {
+        const at = timeOf(index);
+        while (shownLately < events && (first[shownLately] ?? at) <= at - 71 * HOUR) {
+          shownLately += 1;
+        }
+        const recent = `e${Math.max(shownLately, events - 1 - random(20))}`;
+        const lately = `e${shownLately + random(Math.max(1, events - shownLately))}`;
+        const deliver = (event: string, time: number, clockOffset?: number) => {
+          delivered.set(event, time);
+          return deliveryOf(event, time, clockOffset);
+        };
+        const recordedFirst = () => {
+          const event = `e${events++}`;
+          first.push(at);
+          unwritten.push(event);
+          return random(2) === 0
+            ? ledgerOf(event, at)
+            : deliver(event, at, random(2) === 0 ? random(100) : undefined);
+        };
+        if (index >= 7_000 && index < 7_040) return recordedFirst();
+        switch (random(22)) {
+          case 0:
+          case 1:
+          case 2:
+          case 3:
+          case 4:
+          case 16:
+          case 17: {
+            const event = unwritten.length > 0 && random(2) === 0 ? unwritten.shift() : undefined;
+            if (event !== undefined) return cardOf(event);
+            first.push(at);
+            return cardOf(`e${events++}`);
+          }
+          case 5:
+            return recordedFirst();
+          case 6:
+          case 7:
+            return ledgerOf(recent, at - random(3) * 60_000);
+          case 8:
+            return ledgerOf(recent, random(40) === 0 ? Number.NaN : at);
+          case 9:
+          case 10:
+            return deliver(
+              recent,
+              at - random(3) * 60_000,
+              random(3) === 0 ? random(100) : undefined
+            );
+          case 11: {
+            const event = random(2) === 0 ? recent : lately;
+            return deliver(event, delivered.get(event) ?? at, random(100));
+          }
+          case 12:
+          case 13:
+            return cardOf(lately);
+          case 14:
+            return random(2) === 0
+              ? ledgerOf(lately, at)
+              : deliver(lately, delivered.get(lately) ?? at, random(2) === 0 ? 7 : undefined);
+          case 15: {
+            const event = `e${random(Math.max(1, shownLately))}`;
+            return deliver(event, delivered.get(event) ?? at, random(100));
+          }
+          default:
+            return reply;
+        }
+      });
+      const retimed = new Map(
+        generated.entries.map((entry, index): [unknown, HostEntry] => [
+          entry.id,
+          { ...entry, timestamp: new Date(timeOf(index)).toISOString() },
+        ])
+      );
+      const branch = generated.branch.map((entry) => retimed.get(entry.id) ?? entry);
+      const whole = reducer.init();
+      let record: string | undefined;
+      let from = 0;
+      for (let cut = 250; cut < branch.length; cut += 250) {
+        const prefix = branch.slice(0, cut);
+        folded(whole, branch.slice(from, cut));
+        const query = [
+          ...new Set(
+            branch.slice(Math.max(0, cut - 300), cut).flatMap((entry) => {
+              const named = entry.details ?? entry.data;
+              return typeof named === "object" && named !== null && "event_id" in named
+                ? [String(named.event_id)]
+                : [];
+            })
+          ),
+        ];
+        const expected = cardTimes(prefix, query);
+        expect(reducer.read(whole, 0, query)).toEqual(expected);
+        const onward =
+          record === undefined ? undefined : folded(decoded(record), branch.slice(from, cut));
+        if (onward !== undefined) {
+          for (const event of query) {
+            const recorded = new Map<string, Delivery>();
+            const times = new Map<string, number>();
+            const delivery = expected.recorded.get(event);
+            const at = expected.times.get(event);
+            if (delivery !== undefined) recorded.set(event, delivery);
+            if (at !== undefined) times.set(event, at);
+            try {
+              expect(reducer.read(onward, 0, [event])).toEqual({ recorded, times });
+              answered += 1;
+            } catch (error) {
+              if (!(error instanceof Fence)) throw error;
+              fenced += 1;
+            }
+          }
+          returnedRows += onward.rows.filter(([, , , , , returned]) => returned).length;
+          expect(stored(onward)).toBe(stored(whole));
+          const touched = onward.rows[0]?.[6];
+          if (onward.rows.length === 1_536) atHardCap += 1;
+          if (
+            onward.rows.length === 1_024 &&
+            touched !== undefined &&
+            (touched === null || touched <= (onward.clock ?? 0) - 72 * HOUR)
+          ) {
+            atSoftCap += 1;
+          }
+        }
+        record = stored(onward ?? whole);
+        from = cut;
+      }
+    }
+    expect(atHardCap).toBeGreaterThan(0);
+    expect(atSoftCap).toBeGreaterThan(0);
+    expect(answered).toBeGreaterThan(fenced);
+    expect(fenced).toBeGreaterThan(0);
+    expect(returnedRows).toBeGreaterThan(0);
   });
 });

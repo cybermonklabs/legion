@@ -96,8 +96,10 @@ import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/inte
 import { LOOP_SLICE_MS } from "@legion/pi-shared/loop-slice";
 import type {
   ContextUsage,
+  HostEntry,
   HostSlashCommand,
   MessageRendererTheme,
+  SessionReducer,
   UserInputResult,
 } from "@legion/pi-shared/pi-types";
 import {
@@ -106,7 +108,11 @@ import {
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
-import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import {
+  TestSessionHistoryNotLoadedError,
+  testAgentRoster,
+} from "@legion/pi-shared/test/host-registry";
+import { fullAnswer, storedState } from "@legion/pi-shared/test/session-reducers";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
@@ -406,6 +412,52 @@ function acceptResponse(
   });
 }
 
+function resumedHost(
+  resumeAt: { readonly cut: string; readonly bodies: (readable: boolean) => void },
+  entries: () => readonly HostEntry[],
+  branch: () => readonly HostEntry[]
+) {
+  const records = new Map<string, { readonly cut: string; readonly state: unknown }>();
+  let loaded = false;
+  return {
+    isHistoryLoaded: () => loaded,
+    loadHistory: async () => {
+      loaded = true;
+    },
+    readReducer<State, Answer, Query>(
+      reducer: SessionReducer<State, Answer, Query>,
+      query: Query
+    ): Answer {
+      const file = entries();
+      const path = branch();
+      if (loaded) return fullAnswer(reducer, file, path, Date.now(), query);
+      const onPath = new Set(path.map((entry) => entry.id));
+      let record = records.get(reducer.id);
+      if (record === undefined) {
+        resumeAt.bodies(true);
+        try {
+          record = storedState(
+            reducer as SessionReducer<State, unknown, never>,
+            file,
+            onPath,
+            resumeAt.cut,
+            Date.now()
+          );
+        } finally {
+          resumeAt.bodies(false);
+        }
+        records.set(reducer.id, record);
+      }
+      const state = JSON.parse(JSON.stringify(record.state)) as State;
+      const tail = reducer.scope === "path" ? path : file;
+      for (const entry of tail.slice(tail.findIndex((entry) => entry.id === resumeAt.cut))) {
+        reducer.step(state, entry, { onPath: onPath.has(entry.id) });
+      }
+      return reducer.read(state, Date.now(), query);
+    },
+  };
+}
+
 async function bootDirectSession(
   query: string,
   options: {
@@ -413,6 +465,7 @@ async function bootDirectSession(
     readonly replyRefusal?: (count: number) => Response | undefined;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
+    readonly resumeAt?: { readonly cut: string; readonly bodies: (readable: boolean) => void };
     readonly appendEntry?: TestPi["appendEntry"];
     readonly dispatch?: (
       url: URL,
@@ -565,6 +618,12 @@ async function bootDirectSession(
         getEntries: () => [...prior, ...fixture.entries],
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
+        ...(options.resumeAt !== undefined &&
+          resumedHost(
+            options.resumeAt,
+            () => [...prior, ...fixture.entries] as HostEntry[],
+            () => (options.branch ?? [...prior, ...fixture.entries]) as HostEntry[]
+          )),
       },
     },
     options.abort
@@ -7029,6 +7088,113 @@ describe("envoy OMP extension", () => {
       }
     }
   );
+
+  test("a session resumed from its newest compaction restores the topics and short keys a full open restores", async () => {
+    const sessionID = "ses_short_compacted";
+    const inbox = `notifications.agent.${sessionID}`;
+    const short = "github.acme.widgets.pr.7";
+    const prior: HostEntry[] = [
+      {
+        type: "custom",
+        id: "e1",
+        parentId: null,
+        customType: "envoy-replay-state",
+        data: { topics: ["team.deploys"], unreleasedShortKeys: [short, `${short}.>`] },
+      },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        message: { role: "assistant", content: [{ type: "text", text: "Seen." }] },
+      },
+      {
+        type: "compaction",
+        id: "e3",
+        parentId: "e2",
+        summary: "The session so far.",
+        firstKeptEntryId: "e2",
+        tokensBefore: 150_000,
+      },
+    ];
+    const open = async (compacted: boolean) => {
+      const held = new Set([inbox, "team.deploys", short, `${short}.>`]);
+      const releases: string[][] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const path = new URL(input.toString()).pathname;
+        if (path === `/v1/interests/${sessionID}`) {
+          return response({
+            session_id: sessionID,
+            machine_id: "test",
+            dir: "/tmp",
+            topics: [...held],
+          });
+        }
+        if (path === "/v1/interests/unsubscribe") {
+          const body = JSON.parse(init?.body?.toString() ?? "") as { topics: string[] };
+          releases.push(body.topics);
+          for (const topic of body.topics) held.delete(topic);
+          return response({ removed: body.topics });
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const appended: HostEntry[] = [];
+      const file = () => [...prior, ...appended];
+      const host = resumedHost({ cut: "e2", bodies: () => undefined }, file, file);
+      const context = sessionContext(sessionID);
+      const resumed = {
+        ...context,
+        sessionManager: {
+          ...context.sessionManager,
+          getBranch: file,
+          getEntries: file,
+          ...(compacted && {
+            ...host,
+            getEntries: () => {
+              if (!host.isHistoryLoaded()) {
+                throw new TestSessionHistoryNotLoadedError("read the entries before the cut");
+              }
+              return file();
+            },
+          }),
+        },
+      };
+      const { default: envoyExtension }: EnvoyModule = await import(
+        `./envoy.ts?short-compacted-${compacted}`
+      );
+      const fixture = createPi();
+      await envoyExtension({
+        ...fixture.pi,
+        appendEntry: (customType, data) => {
+          appended.push({ type: "custom", id: `a${appended.length + 1}`, customType, data });
+        },
+      });
+      await fixture.handlers.get("session_start")?.({}, resumed);
+      try {
+        return {
+          restored: {
+            followed: await followedTopics(fixture.tools, resumed),
+            releases: [...releases],
+            held: [...held],
+            saved: newestReplayState(appended),
+          },
+          loaded: host.isHistoryLoaded(),
+        };
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, resumed);
+      }
+    };
+
+    const full = await open(false);
+    expect(full.restored).toEqual({
+      followed: [inbox, "notifications.team.deploys"],
+      releases: [[short, `${short}.>`]],
+      held: [inbox, "team.deploys"],
+      saved: { topics: ["notifications.team.deploys"] },
+    });
+    const compacted = await open(true);
+    expect(compacted.loaded).toBe(false);
+    expect(compacted.restored).toEqual(full.restored);
+  });
 
   test("rejects malformed wildcard bases before opening subscriptions", async () => {
     globalThis.fetch = standInFetch(async (input, init) =>
@@ -13840,6 +14006,182 @@ describe("envoy OMP extension", () => {
       self_subscribed: true,
       topics: ["notifications.agent.ses_role_heartbeat"],
     });
+  });
+
+  const relayHosts = async (query: string, left: string) => {
+    let host = left;
+    let movedLoaded = false;
+    const loading = Promise.withResolvers<void>();
+    const loadAsked = Promise.withResolvers<void>();
+    let afterLoadedRead: (() => void) | undefined;
+    const registered: string[] = [];
+    const leftEntries: HostEntry[] = [];
+    const movedEntries: HostEntry[] = [];
+    const history = () => (host === left ? leftEntries : movedEntries);
+    const fenced = <T>(read: () => T): T => {
+      if (host !== left && !movedLoaded) {
+        throw new TestSessionHistoryNotLoadedError("read the moved-to session before its cut");
+      }
+      return read();
+    };
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.pathname === "/v1/interests/subscribe") {
+        const body = JSON.parse(init?.body?.toString() ?? "{}") as {
+          readonly session_id: string;
+          readonly topics: readonly string[];
+        };
+        registered.push(body.session_id);
+        return response({
+          session_id: body.session_id,
+          machine_id: "test",
+          dir: "/tmp",
+          topics: body.topics,
+          delivery: consumerDelivery(body.session_id, { streamID: TEST_STREAM_ID }),
+        });
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const fixture = createPi();
+    const intervals: (() => void)[] = [];
+    const base = sessionContext(left);
+    const context: SessionContext = {
+      ...base,
+      setInterval: (callback) => intervals.push(callback),
+      sessionManager: {
+        ...base.sessionManager,
+        getSessionId: () => host,
+        getBranch: () => fenced(history),
+        getEntries: () => fenced(history),
+        isHistoryLoaded: () => host === left || movedLoaded,
+        loadHistory: async () => {
+          loadAsked.resolve();
+          await loading.promise;
+          movedLoaded = true;
+        },
+        readReducer: <State, Answer, Query>(
+          reducer: SessionReducer<State, Answer, Query>,
+          query: Query
+        ): Answer =>
+          fenced(() => {
+            const read = afterLoadedRead;
+            if (host !== left && read !== undefined) {
+              afterLoadedRead = undefined;
+              read();
+            }
+            return fullAnswer(reducer, history(), history(), Date.now(), query);
+          }),
+      },
+    };
+    await envoyExtension({
+      ...fixture.pi,
+      appendEntry: (customType: string, data: unknown) => {
+        history().push({ type: "custom", id: `${host}-${history().length}`, customType, data });
+      },
+    });
+    await fixture.handlers.get("session_start")?.({}, context);
+    return {
+      context,
+      fixture,
+      loadAsked: loadAsked.promise,
+      movedEntries,
+      registered,
+      afterLoadedRead: (act: () => void) => {
+        afterLoadedRead = act;
+      },
+      beat: () => {
+        for (const tick of intervals) tick();
+      },
+      moveTo: (to: string) => {
+        host = to;
+      },
+      releaseLoad: () => loading.resolve(),
+    };
+  };
+  const relayAnswers = (inbox: string) =>
+    natsState.published
+      .filter(({ subject }) => subject === inbox)
+      .map(({ data }) => new TextDecoder().decode(data));
+  const relayHeaders = (session: string, seq: number) => ({
+    [RelayHeader.subject]: `notifications.agent.${session}`,
+    [RelayHeader.streamSeq]: String(seq),
+    [RelayHeader.streamID]: TEST_STREAM_ID,
+    [RelayHeader.delivered]: "1",
+    [RelayHeader.storedAt]: new Date().toISOString(),
+  });
+
+  test("a heartbeat that finds the host on another session closes the left session's relay before the restore, so a left frame is not acked on the new session's ledger and comes to the left session again", async () => {
+    const left = "ses_relay_left";
+    const moved = "ses_relay_moved_to";
+    const eventID = "evt-left-relay-frame";
+    const hosts = await relayHosts("reconcile-closes-left-relay", left);
+    const frame = JSON.stringify({
+      event_id: eventID,
+      source: "agent",
+      source_event_id: "source-left-relay-frame",
+      source_session: "ses_peer",
+      topic: `notifications.agent.${left}`,
+      dedupe_key: "agent.ses_peer.left-relay-frame",
+      issued_at: 1,
+      payload_summary: "a frame for the left session",
+      trace_id: "trace-left-relay-frame",
+    });
+    hosts.movedEntries.push({
+      type: "custom",
+      id: "moved-delivered",
+      customType: REPLAY_DELIVERED_ENTRY,
+      data: { event_id: eventID, at: Date.now() },
+    });
+    const leftRelay = natsState.controls.get(deliverSubject(left));
+    if (leftRelay === undefined) throw new Error("the left session's relay was not subscribed");
+    const inbox = "_INBOX.left-relay-frame";
+    try {
+      hosts.moveTo(moved);
+      hosts.afterLoadedRead(() => leftRelay.push(frame, inbox, relayHeaders(left, 7)));
+      hosts.beat();
+      await settled("the moved-to session's history load", hosts.loadAsked);
+      hosts.releaseLoad();
+      await until("the moved-to session's registration", () => hosts.registered.includes(moved));
+      await settle();
+      expect(relayAnswers(inbox)).toEqual([]);
+
+      hosts.moveTo(left);
+      await hosts.fixture.handlers.get("session_switch")?.({ reason: "resume" }, hosts.context);
+      const again = await until("the left session's relay again", () => {
+        const relay = natsState.controls.get(deliverSubject(left));
+        return relay !== leftRelay && relay?.active() === true && relay;
+      });
+      again.push(frame, `${inbox}.again`, relayHeaders(left, 7));
+      const shown = () =>
+        hosts.fixture.deliveries.filter(({ content }) =>
+          content.includes("a frame for the left session")
+        );
+      await until("the redelivered frame's card in the left session", () => shown().length > 0);
+      expect(shown()).toHaveLength(1);
+    } finally {
+      hosts.releaseLoad();
+      await hosts.fixture.handlers.get("session_shutdown")?.({}, hosts.context);
+    }
+  });
+
+  test("a heartbeat of the session its relay serves keeps that relay open", async () => {
+    const kept = "ses_relay_kept";
+    const hosts = await relayHosts("reconcile-keeps-own-relay", kept);
+    const relay = natsState.controls.get(deliverSubject(kept));
+    if (relay === undefined) throw new Error("the session's relay was not subscribed");
+    try {
+      hosts.beat();
+      await until(
+        "the heartbeat's registration, or its close of the relay",
+        () => hosts.registered.length === 2 || !relay.active()
+      );
+      await settle();
+      expect(relay.active()).toBe(true);
+      expect(natsState.controls.get(deliverSubject(kept))).toBe(relay);
+    } finally {
+      await hosts.fixture.handlers.get("session_shutdown")?.({}, hosts.context);
+    }
   });
 
   test("claims ENVOY_SESSION_ROLE at every registration of the session ENVOY_SESSION_ROLE_SESSION names", async () => {
@@ -20797,6 +21139,54 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    test("a card whose message_end the host leaves for another session during its wait records its delivery in neither session", async () => {
+      let host = "ses_delivery";
+      const branch = storedSession(20, new Map(), "m", "ses_delivery");
+      const { context, fixture } = await bootDirectSession("moved-during-message-end", {
+        branch,
+        entries: [...branch],
+        hostSessionID: () => host,
+      });
+      const messageEnd = fixture.handlers.get("message_end");
+      if (messageEnd === undefined) throw new Error("no message_end handler was registered");
+      const card = (eventID: string) => ({
+        message: {
+          role: "custom",
+          customType: "envoy-message",
+          content: `envoy:\n  event_id: ${eventID}`,
+          details: { event_id: eventID },
+          display: false,
+          timestamp: Date.now(),
+        },
+      });
+      const delivered = () =>
+        fixture.entries.flatMap((entry) =>
+          entry.customType === "envoy-card-delivered"
+            ? [(entry.data as { readonly event_id?: unknown }).event_id]
+            : []
+        );
+      const manager = context.sessionManager;
+      const branchOf = manager.getBranch;
+      if (branchOf === undefined) throw new Error("the stand-in manager reads no branch");
+      const readOnMoved: string[] = [];
+      const reads = spyOn(manager, "getBranch").mockImplementation(() => {
+        if (host === "ses_moved") readOnMoved.push("getBranch");
+        return branchOf();
+      });
+
+      const ending = messageEnd(card("moved-card"), context);
+      host = "ses_moved";
+      await ending;
+      expect(readOnMoved).toEqual([]);
+      expect(delivered()).toEqual([]);
+
+      host = "ses_delivery";
+      await messageEnd(card("kept-card"), context);
+      expect(delivered()).toEqual(["kept-card"]);
+      reads.mockRestore();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("a history page after the first walks only what the session gained, not its whole branch and entries", async () => {
       const session = "ses_delivery";
       let typeReads = 0;
@@ -21998,8 +22388,10 @@ describe("envoy OMP extension", () => {
         data: { event_id: `dispatch-${key}`, dedupe_key: key, at: Date.now() },
       });
       const reads: string[] = [];
+      let building = false;
+      const beforeCut = () => !building;
       const file = [
-        withBody({ type: "message", id: "e0" }, "message", pictureTurn(early), reads),
+        withBody({ type: "message", id: "e0" }, "message", pictureTurn(early), reads, beforeCut),
         handled("e1", handledBefore),
         withBody(
           {
@@ -22012,16 +22404,18 @@ describe("envoy OMP extension", () => {
           },
           "content",
           [{ type: "text", text: "envoy:\n  id: dispatch-live-context-card" }],
-          reads
+          reads,
+          beforeCut
         ),
         withBody(
           { type: "custom_message", id: "e3", customType: "legion-notice", display: true },
           "content",
           "Another extension's message.",
-          reads
+          reads,
+          beforeCut
         ),
         recorded("e4", "live-context-recorded-before"),
-        withBody({ type: "message", id: "e5" }, "message", assistantReply, reads),
+        withBody({ type: "message", id: "e5" }, "message", assistantReply, reads, beforeCut),
         {
           type: "message",
           id: "e6",
@@ -22054,6 +22448,12 @@ describe("envoy OMP extension", () => {
         accept: () => ({ accepted: true }),
         dispatch: pictureRoutes(earlySlug),
         entries: file,
+        resumeAt: {
+          cut: "e6",
+          bodies: (readable) => {
+            building = readable;
+          },
+        },
       });
 
       expect([...shownPictures("ses_delivery")].sort()).toEqual([kept, late].sort());
@@ -22166,6 +22566,247 @@ describe("envoy OMP extension", () => {
       expect([...shownPictures("ses_delivery")]).toEqual([address("kept")]);
       expect(reads).toEqual([]);
     });
+
+    test("a compaction whose picture read waits while the host moves leaves each session its own shown pictures", async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?pictures-compaction-moved"
+      );
+      const address = (slug: string) => `dispatch://LEGION-1/artifact/compaction-moved-${slug}@v1`;
+      const opened = (id: string, slug: string) => {
+        const counts = { bodies: 0, loads: 0, reads: 0 };
+        const load = Promise.withResolvers<void>();
+        let loaded = false;
+        let compacted = false;
+        let afterLoadedRead: (() => void) | undefined;
+        const { role, content } = pictureTurn(address(slug));
+        const entries = [
+          {
+            id: `${slug}-turn`,
+            type: "message",
+            message: {
+              role,
+              get content() {
+                counts.bodies += 1;
+                return content;
+              },
+            },
+          },
+        ];
+        return {
+          counts,
+          id,
+          compact: () => {
+            compacted = true;
+          },
+          moveAfterLoadedRead: (move: () => void) => {
+            afterLoadedRead = move;
+          },
+          release: () => load.resolve(),
+          manager: {
+            getBranch: () => entries,
+            getEntries: () => entries,
+            isHistoryLoaded: () => loaded,
+            loadHistory: async () => {
+              counts.loads += 1;
+              await load.promise;
+              loaded = true;
+            },
+            readReducer<State, Answer, Query>(
+              reducer: SessionReducer<State, Answer, Query>,
+              query: Query
+            ): Answer {
+              counts.reads += 1;
+              if (compacted && !loaded) {
+                throw new TestSessionHistoryNotLoadedError("read before the loaded cut");
+              }
+              if (loaded && afterLoadedRead !== undefined) {
+                queueMicrotask(afterLoadedRead);
+                afterLoadedRead = undefined;
+              }
+              return fullAnswer(reducer, entries, entries, Date.now(), query);
+            },
+          },
+        };
+      };
+      const compacting = opened("ses_pictures_compacting", "compacting");
+      const movedTo = opened("ses_pictures_moved_to", "moved-to");
+      const elsewhere = opened("ses_pictures_elsewhere", "elsewhere");
+      let open = compacting;
+      const base = sessionContext(compacting.id);
+      const manager = {
+        ...base.sessionManager,
+        getSessionId: () => open.id,
+        getBranch: () => open.manager.getBranch(),
+        getEntries: () => open.manager.getEntries(),
+        isHistoryLoaded: () => open.manager.isHistoryLoaded(),
+        loadHistory: () => open.manager.loadHistory(),
+        readReducer: <State, Answer, Query>(
+          reducer: SessionReducer<State, Answer, Query>,
+          query: Query
+        ): Answer => open.manager.readReducer(reducer, query),
+      };
+      const context: SessionContext = { ...base, sessionManager: manager };
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      try {
+        expect([...shownPictures(compacting.id)]).toEqual([address("compacting")]);
+
+        compacting.compact();
+        const stale = fixture.handlers.get("session_compact")?.({}, context);
+        await until("the compaction's load", () => compacting.counts.loads === 1);
+        open = movedTo;
+        compacting.release();
+        await settled("the compaction the host moved away from", Promise.resolve(stale));
+        expect([...shownPictures(compacting.id)]).toEqual([address("compacting")]);
+        expect(shownPictures(movedTo.id).size).toBe(0);
+        expect(movedTo.counts).toEqual({ bodies: 0, loads: 0, reads: 0 });
+
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        expect([...shownPictures(movedTo.id)]).toEqual([address("moved-to")]);
+        expect(shownPictures(compacting.id).size).toBe(0);
+
+        shownPictures(movedTo.id).add(address("cut-off"));
+        movedTo.compact();
+        const own = fixture.handlers.get("session_compact")?.({}, context);
+        await until("the open session's compaction load", () => movedTo.counts.loads === 1);
+        movedTo.release();
+        await settled("the open session's compaction", Promise.resolve(own));
+        expect([...shownPictures(movedTo.id)]).toEqual([address("moved-to")]);
+
+        open = elsewhere;
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        expect([...shownPictures(elsewhere.id)]).toEqual([address("elsewhere")]);
+        expect(shownPictures(movedTo.id).size).toBe(0);
+        shownPictures(elsewhere.id).add(address("elsewhere-cut-off"));
+        elsewhere.compact();
+        elsewhere.moveAfterLoadedRead(() => {
+          open = movedTo;
+        });
+        const left = fixture.handlers.get("session_compact")?.({}, context);
+        await until("the third session's compaction load", () => elsewhere.counts.loads === 1);
+        const readsBefore = { elsewhere: elsewhere.counts.reads, movedTo: movedTo.counts.reads };
+        elsewhere.release();
+        await settled("the compaction the host left after its read", Promise.resolve(left));
+        expect(context.sessionManager.getSessionId()).toBe(movedTo.id);
+        expect(elsewhere.counts.reads).toBeGreaterThan(readsBefore.elsewhere);
+        expect(movedTo.counts.reads).toBe(readsBefore.movedTo);
+        expect([...shownPictures(elsewhere.id)]).toEqual([
+          address("elsewhere"),
+          address("elsewhere-cut-off"),
+        ]);
+        expect(shownPictures(movedTo.id).size).toBe(0);
+      } finally {
+        compacting.release();
+        movedTo.release();
+        elsewhere.release();
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    });
+
+    test.each([
+      ["while its restore loads older entries", "loading"],
+      ["after its restore read the loaded entries, before the restore resumes", "loaded"],
+    ] as const)(
+      "with inbound messages off, a session start whose host moves to another session %s restores neither session's state",
+      async (_when, moves) => {
+        delete process.env.ENVOY_NATS_URL;
+        globalThis.fetch = standInFetch(async (input, init) =>
+          responseWithRegistration(input, init, {})
+        );
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?pictures-restore-moved-${moves}`
+        );
+        const address = (slug: string) => `dispatch://LEGION-1/artifact/restore-moved-${slug}@v1`;
+        const opened = (id: string, slug: string, partial: boolean) => {
+          const liveReads = { count: 0 };
+          const load = Promise.withResolvers<void>();
+          let loaded = !partial;
+          let loads = 0;
+          let afterLoadedRead: (() => void) | undefined;
+          const entries = [
+            { id: `${slug}-turn`, type: "message", message: pictureTurn(address(slug)) },
+          ];
+          return {
+            id,
+            liveReads,
+            loads: () => loads,
+            moveAfterLoadedRead: (move: () => void) => {
+              afterLoadedRead = move;
+            },
+            release: () => load.resolve(),
+            manager: {
+              getBranch: () => entries,
+              getEntries: () => entries,
+              isHistoryLoaded: () => loaded,
+              loadHistory: async () => {
+                loads += 1;
+                await load.promise;
+                loaded = true;
+              },
+              readReducer<State, Answer, Query>(
+                reducer: SessionReducer<State, Answer, Query>,
+                query: Query
+              ): Answer {
+                if (!loaded) {
+                  throw new TestSessionHistoryNotLoadedError("read before the loaded cut");
+                }
+                if (afterLoadedRead !== undefined) {
+                  queueMicrotask(afterLoadedRead);
+                  afterLoadedRead = undefined;
+                }
+                if (reducer.id === "pi-envoy.live-context") liveReads.count += 1;
+                return fullAnswer(reducer, entries, entries, Date.now(), query);
+              },
+            },
+          };
+        };
+        const resumed = opened("ses_restore_resumed", "resumed", true);
+        const movedTo = opened("ses_restore_moved_to", "moved-to", false);
+        let open = resumed;
+        const base = sessionContext(resumed.id);
+        const manager = {
+          ...base.sessionManager,
+          getSessionId: () => open.id,
+          getBranch: () => open.manager.getBranch(),
+          getEntries: () => open.manager.getEntries(),
+          isHistoryLoaded: () => open.manager.isHistoryLoaded(),
+          loadHistory: () => open.manager.loadHistory(),
+          readReducer: <State, Answer, Query>(
+            reducer: SessionReducer<State, Answer, Query>,
+            query: Query
+          ): Answer => open.manager.readReducer(reducer, query),
+        };
+        const context: SessionContext = { ...base, sessionManager: manager };
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        const starting = fixture.handlers.get("session_start")?.({}, context);
+        try {
+          await until("the restore's load", () => resumed.loads() === 1);
+          if (moves === "loading") open = movedTo;
+          else {
+            resumed.moveAfterLoadedRead(() => {
+              open = movedTo;
+            });
+          }
+          resumed.release();
+          await settled("the start the host moved away from", Promise.resolve(starting));
+          expect(context.sessionManager.getSessionId()).toBe(movedTo.id);
+          expect(movedTo.liveReads.count).toBe(0);
+          expect(shownPictures(movedTo.id).size).toBe(0);
+          expect(shownPictures(resumed.id).size).toBe(0);
+
+          await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+          expect([...shownPictures(movedTo.id)]).toEqual([address("moved-to")]);
+        } finally {
+          resumed.release();
+          await fixture.handlers.get("session_shutdown")?.({}, context);
+        }
+      }
+    );
 
     test("a session that shuts down forgets the pictures it was shown", async () => {
       globalThis.fetch = standInFetch(async (input, init) =>

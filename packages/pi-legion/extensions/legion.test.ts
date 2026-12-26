@@ -56,6 +56,7 @@ import {
 import type {
   AsyncJobSnapshot,
   CommandContext,
+  HostEntry,
   HostModel,
   PiApi,
   RegisteredTool,
@@ -65,6 +66,7 @@ import type {
 } from "@legion/pi-shared/pi-types";
 import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
+import { foldReducer } from "@legion/pi-shared/session-reducers";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
   STALL_EXIT_CODE,
@@ -73,7 +75,11 @@ import {
   type StallWatchdogProcesses,
 } from "@legion/pi-shared/stall-watchdog";
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
-import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import {
+  hostAgentRegistryMock,
+  TestSessionHistoryNotLoadedError,
+  testAgentRoster,
+} from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -95,6 +101,7 @@ import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
+import { TrialPromptLineage } from "../src/arm-prompt-exposure";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -430,6 +437,7 @@ async function createPi(
     readonly agentsExposed?: boolean;
     readonly envoyEntry?: typeof envoyExtension;
     readonly sendUserMessage?: () => Promise<void>;
+    readonly setSessionName?: () => Promise<void>;
   } = {}
 ): Promise<{
   readonly commands: RegisteredCommand[];
@@ -504,6 +512,7 @@ async function createPi(
       title.set.push(name);
       title.name = name;
       title.source = "user";
+      await options.setSessionName?.();
     },
     setModel: async (model) => {
       models.set.push(model);
@@ -778,6 +787,7 @@ async function claimPane(options: {
   readonly envoyEntry?: typeof envoyExtension;
   readonly order?: "envoy.ts" | "legion.ts";
   readonly asyncJobs?: () => AsyncJobSnapshot | null;
+  readonly setSessionName?: () => Promise<void>;
 }): Promise<ClaimPane> {
   resetEnvoyPluginInterfaceForTests();
   const tree = options.tree ?? "REPO-42";
@@ -867,6 +877,7 @@ async function claimPane(options: {
     bindEnvoy: options.order === "legion.ts" ? false : options.bindEnvoy,
     agentsExposed: options.agentsExposed,
     envoyEntry: options.envoyEntry,
+    setSessionName: options.setSessionName,
   });
   if (options.title !== undefined) {
     fixture.title.name = options.title.name;
@@ -1396,6 +1407,391 @@ describe("live arm launch", () => {
     }
   );
 
+  test.each([
+    ["verified", true],
+    ["unverified", false],
+  ] as const)(
+    "a Task child with %s ancestry whose host moves to another session while its trial lineage resolves prepares, reads and journals nothing",
+    async (_case, verified) => {
+      const { worker, child, childContext } = await taskChildTrial({
+        arm: "rewrite",
+        passage: "Read the rewritten passage.",
+        verified,
+      });
+      let moved = false;
+      const resolveChild = TrialPromptLineage.prototype.resolveChild;
+      const resolving = spyOn(TrialPromptLineage.prototype, "resolveChild").mockImplementation(
+        async function (this: TrialPromptLineage, ...args) {
+          const answer = await resolveChild.apply(this, args);
+          moved = true;
+          return answer;
+        }
+      );
+      onTestFinished(() => {
+        resolving.mockRestore();
+      });
+      const readOnMoved: string[] = [];
+      const read =
+        (member: string): (() => unknown[]) =>
+        () => {
+          if (moved) readOnMoved.push(member);
+          return [];
+        };
+      const childID = childContext.sessionManager.getSessionId();
+      const context: SessionContext = {
+        ...childContext,
+        sessionManager: {
+          ...childContext.sessionManager,
+          getSessionId: () => (moved ? "ses_task_trial_moved_to" : childID),
+          getEntries: read("getEntries"),
+          getBranch: read("getBranch"),
+        },
+      };
+
+      const prepared = await hook(child.handlers, "before_agent_start")(
+        { prompt: "Read the repository.", systemPrompt: ["Task child instructions."] },
+        context
+      );
+      expect(prepared).toBeUndefined();
+      expect(readOnMoved).toEqual([]);
+      await hook(child.handlers, "before_provider_request")({}, childContext);
+      expect(experimentEntries(child)).toEqual([]);
+      expect(experimentEntries(worker)).toEqual([]);
+    }
+  );
+
+  const journaled = (data: unknown): AppendedEntry => ({
+    type: "custom",
+    customType: "experiments",
+    data,
+  });
+  const rootIntent = {
+    v: 1,
+    live: {
+      experiment: "trial",
+      issueKey: "REPO-43",
+      arm: "new",
+      intendedText: passage,
+      surface: "system_prompt",
+    },
+  };
+
+  function resumedFromCut(
+    manager: SessionContext["sessionManager"],
+    history: readonly HostEntry[],
+    appended: () => readonly HostEntry[]
+  ): { readonly sessionManager: SessionContext["sessionManager"]; readonly loads: () => number } {
+    let loads = 0;
+    const whole = () => [...history, ...appended()];
+    const behindCut = () => {
+      if (loads === 0) {
+        throw new TestSessionHistoryNotLoadedError("read the entries before the cut");
+      }
+      return whole();
+    };
+    return {
+      loads: () => loads,
+      sessionManager: {
+        ...manager,
+        getBranch: behindCut,
+        getEntries: behindCut,
+        isHistoryLoaded: () => loads > 0,
+        loadHistory: async () => {
+          loads += 1;
+        },
+        readReducer: (reducer, query) => {
+          if (loads > 0) {
+            return reducer.read(foldReducer(reducer, whole(), whole()), Date.now(), query);
+          }
+          const folded = foldReducer(reducer, history, history);
+          const state: unknown = JSON.parse(
+            JSON.stringify(reducer.bound?.(folded, Date.now()) ?? folded)
+          );
+          if (!reducer.validate(state)) throw new Error(`${reducer.id} refused its record`);
+          for (const entry of appended()) reducer.step(state, entry, { onPath: true });
+          return reducer.read(state, Date.now(), query);
+        },
+      },
+    };
+  }
+
+  test.each(["main", "sub"] as const)(
+    "a %s session resumed from its newest compaction finds a trial policy prepared before the cut, as a full read does",
+    async (kind) => {
+      const fixture = await createPi({ bindEnvoy: false });
+      legionExtension(fixture.pi);
+      const beforeAgentStart = hook(fixture.handlers, "before_agent_start");
+      const base = ["Ordinary system policy."];
+      const unverified = journaled({ v: 1, live: { issueKey: null, ancestry: "unverified" } });
+      for (const [history, expected] of [
+        [
+          [journaled(rootIntent), unverified],
+          { systemPrompt: base, replaceSystemPromptPrefix: true },
+        ],
+        [[unverified], undefined],
+      ] as const) {
+        const reopened = sessionContext(`ses_compacted_${kind}`);
+        const full: SessionContext = {
+          ...reopened,
+          agent: { kind },
+          sessionManager: { ...reopened.sessionManager, getBranch: () => [...history] },
+        };
+        const partial: SessionContext = {
+          ...reopened,
+          agent: { kind },
+          sessionManager: resumedFromCut(reopened.sessionManager, history, () => fixture.entries)
+            .sessionManager,
+        };
+        await expect(beforeAgentStart(preparation(base), full)).resolves.toEqual(expected);
+        await expect(beforeAgentStart(preparation(base), partial)).resolves.toEqual(expected);
+      }
+      expect(experimentEntries(fixture)).toEqual([]);
+    }
+  );
+
+  test("an authenticated root resumed from its newest compaction journals its intent as a full read does, loading the older entries for an intent the window displaced", async () => {
+    const pane = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_trial_compacted",
+    });
+    const file = promptPath(pane);
+    await writeArmManifest(pane, file);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await pane.start();
+    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    const prepared = {
+      systemPrompt: [prompt, passage, activeClaim],
+      replaceSystemPromptPrefix: true,
+    };
+    const children = Array.from({ length: 16 }, (_, index) =>
+      journaled({
+        v: 1,
+        live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_child_${index}` },
+      })
+    );
+    const reorderedIntent = {
+      live: {
+        surface: "system_prompt",
+        intendedText: passage,
+        arm: "new",
+        issueKey: "REPO-43",
+        experiment: "trial",
+      },
+      v: 1,
+    };
+    for (const { history, appends, loads } of [
+      { history: [journaled(reorderedIntent)], appends: 0, loads: 0 },
+      { history: [journaled(rootIntent), ...children], appends: 0, loads: 1 },
+      { history: children, appends: 1, loads: 0 },
+    ]) {
+      for (const read of ["full", "partial"] as const) {
+        const mark = pane.entries.length;
+        const appended = () => pane.entries.slice(mark);
+        const resumed = resumedFromCut(pane.context.sessionManager, history, appended);
+        const context: SessionContext = {
+          ...pane.context,
+          sessionManager:
+            read === "full"
+              ? {
+                  ...pane.context.sessionManager,
+                  getBranch: () => [...history, ...appended()],
+                }
+              : resumed.sessionManager,
+        };
+        await expect(beforeAgentStart(preparation(), context)).resolves.toEqual(prepared);
+        await expect(beforeAgentStart(preparation(), context)).resolves.toEqual(prepared);
+        expect(appended()).toEqual(Array.from({ length: appends }, () => journaled(rootIntent)));
+        if (read === "partial") expect(resumed.loads()).toBe(loads);
+      }
+    }
+  });
+
+  test("an authenticated root whose host moves to another session while its intent's older entries load prepares no prompt and journals nothing into the session it moved to", async () => {
+    const pane = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_trial_compacted_moved",
+    });
+    const file = promptPath(pane);
+    await writeArmManifest(pane, file);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await pane.start();
+    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    const children = Array.from({ length: 16 }, (_, index) =>
+      journaled({
+        v: 1,
+        live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_child_${index}` },
+      })
+    );
+    const mark = pane.entries.length;
+    const appended = () => pane.entries.slice(mark);
+    const resumed = resumedFromCut(
+      pane.context.sessionManager,
+      [journaled(rootIntent), ...children],
+      appended
+    );
+    let moved = false;
+    const asked = resumed.sessionManager;
+    const readAsked = asked.readReducer;
+    if (readAsked === undefined) throw new Error("the resumed stand-in reads no reducer");
+    const context: SessionContext = {
+      ...pane.context,
+      sessionManager: {
+        ...asked,
+        getSessionId: () => (moved ? "ses_trial_moved_to" : asked.getSessionId()),
+        loadHistory: async (reason) => {
+          await asked.loadHistory?.(reason);
+          moved = true;
+        },
+        readReducer: (reducer, query) =>
+          moved
+            ? reducer.read(foldReducer(reducer, [], []), Date.now(), query)
+            : readAsked(reducer, query),
+      },
+    };
+    await expect(beforeAgentStart(preparation(), context)).resolves.toBeUndefined();
+    expect(resumed.loads()).toBe(1);
+    expect(appended()).toEqual([]);
+  });
+
+  test("an authenticated root whose host moves to another session after its intent's older entries load, before its journal resumes, prepares no prompt and journals nothing into the session it moved to", async () => {
+    const pane = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_trial_compacted_left",
+    });
+    const file = promptPath(pane);
+    await writeArmManifest(pane, file);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await pane.start();
+    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    const children = Array.from({ length: 16 }, (_, index) =>
+      journaled({
+        v: 1,
+        live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_child_${index}` },
+      })
+    );
+    const mark = pane.entries.length;
+    const appended = () => pane.entries.slice(mark);
+    const resumed = resumedFromCut(
+      pane.context.sessionManager,
+      [journaled(rootIntent), ...children],
+      appended
+    );
+    let moved = false;
+    const asked = resumed.sessionManager;
+    const readAsked = asked.readReducer;
+    if (readAsked === undefined) throw new Error("the resumed stand-in reads no reducer");
+    const context: SessionContext = {
+      ...pane.context,
+      sessionManager: {
+        ...asked,
+        getSessionId: () => (moved ? "ses_trial_left_for" : asked.getSessionId()),
+        readReducer: (reducer, query) => {
+          if (resumed.loads() === 0) return readAsked(reducer, query);
+          if (reducer.id === "pi-legion.trial-journal") {
+            queueMicrotask(() => {
+              moved = true;
+            });
+          }
+          return reducer.read(foldReducer(reducer, [], []), Date.now(), query);
+        },
+      },
+    };
+    await expect(beforeAgentStart(preparation(), context)).resolves.toBeUndefined();
+    expect(resumed.loads()).toBe(1);
+    expect(appended()).toEqual([]);
+  });
+
+  test("a Task child resumed from its newest compaction journals its trial record as a full read does", async () => {
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      globalRegistry.mockRestore();
+    });
+    const rootSessionId = "ses_compacted_trial_worker";
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: rootSessionId,
+    });
+    const child = await createPi({ bindEnvoy: false });
+    legionExtension(child.pi);
+    const childContext: SessionContext = {
+      ...sessionContext("ses_compacted_trial_child", path.join(worker.stateDir, "child.jsonl")),
+      agent: { kind: "sub", id: "task-child" },
+      taskDepth: 1,
+    };
+    roster.push(
+      {
+        id: "worker",
+        kind: "main",
+        session: worker.context,
+        sessionFile: worker.context.sessionManager.getSessionFile() ?? null,
+      },
+      {
+        id: "task-child",
+        kind: "sub",
+        parentId: "worker",
+        session: childContext,
+        sessionFile: childContext.sessionManager.getSessionFile() ?? null,
+      }
+    );
+    const file = promptPath(worker);
+    await writeArmManifest(worker, file);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await worker.start();
+    await hook(child.handlers, "session_start")({}, childContext);
+
+    const record = { v: 1, live: { ...rootIntent.live, rootSessionId, ancestry: "verified" } };
+    const childPrompt = ["Task child instructions."];
+    const prepared = {
+      systemPrompt: [...childPrompt, passage, activeClaim],
+      replaceSystemPromptPrefix: true,
+    };
+    for (const { history, appends } of [
+      {
+        history: [
+          journaled({ live: { ancestry: "verified", rootSessionId, ...rootIntent.live }, v: 1 }),
+        ],
+        appends: 0,
+      },
+      { history: [journaled(rootIntent)], appends: 1 },
+    ]) {
+      for (const read of ["full", "partial"] as const) {
+        const mark = child.entries.length;
+        const appended = () => child.entries.slice(mark);
+        const context: SessionContext = {
+          ...childContext,
+          sessionManager:
+            read === "full"
+              ? { ...childContext.sessionManager, getBranch: () => [...history, ...appended()] }
+              : resumedFromCut(childContext.sessionManager, history, appended).sessionManager,
+        };
+        await expect(
+          hook(child.handlers, "before_agent_start")(
+            { prompt: "Read the repository.", systemPrompt: childPrompt },
+            context
+          )
+        ).resolves.toEqual(prepared);
+        const providerRequest = hook(child.handlers, "before_provider_request");
+        await expect(
+          providerRequest(
+            { payload: { instructions: prepared.systemPrompt.join("\n\n") } },
+            context
+          )
+        ).resolves.toBeUndefined();
+        await expect(providerRequest({}, context)).resolves.toBeUndefined();
+        expect(appended()).toEqual(Array.from({ length: appends }, () => journaled(record)));
+      }
+    }
+    expect(experimentEntries(worker)).toEqual([]);
+  });
+
   test("a Task child's model requests read each journal entry's data once, also after the branch moves, and walk only what the branch gained", async () => {
     const reads = new Map<string, number>();
     const walks = new Map<string, number>();
@@ -1643,6 +2039,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const foreignInterface = (version: number, from: string): EnvoyPluginInterface => ({
       version,
       publishers: [from],
+      sessionReducers: new Map(),
       roleClaim: {
         instances: [],
         managedSessions: new Set(),
@@ -1690,6 +2087,28 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(lines[0]).toContain(`found version ${other}`);
       expect(lines[0]).toContain("file:///plugins/pi-envoy-next/dist/envoy.js");
       expect(daemonRequests(pane.requests)).toEqual([]);
+    });
+
+    test("a worker refuses deployed v10 without a reducer map before claiming or exposing its tool", async () => {
+      const pane = await claimPane({ role: "implementer", bindEnvoy: false });
+      const from = "file:///plugins/pi-envoy-v10/dist/envoy.js";
+      const foreign = { ...foreignInterface(10, from) };
+      Reflect.deleteProperty(foreign, "sessionReducers");
+      store[ENVOY_PLUGIN_INTERFACE_KEY] = foreign;
+
+      const lines = await errorsLogged(() =>
+        expect(pane.start()).rejects.toThrow("process would exit")
+      );
+
+      expect(pane.exits).toEqual([1]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(`interface version ${ENVOY_PLUGIN_INTERFACE_VERSION}`);
+      expect(lines[0]).toContain("found version 10");
+      expect(lines[0]).toContain(from);
+      expect(daemonRequests(pane.requests)).toEqual([]);
+      expect(pane.tools.find((tool) => tool.name === "legion")).toBeUndefined();
+      expect(store[ENVOY_PLUGIN_INTERFACE_KEY]).toBe(foreign);
+      expect(Object.hasOwn(foreign, "sessionReducers")).toBe(false);
     });
 
     test("a worker beside the pre-split @sjawhar/pi-legion-envoy logs one line naming both entries and the uninstall, and exits", async () => {
@@ -3435,6 +3854,53 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(steered(resumed)).toEqual([]);
       expect(recorded(resumed)).toEqual([]);
+    });
+
+    test("a start whose host moves to another session while it titles the session restores none of the stall state it read", async () => {
+      const asked = "ses_stall_asked";
+      let current = asked;
+      const stalled = branchAt({
+        state: "active",
+        count: 7,
+        reported: false,
+        lastMessage: "Still pushing the asked session's change.",
+        waitId: "wait-asked",
+      });
+      const titling = Promise.withResolvers<void>();
+      const titled = Promise.withResolvers<void>();
+      const pane = await claimPane({
+        role: "implementer",
+        sessionId: asked,
+        roleHolder: () => current,
+        setSessionName: async () => {
+          titling.resolve();
+          await titled.promise;
+        },
+        extraRoutes: (url) => {
+          if (url.pathname === "/legion/v1/claims/owed") return owesWork();
+          if (url.pathname === "/legion/v1/claims/task") return Response.json({ task: "" });
+          return undefined;
+        },
+      });
+      const context: SessionContext = {
+        ...pane.context,
+        sessionManager: {
+          ...pane.context.sessionManager,
+          getSessionId: () => current,
+          getSessionFile: () => `/tmp/${current}.jsonl`,
+          getBranch: () => (current === asked ? stalled : []),
+        },
+      };
+
+      const started = hook(pane.handlers, "session_start")({}, context);
+      await settled("the start's title", titling.promise);
+      current = "ses_stall_moved_to";
+      await hook(pane.handlers, "session_switch")({ reason: "new" }, context);
+      titled.resolve();
+      await started;
+      await fires(pane);
+
+      expect(recorded(pane)).toEqual([{ state: "active", count: 1, reported: false }]);
     });
 
     for (const deployed of ["quiet", "text-call"]) {
@@ -8652,6 +9118,38 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
       await requestOf({ messages: [copy(earlier), copy(id), task, copy(id)] }, context)
     ).toEqual({ messages: [copy(earlier), copy(id), task] });
   });
+
+  test("a prompt whose host moves to another session after the notice check's older entries load, before the check resumes, carries no notice", async () => {
+    const { pane, beforeAgentStart } = await recoveryPane(() => []);
+    const asked = pane.context.sessionManager.getSessionId();
+    let moved = false;
+    let loaded = false;
+    const context: SessionContext = {
+      ...pane.context,
+      sessionManager: {
+        ...pane.context.sessionManager,
+        getSessionId: () => (moved ? "ses_notice_left_for" : asked),
+        isHistoryLoaded: () => loaded,
+        loadHistory: async () => {
+          loaded = true;
+        },
+        readReducer: (reducer, query) => {
+          if (reducer.id === "pi-legion.workspace-notices") {
+            if (!loaded) {
+              throw new TestSessionHistoryNotLoadedError("read the notices before the cut");
+            }
+            queueMicrotask(() => {
+              moved = true;
+            });
+          }
+          return reducer.read(foldReducer(reducer, [], []), Date.now(), query);
+        },
+      },
+    };
+
+    expect(await beforeAgentStart({ prompt: "task" }, context)).toBeUndefined();
+    expect(loaded).toBe(true);
+  });
 });
 
 describe("the model fallback", () => {
@@ -8966,6 +9464,60 @@ describe("the stall watch the plugin's entry arms", () => {
     expect((written[0] as StallEvidenceRecord).session).toBe("root-architect");
     expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
   });
+
+  test.each(["loads its stall state's older entries", "titles the session"] as const)(
+    "a start whose host moves to another session while it %s still registers the legion tool and arms the stall watch",
+    async (moving) => {
+      shortLimits();
+      const ended: StallCall[] = [];
+      setLegionStallProcessesForTests(() => fakeProcesses(ended));
+      let current = "ses_stall_start_asked";
+      const moves = () => {
+        current = "ses_stall_start_moved_to";
+      };
+      let loaded = moving === "titles the session";
+      const pane = await claimPane({
+        role: "implementer",
+        sessionId: current,
+        order: "legion.ts",
+        roleHolder: () => current,
+        setSessionName: async () => {
+          if (moving === "titles the session") moves();
+        },
+      });
+      const context: SessionContext = {
+        ...pane.context,
+        sessionManager: {
+          ...pane.context.sessionManager,
+          getSessionId: () => current,
+          getSessionFile: () => `/tmp/${current}.jsonl`,
+          getBranch: () => {
+            if (!loaded) {
+              throw new TestSessionHistoryNotLoadedError("read the stall state before the cut");
+            }
+            return [];
+          },
+          isHistoryLoaded: () => loaded,
+          loadHistory: async () => {
+            loaded = true;
+            moves();
+          },
+        },
+      };
+
+      await hook(pane.handlers, "session_start")({}, context);
+
+      expect(current).toBe("ses_stall_start_moved_to");
+      expect(pane.tools.map((tool) => tool.name)).toContain("legion");
+      expect(pane.activeTools).toContain("legion");
+      await callStarts(pane, context);
+      const { value: written } = await loggedWarnings(() =>
+        sweeps(pane.intervals, pane.entries, 2)
+      );
+      expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
+      expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
+    }
+  );
 
   test("the controller stops escalating at abort even if the host has not ended the call", async () => {
     shortLimits();

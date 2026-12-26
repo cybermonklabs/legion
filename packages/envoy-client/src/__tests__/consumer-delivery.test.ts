@@ -1984,3 +1984,45 @@ describe("persisting the snapshot", () => {
     expect(delivery.snapshot().follows).toEqual({ [ISSUE_TOPIC]: T0 });
   });
 });
+
+describe("a frame the ledger answers only after a load", () => {
+  const ticks = async () => {
+    for (let tick = 0; tick < 8; tick += 1) await Promise.resolve();
+  };
+
+  for (const [written, handedAfter, answered] of [
+    [false, [1, 2], ["received"]],
+    [true, [2], ["received", "done"]],
+  ] as const) {
+    test(`waits for the answer, and is ${written ? "answered done" : "handed once"} when it says ${written ? "written" : "not written"}`, async () => {
+      const answer = Promise.withResolvers<boolean>();
+      const { delivery, handed, replies } = setup({
+        ledger: { delivered: (frame) => (frame.event_id === "evt-1" ? answer.promise : false) },
+      });
+      delivery.receive(relay({ seq: 1, reply: "_INBOX.later" }));
+      delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
+      await ticks();
+      expect(seqs(handed)).toEqual([]);
+      expect(repliesTo(replies, "_INBOX.later")).toEqual(["received"]);
+
+      answer.resolve(written);
+      await ticks();
+      expect(seqs(handed)).toEqual([...handedAfter]);
+      expect(repliesTo(replies, "_INBOX.later")).toEqual([...answered]);
+    });
+  }
+
+  test("goes back to the stream when the answer cannot be read, and the next frame goes on", async () => {
+    const answer = Promise.withResolvers<boolean>();
+    const { delivery, handed, replies } = setup({
+      ledger: { delivered: (frame) => (frame.event_id === "evt-1" ? answer.promise : false) },
+    });
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.later" }));
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
+    answer.reject(new Error("the session's entries could not be read"));
+    await ticks();
+
+    expect(repliesTo(replies, "_INBOX.later")).toEqual(["received", "nak"]);
+    expect(seqs(handed)).toEqual([2]);
+  });
+});
