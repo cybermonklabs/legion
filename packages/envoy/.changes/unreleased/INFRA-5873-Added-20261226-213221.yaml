@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Each `envoy` image that `main` tags carries a list of the NATS operations that `envoy-dispatch` and the
+  `envoy-listener` beside it perform. The list is declared from what the two programs call, not from
+  what `dispatch-grant.json` allows, and it is attested to the image's index digest. The Running
+  Dispatch page has the command that reads it. Each `legion-envoy` release also ships it as
+  `dispatch-requirements.json`. `dispatch-grant.json` is unchanged.
+time: 2026-12-26T21:32:21Z
+custom:
+  Issue: INFRA-5873

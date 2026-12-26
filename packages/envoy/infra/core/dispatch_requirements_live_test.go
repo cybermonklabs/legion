@@ -1,0 +1,342 @@
+//go:build natslive
+
+package core_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatchneeds"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+func TestDispatchRequirementsOnRealServers(t *testing.T) {
+	t.Parallel()
+	document, err := dispatchneeds.Of(strings.Repeat("0123456789", 4))
+	require.NoError(t, err)
+	needs := map[string][]dispatchneeds.Need{}
+	for _, program := range document.Programs {
+		needs[program.Program] = program.Needs
+	}
+
+	t.Run("envoy-dispatch performs its needs and is refused nothing", func(t *testing.T) {
+		t.Parallel()
+		binary := buildEnvoyCommand(t, "dispatch")
+		live := startRequirementsServer(t, needs[dispatchneeds.Dispatch])
+		bustest.ProvisionStream(t, []string{live.uri}, testnatsstream.Settings{Environment: testnats.SeedOnly(live.operatorSeed)})
+		_, err := live.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.MergeStateBucket})
+		require.NoError(t, err, "create the bucket that only a listener with the GitHub webhook route creates")
+		github := newDispatchGitHub(t)
+		process, port := startDispatch(t, binary, dispatchDatabase(t), live.uri, "", github.server.URL)
+		requireHealthy(t, process, port, dispatchHealthy)
+
+		for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
+			requireConsumerPushBound(t, live.js, durable)
+		}
+		requireDurablesAcknowledge(t, live.js)
+		requireIssueEventPublished(t, process, live.operator, port)
+		requireAgentStreamRelayed(t, live.operator, port)
+		process.WaitForOutput(t, "dispatch: redelivering the GitHub App webhook's failed deliveries")
+		github.requireCalled(t, "GET /app/hook/deliveries")
+
+		requireNeedsPerformed(t, live.server, process, needs[dispatchneeds.Dispatch], dispatchNotPerformed, nil)
+	})
+	t.Run("the listener beside Dispatch performs its needs and is refused only what Dispatch's user lacks", func(t *testing.T) {
+		t.Parallel()
+		binary := buildEnvoyCommand(t, "listener")
+		live := startRequirementsServer(t, needs[dispatchneeds.Listener])
+		held := cmdtest.HoldPort(t)
+		process := startListenerConfig(t, binary, live.uri, "", held, core.ListenerConfig{MachineID: dispatchMachineID})
+		requireHealthy(t, process, held.Port, listenerHealthy)
+
+		adhoc, err := live.operator.SubscribeSync("notifications.team.>")
+		require.NoError(t, err)
+		require.NoError(t, live.operator.FlushWithContext(testnats.Context(t)))
+		postListener(t, process, held.Port, "/v1/messages/publish", `{"topic":"notifications.team.deploy-squad","message":"example ad-hoc message"}`)
+		team, _ := nextEnvelope(t, process, adhoc)
+		require.Equal(t, "notifications.team.deploy-squad", team.Topic)
+		status, answer := postListenerHost(t, held.Port, "/v1/messages/publish",
+			`{"topic":"`+contracts.RoleTopicPrefix+liveRole+`","message":"example role message","keep":true}`,
+			"127.0.0.1:"+strconv.Itoa(held.Port))
+		require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, status, "the role publish's answer: %s", answer)
+
+		requireNeedsPerformed(t, live.server, process, needs[dispatchneeds.Listener], listenerNotPerformed, []operation{
+			{act: dispatchneeds.Publish, subject: "$JS.API.CONSUMER.LIST." + bus.Stream},
+			{act: dispatchneeds.Publish, subject: "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"},
+		})
+	})
+}
+
+type requirementsServer struct {
+	server       *releaseServer
+	uri          string
+	operator     *natsgo.Conn
+	operatorSeed string
+	js           natsgo.JetStreamContext
+}
+
+func startRequirementsServer(t *testing.T, needs []dispatchneeds.Need) requirementsServer {
+	t.Helper()
+	var grant core.Permissions
+	for _, need := range needs {
+		need = onMachine(need, dispatchMachineID)
+		if need.Act == dispatchneeds.Publish {
+			grant.Publish.Allow = append(grant.Publish.Allow, need.Subject)
+		} else {
+			grant.Subscribe.Allow = append(grant.Subscribe.Allow, strings.TrimSpace(need.Subject+" "+need.Queue))
+		}
+	}
+	_, program := testnats.User(t)
+	operatorSeed, operator := liveOperator(t)
+	config, err := core.Authorization{
+		Users: []core.User{
+			{Name: dispatchMachineID, NKey: program, Publish: &grant.Publish, Subscribe: &grant.Subscribe},
+			operator,
+		},
+		NoAuthUser: dispatchMachineID,
+	}.Render(nil)
+	require.NoError(t, err)
+	started, uri := startReleaseConfig(t, config+"trace: true\nmax_traced_msg_len: 1\n", true)
+	provisionAsOperator(t, uri, operatorSeed)
+	conn, _ := connect(t, uri, operatorSeed)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	require.NoError(t, bustest.ProvisionPrivateProjects(js, 1))
+	require.NoError(t, bustest.ProvisionCIEvidence(js, 1))
+	return requirementsServer{server: started, uri: uri, operator: conn, operatorSeed: operatorSeed, js: js}
+}
+
+func onMachine(need dispatchneeds.Need, machineID string) dispatchneeds.Need {
+	machine := strings.NewReplacer(dispatchneeds.Machine, bus.ListenerSpelling(machineID))
+	need.Subject, need.Queue = machine.Replace(need.Subject), machine.Replace(need.Queue)
+	return need
+}
+
+func requireNeedsPerformed(t *testing.T, started *releaseServer, process *cmdtest.Process, needs []dispatchneeds.Need, notPerformed map[string][]string, refused []operation) {
+	t.Helper()
+	for _, made := range refused {
+		require.False(t, slices.ContainsFunc(natsgrant.Dispatch(dispatchMachineID).Publish, func(entry string) bool {
+			return server.SubjectMatchesFilter(made.subject, entry)
+		}), "Dispatch's user may now perform %+v, so the program's use of it is a need", made)
+	}
+	excused := map[string]bool{}
+	for reason, subjects := range notPerformed {
+		for _, subject := range subjects {
+			require.True(t, slices.ContainsFunc(needs, func(need dispatchneeds.Need) bool { return need.Subject+need.Queue == subject }),
+				"%s is no need, so nothing excuses it (%s)", subject, reason)
+			excused[subject] = true
+		}
+	}
+	read := func() needsSeen {
+		seen := tracedOperations(t, started.Output.String())
+		for _, made := range seen.refused {
+			require.Contains(t, refused, made, "the program performs an operation that is no need of its build")
+		}
+		for _, made := range seen.allowed {
+			tokens := strings.Split(made.subject, ".")
+			if len(tokens) < 6 || !strings.HasPrefix(made.subject, "$JS.API.CONSUMER.CREATE.KV_") {
+				continue
+			}
+			// The form of a server whose js_ack_fc_v2 flag is off, as it is by default in 2.15.4.
+			reply := "$JS.FC." + tokens[4] + "." + tokens[5] + ".1"
+			require.True(t, slices.ContainsFunc(needs, func(need dispatchneeds.Need) bool {
+				return need.Act == dispatchneeds.Publish && server.SubjectMatchesFilter(reply, need.Subject)
+			}), "the program watches with %s, and no need lets it answer flow control on %s", made.subject, reply)
+		}
+		var found needsSeen
+		for _, need := range needs {
+			on, name := onMachine(need, dispatchMachineID), need.Subject+need.Queue
+			performed := slices.ContainsFunc(seen.allowed, func(made operation) bool {
+				return made.act == on.Act && made.queue == on.Queue && server.SubjectMatchesFilter(made.subject, on.Subject)
+			})
+			switch {
+			case performed && excused[name]:
+				found.ExcusedButPerformed = append(found.ExcusedButPerformed, need.Act+" "+name)
+			case performed:
+				found.Performed = append(found.Performed, need.Act+" "+name)
+			case excused[name]:
+				found.NotReached = append(found.NotReached, need.Act+" "+name)
+			default:
+				found.NeverPerformed = append(found.NeverPerformed, need.Act+" "+name)
+			}
+		}
+		return found
+	}
+	testwait.Until(t, "the server to see every need performed", func() (needsSeen, bool) {
+		seen := read()
+		return seen, len(seen.NeverPerformed) == 0
+	})
+	process.Terminate(t)
+	process.WaitExit(t, "SIGTERM")
+	last := read()
+	// CI keeps a passing test's attributes and drops its log.
+	t.Attr("legion.needs.performed", strings.Join(last.Performed, "; "))
+	t.Attr("legion.needs.excused_but_performed", strings.Join(last.ExcusedButPerformed, "; "))
+	t.Attr("legion.needs.not_shown", strings.Join(last.NotReached, "; "))
+}
+
+type needsSeen struct{ NeverPerformed, NotReached, Performed, ExcusedButPerformed []string }
+
+type operation struct{ act, subject, queue string }
+
+type observed struct{ allowed, refused []operation }
+
+const tracedClient = `(?m)^\[\d+\] \S+ \S+ \[(?:TRC|ERR)\] \S+ - cid:(\d+)(?: - "(?:[^"\\]|\\.)*")* - `
+
+var (
+	tracedSignIn    = regexp.MustCompile(tracedClient + `<<- \[CONNECT (\{.*\})\]$`)
+	tracedOperation = regexp.MustCompile(tracedClient + `<<- \[(PUB|HPUB|SUB) (.*)\]$`)
+	tracedRefusal   = regexp.MustCompile(tracedClient + `(Publish|Subscription) Violation - Subject "([^"]*)"(?:, Queue: "([^"]*)")?`)
+)
+
+func tracedOperations(t *testing.T, log string) observed {
+	t.Helper()
+	program := map[string]bool{}
+	for _, match := range tracedSignIn.FindAllStringSubmatch(log, -1) {
+		var signIn map[string]any
+		require.NoError(t, json.Unmarshal([]byte(match[2]), &signIn), "the server traced a sign-in this test cannot read: %s", match[2])
+		if _, keyed := signIn["nkey"]; !keyed {
+			program[match[1]] = true
+		}
+	}
+	require.NotEmpty(t, program, "the server traced no sign-in without a key, so its log says nothing of the program")
+
+	var seen observed
+	for _, match := range tracedRefusal.FindAllStringSubmatch(log, -1) {
+		if program[match[1]] {
+			act := map[string]string{"Publish": dispatchneeds.Publish, "Subscription": dispatchneeds.Subscribe}[match[2]]
+			seen.refused = append(seen.refused, operation{act: act, subject: match[3], queue: match[4]})
+		}
+	}
+	for _, match := range tracedOperation.FindAllStringSubmatch(log, -1) {
+		if !program[match[1]] {
+			continue
+		}
+		fields := strings.Fields(match[3])
+		require.NotEmpty(t, fields, "the server traced an operation without a subject: %s", match[0])
+		made := operation{act: dispatchneeds.Publish, subject: fields[0]}
+		if match[2] == "SUB" {
+			made.act = dispatchneeds.Subscribe
+			if len(fields) == 3 {
+				made.queue = fields[1]
+			}
+		}
+		if !slices.Contains(seen.refused, made) {
+			seen.allowed = append(seen.allowed, made)
+		}
+	}
+	require.NotEmpty(t, seen.allowed, "the server traced no allowed operation of the program's %d connections", len(program))
+	return seen
+}
+
+var dispatchNotPerformed = map[string][]string{
+	"only after a write or a stored publication that no stream answers": {"$JS.API.STREAM.NAMES"},
+	"only after the server refuses the first form (internal/dispatch/delivery's takeover_fallback_test.go)": {
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.notifications.github.>",
+	},
+	"only when it cannot keep the durable that it finds": {
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-jobs",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
+	},
+	"only when an event is routed to a session or a role": {
+		"notifications.agent.*",
+		"notifications.envoy.kept.role.*",
+	},
+	"only once a minute, and the publication only when ClickHouse's durable reads the lane": {
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+		"notifications.envoy.github_rate.*.*",
+	},
+	"only for a CI event, or a repair of a lost one": {
+		"notifications.github.*.*.ci.repair",
+		"$JS.ACK.ENVOY_CI_COPIES.dispatch-ci.>",
+		"$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci-notifications.>",
+	},
+	"only when a CI record or a pull request's merge state is read or written": {
+		"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.>",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state",
+		"$KV.envoy_ci_state.>",
+		"$JS.API.DIRECT.GET.KV_envoy_merge_state.$KV.envoy_merge_state.>",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_merge_state",
+		"$KV.envoy_merge_state.>",
+	},
+	"only for a message routed to a role":                                   {"$JS.API.DIRECT.GET.KV_envoy_roles.$KV.envoy_roles.>"},
+	"only for a role that a session holds":                                  {"$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.>"},
+	"only for a listed key that the scan did not deliver":                   {"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery"},
+	"only for a window of due records longer than one filter covers":        {"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.*"},
+	"only when it raises the bucket's copies, or loses a race to create it": {"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery"},
+	"only when the server asks a watch for flow control": {
+		"$JS.FC.KV_envoy_roles.>",
+		"$JS.FC.KV_envoy_ci_state.>",
+		"$JS.FC.KV_envoy_merge_state.>",
+		"$JS.FC.KV_envoy_webhook_redelivery.>",
+		"$JS.FC.KV_envoy_private_projects.>",
+	},
+}
+
+var listenerNotPerformed = map[string][]string{
+	"only after a write or a stored publication that no stream answers": {"$JS.API.STREAM.NAMES"},
+	"only on a stream whose settings differ from this build's":          {"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"},
+	"only on a stream that still captures the role lanes, where the start then fails, since Dispatch's user may not purge them": {
+		"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
+	},
+	"only after the server refuses the shared queue": {"notifications.role.>envoy-listener-{machine}"},
+	"only for a send that Dispatch signs":            {"envoy.private.direct_send.origin.*.*.*"},
+	"only when it raises a bucket's copies, changes the sessions' age, or loses a race to create one of the last two": {
+		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
+		"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions",
+		"$JS.API.STREAM.UPDATE.KV_envoy_roles",
+		"$JS.API.STREAM.UPDATE.KV_envoy_sessions",
+		"$JS.API.STREAM.UPDATE.KV_legion_agents",
+		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
+	},
+	"only for markers old enough to purge": {
+		"$JS.API.STREAM.PURGE.KV_envoy_interests",
+		"$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
+	},
+	"only for a chunk of a known session written over a deleted one": {
+		"$JS.API.DIRECT.GET.KV_envoy_known_sessions.$KV.envoy_known_sessions.>",
+	},
+	"only for a request about Legion's agents, whether or not it finds one": {
+		"$JS.API.DIRECT.GET.KV_legion_agents.$KV.legion_agents.>",
+		"$KV.legion_agents.>",
+		"$JS.API.CONSUMER.CREATE.KV_legion_agents.*.$KV.legion_agents.>",
+		"$JS.API.CONSUMER.DELETE.KV_legion_agents.*",
+	},
+	"only for a listed key that the scan did not deliver": {"$JS.API.STREAM.MSG.GET.KV_legion_agents"},
+	"only for a session's registration or topics, or a role's claim": {
+		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.>",
+		"$KV.envoy_interests.>",
+		"$KV.envoy_known_sessions.>",
+		"$JS.API.DIRECT.GET.KV_envoy_roles.$KV.envoy_roles.>",
+		"$KV.envoy_roles.>",
+		"$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.>",
+		"$KV.envoy_sessions.>",
+	},
+	"only when the server asks a watch for flow control": {
+		"$JS.FC.KV_envoy_interests.>",
+		"$JS.FC.KV_envoy_known_sessions.>",
+		"$JS.FC.KV_envoy_roles.>",
+		"$JS.FC.KV_envoy_sessions.>",
+		"$JS.FC.KV_legion_agents.>",
+		"$JS.FC.KV_envoy_private_projects.>",
+	},
+}

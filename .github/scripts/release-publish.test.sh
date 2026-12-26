@@ -197,6 +197,7 @@ python3 - "$script_dir/../workflows" "$work" <<'PY'
 from pathlib import Path
 import fnmatch
 import hashlib
+import re
 import subprocess
 import json
 import os
@@ -207,26 +208,30 @@ import tarfile
 import yaml
 
 workflows, work = map(Path, sys.argv[1:])
-for filename, step_name, directory, assets in (
-    ("worker-image.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-    ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant",
-     "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
-    ("release-envoy-infra.yaml", "Publish the Pulumi component",
-     "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
-):
-    root = work / filename
-    target = root / directory
-    target.mkdir(parents=True)
-    for asset in assets:
-        (target / asset).write_text(asset)
-    steps = yaml.safe_load((workflows / filename).read_text())["jobs"]["publish"]["steps"]
-    [publish] = [step["run"] for step in steps if step.get("name") == step_name]
-    [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
-    subprocess.run(["bash", "-e", "-c", checksum], cwd=root, check=True)
-    names = [row.split(maxsplit=1)[1] for row in (target / "SHA256SUMS").read_text().splitlines()]
-    assert len(names) == len(assets) and set(names) == assets, (filename, names)
-    subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
-print("PASS: every publisher checksums the assets by bare name")
+
+
+def asset_checksums():
+    """Every publisher checksums the assets by bare name."""
+    for filename, step_name, directory, assets in (
+        ("worker-image.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
+        ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant",
+         "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json",
+                    "dispatch-requirements.json"}),
+        ("release-envoy-infra.yaml", "Publish the Pulumi component",
+         "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
+    ):
+        root = work / filename
+        target = root / directory
+        target.mkdir(parents=True)
+        for asset in assets:
+            (target / asset).write_text(asset)
+        steps = publish_steps(filename)
+        [publish] = [step["run"] for step in steps if step.get("name") == step_name]
+        [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
+        subprocess.run(["bash", "-e", "-c", checksum], cwd=root, check=True)
+        names = sorted(row.split(maxsplit=1)[1] for row in (target / "SHA256SUMS").read_text().splitlines())
+        assert names == sorted(assets), f"{filename} checksums {names}, not {sorted(assets)}"
+        subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
 
 
 def test_image_tags():
@@ -561,6 +566,8 @@ esac
         shutil.copy(archive, assets)
     for other in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json"):
         (assets / other).write_text(other)
+    (published / "requirements").mkdir()
+    (published / "requirements/dispatch-requirements.json").write_text("dispatch-requirements.json")
     create = published / ".github/scripts/release-create.sh"
     create.parent.mkdir(parents=True)
     create.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CREATE_CALLS"\n')
@@ -580,13 +587,203 @@ esac
     subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=assets, check=True)
 
 
+def dispatch_requirements():
+    """Each image that main pushes carries its own Dispatch requirements, a release ships that same file, and a fault in
+    them withholds the envoy image's tags and its release, and no other product's."""
+    jobs = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]
+    build = jobs.get("dispatch_requirements_build", {}).get("steps", [])
+    listener = publish_steps("release-envoy-listener.yaml")
+    kept = "requirements/dispatch-requirements.json"
+
+    def one(steps, what, wanted):
+        found = [step for step in steps if wanted(step)]
+        assert len(found) == 1, f"{len(found)} steps {what}, not 1"
+        return found[0]
+
+    def artifact(action):
+        return lambda step: (step.get("uses", "").startswith(f"actions/{action}-artifact@")
+                             and step["with"].get("name") == "dispatch-requirements")
+
+    render = one(build, "render the Dispatch requirements", lambda step: "./cmd/dispatch-requirements " in step.get("run", ""))
+    go = one(build, "set up Go", lambda step: step.get("uses", "").startswith("actions/setup-go@"))
+    upload = one(build, "hand over the Dispatch requirements", artifact("upload"))
+    download = one(listener, "take the Dispatch requirements", artifact("download"))
+    bind = one(listener, "bind the Dispatch requirements to the published image",
+               lambda step: step.get("name") == "Bind the Dispatch requirements to the published image")
+    attest = one(listener, "attest the Dispatch requirements to the published image",
+                 lambda step: step.get("with", {}).get("predicate-path") == kept)
+    built = one(listener, "check that the Dispatch requirements were built",
+                lambda step: step.get("name") == "Check that this push built its Dispatch requirements")
+    others = one(listener, "tag the other images",
+                 lambda step: step.get("name") == "Tag the attested merge-window and intake-receiver indexes")
+    tag = one(listener, "tag the Listener image", lambda step: step.get("name") == "Tag the attested Listener index")
+    for step in (go, render, upload, others, built, download, bind, attest, tag):
+        assert "if" not in step, f"a push without a version skips {step.get('name', step.get('uses'))}"
+        assert "continue-on-error" not in step, f"a push goes on without {step.get('name', step.get('uses'))}"
+    assert build.index(go) < build.index(render) < build.index(upload)
+    assert '"$RUNNER_TEMP/dispatch-requirements.json"' in render["run"], render
+    assert upload["with"]["path"] == "${{ runner.temp }}/dispatch-requirements.json", upload
+    caller = jobs["envoy_publish"]
+    users = [name for name, job in jobs.items() if "dispatch_requirements_build" in job.get("needs", [])]
+    assert users == ["envoy_publish"], f"{users} wait for the Dispatch requirements, not the Listener's publisher alone"
+    assert "always()" in caller["if"] and not re.search(
+        r"\b(success|failure)\(\)|needs\.\*|\(needs\)|dispatch_requirements_build", caller["if"]), (
+        f"a failed render of the Dispatch requirements holds back the other images: {caller['if']}")
+    assert caller["with"]["dispatch_requirements"] == "${{ needs.dispatch_requirements_build.result == 'success' }}", caller["with"]
+    signed = [one(listener, f"attest the {name} image", lambda step, name=name: step.get("with", {}).get("subject-name")
+                  == "${{ steps.image.outputs.name }}-" + name) for name in ("merge-window", "intake-receiver")]
+    assert max(map(listener.index, signed)) < listener.index(others)
+    assert (listener.index(others) < listener.index(built) < listener.index(download) < listener.index(bind)
+            < listener.index(attest) < listener.index(tag))
+    early = [step.get("name") for step in listener[:listener.index(attest)]
+             if re.search(r"imagetools create|:\$\{?GITHUB_SHA", step.get("run", "")) and step is not others]
+    assert not early, f"{early} can tag the Listener image before its requirements are attested"
+    # release-registry-image.test.sh runs this script and refuses every write but to a digest. It reads only the first
+    # --tag of a command, so this list guards the rest. Neither sees a write that hides its own failure.
+    index_script = (workflows.parent / "scripts/release-publish-index.sh").read_text()
+    assert re.findall(r"(?<![\w-])(?:--tag|-t)[\s=]+(\S+)", index_script) == ['"$image@$digest"'], (
+        "release-publish-index.sh tags an image by more than its digest, before its requirements are attested")
+    assert download["with"]["path"] == "requirements", download
+    assert bind["env"]["DIGEST"] == "${{ steps.listener.outputs.digest }}", bind["env"]
+    assert attest["uses"].startswith("actions/attest-build-provenance@"), attest
+    assert attest["with"] == {
+        "subject-name": "${{ steps.image.outputs.name }}", "subject-digest": "${{ steps.listener.outputs.digest }}",
+        "predicate-type": "https://github.com/cybermonklabs/legion/dispatch-requirements/v1", "predicate-path": kept}, attest
+    released = one(listener, "attest the released Dispatch requirements",
+                   lambda step: kept in step.get("with", {}).get("subject-path", "").split())
+    publish = one(listener, "publish the release",
+                  lambda step: step.get("name") == "Publish the Listener archives and Dispatch grant")
+    assert listener.index(attest) < listener.index(released) < listener.index(publish)
+    assert released["if"] == publish["if"], (released["if"], publish["if"])
+    assert "continue-on-error" not in released, released
+
+    root = work / "requirements"
+    assets = root / "assets"
+    assets.mkdir(parents=True)
+    (root / "requirements").mkdir()
+    document = root / kept
+    docker = root / "bin/docker"
+    docker.parent.mkdir()
+    docker.write_text('#!/bin/bash\ncase "$*" in\n'
+                      '  "buildx imagetools inspect --raw $IMAGE@$DIGEST") printf %s "$INDEX" ;;\n'
+                      '  "buildx imagetools create --tag "*) printf \'%s %s\\n\' "$5" "$6" >> "$TAGS" ;;\n'
+                      '  *) exit 3 ;;\nesac\n')
+    docker.chmod(0o755)
+    image = "ghcr.io/example/project/envoy"
+    amd64, arm64 = "sha256:" + "4" * 64, "sha256:" + "5" * 64
+
+    def index_of(*platforms):
+        return json.dumps({"schemaVersion": 2, "manifests": [
+            {"digest": digest, "platform": {"os": system, "architecture": arch}} for system, arch, digest in platforms]})
+
+    def digest_of(index):
+        return "sha256:" + hashlib.sha256(index.encode()).hexdigest()
+
+    index = index_of(("linux", "amd64", amd64), ("unknown", "unknown", "sha256:" + "6" * 64), ("linux", "arm64", arm64))
+    unnamed = index_of(("unknown", "unknown", "sha256:" + "6" * 64))
+    commit, digest = "1" * 40, digest_of(index)
+    programs = [{"program": "example", "needs": [{"act": "publish", "subject": "example.>"}]}]
+
+    def run(declared=commit, built=commit, published=digest, stored=index, named=programs):
+        unbound = json.dumps({"schema": 1, "source_commit": declared, "programs": named})
+        document.write_text(unbound)
+        env = dict(os.environ, PATH=f"{docker.parent}:{os.environ['PATH']}", GITHUB_SHA=built, IMAGE=image,
+                   DIGEST=published, INDEX=stored, RUNNER_TEMP=str(root))
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", bind["run"]],
+                                cwd=root, env=env, capture_output=True, text=True)
+        return result, unbound
+
+    other = index_of(("linux", "amd64", arm64), ("linux", "arm64", amd64))
+    for case, faults in {
+        "another commit's requirements": {"declared": "3" * 40},
+        "a build of another commit": {"built": "3" * 40},
+        "another image's digest": {"published": digest_of(other)},
+        "another image's index": {"stored": other},
+        "no digest": {"published": ""},
+        "an index of no platform": {"published": digest_of(unnamed), "stored": unnamed},
+        "requirements of no program": {"named": []},
+        "a program of no needs": {"named": [*programs, {"program": "empty", "needs": []}]},
+        "a program whose needs are missing": {"named": [*programs, {"program": "empty", "needs": None}]},
+    }.items():
+        result, unbound = run(**faults)
+        assert result.returncode not in (0, 127) and document.read_text() == unbound, f"the release accepts {case}: {result}"
+
+    result, _ = run()
+    assert result.returncode == 0, result
+    bound = json.loads(document.read_text())
+    assert bound["image"] == {"repository": image, "digest": digest, "platforms": [
+        {"platform": "linux/amd64", "digest": amd64}, {"platform": "linux/arm64", "digest": arm64}]}, bound
+    assert bound["source_commit"] == commit and bound["programs"] == programs, bound
+
+    window, intake = "sha256:" + "7" * 64, "sha256:" + "8" * 64
+
+    def tags(fault, held=()):
+        """What the publisher tags, each with its source, from its first commit tag to its last, stopping where a step
+        fails. held names the images that an earlier attempt tagged."""
+        values = {"steps.image.outputs.name": image, "steps.listener.outputs.digest": digest,
+                  "steps.merge_window.outputs.digest": window, "steps.intake.outputs.digest": intake,
+                  **{f"steps.{name}.outputs.signed": str(name in held).lower() for name in ("listener", "merge_window", "intake")},
+                  "inputs.dispatch_requirements": str(fault != "the render failed").lower()}
+        document.unlink(missing_ok=True)
+        written = root / "tags"
+        written.write_text("")
+        for step in listener[listener.index(others):listener.index(tag) + 1]:
+            if step is download:
+                if fault == "the artifact is missing":
+                    break
+                named = "3" * 40 if fault == "the document names another commit" else commit
+                document.write_text(json.dumps({"schema": 1, "source_commit": named, "programs": programs}))
+            elif step is attest:
+                if fault == "the attestation fails":
+                    break
+            else:
+                env = dict(os.environ, PATH=f"{docker.parent}:{os.environ['PATH']}", GITHUB_SHA=commit, INDEX=index,
+                           RUNNER_TEMP=str(root), TAGS=str(written),
+                           **{name: values[value[4:-3]] for name, value in step["env"].items()})
+                if subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+                                  cwd=root, env=env, capture_output=True).returncode != 0:
+                    break
+        return set(written.read_text().splitlines())
+
+    apart = {f"{image}-merge-window:{commit} {image}-merge-window@{window}",
+             f"{image}-intake-receiver:{commit} {image}-intake-receiver@{intake}"}
+    whole = {f"{image}:{commit} {image}@{digest}"}
+    for fault in ("the render failed", "the artifact is missing", "the document names another commit",
+                  "the attestation fails"):
+        assert tags(fault) == apart, f"when {fault}, the push tags {sorted(tags(fault))}, not {sorted(apart)}"
+    assert tags("nothing is wrong") == apart | whole, tags("nothing is wrong")
+    first = ("merge_window", "intake")
+    assert tags("nothing is wrong", held=first) == whole, "a second attempt tags again what the first one tagged"
+    for fault in ("nothing is wrong", "the render failed"):
+        assert not tags(fault, held=(*first, "listener")), f"a whole second attempt where {fault} tags an image again"
+    result, _ = run()
+    assert result.returncode == 0, result
+
+    shipped = document.read_bytes()
+    for other_asset in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json"):
+        (assets / other_asset).write_text(other_asset)
+    create = root / ".github/scripts/release-create.sh"
+    create.parent.mkdir(parents=True)
+    create.write_text('#!/bin/sh\nmkdir "$RELEASED"\nshift 2\ncp -- "$@" "$RELEASED"\n')
+    create.chmod(0o755)
+    shipped_to = root / "released"
+    env = dict(os.environ, GITHUB_WORKSPACE=str(root), VERSION="1.2.3", RELEASED=str(shipped_to))
+    subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", publish["run"]],
+                   cwd=root, env=env, check=True)
+    assert (shipped_to / "dispatch-requirements.json").read_bytes() == shipped
+    assert (shipped_to / "dispatch-grant.json").read_text() == "dispatch-grant.json"
+    subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=shipped_to, check=True)
+
+
 errors = []
-for check in (combined_publication, worker_tags, latest_tag, writer_archive):
+for check in (asset_checksums, combined_publication, worker_tags, latest_tag, writer_archive, dispatch_requirements):
     try:
         check()
     except (AssertionError, ValueError) as error:
         errors.append((check.__name__, str(error)))
 assert not errors, errors
-print("PASS: npm releases precede signing, an older Listener release cannot move latest,"
-      " and the legion-envoy release checksums merge-bot-check's archive for each Listener arch")
+print("PASS: every publisher checksums the assets by bare name, npm releases precede signing,"
+      " an older Listener release cannot move latest,"
+      " the legion-envoy release checksums merge-bot-check's archive for each Listener arch,"
+      " and each image that main pushes carries the Dispatch requirements of its own commit and digest")
 PY

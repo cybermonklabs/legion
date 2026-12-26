@@ -28,5 +28,7 @@ paths:
   - packages/envoy/cmd/dispatch-route-adopt
   - packages/envoy/cmd/dispatch-modules
   - packages/envoy/cmd/dispatch-grant
+  - packages/envoy/cmd/dispatch-requirements
+  - packages/envoy/internal/dispatchneeds
   - packages/envoy/internal/tests3
 ---

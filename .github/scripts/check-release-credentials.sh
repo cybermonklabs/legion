@@ -29,7 +29,9 @@
 #    else the job's `defaults.run.shell`, else the workflow's; a `cat {0}` there would print the
 #    tripwire instead of running it): no condition or error tolerance, on the step or on the job,
 #    can gate the tripwire away or let its failure pass, and a shell is what runs it. (A build
-#    that fails before it reaches the tripwire publishes nothing anyway: its publish job needs it.)
+#    that fails before it reaches the tripwire publishes nothing anyway: its publish job needs it.
+#    dispatch_requirements_build alone does not stop its publisher, which tags other images first
+#    and then refuses that build's output unless the build succeeded.)
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.

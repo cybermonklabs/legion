@@ -407,7 +407,10 @@ func startListenerConfig(t *testing.T, binary, uri, seed string, held *cmdtest.H
 	env, err := config.Env([]string{uri})
 	require.NoError(t, err)
 	cmd := exec.Command(binary)
-	cmd.Env = append(env, core.EnvNATSSeed+"="+seed)
+	cmd.Env = env
+	if seed != "" {
+		cmd.Env = append(cmd.Env, core.EnvNATSSeed+"="+seed)
+	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	return cmdtest.Start(t, "the listener", cmd)
 }

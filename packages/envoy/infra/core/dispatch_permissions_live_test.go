@@ -243,13 +243,15 @@ func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL s
 		"DISPATCH_PORT=" + strconv.Itoa(held.Port),
 		"DISPATCH_SERVER_URL=" + dispatchURL(held.Port, ""),
 		"NATS_URLS=" + natsURL,
-		core.EnvNATSSeed + "=" + seed,
 		"DISPATCH_APP_CLIENT_ID=Iv1.e2efake",
 		"DISPATCH_APP_PEM_B64=" + base64.StdEncoding.EncodeToString([]byte(pemText)),
 		"DISPATCH_GITHUB_API_BASE=" + githubURL,
 		"DISPATCH_WEB_DIST=" + home,
 		"HOME=" + home,
 		"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
+	}
+	if seed != "" {
+		cmd.Env = append(cmd.Env, core.EnvNATSSeed+"="+seed)
 	}
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	return cmdtest.Start(t, "Dispatch", cmd), held.Port

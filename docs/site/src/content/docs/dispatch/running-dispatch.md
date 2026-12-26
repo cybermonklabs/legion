@@ -21,8 +21,37 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
-`latest` is a separate image index with its own digest and no attestation. To start from it, read
-the commit it names and pin that commit's image instead:
+Such an image also carries a list of the NATS operations that `envoy-dispatch` and the `envoy-listener`
+beside it perform, attested to the same digest by the same workflow. The list is declared from the calls
+in their code, and a live test checks the part of it that the test reaches. Read it before you take a
+NATS permission away from Dispatch while an image still serves:
+
+```bash
+gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-listener.yaml@refs/heads/main \
+  --source-ref refs/heads/main --deny-self-hosted-runners \
+  --predicate-type https://github.com/cybermonklabs/legion/dispatch-requirements/v1 \
+  --format json --jq '.[0].verificationResult.statement.predicate'
+```
+
+Use the list only for the image that serves. Start from the digest that the deployment pins: the command
+above needs the image index's digest, and finds nothing for a platform's digest. A running container can
+report either one, so its digest must be the list's `image.digest` or one under `image.platforms`. Each
+setting under a program's `unset` must be unset there. A release's `dispatch-requirements.json` holds
+the same list. Refuse it in the same way if it names another image.
+
+An image from before these lists carries none, and neither does a branch's `test-<commit>` image. An
+image that a failed push left without a tag can carry one. In every case, rely on a list only after the
+command above verifies it for the exact image that serves.
+
+One image's list is never enough to take a permission away. Check the verified list of every image that
+still serves, those that are stopping included, and of every image that a pending change, a rollback or a
+recovery could start. Check too that no stored data still needs the operation, such as a bucket that an
+earlier image wrote. If any part of this is missing or incomplete, what Dispatch needs is unknown: keep
+the permission.
+
+`latest` moves with each release. To start from it, read the commit it names and pin that commit's
+image instead:
 
 ```bash
 docker buildx imagetools inspect --raw ghcr.io/cybermonklabs/legion/envoy:latest \

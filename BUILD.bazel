@@ -431,6 +431,7 @@ tool_harness_test(
         ".github/private-names.toml",
         ".github/scripts/check-private-names.sh",
         ".github/scripts/release-create.sh",
+        ".github/scripts/release-publish-index.sh",
         ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",
         ".github/workflows/release.yaml",

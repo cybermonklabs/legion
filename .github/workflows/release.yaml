@@ -813,6 +813,35 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
+  dispatch_requirements_build:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Render the Dispatch requirements
+        timeout-minutes: 5
+        run: go run -buildvcs=false ./cmd/dispatch-requirements "$GITHUB_SHA" "$RUNNER_TEMP/dispatch-requirements.json"
+        working-directory: packages/envoy
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dispatch-requirements
+          path: ${{ runner.temp }}/dispatch-requirements.json
+          if-no-files-found: error
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
   infra_build:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
@@ -943,7 +972,7 @@ jobs:
 
 
   envoy_publish:
-    needs: [envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
+    needs: [envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build, dispatch_requirements_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.envoy_image_build.result == 'success' && needs.merge_window_docker.result == 'success' &&
@@ -961,6 +990,7 @@ jobs:
     with:
       version: ${{ needs.envoy_archive_build.outputs.version }}
       notes: ${{ needs.envoy_archive_build.outputs.notes == 'true' }}
+      dispatch_requirements: ${{ needs.dispatch_requirements_build.result == 'success' }}
 
 
   infra_publish:

@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dispatchneeds",
+    srcs = ["dispatchneeds.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchneeds",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/config",
+        "//packages/envoy/internal/contracts",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "dispatchneeds_test",
+    size = "small",
+    srcs = ["dispatchneeds_test.go"],
+    deps = [
+        ":dispatchneeds",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
+    ],
+)
