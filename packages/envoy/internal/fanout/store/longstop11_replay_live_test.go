@@ -385,7 +385,7 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		if !result.FreshUntil.IsZero() && !time.Now().Before(result.FreshUntil) {
 			return fail(errors.New("baseline has reached its actual per-message TTL deadline"))
 		}
-		proxy := testnats.StartProxy(t, cluster.URL())
+		proxy := testnats.StartProxy(t, cluster.Servers[0].URL())
 		raw := proxy.RecordPublishes(stateSubject(""))
 		opening := proxy.RecordAnswers(manifest.Candidate.Entries[0].Subject, "Nats-Batch-Sequence: 1\r\n")
 		terminal := proxy.RecordAnswers(manifest.Candidate.Entries[len(manifest.Candidate.Entries)-1].Subject, "Nats-Batch-Commit: 1\r\n")
