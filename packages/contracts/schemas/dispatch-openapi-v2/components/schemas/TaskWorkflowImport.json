@@ -9,6 +9,12 @@
         "null"
       ]
     },
+    "completed_without_commit": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "import_id": {
       "type": "string"
     },

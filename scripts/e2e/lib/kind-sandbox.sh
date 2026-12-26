@@ -34,15 +34,19 @@ kind_sandbox_create() {
       - hostPath: $3
         containerPath: /var/local-path-provisioner"
   fi
-  host_kmsg=$(docker run --rm --cpus 0.1 --memory 64m --privileged --userns=host "$kind_busybox" \
-    sh -c 'if [ -e /dev/kmsg ]; then echo present; else echo absent; fi') ||
-    fail "a privileged container could not read the Docker host's /dev"
-  if [ "$host_kmsg" = absent ]; then
-    mounts+="
+  host_kmsg=$(docker run --rm --cpus 0.1 --memory 64m --userns=host -v /dev:/hostdev:ro "$kind_busybox" \
+    sh -c 'if [ -e /hostdev/kmsg ]; then echo present; else echo absent; fi') ||
+    fail "a container could not read the Docker host's /dev"
+  case $host_kmsg in
+    present) ;;
+    absent)
+      mounts+="
       - hostPath: /dev/null
         containerPath: /dev/kmsg"
-    note "the Docker host has no /dev/kmsg, so the node reads /dev/null there, and its kubelet reports no OOM event from the kernel's log"
-  fi
+      note "the Docker host has no /dev/kmsg, so the node reads /dev/null there, and its kubelet reads no out-of-memory message from the kernel"
+      ;;
+    *) fail "a container that reads the Docker host's /dev printed '$host_kmsg', not present or absent" ;;
+  esac
   if [ -n "$mounts" ]; then
     cat >"$2/kind-config.yaml" <<EOF
 kind: Cluster

@@ -319,11 +319,6 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)
 			}
 		}
-	case paneuser.ActRemove:
-		var located workspace.Workspace
-		if located, err = workspaceOf(wanted.Workspace); err == nil {
-			err = workspace.Remove(ctx, run, located, storeAndCloneLockOf(daemons, located.Clone))
-		}
 	case paneuser.ActRemoveIssue:
 		var located workspace.Workspace
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
@@ -344,7 +339,7 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 			done.MissingHead = missing.Head
 		}
 	default:
-		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, provision-task, remove, remove-issue, state and prepare-review", wanted.Act)
+		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, provision-task, remove-issue, state and prepare-review", wanted.Act)
 	}
 	return s.finish(done, daemons.broke(), err)
 }

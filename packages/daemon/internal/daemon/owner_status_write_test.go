@@ -40,7 +40,9 @@ type issueLogEntry struct {
 
 type issueLogDispatch struct {
 	outboxDispatch
-	log []issueLogEntry
+	log             []issueLogEntry
+	onRead, onWrite func()
+	verifiedCloses  []dispatch.CloseRequest
 }
 
 func (d *issueLogDispatch) last() issueLogEntry { return d.log[len(d.log)-1] }
@@ -84,6 +86,10 @@ func (d *issueLogDispatch) raw(entry issueLogEntry) json.RawMessage {
 }
 
 func (d *issueLogDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
+	if read := d.onRead; read != nil {
+		d.onRead = nil
+		read()
+	}
 	parent := ownerMoveRoot
 	last := d.last()
 	return dispatch.Issue{Key: ownerMoveChild, Status: last.status, Title: ownerMoveChild, Rank: "B", Parent: &parent,
@@ -95,11 +101,28 @@ func (d *issueLogDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.
 }
 
 func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, status string) (dispatch.Issue, error) {
+	if write := d.onWrite; write != nil {
+		d.onWrite = nil
+		write()
+	}
 	if read.LastSeq != d.last().seq {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
 	}
+	d.statuses = append(d.statuses, status)
 	d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status)
 	return d.IssueRow(context.Background(), ownerMoveChild)
+}
+
+func (d *issueLogDispatch) requestClose(_ context.Context, issue string, req dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+	d.verifiedCloses = append(d.verifiedCloses, req)
+	if issue != ownerMoveChild || req.RequestID == "" {
+		return dispatch.CloseRecord{}, fmt.Errorf("unexpected verified close of %s: %+v", issue, req)
+	}
+	if req.ExpectedRevision != d.last().seq {
+		return dispatch.CloseRecord{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.CloseRevisionStale}
+	}
+	entry := d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issue)}, record.DoneStatus)
+	return dispatch.CloseRecord{Outcome: "closed", Revision: entry.seq}, nil
 }
 
 func (d *issueLogDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
@@ -173,7 +196,7 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 		actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status: "in_progress", changed: []string{"status"}}}}
 	logs := &testlog.Buffer{}
 	return &ownerMoveRig{t: t, pool: pool, records: records, engine: engine, admission: admission, dispatch: fake, logs: logs, applied: 1,
-		runner: &outbox{pool: pool, records: records, dispatch: fake, handlers: []intake.Handler{engine, admission},
+		runner: &outbox{pool: pool, records: records, dispatch: fake, requestClose: fake.requestClose, handlers: []intake.Handler{engine, admission},
 			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 }
 
@@ -186,8 +209,13 @@ func (r *ownerMoveRig) write(session, status string) int64 {
 
 func (r *ownerMoveRig) catchUp() {
 	r.t.Helper()
+	r.catchUpThrough(r.dispatch.last().seq)
+}
+
+func (r *ownerMoveRig) catchUpThrough(last int64) {
+	r.t.Helper()
 	for _, entry := range r.dispatch.log {
-		if entry.seq <= r.applied {
+		if entry.seq <= r.applied || entry.seq > last {
 			continue
 		}
 		fact, _, err := intake.DecodeDispatchEvent("LEGION", ownerMoveChild, r.dispatch.raw(entry))
@@ -205,10 +233,18 @@ func (r *ownerMoveRig) catchUp() {
 
 func (r *ownerMoveRig) run() {
 	r.t.Helper()
+	r.writesStatuses()
+	if r.dispatch.onRead != nil || r.dispatch.onWrite != nil {
+		r.t.Fatalf("no status row of the child made the read or the write this row's order needs the owner's moves at")
+	}
+	r.catchUp()
+}
+
+func (r *ownerMoveRig) writesStatuses() {
+	r.t.Helper()
 	if drained, _ := r.runner.drain(context.Background(), ownerMoveChild, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
 		r.t.Fatalf("the child's status lane did not drain: %s", r.logs.String())
 	}
-	r.catchUp()
 }
 
 func (r *ownerMoveRig) statusWritesLeft() []record.StatusWrite {

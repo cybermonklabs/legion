@@ -207,8 +207,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	var queued store.LegacyTaskDelivery
+	if issue == snapshot.Issue {
+		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
+		if err != nil {
+			return err
+		}
+	}
 	if found {
 		worker = launch.Claim
+	} else if queued.ID != "" {
+		worker = claim.Token(queued.Claim)
 	}
 	m, unpin, exists, err := sup.MachineOf(ctx, worker)
 	if err != nil {
@@ -329,10 +338,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		defer unpin()
 	}
 	c := m.View().Claim
-	if c.State == supervise.StateWorking || c.Pending != nil && (c.Pending.TaskLaunch == nil || *c.Pending.TaskLaunch != launch.TaskLaunch) {
+	adoptQueued := c.Pending != nil && c.Pending.TaskLaunch == nil && c.Pending.ID == queued.ID &&
+		string(c.Token) == queued.Claim && c.Issue == issue &&
+		int64(c.Pending.Generation) == queued.Generation && cmp.Or(c.Pending.Entry, c.Pending.PhaseAssignmentEntry) ==
+		cmp.Or(queued.Entry, queued.PhaseAssignmentEntry)
+	if c.State == supervise.StateWorking {
 		return nil
 	}
-	if c.Pending != nil {
+	if c.Pending != nil && !adoptQueued {
+		if c.Pending.TaskLaunch == nil || *c.Pending.TaskLaunch != launch.TaskLaunch {
+			return nil
+		}
 		return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
@@ -355,7 +371,29 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	readyProcess := c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
 	endedProcess := !c.ProcessEndedAt().IsZero() && c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByDaemon
-	if heldSession == "" && launch.ProcessGeneration == 0 && c.Session != "" && (readyProcess || endedProcess) {
+	outside := issue != snapshot.Issue
+	architectInIssue := readyProcess && c.Session != "" && name == string(claim.RoleArchitect) &&
+		cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect &&
+		(launch.ProcessGeneration != c.Generation || launch.Session != "")
+	if readyProcess && !architectInIssue {
+		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere &&
+			(!outside || live.Issue == launch.Issue && live.Task == launch.Task && outsideTaskSessionOwnsLaunch(c, live, attempt.TeamRun)) {
+			if err := w.endReleasedTaskLaunch(ctx, live, m); err != nil {
+				return err
+			}
+			c, readyProcess = m.View().Claim, false
+		}
+	}
+	if readyProcess && outside && !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
+		return nil
+	}
+	if readyProcess && !architectInIssue && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt) {
+		if outside {
+			return nil
+		}
+		replaceSession = "the live session is not in this task's bound workspace"
+	}
+	if !outside && heldSession == "" && launch.ProcessGeneration == 0 && c.Session != "" && (readyProcess || endedProcess) && replaceSession == "" {
 		var err error
 		launchSpec, err = w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, report.Placement{Repository: binding.Repository})
 		if err != nil {
@@ -367,20 +405,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
-	architectInIssue := readyProcess && c.Session != "" && name == string(claim.RoleArchitect) &&
-		cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect &&
-		(launch.ProcessGeneration != c.Generation || launch.Session != "")
-	if readyProcess {
-		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere && !architectInIssue {
-			if err := w.endReleasedTaskLaunch(ctx, live, m); err != nil {
-				return err
-			}
-			c = m.View().Claim
-		} else if replaceSession == "" {
-			binding.Session = c.Session
-			if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
-				binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
-			}
+	if readyProcess && replaceSession == "" {
+		binding.Session = c.Session
+		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
+			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
 		}
 	}
 	if heldSession != "" && binding.Session != heldSession {
@@ -400,6 +428,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
 		return store.ErrTaskCustodyChanged
 	}
+	runs, _ := taskPlace(*confirmed.Placement, launch.Task, issue)
+	if binding.Session != "" && architectInIssue {
+		runs = runtime.Place{}
+	}
+	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
+		Task: renderTaskLaunchBrief(snapshot, attempt, launch, *confirmed.Placement, runs), PlanTask: slot.Key,
+		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
 	if binding.Session != "" {
 		if issue != snapshot.Issue {
 			if tracker, ok := sup.deps.Runtime.(runtime.TaskScopeTracker); ok {
@@ -417,19 +452,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
 		}
-		runs := runtime.Place{}
-		if !architectInIssue {
-			if place, err := taskPlace(*confirmed.Placement, launch.Task, issue); err == nil {
-				runs = place
-			}
-		}
 		if w.log != nil {
 			w.log.Info(taskLaunchDeliveredLine, "issue", launch.Issue, "task", launch.Task, "attempt", launch.Attempt,
 				"launch", launch.Launch, "session", binding.Session, "placed", confirmed.Placement.Workspace, "copy", taskLaunchCopy(runs))
 		}
-		return m.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
-			Task: renderTaskLaunchBrief(snapshot, attempt, launch, *confirmed.Placement, runs), PlanTask: slot.Key,
-			TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof})
+		if adoptQueued {
+			if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery); err != nil {
+				return err
+			}
+			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
+		}
+		return m.Handle(ctx, delivery)
 	}
 	if launch.ProcessGeneration != 0 || replaceSession == "" && c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		return nil
@@ -446,6 +479,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		if err := m.EndIncompatibleTaskSession(ctx, c, role, replaceSession); err != nil {
+			return err
+		}
+	}
+	if adoptQueued {
+		if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery); err != nil {
 			return err
 		}
 	}
@@ -599,7 +637,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 // launch not bound yet takes the place Dispatch binds an attempt's first launch to: its frozen
 // definition's workspace, absent being the issue's copy.
 func liveLaunchElsewhere(snapshot dispatch.WorkflowSnapshot, held []store.SavedTaskLaunch, c supervise.Claim, launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt) (store.SavedTaskLaunch, bool) {
-	want := boundTaskPlacement(snapshot, launch.TaskLaunch)
+	want := taskBindingPlace(snapshot, launch.TaskLaunch)
 	if want == nil {
 		workspace := "issue"
 		if attempt.Definition.Workspace != nil {
@@ -615,20 +653,73 @@ func liveLaunchElsewhere(snapshot dispatch.WorkflowSnapshot, held []store.SavedT
 		if other.TaskLaunch == launch.TaskLaunch || other.ProcessGeneration != c.Generation {
 			continue
 		}
-		live := boundTaskPlacement(snapshot, other.TaskLaunch)
+		live := taskBindingPlace(snapshot, other.TaskLaunch)
 		return other, live != nil && (live.Workspace != want.Workspace || live.PlaceKey != want.PlaceKey)
 	}
 	return store.SavedTaskLaunch{}, false
 }
 
-func boundTaskPlacement(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunch) *report.Placement {
-	a, found := taskAttemptOf(snapshot, launch.Attempt)
+func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
+	stage, err := store.ReadTaskWorkflowImport(ctx, w.pool, issue)
+	if err != nil || !stage.Imported {
+		return store.LegacyTaskDelivery{}, err
+	}
+	var input dispatch.TaskWorkflowImport
+	if err := json.Unmarshal(stage.Payload, &input); err != nil {
+		return store.LegacyTaskDelivery{}, err
+	}
+	imported := findImportAttempt(input.Attempts, attempt)
+	if imported == nil || !imported.Current || len(imported.Launches) != 0 {
+		return store.LegacyTaskDelivery{}, nil
+	}
+	var source store.LegacyTaskSource
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		return store.LegacyTaskDelivery{}, err
+	}
+	queued, err := source.QueuedTaskRuns(issue)
+	return queued[attempt], err
+}
+
+func outsideTaskSessionOwnsLaunch(c supervise.Claim, launch store.SavedTaskLaunch, team string) bool {
+	return c.Locator != nil && launch.ProcessLocator != nil && launch.Claim == c.Token &&
+		launch.TeamRun == team && launch.ProcessGeneration == c.Generation &&
+		(launch.Session == "" || launch.Session == c.Session) &&
+		launch.ProcessLocator.Claim == c.Locator.Claim && launch.ProcessLocator.Incarnation == c.Locator.Incarnation
+}
+
+func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise.Claim, held []store.SavedTaskLaunch,
+	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt,
+) bool {
+	want := taskBindingPlace(snapshot, launch.TaskLaunch)
+	if want == nil {
+		workspace, key := "issue", snapshot.Issue
+		if attempt.Definition.Workspace != nil {
+			workspace = *attempt.Definition.Workspace
+			if workspace != "issue" {
+				key += "/" + attempt.TaskKey
+			}
+		}
+		want = &report.Placement{Workspace: workspace, PlaceKey: key}
+	}
+	for _, previous := range held {
+		if previous.ProcessGeneration != c.Generation {
+			continue
+		}
+		live := taskBindingPlace(snapshot, previous.TaskLaunch)
+		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey
+	}
+	return c.Issue == snapshot.Issue && cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect &&
+		want.Workspace == "issue" && want.PlaceKey == snapshot.Issue
+}
+
+func taskBindingPlace(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunch) *report.Placement {
+	attempt, found := taskAttemptOf(snapshot, launch.Attempt)
 	if !found {
 		return nil
 	}
-	for _, l := range a.Launches {
-		if l.Number == launch.Launch {
-			return l.Placement
+	for _, binding := range attempt.Launches {
+		if binding.Number == launch.Launch {
+			return binding.Placement
 		}
 	}
 	return nil

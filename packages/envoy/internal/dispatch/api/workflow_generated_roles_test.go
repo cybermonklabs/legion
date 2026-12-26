@@ -6,10 +6,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -214,6 +216,120 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 			slices.ContainsFunc(attempt.Inputs, func(in workflowstore.AttemptInput) bool { return in.Attempt == firstWork }) {
 			t.Fatalf("the second pull request's generated slot %s uses the wrong attempt inputs: %+v", slot.Key, attempt.Inputs)
 		}
+	}
+}
+
+func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		base string
+	}{
+		{name: "unprotected finalization", base: "integration"},
+		{name: "protected finalization", base: "main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTaskSettlementFixture(t,
+				map[string]any{"id": "work", "role": "implementer", "merges": true},
+				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+			if _, err := f.database.Pool.Exec(t.Context(), `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, settlementRepo, strings.Repeat("b", 40)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
+				where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
+				t.Fatal(err)
+			}
+			verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+			work := f.take(t, "work", f.team)
+			implementer := f.worker(t, "session-merger-test-implementer")
+			f.reportFor(t, work, f.confirmAt(t, work, implementer, taskWorkflowHead), implementer,
+				report.Facts{Summary: "Work ready", Commit: taskWorkflowHead, Body: "{}"})
+			review := f.take(t, "review", f.team)
+			reviewer := f.worker(t, "session-merger-test-reviewer")
+			f.reportReview(t, review, f.confirmAt(t, review, reviewer, taskWorkflowHead), reviewer, "pass")
+			slots := generatedRoleSlots(f.workflow(t), "work", "review")
+			index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+			if index < 0 || !slots[index].Ready {
+				t.Fatalf("the standing review produced no ready merger: %+v", slots)
+			}
+			attempt := takeGeneratedRolesTask(t, f, slots[index])
+			worker := f.worker(t, "session-merger-test-worker")
+			binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+			const merge = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			path := "/runs/" + attempt + "/report"
+			submission := func(head, landed string, number int) map[string]any {
+				return map[string]any{
+					"launch": 1, "binding_id": binding, "summary": "GitHub merged the assigned pull.", "body": "",
+					"commit": head, "pull_request": map[string]any{
+						"repository": settlementRepo, "number": number, "merge_commit": landed,
+					},
+				}
+			}
+			exact := submission(taskWorkflowHead, merge, settlementPull)
+			if tc.base == "main" {
+				wantStatus(t, "refuse a merge report while the pull is open",
+					f.call(t, http.MethodPut, path, worker, exact), http.StatusConflict)
+			}
+			now := time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
+				Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/" + f.issue.Key,
+				BaseRef: tc.base, IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
+				State: "merged", MergeCommitSHA: merge, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+				VerifiedHeadRepository: settlementRepo,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var final delivery.PullRequestFinalizedEventPayload
+			if err := f.database.Pool.QueryRow(t.Context(),
+				`select payload from events where issue_key = $1 and type = $2`, f.issue.Key, delivery.FinalizedEventType).Scan(&final); err != nil {
+				t.Fatalf("read the issue's actual finalization event: %v", err)
+			}
+			if final.Repository != settlementRepo || final.Number != settlementPull || final.Head != taskWorkflowHead ||
+				final.Merge != merge || final.State != "merged" || final.Base != tc.base || final.Protected != (tc.base == "main") {
+				t.Fatalf("unexpected finalization evidence: %+v", final)
+			}
+			if !final.Protected {
+				wantStatus(t, "refuse an exact report for the unprotected merge",
+					f.call(t, http.MethodPut, path, worker, exact), http.StatusBadRequest)
+				state := f.workflow(t)
+				if taskAttemptIn(t, state, work).Delivered || taskAttemptIn(t, state, attempt).Report != nil {
+					t.Fatalf("unprotected finalization conferred delivery or a report: %+v", state.Attempts)
+				}
+				return
+			}
+			for _, wrong := range []map[string]any{
+				submission(lifecycleNextHead, merge, settlementPull),
+				submission(taskWorkflowHead, lifecycleNextHead, settlementPull),
+				submission(taskWorkflowHead, merge, settlementPull+1),
+			} {
+				wantStatus(t, "refuse a report that names different merge facts",
+					f.call(t, http.MethodPut, path, worker, wrong), http.StatusBadRequest)
+			}
+			receipted := decodeBody[struct {
+				report.Receipt
+				Pull struct {
+					MergeCommit string `json:"merge_commit"`
+				} `json:"pull_request"`
+			}](t, wantStatus(t, "record the bound merger's exact report",
+				f.call(t, http.MethodPut, path, worker, exact), http.StatusOK))
+			if receipted.ID == "" || !receipted.ForLaunch(f.issue.Key, attempt, 1, worker.Token) ||
+				receipted.Status != report.Accepted || receipted.Commit != taskWorkflowHead || receipted.Pull.MergeCommit != merge {
+				t.Fatalf("the merger did not receive its exact typed receipt: %+v", receipted)
+			}
+			replay := decodeBody[report.Receipt](t, wantStatus(t, "recover the same merger receipt",
+				f.call(t, http.MethodPut, path, worker, exact), http.StatusOK))
+			if replay.ID != receipted.ID {
+				t.Fatalf("replay receipt %s, want %s", replay.ID, receipted.ID)
+			}
+			wantStatus(t, "refuse changed merge facts for an existing receipt", f.call(t, http.MethodPut, path,
+				worker, submission(taskWorkflowHead, lifecycleNextHead, settlementPull)), http.StatusConflict)
+			state := f.workflow(t)
+			if !taskAttemptIn(t, state, work).Delivered || taskAttemptIn(t, state, attempt).Report == nil {
+				t.Fatalf("the protected merge or the bound receipt is missing: %+v", state.Attempts)
+			}
+		})
 	}
 }
 

@@ -468,11 +468,11 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 	if task.ChildIssue != "" {
 		return r.verifiedClose(ctx, task.ChildIssue)
 	}
-	attempt := workflow.TaskResultAttempt(workflow.Slot(key))
+	attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
 	if attempt == nil || attempt.Report == nil {
 		return nil, nil
 	}
-	result := &TaskDependencyResult{Issue: issue, TaskKey: key, Attempt: attempt.ID, Revision: attempt.Report.Commit}
+	result := &TaskDependencyResult{Issue: issue, TaskKey: task.TaskKey(), Attempt: attempt.ID, Revision: attempt.Report.Commit}
 	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
 		result.Repository = strings.ToLower(launch.Placement.Repository)
 	}

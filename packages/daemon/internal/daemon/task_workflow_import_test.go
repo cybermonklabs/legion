@@ -20,6 +20,175 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+func TestTaskWorkflowImportCarriesCompletionWithoutAnEarlierRun(t *testing.T) {
+	t.Parallel()
+	const id = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+	stage := store.TaskWorkflowImportStage{
+		ID: id, Generation: 2,
+		Tasks: json.RawMessage(`[
+			{"id":"a","role":"implementer","generation":2,"legacy_task":"a","legacy_place":1},
+			{"id":"x","role":"implementer","generation":2,"legacy_task":"x","legacy_place":1,"needs":["a"]}
+		]`),
+	}
+	var source legacyTaskWorkflow
+	if err := json.Unmarshal([]byte(`{
+		"tasks":[
+			{"task":"a","generation":2,"state":"done","ended_unmerged":true,"passed_head":""},
+			{"task":"x","generation":2,"state":"waiting","ended_unmerged":false,"passed_head":""}
+		],
+		"runs":[{"task":"a","kind":"step","place":1,"starts":1,"generation":1,"run":"closed",
+			"role":"implementer","record":{"id":"1816ef6e-6fec-404e-a875-0676e003dfb2"}}]
+	}`), &source); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := convertTaskWorkflow("LEGION-209", stage, id, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(imported.Attempts) != 0 || imported.Plan == nil || len(imported.Plan.Tasks) != 2 ||
+		!slices.Equal(imported.Plan.Tasks[1].Needs, []string{"a"}) {
+		t.Fatalf("expected the carried dependency without an earlier attempt, got %+v", imported)
+	}
+	payload, err := json.Marshal(imported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outcome struct {
+		Completed []string `json:"completed_without_commit"`
+	}
+	if err := json.Unmarshal(payload, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(outcome.Completed, []string{"a"}) {
+		t.Fatalf("completed without a commit = %v, want just a", outcome.Completed)
+	}
+}
+
+func TestTaskWorkflowImportKeepsOnlyTheExactLiveEarlierLaunch(t *testing.T) {
+	t.Parallel()
+	const (
+		issue    = "LEGION-209"
+		id       = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		runID    = "1816ef6e-6fec-404e-a875-0676e003dfb2"
+		binding  = "b9e7392a-2425-44a6-b64a-172f8e2ad45d"
+		worker   = "legion-legion-legion-209-implementer"
+		session  = "session-0123456789abcdef"
+		branch   = "legion/LEGION-209-work"
+		revision = "a4ba76b44b4d357cb77483639d9f411355408968"
+	)
+	for _, test := range []struct {
+		name         string
+		runState     string
+		ended        uint64
+		boundSession string
+		stopped      bool
+		wantLive     bool
+	}{
+		{"live", "open", 0, session, false, true},
+		{"ended run", "closed", 0, session, false, false},
+		{"ended process", "open", 3, session, false, false},
+		{"superseded launch", "open", 0, "session-replaced", false, false},
+		{"stopped task", "open", 0, session, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stage := store.TaskWorkflowImportStage{
+				ID: id, Generation: 2,
+				Tasks: json.RawMessage(fmt.Sprintf(`[
+					{"id":"work","block_id":"work-id","role":"implementer","generation":2,
+					 "legacy_task":"work","legacy_place":1,"stopped":%t}
+				]`, test.stopped)),
+			}
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+				"tasks":[{"task":"work","generation":1,"block_id":"work-id","state":"running"}],
+				"claims":[{"token":%q,"session":%q,"generation":3,"ended_generation":%d}],
+				"deliveries":[{"claim_token":%q,"entry":7,"generation":1,"delivery_id":"queued-work"}],
+				"runs":[{"task":"work","block_id":"work-id","kind":"step","place":1,"starts":1,"generation":1,"entry":7,
+					"run":%q,"claim":%q,"role":"implementer","branch":%q,"start_commit":%q,
+					"record":{"id":%q}}]
+			}`, worker, session, test.ended, worker, test.runState, worker, branch, revision, runID)), &source); err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow(issue, stage, id, source, []store.LegacyTaskBinding{
+				{Run: runID, Number: 3, Claim: worker, Session: test.boundSession, ID: binding, Given: true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			processes := source.processes(issue, imported)
+			if !test.wantLive {
+				if len(imported.Attempts) != 0 || len(processes) != 0 {
+					t.Fatalf("terminal or superseded work regained custody: attempts %+v, processes %+v", imported.Attempts, processes)
+				}
+				if test.stopped && !slices.Equal(imported.Stopped, []string{"work"}) {
+					t.Fatalf("stopped task was not retained as stopped: %v", imported.Stopped)
+				}
+				return
+			}
+			if len(imported.Attempts) != 1 || imported.Attempts[0].ID != runID || len(processes) != 1 {
+				t.Fatalf("the earlier live run lost its original attempt or process: attempts %+v, processes %+v", imported.Attempts, processes)
+			}
+			launches := imported.Attempts[0].Launches
+			process := processes[0]
+			if len(launches) != 1 || launches[0].Placement == nil || launches[0].Placement.PlaceKey != branch ||
+				launches[0].Placement.Revision != revision || process.BindingID != binding || process.Session != session ||
+				process.Attempt != runID || process.Launch != 3 || process.DeliveryID != "queued-work" {
+				t.Fatalf("the retained launch lost its workspace, checkout or delivery: launches %+v, process %+v", launches, process)
+			}
+		})
+	}
+}
+
+func TestTaskWorkflowImportDistinguishesServedAndQueuedEarlierRuns(t *testing.T) {
+	t.Parallel()
+	const (
+		issue  = "LEGION-209"
+		team   = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		live   = "1816ef6e-6fec-404e-a875-0676e003dfb2"
+		queued = "b9e7392a-2425-44a6-b64a-172f8e2ad45d"
+		worker = "legion-legion-legion-209-implementer"
+	)
+	stage := store.TaskWorkflowImportStage{ID: team, Generation: 2, Tasks: json.RawMessage(`[
+		{"id":"renamed","block_id":"work-id","role":"implementer","generation":2,"legacy_task":"renamed","legacy_place":1},
+		{"id":"next","block_id":"next-id","role":"reviewer","generation":2,"legacy_task":"next","legacy_place":2}
+	]`)}
+	var source legacyTaskWorkflow
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+		"tasks":[{"task":"work","generation":1,"block_id":"work-id","state":"running"},
+			{"task":"next","generation":1,"block_id":"next-id","state":"waiting"}],
+		"claims":[{"token":%q,"role":"implementer","session":"original-session","generation":3,"serving_generation":1,"served_entry":7}],
+		"deliveries":[{"claim_token":%q,"generation":1,"entry":11,"role":"reviewer","plan_task":"next",
+			"delivery_id":"next-message","queued_at":"2026-01-01T00:00:00Z"}],
+		"runs":[{"task":"work","block_id":"work-id","kind":"step","place":1,"starts":1,"generation":1,
+			"entry":7,"claim":%q,"role":"implementer","run":"open","record":{"id":%q}},
+			{"task":"next","block_id":"next-id","kind":"step","place":2,"starts":1,"generation":1,
+			"entry":11,"claim":%q,"role":"reviewer","run":"open","record":{"id":%q}}]
+	}`, worker, worker, worker, live, worker, queued)), &source); err != nil {
+		t.Fatal(err)
+	}
+	input, err := convertTaskWorkflow(issue, stage, team, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving, waiting := findImportAttempt(input.Attempts, live), findImportAttempt(input.Attempts, queued)
+	if serving == nil || serving.Task != "renamed" || !serving.Current || len(serving.Launches) != 1 || serving.Launches[0].Session != "original-session" {
+		t.Fatalf("the serving session lost its original attempt under the renamed task: %+v", serving)
+	}
+	if waiting == nil || !waiting.Current || len(waiting.Launches) != 0 || waiting.Report != nil {
+		t.Fatalf("the queued attempt must have no report authority: %+v", waiting)
+	}
+	processes := source.processes(issue, input)
+	if len(processes) != 1 || processes[0].Attempt != live || processes[0].DeliveryID != "" {
+		t.Fatalf("the older process acquired the queued delivery: %+v", processes)
+	}
+
+	source.Claims[0].ServingGeneration = 0
+	source.Claims[0].ServedEntry = 0
+	if _, err := convertTaskWorkflow(issue, stage, team, source, nil); !errors.Is(err, store.ErrRetainedTaskInput) {
+		t.Fatalf("an earlier live run without saved authority must fail closed: %v", err)
+	}
+}
+
 func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	t.Parallel()
 	const (
@@ -43,15 +212,22 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	st.Pool().UseProject(project)
 	if _, err := st.Pool().Exec(t.Context(), `
 		insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-209', 'LEGION', 'LEGION-209', 'A live implementation', 'implementing', 1, 'in_progress', 'A', 1);
+		values ('LEGION-209', 'LEGION', 'LEGION-209', 'A live implementation', 'implementing', 2, 'in_progress', 'A', 1);
 		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
-		values ('LEGION-209', 'LEGION', '3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab', 1,
-			'[{"id":"implementation","role":"implementer","type":"implementation","generation":1,"legacy_task":"implementation","legacy_place":1,"needs":[],"merges":false,"body":"Read the pinned input.\n\nInclude the exact revision."}]',
-			'{"plan_versions":[{"generation":1,"version":2,"source":"owner","artifact_id":"dc71e194-aeb3-45ee-991c-29a9859e8cc2"}],
-			"claims":[{"token":"legion-legion-legion-209-implementer","session":"session-0123456789abcdef","generation":3}],
+		values ('LEGION-209', 'LEGION', '3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab', 2,
+			'[{"id":"implementation","role":"implementer","type":"implementation","generation":2,"block_id":"same-block","legacy_task":"implementation","legacy_place":1,"needs":[],"merges":false,"body":"Read the pinned input.\n\nInclude the exact revision."}]',
+			'{"plan_versions":[{"generation":2,"version":2,"source":"owner","artifact_id":"dc71e194-aeb3-45ee-991c-29a9859e8cc2"}],
+			"claims":[{"token":"legion-legion-legion-209-implementer","role":"implementer","session":"session-0123456789abcdef","generation":3}],
+			"tasks":[{"task":"implementation","generation":1,"state":"running","block_id":"same-block"}],
 			"runs":[{"task":"implementation","kind":"step","place":1,"starts":7,"generation":1,"run":"open",
 			"role":"implementer","branch":"legion/LEGION-209","claim":"legion-legion-legion-209-implementer",
-			"record":{"id":"1816ef6e-6fec-404e-a875-0676e003dfb2"}}]}');
+			"record":{"id":"1816ef6e-6fec-404e-a875-0676e003dfb2"}},
+			{"task":"unrelated","kind":"step","place":2,"starts":1,"generation":1,"run":"open",
+			"role":"reviewer","claim":"legion-legion-legion-209-implementer",
+			"record":{"id":"b9e7392a-2425-44a6-b64a-172f8e2ad45d"}}]}');
+		insert into workflow_report_launches (issue, run, launch, claim, role, session, binding_id, given)
+		values ('LEGION-209', '1816ef6e-6fec-404e-a875-0676e003dfb2', 3, 'legion-legion-legion-209-implementer',
+			'implementer', 'session-0123456789abcdef', '651c1741-84e5-4161-bdd2-e1b40c4835ef', true);
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +317,10 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	pending(issue)
 	if err := boot(t.Context()); err != nil {
 		t.Fatalf("reconcile after recovering both replies: %v", err)
+	}
+	pending()
+	if matched, err := store.StageLegacyTaskWorkflowReport(t.Context(), st.Pool(), issue, worker, session, 3, facts); err != nil || !matched {
+		t.Fatalf("retry the original report after import: matched %t, error %v", matched, err)
 	}
 	pending()
 	if err := boot(t.Context()); err != nil {

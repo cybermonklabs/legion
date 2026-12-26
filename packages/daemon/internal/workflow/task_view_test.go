@@ -148,6 +148,7 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
 	pool, engine, root := f.pool, f.engine, f.issue
+	ranBefore(t, pool, root.Key, root.Generation, "c", "tester")
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return engine.store.SetPassedHead(t.Context(), tx, root.Key, root.Generation, "a", "head-a")
 	})

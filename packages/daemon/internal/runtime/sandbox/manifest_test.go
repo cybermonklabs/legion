@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -1563,9 +1564,7 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 					tokens = append(tokens, v)
 				}
 			}
-			role := manifestCases(t)["root"].spec.Role
 			worker := workerOf(t, r, manifestCases(t)["root"].spec)
-			keyVolume := roleVolume(claim.SlotVolumeAgentSecretsKey, role)
 			env := map[string]string{}
 			for _, e := range worker.Env {
 				env[e.Name] = e.Value
@@ -1583,23 +1582,10 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			if token.Audience != "agent-secrets" || token.ExpirationSeconds == nil || *token.ExpirationSeconds != 3600 || token.Path != AgentSecretsTokenFile {
 				t.Fatalf("token source %+v", token)
 			}
-			mounts := map[string]corev1.VolumeMount{}
-			for _, m := range worker.VolumeMounts {
-				mounts[m.Name] = m
-			}
-			if m := mounts[agentSecretsTokenVolume]; m.MountPath != AgentSecretsTokenDir || !m.ReadOnly {
-				t.Fatalf("token mount %+v, want read-only at %s", m, AgentSecretsTokenDir)
-			}
-			if m := mounts[keyVolume]; m.MountPath != roleDir(role)+"/"+launcher.RoleAgentSecretsDir || m.ReadOnly {
-				t.Fatalf("key mount %+v, want writable at %s", m, roleDir(role)+"/"+launcher.RoleAgentSecretsDir)
-			}
-			key := slices.IndexFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == keyVolume })
-			if key < 0 || spec.Volumes[key].EmptyDir == nil || spec.Volumes[key].EmptyDir.Medium != corev1.StorageMediumMemory {
-				t.Fatalf("key volume %+v, want a memory-backed emptyDir", spec.Volumes[key])
-			}
+			requireIssueBrokerMounts(t, spec)
 			for _, init := range spec.InitContainers {
 				for _, m := range init.VolumeMounts {
-					if m.Name == agentSecretsTokenVolume || strings.HasPrefix(m.Name, claim.SlotVolumeAgentSecretsKey) {
+					if m.Name == agentSecretsTokenVolume || m.Name == roleBrokerKeysVolume || strings.HasPrefix(m.Name, claim.SlotVolumeAgentSecretsKey) {
 						t.Fatalf("init container %s mounts %s", init.Name, m.Name)
 					}
 				}
@@ -1614,11 +1600,58 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			}
 			probe := r.probeManifest("legion-probe-test", ImageProbe{Contract: 7}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
 			for _, v := range probe.Volumes {
-				if v.Name == agentSecretsTokenVolume || strings.HasPrefix(v.Name, claim.SlotVolumeAgentSecretsKey) {
+				if v.Name == agentSecretsTokenVolume || v.Name == roleBrokerKeysVolume || strings.HasPrefix(v.Name, claim.SlotVolumeAgentSecretsKey) {
 					t.Fatalf("the probe pod carries %s", v.Name)
 				}
 			}
 		})
+	}
+}
+
+func TestEnrolledIssueUsesOneBrokerKeyMountSizedForAllSlots(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(extra int, wantBytes int64) int {
+		t.Helper()
+		l := launchOf(t, r, rootSpec(t))
+		l.roles = slices.Clone(l.roles)
+		for i := range extra {
+			l.roles = append(l.roles, claim.Role(fmt.Sprintf("implementer-%d", i+2)))
+		}
+		spec := r.podTemplate(l).Spec
+		worker := containerNamed(t, spec, workerContainer)
+		const keyPath = "/var/run/legion/roles/.broker-keys"
+		keyMounts := 0
+		for _, mount := range worker.VolumeMounts {
+			if mount.MountPath != keyPath {
+				continue
+			}
+			keyMounts++
+			if mount.ReadOnly || mount.SubPath != "" {
+				t.Fatalf("broker keys mount = %+v, want one writable whole-volume mount", mount)
+			}
+			at := slices.IndexFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == mount.Name })
+			if at < 0 {
+				t.Fatalf("no volume for broker keys mount %s", mount.Name)
+			}
+			disk := spec.Volumes[at].EmptyDir
+			if disk == nil || disk.Medium != corev1.StorageMediumMemory || disk.SizeLimit == nil || disk.SizeLimit.Value() != wantBytes {
+				t.Fatalf("broker keys volume = %+v, want memory bounded to %d bytes for %d slots", disk, wantBytes, len(l.roles))
+			}
+		}
+		if keyMounts != 1 {
+			t.Fatalf("%d slots have %d broker key mounts at %s, want one", len(l.roles), keyMounts, keyPath)
+		}
+		t.Logf("%d enrolled slots: %d container mounts, broker key volume %d bytes", len(l.roles), len(worker.VolumeMounts), wantBytes)
+		return len(worker.VolumeMounts)
+	}
+	if small, large := count(0, 6<<20), count(50, 56<<20); small != large {
+		t.Fatalf("enrolled issue mounts: 6 slots %d, 56 slots %d, want the same count", small, large)
 	}
 }
 
@@ -2006,6 +2039,15 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				// which no issue's own pod does.
 				guest := r.guestManifest(warmRepo, poolSandboxName(r.project, warmRepo, 0)).Spec.PodTemplate.Spec
 				carry(guest, containerNamed(t, guest, issuePod{}.container()))
+			}
+			for _, role := range claim.Roles {
+				for _, prefix := range claim.SlotVolumePrefixes {
+					name := roleVolume(prefix, role)
+					if volumes[name] {
+						t.Errorf("a new pod still carries the reserved name %s from an older slot layout", name)
+					}
+					volumes[name] = true
+				}
 			}
 			mounts[TestPGLogFile] = true
 			exchange := agentSecrets.ExchangeAudience != ""

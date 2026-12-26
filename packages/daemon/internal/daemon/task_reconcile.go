@@ -791,7 +791,7 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 			done = !child.Open && child.Status == "done"
 		}
 		selected = append(selected, taskgraph.TaskSettlement{
-			Finished: done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
+			Finished: slot.CompletedWithoutCommit || done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
 		})
 	}
 	return selected

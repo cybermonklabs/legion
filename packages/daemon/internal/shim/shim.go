@@ -82,6 +82,7 @@ type Config struct {
 	WarmCodegraph     func(ctx context.Context, start procgroup.Starter, dir string, launched time.Time)
 	ReapOrphans       bool
 	TaskScope         bool
+	FreezeWriters     bool
 	LeakCheckDir      string
 	Log               io.Writer
 	Grace             time.Duration
@@ -106,7 +107,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	}
 	s.log = log.New(out, "", 0)
 	s.out.log = s.log
-	if cfg.ReapOrphans || cfg.TaskScope {
+	if cfg.ReapOrphans || cfg.TaskScope || cfg.FreezeWriters {
 		stopReaping, err := s.children.Serve(func(format string, args ...any) { s.log.Printf("[worker-shim] "+format, args...) })
 		if err != nil {
 			return 1, err
@@ -152,7 +153,9 @@ type shim struct {
 
 	order sync.Mutex
 
-	children *subreaper.Guard
+	children   *subreaper.Guard
+	freezeOnce sync.Once
+	freezeErr  error
 
 	loop     context.Context
 	stop     context.CancelFunc
@@ -670,6 +673,7 @@ func (s *shim) drainWarmUp() {
 func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 	_ = cmd.Wait()
 	s.children.Done(cmd.Process.Pid)
+	freezeErr := s.freezeWriters()
 	close(s.childExited)
 	select {
 	case <-pumped:
@@ -688,8 +692,8 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 	}
 	s.toDaemon(final)
 	s.order.Unlock()
-	if s.evidenceErr != nil {
-		s.finish(1, s.evidenceErr)
+	if err := errors.Join(s.evidenceErr, freezeErr); err != nil {
+		s.finish(1, err)
 		return
 	}
 	if s.cfg.TaskScope {
@@ -742,9 +746,15 @@ func (s *shim) terminate(reason string) bool {
 	s.terminating = true
 	s.mu.Unlock()
 
-	s.log.Printf("[worker-shim] %s: sending SIGTERM to the wrapped process", reason)
 	s.stopWarm()
 	s.endCommands()
+	if s.freezes() {
+		s.log.Printf("[worker-shim] %s: stopping the worker's process tree", reason)
+		if s.freezeWriters() == nil {
+			return true
+		}
+	}
+	s.log.Printf("[worker-shim] %s: sending SIGTERM to the wrapped process", reason)
 	_ = child.Process.Signal(syscall.SIGTERM)
 	expired := s.clock.After(s.grace)
 	go func() {
@@ -756,6 +766,29 @@ func (s *shim) terminate(reason string) bool {
 		}
 	}()
 	return true
+}
+
+var writerFreeze = "on"
+
+const writerFreezeBound = 2 * time.Second
+
+func (s *shim) freezes() bool {
+	return s.cfg.FreezeWriters && writerFreeze != "omit"
+}
+
+func (s *shim) freezeWriters() error {
+	if !s.freezes() {
+		return nil
+	}
+	s.freezeOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), writerFreezeBound)
+		defer cancel()
+		if err := s.children.KillChildren(ctx); err != nil {
+			s.freezeErr = fmt.Errorf("stop the worker's writer processes: %w", err)
+			s.log.Printf("[worker-shim] %v", s.freezeErr)
+		}
+	})
+	return s.freezeErr
 }
 
 func (s *shim) finish(code int, err error) {

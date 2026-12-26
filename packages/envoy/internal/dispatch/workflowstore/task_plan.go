@@ -3,12 +3,14 @@ package workflowstore
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func taskPlan(tasks []PlanTask) bool {
@@ -24,10 +26,51 @@ func (p *Plan) TaskForm() bool {
 }
 
 func (task PlanTask) TaskKey() string {
+	if task.slotKey != "" {
+		return task.slotKey
+	}
 	if task.BlockID != "" {
 		return task.BlockID
 	}
 	return "default/" + task.ID
+}
+
+// CarryTaskSlotKeys preserves the slot of an authored block and the equivalent default
+// work an architect is putting into the same issue run's plan.
+func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int64, tasks []PlanTask) {
+	for i := range tasks {
+		tasks[i].slotKey = ""
+	}
+	if !p.TaskForm() || source == nil || *source != PlanSourceOwner {
+		return
+	}
+	continuesDefault := p.Source == PlanSourceDefault && generation != nil &&
+		planID == p.ID && *generation == p.Generation
+	for i := range tasks {
+		task := &tasks[i]
+		if task.BlockID == "" {
+			continue
+		}
+		prior := p.taskByID(task.ID)
+		if prior == nil {
+			continue
+		}
+		if prior.BlockID == task.BlockID {
+			task.slotKey = prior.slotKey
+			continue
+		}
+		if continuesDefault && prior.BlockID == "" &&
+			reflect.DeepEqual(taskExecutionDefinition(*prior), taskExecutionDefinition(*task)) {
+			task.slotKey = prior.TaskKey()
+		}
+	}
+}
+
+func taskExecutionDefinition(task PlanTask) PlanTask {
+	task.BlockID, task.slotKey, task.Text = "", "", ""
+	task.Guidance, task.RolePrompt = model.PlanTaskGuidance{}, nil
+	task.QualifiedNeeds, task.DependencyInputs = nil, nil
+	return task
 }
 
 func taskNeeds(task PlanTask) []string {

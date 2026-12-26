@@ -728,7 +728,7 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
         env: paneEnv,
         handoffReport: async () => {
           throw new Error(
-            "your implement report names no head: complete again with the report's `head` set to the 40-character lower-case commit you pushed as `@-`",
+            "your implement report names no head: complete again with the report's `head` set to the commit you pushed as `@-`, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository",
           )
         },
         branchHead: noBranchHead,

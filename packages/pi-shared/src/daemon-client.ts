@@ -792,7 +792,13 @@ export function createLegionDaemonClient(
       post(
         "/legion/v1/claims/task",
         LegionClaimTaskRequest,
-        LegionClaimTaskResponse,
+        LegionClaimTaskResponse.refine(
+          (answer) =>
+            "bootToken" in input
+              ? answer.task === "" && answer.deliveryId === input.deliveryId
+              : answer.task !== "" || answer.deliveryId === undefined,
+          "the task answer must match the worker or launcher request"
+        ),
         input,
         options?.signal
       ),

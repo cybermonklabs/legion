@@ -87,6 +87,7 @@ type Runtime struct {
 	controllerSlackChannels                  []string
 	agent                                    []string
 	setup                                    []string
+	plugins                                  *runtime.PluginInstall
 	testPostgres                             bool
 	bootTimeout                              time.Duration
 	registrationIntervals                    int
@@ -383,7 +384,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
-		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
+		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, pauseStopCovers: opts.PauseStopCovers, pauseStopKept: opts.PauseStopKept,
 		launchMarkRefused: opts.LaunchMarkRefused, launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
@@ -815,6 +816,10 @@ func (r *Runtime) sandboxNamesClaim(token claim.Token, name string) bool {
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 
 func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+	return r.stopRole(ctx, loc, func(s runtime.SandboxLocator) shimwire.LauncherStop { return r.stopFrame(s.Generation) })
+}
+
+func (r *Runtime) stopRole(ctx context.Context, loc runtime.Locator, frame func(runtime.SandboxLocator) shimwire.LauncherStop) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
 	}
@@ -849,7 +854,7 @@ func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 	}
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
+	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, frame(*loc.Sandbox)); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)
@@ -887,6 +892,17 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 	}
 }
 
+const issueRoleReleaseGrace = 3 * time.Second
+
+func (r *Runtime) releaseStop(s runtime.SandboxLocator) shimwire.LauncherStop {
+	stop := r.stopFrame(s.Generation)
+	if s.Container == runtime.IssuePodContainer {
+		stop.ID = "release-" + stop.ID
+		stop.GraceMs = min(stop.GraceMs, int(issueRoleReleaseGrace.Milliseconds()))
+	}
+	return stop
+}
+
 const daemonSuspendedAct = "the daemon suspended the pod's sandbox"
 
 const daemonDeletedAct = "the daemon deleted the pod's sandbox"
@@ -917,7 +933,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 		return err
 	}
 	if k.Locator != nil {
-		if err := r.Suspend(ctx, *k.Locator); err != nil {
+		if err := r.stopRole(ctx, *k.Locator, r.releaseStop); err != nil {
 			return err
 		}
 	}
@@ -1049,6 +1065,12 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 		return work, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
 		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
+	case err != nil && refusedSideHeadWidth(err.Error()):
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
+		if fallbackErr != nil {
+			return work, fmt.Errorf("read %s's workspace over %s: %w; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
+		}
+		return work, nil
 	case err != nil:
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}

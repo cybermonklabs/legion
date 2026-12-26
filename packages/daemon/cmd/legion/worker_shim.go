@@ -50,6 +50,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.BoolVar(&given.warmCodegraph, "warm-codegraph", false, "once Oh My Pi has started, build the CodeGraph index of the workspace LEGION_WORKSPACE names, in the background (for a launch in the issue pod's shared copy with no other live session in that copy)")
 	flags.BoolVar(&given.taskScope, shimwire.TaskScopeFlag, false, "report when the shim has ended everything in the task process scope")
 	flags.BoolVar(&given.reapOrphans, shimwire.ReapOrphansFlag, false, "become the child subreaper of everything this shim starts and reap their orphans (Linux; the controller pod's launcher passes it when no role-init is above the shim, internal/shim's Config.ReapOrphans)")
+	flags.BoolVar(&given.freezeWriters, shimwire.FreezeWritersFlag, false, "stop every process this shim's worker started before ending the worker (every tmux pane's shim)")
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
@@ -110,7 +111,7 @@ type workerShimFlags struct {
 	connect, bootTokenFile, providerEnvDir, path, dir, keyDir, tokenFile, agentSecretsBin string
 	sessionEvidenceID                                                                     string
 	taskScope                                                                             bool
-	warmCodegraph, reapOrphans                                                            bool
+	warmCodegraph, reapOrphans, freezeWriters                                             bool
 	stopGrace                                                                             time.Duration
 }
 
@@ -183,6 +184,7 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		StopGrace:         given.stopGrace,
 		ReapOrphans:       given.reapOrphans,
 		TaskScope:         given.taskScope,
+		FreezeWriters:     given.freezeWriters,
 		SessionEvidenceID: given.sessionEvidenceID,
 	}
 	if given.warmCodegraph {

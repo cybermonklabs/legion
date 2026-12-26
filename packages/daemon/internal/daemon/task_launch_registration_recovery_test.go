@@ -246,7 +246,7 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 	if _, _, err := createPinnedForTest(t, architects, ctx, supervise.Claim{
 		Token: architect, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleArchitect,
 		State: supervise.StateWorking, Session: architectSession,
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the working architect: %v", err)
 	}
 	listener := newNoticeListener()

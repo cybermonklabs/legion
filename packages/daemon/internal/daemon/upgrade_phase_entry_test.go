@@ -448,7 +448,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 		PluginContract: 24,
 	}
 	t.Cleanup(sup.stop)
-	machine, _, err := createPinnedForTest(t, sup, ctx, held, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, held)
 	if err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}

@@ -32,13 +32,25 @@ import (
 const invalidOperatorToken = "Invalid operator token"
 
 type SpawnRequest struct {
-	Tree     string     `json:"tree"`
-	Issue    string     `json:"issue"`
-	Role     claim.Role `json:"role"`
-	Prompt   string     `json:"prompt,omitempty"`
-	Task     string     `json:"task,omitempty"`
-	PlanTask string     `json:"planTask,omitempty"`
+	Tree  string     `json:"tree"`
+	Issue string     `json:"issue"`
+	Role  claim.Role `json:"role"`
+	// OldPrompt is the `prompt` of a client from before this entry, the role prompt it asked the
+	// claim to launch on. The daemon reads nothing from it: the claim launches on the prompt the
+	// daemon composes, and PromptNotReadHeader says so.
+	OldPrompt string `json:"prompt,omitempty"`
+	Task      string `json:"task,omitempty"`
+	PlanTask  string `json:"planTask,omitempty"`
 }
+
+// PromptNotReadHeader is the response header of a spawn whose body carried `prompt`
+// (SpawnRequest.OldPrompt), holding promptNotRead. It rides a header rather than a key of the
+// body because the client that sends `prompt` decodes the answer strictly and would refuse a key
+// it does not know after its claim launched.
+const PromptNotReadHeader = "Legion-Prompt-Not-Read"
+
+const promptNotRead = "the daemon composes every claim's role prompt, from Legion's role parts, the issue's plan " +
+	"and the repository's .legion/roles, and read nothing from this request's prompt"
 
 type DeliverRequest struct {
 	Task string `json:"task"`
@@ -178,7 +190,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	m, release, created, err := s.supervisor.Create(ctx, c, req.Prompt)
+	m, release, created, err := s.supervisor.Create(ctx, c)
 	if err != nil {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
@@ -214,6 +226,10 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	s.operatorDone(r, token)
+	if req.OldPrompt != "" {
+		s.log.Info("api: a spawn's prompt was not read; the claim launches on the composed role prompt", "claim", token)
+		w.Header().Set(PromptNotReadHeader, promptNotRead)
+	}
 	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
 }
 
