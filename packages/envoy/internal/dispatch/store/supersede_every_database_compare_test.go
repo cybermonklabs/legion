@@ -67,6 +67,9 @@ func newSupersedeCopies(t *testing.T) *supersedeCopies {
 
 func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, entries map[string]supersedecases.Entry, copies *supersedeCopies) error {
 	t.Helper()
+	stage := supersedeReplayStage(t, "", "load-plan-seed")
+	observe := supersedeReplayObserve(t, copies)
+	defer observe()
 	set, err := pgmigrate.LoadBuilt(files, "migrations")
 	if err != nil {
 		return err
@@ -124,6 +127,8 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 	}
 	prefix := migrationSubset(t, files, func(v int) bool { return prefixVersions[v] })
 	seeded := supersedeSeededDatabase(t, ctx, prefix)
+	stage(nil)
+	stage = supersedeReplayStage(t, "", "histories")
 	mixes := supersedeMixes(pairs)
 	mixes = append(mixes, slices.Clone(mixes[0]))
 
@@ -153,6 +158,9 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 		})
 	}
 	wg.Wait()
+	stage(nil)
+	stage = supersedeReplayStage(t, "", "comparison-writes-final-state")
+	defer func() { stage(nil) }()
 	if t.Failed() {
 		return fmt.Errorf("a supersede history failed before publishing its comparison database")
 	}
@@ -433,6 +441,8 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 	t.Helper()
 	store := database.store
 	history := supersedeHistoryName(pairs, skipped)
+	started := supersedeReplayStage(t, history, "history")
+	defer func() { started(nil) }()
 	recorded, err := store.prepareVersionTable(ctx, set)
 	if err != nil {
 		return history, err
@@ -482,19 +492,24 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 				}
 			}
 		}
+		migrating := supersedeReplayStage(t, history, "migration "+m.Name)
 		if err := store.applyMigration(ctx, set, m); err != nil {
+			migrating(err)
 			if preN != nil {
 				supersedeDiscard(t, preN)
 			}
 			return history, fmt.Errorf("apply %s: %w", m.Name, err)
 		}
+		migrating(nil)
 		label := m.Name
 		for _, pair := range pairs {
 			if m.Version == pair.old.Version {
 				label = pair.next.Name
 			}
 		}
+		readingEvent := supersedeReplayStage(t, history, "event "+m.Name)
 		event, err := supersedeMigrationEvent(ctx, store.Pool, m.Version, label)
+		readingEvent(err)
 		if err != nil {
 			return history, err
 		}
