@@ -392,7 +392,56 @@ jobs:
       - wait: free-disk
 
       - name: Report free space before build
-        run: df -h /
+        continue-on-error: true
+        env:
+          DISK_SAMPLE: before build
+        run: &runner-disk-census |
+          blocks=$(df -h /) || blocks="Root filesystem block counts unavailable."
+          inodes=$(df -i /) || inodes="Root filesystem inode counts unavailable."
+          inode_status=$(awk 'NF >= 5 && $(NF-4) ~ /^[1-9][0-9]*$/ && $(NF-2) == "0" {
+            print "Root filesystem has no free inodes."
+          }' <<< "$inodes")
+
+          # Read the output base from the test-log path already recorded by Bazel. Do not
+          # contact its server after the build: it may have stopped or be unable to write.
+          output_base=
+          if [[ -s "$RUNNER_TEMP/testlogs-path" ]]; then
+            testlogs=$(<"$RUNNER_TEMP/testlogs-path")
+            case "$testlogs" in
+              /*/execroot/*/bazel-out/*/testlogs) output_base=${testlogs%/execroot/*} ;;
+            esac
+          fi
+          measure() {
+            local label=$1 path=$2 usage
+            shift 2
+            # Depth zero limits the output, not the walk. Bound the walk separately.
+            if [[ -n "$path" ]] && usage=$("$@" timeout -k 1s 4s du -x -B1 --max-depth=0 -- "$path" 2>/dev/null); then
+              printf '%s\t%s (%s)\n' "${usage%%$'\t'*}" "$label" "$path"
+            else
+              printf -- '-\t%s (%s; size unavailable)\n' "$label" "${path:-path unknown}"
+            fi
+          }
+          sizes=$(
+            {
+              measure 'Bazel output base' "$output_base"
+              measure 'Bazel test sandbox' /mnt/legion-bazel-sandbox
+              # The runner's work directory contains the isolated Docker daemon's root-owned data.
+              measure 'Runner work directory' "${RUNNER_TEMP%/*}" sudo -n
+              measure 'Runner home cache' "$HOME/.cache"
+            } | sort -nr | numfmt --field=1 --to=iec-i --suffix=B --invalid=ignore
+          )
+          report=$(printf '%s\n\n%s\n%s\n\n%s\n%s\n' "$blocks" "$inodes" "$inode_status" \
+            'Directory totals (largest first; nested paths overlap):' "$sizes")
+          annotation=${report//%/%25}
+          annotation=${annotation//$'\r'/%0D}
+          annotation=${annotation//$'\n'/%0A}
+          printf '::notice title=Runner disk usage %s::%s\n' "$DISK_SAMPLE" "$annotation"
+          # The summary is separate from job logs and artifacts, but its file write can still fail.
+          if ! printf '### Runner disk usage %s\n\n```text\n%s\n```\n' "$DISK_SAMPLE" "$report" \
+              >> "$GITHUB_STEP_SUMMARY"; then
+            printf '::warning::Could not write the runner disk usage summary %s; use its check annotation.\n' "$DISK_SAMPLE"
+          fi
+        working-directory: .
 
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
@@ -441,6 +490,14 @@ jobs:
           # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
           # the complete selection above.
           if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+
+      - name: Report free space after build
+        if: always()
+        continue-on-error: true
+        env:
+          DISK_SAMPLE: after build
+        run: *runner-disk-census
+        working-directory: .
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
