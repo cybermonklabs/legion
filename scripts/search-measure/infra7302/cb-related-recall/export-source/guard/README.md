@@ -70,7 +70,16 @@ A child or timeout raw nonzero status is not replaced with a guard-specific stat
 If the raw timeout exit is zero but the guard refuses the run, only the wrapper exit becomes `70`; raw zero remains recorded.
 A timeout that kills the recorder can leave the exporter raw exit unknown (`null`), never invented.
 The `ownership` object retains ended/raced identity evidence (`pid`, procfs `start`, parent/group, classification, exit basis, pidfd errno and supervision/teardown phase), unverified identities and errno categories, unresolved identities, adopted reap count and discovery/teardown errors.
-`supervisor_error` records the initiating exception type and errno separately from both raw wait statuses and the guard reason.
+`supervisor_error` records the initiating exception type and errno, a source-defined operation and a bounded `site`, separately from both raw wait statuses and the guard reason.
+The handler snapshots these plain values before teardown; later discovery, signaling or finalization errors remain in the existing ownership error records and cannot replace the initiating attribution.
+The operation is one of `OwnedRun.__init__`, `OwnedRun.discover`, `time.monotonic`, `OwnedRun.raw_exit`, `directory_size`, `supervision`, `OwnedRun.remaining`, `OwnedRun.ownership_failed`, `OwnedRun.signal_owned`, `OwnedRun.drained`, `OwnedRun.finish`, `OwnedRun.evidence` or `time.sleep`.
+It names the active supervisor operation, not an inferred cause inside the called function.
+The site contains only `function` and integer `line` from the deepest allowed frame in the initiating exception's own traceback.
+An unknown site is exactly `{"function": null, "line": null}`.
+The allowlist pins the original code objects and module globals, not a frame's claimed filename or function name: `directory_size`, `read_process_stat`, `process_stat`, `process_tgid`, `children_of`, `run_attempt`, and `OwnedRun.__init__`, `note_error`, `ended_basis`, `note_ended`, `note_pending`, `thread_owner`, `track`, `current`, `reap_adopted`, `discover`, `remaining`, `drained`, `ownership_failed`, `raw_exit`, `signal_owned`, `evidence` and `finish` (each method identifier includes `OwnedRun.`).
+Nested comprehension/generator code, fixture replacements and foreign functions are not allowed frames.
+No exception message, source text, filename, chain, frame object, local/global value or procfs content is serialized by this projection.
+The exact guard, fixture and README hashes remain in the existing `launch.json` source identities and in the proof's before/after identity comparison; a site line is meaningful only with that guard identity.
 `ownership.threads` records verified nonleader membership with task ID/start, owning TGID/start, parent/group, phase and `thread-covered-by-owned-pidfd` classification.
 
 Qualification requires observed timeout and exporter zero exits, no guard reason, the matching source identities, a complete adjacent receipt, exact corpus bytes/hash and an independent issue/pair/direction census.
@@ -86,8 +95,9 @@ Storage, create-only upload/read-back, database load, census/baseline and recall
 All commands below are for a parent to run after source review; none is an observed result of source preparation.
 Use a fresh proof destination.
 The proof obtains no credentials and never launches the installed real proxy or accepted exporter.
-It uses a synthetic Unix HTTP server, the real external timeout/prlimit binaries, a tiny Bash entrypoint and owned local Python children.
-Its threshold changes exist only on the explicit synthetic fixture route and can only lower mechanism caps.
+The existing lifecycle selections use a synthetic Unix HTTP server, the real external timeout/prlimit binaries, a tiny Bash entrypoint and owned local Python children.
+The separately selected identity fixture below starts no HTTP server, socket transport, exporter or corpus.
+Threshold changes exist only on explicit synthetic fixture routes and can only lower mechanism caps.
 Admission thresholds and one-second sampling remain fixed; synthetic availability readings are labeled fixtures, not measurements.
 The outer real pod lock serializes the proof, while per-case private locks permit direct lock-lifetime observations without recursively acquiring the pod lock.
 
@@ -182,6 +192,132 @@ Case-level `thread-rejection-fault.json` records real/altered membership observa
 Selected `results.json` records its explicit selection, `retained_21_reattested: false` and `accepted_exporter_matrix_executed: false`.
 Use a fresh destination for each command and retain complete stdout, stderr and real exit codes, including expected control exit 1.
 An individual new case can also be selected with `--case <thread-case> --output <fresh-destination>`.
+
+### Selected supervisor-attribution proof
+
+`--attribution-only` selects only the existing `pidfd-teardown-exit` and `pidfd-teardown-discovery-error` cases.
+It adds no default case and does not reattest the retained 21-case lifecycle or accepted exporter composite evidence.
+The original failed guard identity `ada2b9f0d36285b244f3229c7bff71d82af3b58aafb6208547c1a51d0cc178b0` and consumed `run.41_puawi` receipts remain separate, unchanged evidence.
+The new diagnostics neither reconstruct nor repair that attempt's unproved `ValueError`.
+
+Both cases retain the real owned racer, thread coverage, ended-identity evidence, raw leader/exporter/wrapper comparisons, refused publication, descendant drain, lock finalization, inherited limits and unrelated-process assertions.
+The expected initiating operation is `directory_size`; the expected site is `run_attempt` at its `directory_size(root)` call, whose exact line is derived independently from the current guard AST.
+The fixture's deeper `measure` frame is excluded.
+The discovery-error case then raises a different teardown `RuntimeError` and requires the original `ValueError`, operation and site to survive unchanged.
+Exception messages and locals carry a synthetic sentinel that must be absent from metadata and captured stdout/stderr.
+Additional projection checks within these same selections call the real `process_stat`/`read_process_stat` stack with synthetic text, require its deepest `read_process_stat` frame, and require an unknown site for a foreign function compiled with the guard filename, function name and module globals.
+They retain no message or traceback object.
+
+Parent-only selected proof and sensitivity controls — NOT RUN:
+
+```bash
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --attribution-only --output /legion/scratch/tmp/a59-v311-attribution-selected
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --attribution-control missing-site --output /legion/scratch/tmp/a59-v311-attribution-missing-control
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --attribution-control wrong-line --output /legion/scratch/tmp/a59-v311-attribution-wrong-control
+```
+
+Use new immediate-child destinations if any named destination already exists; never reuse an attempt directory.
+The selected proof is expected to exit 0.
+The controls each select only `pidfd-teardown-exit` and alter an in-memory copy of the production projection, never a source file.
+`missing-site` disables frame acceptance and is expected to exit 1 with `error_type: AssertionError` and exactly `attribution-initiating-site-missing`.
+`wrong-line` increments only the selected traceback line and is expected to exit 1 with `error_type: AssertionError` and exactly `attribution-initiating-site-wrong`.
+Any different nonzero exit is not attribution sensitivity evidence.
+The controls run all shared raw-status, refusal, lifecycle, unrelated-process, source-identity and sentinel-leakage checks before the specific attribution assertion.
+Case-level `attribution-check.json` records expected and observed attribution plus the shared lifecycle/raw observations before the expected control assertion.
+Successful cases also write `attribution-projection-check.json` for deepest-frame and unknown-site controls.
+Each control writes `attribution-control.json` with its mutation and `production_file_changed: false`.
+The selected `results.json` names its explicit selection and retains `retained_21_reattested: false` and `accepted_exporter_matrix_executed: false`.
+Retain the full command, stdout, stderr and actual exit for each invocation, including expected control exit 1.
+
+These commands keep wall 8 seconds, KILL grace 0.3 seconds, one-second sampling, the existing per-case 15-second wait and 8-second termination wait, all inherited limits and the outer pod lock.
+No full lifecycle suite, exporter composite, live proxy/export, credential access or private corpus read is part of these selections.
+
+### Selected local procfs identity diagnosis
+
+`--identity-only` selects 14 local diagnostic cases and no retained lifecycle or exporter matrix.
+The production guard is unchanged at SHA-256 `16a99b0e827b81b0fe10311649d61316c65b0a1f73e7e5fcb3628d1d250e38a0`.
+This fixture does not repair its identity refusal or qualify a corpus.
+The consumed plan313 attempt remains failed and unqualified; neither injected inconsistencies nor a consistent local run establish its cause.
+
+Each case uses the existing isolated `run_attempt` supervisor, which enables subreaping before it starts any children.
+The real timeout leads a thread-free local launcher and one owned Python helper with exactly one worker thread.
+The launcher reuses the manifest's empty environment and production `prlimit` prefix for that helper, without starting the proxy server, recorder, exporter or census.
+The adopted-exit cases let the launcher exit after readiness; the real helper is then adopted and reaped by `OwnedRun`.
+All other cases retain the launcher until its helper exits.
+
+Three owned FIFOs carry ready, thread-release, process-release and exit acknowledgements.
+They live in a fresh mode-700 `/tmp/a59-identity-*` directory because the issue volume's mount disables FIFO opens.
+Only that directory and its three exact paths are removed after the attempt's verified drain.
+The helper's native TID must differ from its PID.
+The fixture checks its real membership-path stat against its top-level stat, then deterministically adds that real thread to its current parent's child enumeration.
+Real `OwnedRun.discover`, process pidfds, membership checks, start-time checks and adopted reaping remain in use.
+No successful pidfd, stat identity, exit or wait status is fabricated.
+
+| Case | Selected owned status boundary |
+| --- | --- |
+| `identity-valid` | Real leader and nonleader reads through `track` and both `thread_owner` checks; require verified thread coverage. |
+| `identity-pid-missing` | Remove only `Pid` at the thread's `track` read. |
+| `identity-pid-mismatch` | Change only `Pid` at that boundary; the requested task stays real and alive. |
+| `identity-tgid-missing` | Remove only `Tgid` at that boundary. |
+| `identity-tgid-zero` | Set only `Tgid` to zero at that boundary. |
+| `identity-tgid-negative` | Set only `Tgid` to a negative value at that boundary. |
+| `identity-status-disappeared` | Raise one test-only status-read ENOENT for that live task; require fail-closed unverified ownership, not a fabricated end. |
+| `identity-nonnumeric` | Substitute one nonnumeric `Tgid`; require the real integer-parser failure, distinct from the explicit identity refusal. |
+| `identity-owner-refusal` | Mismatched `Pid` at `thread_owner`'s real owning-leader status read. |
+| `identity-member-refusal` | Mismatched `Pid` at `thread_owner`'s post-pin member status read. |
+| `identity-adopted-valid` | Real status and independent WNOWAIT observation before the real adopted-helper reap. |
+| `identity-adopted-refusal` | One mismatched `Pid` at that adopted-exit boundary; teardown must still verify and reap the real exit. |
+| `identity-thread-exit` | Release the worker after the real candidate stat and before its status read, acknowledge through the pipe, then read real procfs once. |
+| `identity-process-exit` | Release the helper at the corresponding leader stat/status boundary, acknowledge through the pipe, then read real procfs once. |
+
+Status substitution applies once, only to the selected owned PID/TID, caller and status path.
+Every other identity and read remains real.
+The injected text is never retained.
+The diagnostic retains only fixed caller/role/source/phase/branch labels, requested-identity match/mismatch, field missing/zero/negative/positive/nonnumeric classes, bounded read counts and verified-ended/pending classifications.
+Duplicate fields, multiple simultaneous defects, an unexpected positive TGID or an unknown caller refuse ambiguity.
+The real guard's existing owned-identity and raw-wait evidence remains separate.
+No full status text, exception message, traceback, local, environment value, credential or unrelated process data is added to diagnostic metadata.
+
+Natural release uses one finite event-synchronized observation per role, not a churn loop.
+A valid read, disappearance, or observed inconsistency is reported as its own branch.
+`identity-check.json` always states `original_attempt_cause: inconclusive`.
+`natural_inconsistency_observed: false` means that this local observation did not reproduce an inconsistent read; it does not rule one out in the consumed attempt.
+An injected inconsistency proves only the selected branch's behavior.
+
+The cases retain wall 8 seconds, KILL grace 0.3 seconds, one-second directory sampling, proof wait 15 seconds and termination wait 8 seconds.
+The helper and worker inherit AS 1,073,741,824 bytes, FSIZE 2,147,483,648 bytes and CORE 0; both soft and hard limits are checked.
+The real timeout leader stays unreaped until signaling and verified drain end.
+The attempt lock stays held through finalization, is checked released afterward, and the unrelated process must survive.
+Independent WNOWAIT leader observation must match the original raw timeout wait; the exporter status must stay `null` because no exporter ran.
+No corpus exists, so every case must remain unqualified even when the raw timeout is zero.
+
+Parent-only final syntax, unchanged production render, selected good fixture and targeted control — NOT RUN:
+
+```bash
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B -c 'import ast,pathlib; p=pathlib.Path("/legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py"); ast.parse(p.read_text(),filename=str(p))'
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/export_guard.py render
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-only --output /legion/scratch/tmp/a59-v314-identity-selected
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-refusal-control --output /legion/scratch/tmp/a59-v314-identity-control
+```
+
+Run serially after writers stop and use fresh immediate-child destinations.
+Expected, not observed: syntax and render exit 0; the selected fixture exits 0 with `cases: 14`, `mode: synthetic-only` and `status: pass`.
+The control selects only `identity-pid-mismatch`.
+It compiles an in-memory copy of `process_tgid` with only its explicit identity-refusal condition disabled for that selected call.
+All nonselected calls still use the original function and all production bytes stay unchanged.
+After shared raw-status, drain, lock, inherited-limit, source-identity and unrelated-survival checks, it must exit 1 with exactly:
+
+```json
+{"error": "identity-refusal-bypassed", "error_type": "AssertionError", "status": "fail"}
+```
+
+Any other nonzero result is not fault-sensitivity evidence.
+`identity-check.json` must retain `identity_safety_observed: false` and `control_failure: identity-refusal-bypassed`.
+Successful selections write `results.json` with the explicit case names, `retained_21_reattested: false` and `accepted_exporter_matrix_executed: false`.
+Individual cases remain selectable with `--case <identity-case>`.
+Existing default, ownership, thread-rejection and attribution selections are unchanged.
+Retain exact commands, complete stdout/stderr and original exit codes for independent assessment.
+Do not run the original 21-case lifecycle or 34-case exporter composite for this extension.
 
 Source checks, separate from lifecycle execution and still serialized:
 

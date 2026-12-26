@@ -10,12 +10,14 @@ import json
 import os
 from pathlib import Path
 import resource
+import select
 import signal
 import socketserver
 import subprocess
 import sys
 import threading
 import textwrap
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -26,12 +28,32 @@ EXPORTER_SHA = '4ec211e58b8e7368c92f3f240527bfbd799e370d3c12f5d24cc493f35ec97112
 HELPER_SHA = '86012313373d01da10d32f81b40c27ea3251234b727c2999535deccaadd54914'
 BODY = b'SYNTHETIC_RESPONSE_BODY_MUST_NOT_PRINT'
 PROXY_MARKER = 'SYNTHETIC_PROXY_ENV_MUST_NOT_REACH_CHILD'
+DIAGNOSTIC_SENTINEL = 'SYNTHETIC_EXCEPTION_MESSAGE_AND_LOCAL_MUST_NOT_PRINT'
 OWNERSHIP_CASES = (
     'pidfd-exit-before-track', 'pidfd-enoent-ended', 'pidfd-enoent-live',
     'pidfd-permission-live', 'pidfd-enoent-unknown', 'pidfd-facility-live',
     'pidfd-teardown-exit', 'pidfd-teardown-discovery-error',
 )
 THREAD_REJECTION_CASES = ('thread-membership-rejected', 'thread-owner-pin-rejected')
+ATTRIBUTION_CASES = ('pidfd-teardown-exit', 'pidfd-teardown-discovery-error')
+IDENTITY_CASES = {
+    'identity-valid': ('track', 'thread', 'real'),
+    'identity-pid-missing': ('track', 'thread', 'pid-missing'),
+    'identity-pid-mismatch': ('track', 'thread', 'pid-mismatch'),
+    'identity-tgid-missing': ('track', 'thread', 'tgid-missing'),
+    'identity-tgid-zero': ('track', 'thread', 'tgid-zero'),
+    'identity-tgid-negative': ('track', 'thread', 'tgid-negative'),
+    'identity-status-disappeared': ('track', 'thread', 'status-disappeared'),
+    'identity-nonnumeric': ('track', 'thread', 'nonnumeric'),
+    'identity-owner-refusal': ('thread_owner', 'leader', 'pid-mismatch'),
+    'identity-member-refusal': ('thread_owner', 'thread', 'pid-mismatch'),
+    'identity-adopted-valid': ('reap_adopted', 'leader', 'real'),
+    'identity-adopted-refusal': ('reap_adopted', 'leader', 'pid-mismatch'),
+    'identity-thread-exit': ('track', 'thread', 'thread-exit'),
+    'identity-process-exit': ('track', 'leader', 'process-exit'),
+}
+IDENTITY_REFUSALS = {'pid-missing', 'pid-mismatch', 'tgid-missing', 'tgid-zero', 'tgid-negative'}
+IDENTITY_GUARD_SHA = '16a99b0e827b81b0fe10311649d61316c65b0a1f73e7e5fcb3628d1d250e38a0'
 
 
 def write_json(path, value):
@@ -142,7 +164,8 @@ def install_ownership_fault(guard, scenario, case):
                 raise RuntimeError('owned racer did not reach the arming barrier') from error
             if scenario.startswith('pidfd-teardown-'):
                 (root / 'teardown-requested').touch(mode=0o600)
-                raise ValueError('synthetic supervisor failure after owned racer arming')
+                private_local = DIAGNOSTIC_SENTINEL
+                raise ValueError('synthetic supervisor failure after owned racer arming: ' + private_local)
         return real_size(root)
 
     def open_pidfd(pid, flags):
@@ -199,7 +222,8 @@ def install_ownership_fault(guard, scenario, case):
         if scenario == 'pidfd-teardown-discovery-error' and owned.phase == 'teardown' and not discovery_failed:
             discovery_failed = True
             write_json(case / 'discovery-error-injected.json', {'pid': owned.leader})
-            raise RuntimeError('synthetic teardown discovery failure')
+            private_local = DIAGNOSTIC_SENTINEL
+            raise RuntimeError('synthetic teardown discovery failure: ' + private_local)
 
     def finish(owned):
         ended = os.waitid(os.P_PID, owned.leader, os.WEXITED | os.WNOHANG | os.WNOWAIT)
@@ -221,6 +245,113 @@ def install_ownership_fault(guard, scenario, case):
     guard.process_stat = process_stat
     guard.children_of = children_of
     return restore
+
+
+def attribution_control(guard, mutation, case):
+    tree = ast.parse(textwrap.dedent(inspect.getsource(guard.guard_exception_site)))
+    loops = [node for node in tree.body[0].body if isinstance(node, ast.While)]
+    branches = [node for node in loops[0].body if isinstance(node, ast.If)] if len(loops) == 1 else []
+    if len(branches) != 1:
+        raise ValueError('attribution control cannot identify the site selection')
+    branch = branches[0]
+    if mutation == 'missing-site':
+        branch.test = ast.Constant(value=False)
+    elif mutation == 'wrong-line':
+        lines = [node for node in ast.walk(branch) if isinstance(node, ast.Attribute) and node.attr == 'tb_lineno']
+        if len(lines) != 1:
+            raise ValueError('attribution control cannot identify the selected line')
+        line = lines[0]
+        for node in ast.walk(branch):
+            if isinstance(node, ast.Dict):
+                for index, value in enumerate(node.values):
+                    if value is line:
+                        node.values[index] = ast.BinOp(left=line, op=ast.Add(), right=ast.Constant(value=1))
+    else:
+        raise ValueError('unknown attribution control')
+    ast.fix_missing_locations(tree)
+    namespace = {}
+    exec(compile(tree, '<synthetic-attribution-control>', 'exec'), vars(guard), namespace)
+    write_json(case / 'attribution-control.json', {'mutation': mutation, 'production_file_changed': False})
+    return namespace['guard_exception_site']
+
+
+def assert_attribution(case, root, name, outcome):
+    import export_guard as guard
+    tree = ast.parse((HERE / 'export_guard.py').read_text())
+    run = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'run_attempt')
+    calls = [node for node in ast.walk(run) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == 'directory_size']
+    if len(calls) != 1:
+        raise AssertionError('attribution proof cannot identify the initiating guard call')
+    expected = {'operation': 'directory_size', 'type': 'ValueError', 'errno': None,
+                'site': {'function': 'run_attempt', 'line': calls[0].lineno}}
+    observed = outcome['supervisor_error']
+    captured = ((case / 'stdout.json').read_bytes() + (case / 'stderr.bin').read_bytes()
+                + (root / 'guard-result.json').read_bytes() + json.dumps(outcome, sort_keys=True).encode())
+    if DIAGNOSTIC_SENTINEL.encode() in captured:
+        raise AssertionError('attribution-private-sentinel-leaked')
+    if not isinstance(observed, dict) or set(observed) != set(expected):
+        raise AssertionError('attribution-metadata-fields-differ')
+    if {key: observed[key] for key in ('operation', 'type', 'errno')} != {
+            key: expected[key] for key in ('operation', 'type', 'errno')}:
+        raise AssertionError('attribution-initiating-operation-or-error-replaced')
+    site = observed['site']
+    if not isinstance(site, dict) or set(site) != {'function', 'line'}:
+        raise AssertionError('attribution-site-fields-differ')
+    failure = ('attribution-initiating-site-missing' if site['function'] is None or site['line'] is None else
+               'attribution-initiating-site-wrong' if site != expected['site'] or type(site['line']) is not int else None)
+    if name == 'pidfd-teardown-discovery-error' and not any(
+            item == {'operation': 'discover', 'type': 'RuntimeError', 'errno': None, 'phase': 'teardown'}
+            for item in outcome['ownership']['teardown_errors']):
+        raise AssertionError('attribution-later-teardown-error-not-observed')
+    write_json(case / 'attribution-check.json', {
+        'expected': expected, 'observed': observed, 'specific_attribution_observed': failure is None,
+        'sentinel_absent': True, 'later_teardown_error_observed': name == 'pidfd-teardown-discovery-error',
+        'raw_timeout_returncode': outcome['raw_timeout_returncode'],
+        'raw_exporter_returncode': outcome['raw_exporter_returncode'], 'wrapper_exit': outcome['wrapper_exit'],
+        'owned_children_remaining': outcome['owned_children_remaining'],
+        'lock_held_at_finalization': outcome['lock_held_at_finalization'],
+        'unrelated_survived': True, 'control_failure': failure,
+    })
+    if failure is not None:
+        raise AssertionError(failure)
+
+    class SyntheticStat:
+        def read_text(self):
+            private_local = DIAGNOSTIC_SENTINEL
+            return '0 (synthetic) S ' + private_local + ' 0 ' + '0 ' * 18
+
+    real_path = guard.Path
+    guard.Path = lambda *_: SyntheticStat()
+    try:
+        try:
+            guard.process_stat(0)
+        except ValueError as error:
+            nested = guard.guard_exception_site(error)
+        else:
+            raise AssertionError('attribution nested-frame input did not raise')
+    finally:
+        guard.Path = real_path
+    read_stat = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'read_process_stat')
+    returned = next(node for node in read_stat.body if isinstance(node, ast.Return))
+    if nested != {'function': 'read_process_stat', 'line': returned.lineno}:
+        raise AssertionError('attribution-deepest-guard-frame-wrong')
+    namespace = {}
+    exec(compile('def read_process_stat():\n    private_local = ' + repr(DIAGNOSTIC_SENTINEL)
+                 + '\n    raise ValueError(private_local)\n', guard.__file__, 'exec'), vars(guard), namespace)
+    try:
+        namespace['read_process_stat']()
+    except ValueError as error:
+        unknown = guard.guard_exception_site(error)
+    else:
+        raise AssertionError('attribution foreign-frame input did not raise')
+    if unknown != {'function': None, 'line': None}:
+        raise AssertionError('attribution-foreign-frame-accepted')
+    if DIAGNOSTIC_SENTINEL in json.dumps({'nested': nested, 'unknown': unknown}):
+        raise AssertionError('attribution-projection-private-sentinel-leaked')
+    write_json(case / 'attribution-projection-check.json', {
+        'deepest_guard_site': nested, 'foreign_same_filename_name_and_globals_site': unknown, 'sentinel_absent': True,
+    })
 
 
 def thread_rejection_bypass(guard, scenario, case):
@@ -429,6 +560,461 @@ def assert_thread_rejection(case, root, name, outcome, code):
         raise AssertionError(failure)
 
 
+def identity_pipe_read(descriptor, expected, seconds=5):
+    if not select.select([descriptor], [], [], seconds)[0] or os.read(descriptor, 1) != expected:
+        raise RuntimeError('identity-pipe-barrier-failed')
+
+
+def identity_wait(predicate, reason):
+    try:
+        return wait_for(predicate)
+    except AssertionError as error:
+        raise RuntimeError(reason) from error
+
+
+def identity_helper(root, pipe_root):
+    descriptors = {name: os.open(pipe_root / name, os.O_RDWR | os.O_NONBLOCK)
+                   for name in ('thread', 'process', 'events')}
+    try:
+        main_limits = limits_record()
+
+        def worker():
+            tid = threading.get_native_id()
+            if tid == os.getpid():
+                raise RuntimeError('identity-helper-thread-not-distinct')
+            write_json(root / 'identity-ready.json', {
+                'pid': os.getpid(), 'tid': tid, 'limits': main_limits, 'worker_limits': limits_record(),
+            })
+            os.write(descriptors['events'], b'R')
+            identity_pipe_read(descriptors['thread'], b'T', seconds=8)
+            os.write(descriptors['events'], b'T')
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        identity_pipe_read(descriptors['process'], b'P', seconds=8)
+        if thread.is_alive():
+            os.write(descriptors['thread'], b'T')
+        thread.join(timeout=2)
+        if thread.is_alive():
+            raise RuntimeError('identity-helper-thread-did-not-end')
+        os.write(descriptors['events'], b'P')
+        return 0
+    finally:
+        for descriptor in descriptors.values():
+            os.close(descriptor)
+
+
+def identity_proxy(words):
+    root = Path(words[2]).parent
+    scenario = words[-1]
+    pipe_root = Path(json.loads((root.parent / 'identity-pipes.json').read_text())['root'])
+    bounded = words[4:]
+    separator = bounded.index('--')
+    command = [*bounded[:separator + 1], PYTHON, '-B', str(HERE / 'lifecycle_proof.py'),
+               '_identity-helper', str(root), str(pipe_root)]
+    write_json(root / 'identity-launch.json', {'launcher_pid': os.getpid(),
+                                             'network_started': False, 'exporter_started': False})
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    wait_for(lambda: (root / 'identity-ready.json').exists())
+    if IDENTITY_CASES[scenario][0] == 'reap_adopted':
+        return 0
+    raw = child.wait()
+    return raw if raw >= 0 else 128 - raw
+
+
+def identity_status_classes(text, requested, leader):
+    fields = {}
+    for line in text.splitlines():
+        name, separator, value = line.partition(':')
+        if separator and name in ('Pid', 'Tgid'):
+            if name in fields:
+                raise RuntimeError('identity-status-ambiguous')
+            fields[name] = value.strip()
+    classes, numbers = {}, {}
+    for name in ('Pid', 'Tgid'):
+        if name not in fields:
+            classes[name] = 'missing'
+            continue
+        try:
+            number = int(fields[name])
+        except ValueError:
+            classes[name] = 'nonnumeric'
+        else:
+            numbers[name] = number
+            classes[name] = 'positive' if number > 0 else 'zero' if number == 0 else 'negative'
+    defects = []
+    if classes['Pid'] == 'nonnumeric' or classes['Tgid'] == 'nonnumeric':
+        defects.append('nonnumeric')
+    if classes['Pid'] == 'missing':
+        defects.append('pid-missing')
+    elif 'Pid' in numbers and numbers['Pid'] != requested:
+        defects.append('pid-mismatch')
+    if classes['Tgid'] in ('missing', 'zero', 'negative'):
+        defects.append('tgid-' + classes['Tgid'])
+    if len(defects) > 1 or numbers.get('Tgid', leader) > 0 and numbers.get('Tgid', leader) != leader:
+        raise RuntimeError('identity-status-ambiguous')
+    branch = defects[0] if defects else 'valid-leader' if requested == leader else 'valid-nonleader'
+    return {'branch': branch, 'pid_field': classes['Pid'], 'tgid_field': classes['Tgid'],
+            'requested_identity': ('missing' if classes['Pid'] == 'missing' else
+                                   'nonnumeric' if classes['Pid'] == 'nonnumeric' else
+                                   'match' if numbers['Pid'] == requested else 'mismatch')}
+
+
+def identity_refusal_control(guard, case):
+    tree = ast.parse(textwrap.dedent(inspect.getsource(guard.process_tgid)))
+    branches = [node for node in tree.body[0].body if isinstance(node, ast.If)]
+    if (len(branches) != 1 or len(branches[0].body) != 1
+            or not isinstance(branches[0].body[0], ast.Raise)):
+        raise ValueError('identity-control-refusal-shape-differs')
+    branches[0].test = ast.Constant(value=False)
+    ast.fix_missing_locations(tree)
+    namespace = {}
+    exec(compile(tree, '<synthetic-identity-refusal-control>', 'exec'), vars(guard), namespace)
+    write_json(case / 'identity-control.json', {
+        'mutation': 'disable-selected-process-tgid-identity-refusal', 'production_file_changed': False,
+    })
+    return namespace['process_tgid']
+
+
+def install_identity_fault(guard, scenario, case, bypass):
+    caller, role, effect = IDENTITY_CASES[scenario]
+    real_path, real_tgid = guard.Path, guard.process_tgid
+    real_discover, real_finish = guard.OwnedRun.discover, guard.OwnedRun.finish
+    real_reap, real_children = guard.OwnedRun.reap_adopted, guard.children_of
+    real_stat = guard.process_stat
+    checked_tgid = identity_refusal_control(guard, case) if bypass else real_tgid
+    # The issue volume disables FIFO opens; only these owned barriers use tmpfs.
+    pipe_root = Path(tempfile.mkdtemp(prefix='a59-identity-', dir='/tmp'))
+    pipes = {}
+    try:
+        for name in ('thread', 'process', 'events'):
+            os.mkfifo(pipe_root / name, 0o600)
+            pipes[name] = os.open(pipe_root / name, os.O_RDWR | os.O_NONBLOCK)
+        write_json(case / 'identity-pipes.json', {'root': str(pipe_root)})
+    except BaseException:
+        for descriptor in pipes.values():
+            os.close(descriptor)
+        for name in ('thread', 'process', 'events'):
+            (pipe_root / name).unlink(missing_ok=True)
+        pipe_root.rmdir()
+        raise
+    target = None
+    owned_now = None
+    reading = None
+    armed = False
+    selected = False
+    thread_released = False
+    process_released = False
+    completion_observed = False
+    starts = {}
+    observations = {'scenario': scenario, 'control_bypass': bypass, 'reads': [], 'read_counts': {},
+                    'selected_read': None, 'adopted_exit_observed': False, 'raw_adopted_returncode': None,
+                    'pipe_thread_release': False, 'pipe_process_release': False}
+    codes = {getattr(guard.OwnedRun, name).__code__: name
+             for name in ('track', 'thread_owner', 'reap_adopted', 'signal_owned')}
+
+    def record():
+        write_json(case / 'identity-fault.json', observations)
+
+    def observe(item):
+        key = '/'.join(str(item[name]) for name in ('caller', 'role', 'source', 'branch', 'phase'))
+        observations['read_counts'][key] = observations['read_counts'].get(key, 0) + 1
+        if len(observations['reads']) < 64:
+            observations['reads'].append(item)
+        if item['selected_boundary']:
+            observations['selected_read'] = item
+        record()
+
+    def release_thread():
+        nonlocal thread_released
+        if not thread_released:
+            os.write(pipes['thread'], b'T')
+            identity_pipe_read(pipes['events'], b'T')
+            thread_released = True
+            observations['pipe_thread_release'] = True
+            record()
+
+    def release_process():
+        nonlocal thread_released, process_released
+        if not process_released:
+            os.write(pipes['process'], b'P')
+            if not thread_released:
+                identity_pipe_read(pipes['events'], b'T')
+                thread_released = True
+            identity_pipe_read(pipes['events'], b'P')
+            process_released = True
+            observations.update(pipe_thread_release=True, pipe_process_release=True)
+            record()
+
+    class IdentityPath(type(Path())):
+        def read_text(self, *args, **kwargs):
+            nonlocal selected
+            if reading is None or self != real_path('/proc', str(reading[1]), 'status'):
+                return real_path.read_text(self, *args, **kwargs)
+            current_caller, requested, current_role = reading
+            boundary = not selected and (current_caller, current_role) == (caller, role)
+            source = 'real'
+            if boundary:
+                selected = True
+                if effect == 'thread-exit':
+                    release_thread()
+                    source = 'natural-exit'
+                elif effect == 'process-exit':
+                    release_process()
+                    source = 'natural-exit'
+                elif effect != 'real':
+                    current = real_stat(requested)
+                    if current is None or current['start'] != starts[requested]:
+                        raise RuntimeError('identity-selected-start-no-longer-matches')
+                    source = 'injected-status'
+            item = {'caller': 'OwnedRun.' + current_caller, 'role': current_role, 'source': source,
+                    'phase': owned_now.phase, 'selected_boundary': boundary}
+            try:
+                text = real_path.read_text(self, *args, **kwargs)
+                if boundary and effect not in ('real', 'thread-exit', 'process-exit'):
+                    baseline = identity_status_classes(text, requested, target['pid'])
+                    if baseline['branch'] != ('valid-leader' if current_role == 'leader' else 'valid-nonleader'):
+                        raise RuntimeError('identity-injection-target-not-consistent')
+                    if effect == 'status-disappeared':
+                        raise FileNotFoundError(errno.ENOENT, 'synthetic-owned-status-disappearance')
+                    changed = []
+                    for line in text.splitlines():
+                        name = line.partition(':')[0]
+                        if (name, effect) in (('Pid', 'pid-missing'), ('Tgid', 'tgid-missing')):
+                            continue
+                        replacement = (str(requested + 1) if name == 'Pid' and effect == 'pid-mismatch' else
+                                       '0' if name == 'Tgid' and effect == 'tgid-zero' else
+                                       '-1' if name == 'Tgid' and effect == 'tgid-negative' else
+                                       'not-an-integer' if name == 'Tgid' and effect == 'nonnumeric' else None)
+                        changed.append(line if replacement is None else name + ':\t' + replacement)
+                    text = '\n'.join(changed) + '\n'
+            except (FileNotFoundError, ProcessLookupError):
+                observe({**item, 'branch': 'status-disappeared', 'pid_field': 'missing',
+                         'tgid_field': 'missing', 'requested_identity': 'missing'})
+                raise
+            observe({**item, **identity_status_classes(text, requested, target['pid'])})
+            return text
+
+    def process_tgid(pid):
+        nonlocal reading
+        if target is None or pid not in (target['pid'], target['tid']):
+            return real_tgid(pid)
+        current_caller = codes.get(sys._getframe(1).f_code)
+        if current_caller is None:
+            raise RuntimeError('identity-status-caller-ambiguous')
+        current_role = 'leader' if pid == target['pid'] else 'thread'
+        previous = reading
+        reading = (current_caller, pid, current_role)
+        try:
+            function = (checked_tgid if bypass and not selected
+                        and (current_caller, current_role) == (caller, role) else real_tgid)
+            return function(pid)
+        finally:
+            reading = previous
+
+    def children_of(pid):
+        children = real_children(pid)
+        if target is not None:
+            current = real_stat(target['tid'])
+            if current is not None and current['ppid'] == pid:
+                children.add(target['tid'])
+        return children
+
+    def snapshot(owned):
+        if target is None:
+            return
+        wanted = target['pid'] if role == 'leader' else target['tid']
+        observations['selected_pending'] = [
+            entry['classification'] for pid, entry in owned.pending.items() if pid == wanted]
+        observations['selected_unverified'] = [
+            entry['classification'] for entry in owned.unverified.values() if entry['pid'] == wanted]
+        observations['selected_ended'] = [
+            entry['classification'] for entry in owned.ended.values() if entry['pid'] == wanted]
+        observations['thread_membership_verified'] = any(
+            entry['tid'] == target['tid'] and entry['tgid'] == target['pid']
+            for entry in owned.threads.values())
+        record()
+
+    def discover(owned):
+        nonlocal target, owned_now, armed, completion_observed
+        owned_now = owned
+        if not armed:
+            armed = True
+            marker = identity_wait(lambda: next(case.glob('run.*/identity-ready.json'), None),
+                                   'identity-helper-ready-boundary-not-reached')
+            target = json.loads(marker.read_text())
+            identity_pipe_read(pipes['events'], b'R')
+            if caller == 'reap_adopted':
+                identity_wait(lambda: owned.raw_exit() is not None, 'identity-launcher-exit-not-observed')
+                identity_wait(lambda: (real_stat(target['pid']) or {}).get('ppid') == os.getpid(),
+                              'identity-helper-not-adopted')
+            leader, member = real_stat(target['pid']), real_stat(target['tid'])
+            member_path = real_path('/proc', str(target['pid']), 'task', str(target['tid']), 'stat')
+            membership = guard.read_process_stat(member_path)
+            if (target['pid'] == target['tid'] or leader is None or member is None or membership is None
+                    or any(membership[key] != member[key] for key in ('ppid', 'pgid', 'start'))
+                    or leader['state'] in ('Z', 'X', 'x') or member['state'] in ('Z', 'X', 'x')):
+                raise RuntimeError('identity-owned-ready-boundary-invalid')
+            starts.update({target['pid']: leader['start'], target['tid']: member['start']})
+            observations.update(ready_identity_distinct=True, real_membership_start_matched=True)
+            record()
+        try:
+            real_discover(owned)
+            if owned.phase == 'supervision' and not completion_observed:
+                release_process()
+                if caller == 'reap_adopted':
+                    identity_wait(lambda: (real_stat(target['pid']) or {}).get('state') in ('Z', 'X', 'x'),
+                                  'identity-adopted-helper-exit-not-observed')
+                else:
+                    identity_wait(lambda: owned.raw_exit() is not None, 'identity-leader-exit-not-observed')
+                real_discover(owned)
+                completion_observed = True
+        finally:
+            snapshot(owned)
+
+    def reap_adopted(owned, pid, current):
+        if (target is not None and pid == target['pid'] and current is not None
+                and current['ppid'] == os.getpid() and current['state'] in ('Z', 'X', 'x')):
+            ended = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if ended is None:
+                raise RuntimeError('identity-adopted-exit-not-observed')
+            observations['raw_adopted_returncode'] = (
+                ended.si_status if ended.si_code == os.CLD_EXITED else -ended.si_status)
+            record()
+        reaped = real_reap(owned, pid, current)
+        if target is not None and pid == target['pid'] and reaped:
+            observations['adopted_exit_observed'] = True
+            record()
+        return reaped
+
+    def finish(owned):
+        ended = os.waitid(os.P_PID, owned.leader, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if ended is None or owned.process.returncode is not None:
+            raise RuntimeError('identity-leader-not-reserved-through-drain')
+        raw = ended.si_status if ended.si_code == os.CLD_EXITED else -ended.si_status
+        returned = real_finish(owned)
+        write_json(case / 'leader-exit-observed.json', {'returncode': raw})
+        return returned
+
+    def restore():
+        guard.Path, guard.process_tgid = real_path, real_tgid
+        guard.OwnedRun.discover, guard.OwnedRun.finish = real_discover, real_finish
+        guard.OwnedRun.reap_adopted, guard.children_of = real_reap, real_children
+        for name, descriptor in pipes.items():
+            os.close(descriptor)
+            (pipe_root / name).unlink()
+        pipe_root.rmdir()
+
+    guard.Path, guard.process_tgid = IdentityPath, process_tgid
+    guard.OwnedRun.discover, guard.OwnedRun.finish = discover, finish
+    guard.OwnedRun.reap_adopted, guard.children_of = reap_adopted, children_of
+    return restore
+
+
+def assert_identity(case, outcome, code, unrelated, output, sources):
+    import export_guard as guard
+    scenario = case.name
+    caller, role, effect = IDENTITY_CASES[scenario]
+    if not outcome['started'] or outcome['root'] is None:
+        raise AssertionError('identity-attempt-not-started')
+    root = Path(outcome['root'])
+    fault = json.loads((case / 'identity-fault.json').read_text())
+    target = json.loads((root / 'identity-ready.json').read_text())
+    launch = json.loads((root / 'identity-launch.json').read_text())
+    if (outcome['owned_children_remaining'] != 0 or not outcome['lock_held_at_finalization']
+            or outcome['ownership']['pending'] or outcome['ownership']['discovery_errors']
+            or outcome['ownership']['teardown_errors']):
+        raise AssertionError('identity-drain-or-lock-finalization-failed')
+    with (case / 'attempt.lock').open('a+b') as probe:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    for pid in (target['pid'], target['tid'], launch['launcher_pid']):
+        assert_dead(pid)
+    expected_limits = {'as': [1073741824, 1073741824],
+                       'fsize': [2147483648, 2147483648], 'core': [0, 0]}
+    if list(root.glob('core')) or list(root.glob('core.*')):
+        raise AssertionError('identity-zero-core-limit-left-a-core-file')
+    if (target['limits'] != expected_limits or target['worker_limits'] != expected_limits
+            or launch['network_started'] or launch['exporter_started']):
+        raise AssertionError('identity-helper-envelope-or-route-differs')
+    if any((root / name).exists() for name in (
+            'corpus.jsonl', 'corpus.jsonl.receipt.json', 'rejected-receipt.json', 'child-result.json',
+            'd.sock', 'transport.json', 'proxy-start.json')):
+        raise AssertionError('identity-fixture-started-transport-or-corpus')
+    observed_raw = json.loads((case / 'leader-exit-observed.json').read_text())['returncode']
+    expected_code = observed_raw if observed_raw >= 0 else 128 - observed_raw
+    if expected_code == 0 and outcome['qualification_errors']:
+        expected_code = 70
+    if (outcome['raw_timeout_returncode'] != observed_raw or outcome['raw_exporter_returncode'] is not None
+            or code != expected_code or outcome['wrapper_exit'] != code
+            or outcome['qualified_corpus'] or outcome['synthetic_qualified']
+            or json.loads((root / 'guard-result.json').read_text()) != outcome):
+        raise AssertionError('identity-raw-status-or-refusal-finalization-differs')
+    if unrelated.poll() is not None or (output / 'unrelated-term.json').exists():
+        raise AssertionError('identity-unrelated-process-did-not-survive')
+    if guard.source_identities() != sources or guard.file_identity(HERE / 'export_guard.py')['sha256'] != IDENTITY_GUARD_SHA:
+        raise AssertionError('identity-source-identities-changed')
+    selected = fault['selected_read']
+    if (not fault.get('ready_identity_distinct') or not fault.get('real_membership_start_matched')
+            or selected is None or selected['caller'] != 'OwnedRun.' + caller or selected['role'] != role):
+        raise AssertionError('identity-selected-owned-boundary-not-exercised')
+    expected_branch = ('valid-leader' if role == 'leader' else 'valid-nonleader') if effect == 'real' else effect
+    natural = effect in ('thread-exit', 'process-exit')
+    if not natural and selected['branch'] != expected_branch:
+        raise AssertionError('identity-selected-branch-differs')
+    expected_source = 'natural-exit' if natural else 'real' if effect == 'real' else 'injected-status'
+    if selected['source'] != expected_source:
+        raise AssertionError('identity-selected-read-source-differs')
+    tree = ast.parse((HERE / 'export_guard.py').read_text())
+    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'process_tgid')
+    refusal_line = next(node.lineno for node in ast.walk(function) if isinstance(node, ast.Raise))
+    numeric_line = next(node.lineno for node in ast.walk(function) if isinstance(node, ast.DictComp))
+    branch = selected['branch']
+    error = outcome['supervisor_error']
+    expected_error = {'operation': 'OwnedRun.discover', 'type': 'ValueError', 'errno': None,
+                      'site': {'function': 'process_tgid',
+                               'line': numeric_line if branch == 'nonnumeric' else refusal_line}}
+    identity_safe = True
+    if branch in IDENTITY_REFUSALS or branch == 'nonnumeric':
+        identity_safe = outcome['guard_reason'] == 'supervisor-error' and error == expected_error
+    elif effect == 'status-disappeared':
+        identity_safe = (outcome['guard_reason'] == 'ownership-unverified' and error is None
+                         and 'live-without-pidfd' in fault['selected_unverified'])
+    elif (error is not None or outcome['guard_reason'] not in (None, 'ownership-unverified')
+            or outcome['guard_reason'] == 'ownership-unverified' and not outcome['ownership']['unverified']):
+        raise AssertionError('identity-natural-or-valid-read-unexpected-failure')
+    if effect == 'real':
+        required = {('OwnedRun.track', 'leader', 'valid-leader'),
+                    ('OwnedRun.track', 'thread', 'valid-nonleader'),
+                    ('OwnedRun.thread_owner', 'leader', 'valid-leader'),
+                    ('OwnedRun.thread_owner', 'thread', 'valid-nonleader')}
+        seen = {(item['caller'], item['role'], item['branch']) for item in fault['reads']}
+        if (not required <= seen or not fault['thread_membership_verified'] or outcome['ownership']['unverified']
+                or outcome['guard_reason'] is not None or error is not None):
+            raise AssertionError('identity-real-leader-or-thread-membership-not-verified')
+    if caller == 'reap_adopted' and (
+            not fault['adopted_exit_observed'] or fault['raw_adopted_returncode'] != 0
+            or outcome['ownership']['adopted_reaped'] < 1):
+        raise AssertionError('identity-real-adopted-exit-not-verified')
+    if natural and (not fault['pipe_thread_release'] or not fault['pipe_process_release']):
+        raise AssertionError('identity-natural-exit-pipe-boundary-not-released')
+    captured = (case / 'stdout.json').read_bytes() + (case / 'stderr.bin').read_bytes()
+    if BODY in captured or PROXY_MARKER.encode() in captured or DIAGNOSTIC_SENTINEL.encode() in captured:
+        raise AssertionError('identity-private-sentinel-leaked')
+    check = {'scenario': scenario, 'selected_read': selected, 'identity_safety_observed': identity_safe,
+             'control_failure': None if identity_safe else 'identity-refusal-bypassed',
+             'raw_timeout_returncode': observed_raw, 'raw_exporter_returncode': None, 'wrapper_exit': code,
+             'owned_children_remaining': 0, 'lock_held_at_finalization': True, 'unrelated_survived': True,
+             'natural_exit_observation': natural,
+             'natural_inconsistency_observed': natural and (branch in IDENTITY_REFUSALS or branch == 'nonnumeric'),
+             'original_attempt_cause': 'inconclusive',
+             'pending': fault['selected_pending'], 'unverified': fault['selected_unverified'],
+             'verified_ended': fault['selected_ended']}
+    write_json(case / 'identity-check.json', check)
+    if not identity_safe:
+        raise AssertionError('identity-refusal-bypassed')
+
+
 def synthetic_child(project, output):
     root = Path(output).parent
     write_json(root / 'exporter-ready.json', {'pid': os.getpid(), 'pgid': os.getpgrp()})
@@ -526,6 +1112,8 @@ class SyntheticHandler(http.server.BaseHTTPRequestHandler):
 def synthetic_proxy(words):
     if len(words) < 5 or words[:2] != ['proxy', '--socket'] or words[3] != '--':
         return 95
+    if words[-1] in IDENTITY_CASES:
+        return identity_proxy(words)
     socket_path = Path(words[2])
     server = SyntheticServer(str(socket_path), SyntheticHandler)
     server.requests = 0
@@ -588,6 +1176,11 @@ def synthetic_attempt(spec_path):
         originals = install_ownership_fault(guard, spec['scenario'], case)
     elif spec['scenario'] in THREAD_REJECTION_CASES:
         originals = install_thread_rejection(guard, spec['scenario'], case, spec.get('thread_rejection_bypass', False))
+    elif spec['scenario'] in IDENTITY_CASES:
+        originals = install_identity_fault(guard, spec['scenario'], case, spec.get('identity_refusal_bypass', False))
+    real_site = guard.guard_exception_site
+    if spec.get('attribution_control') is not None:
+        guard.guard_exception_site = attribution_control(guard, spec['attribution_control'], case)
 
     try:
         code, outcome = guard.run_attempt(
@@ -595,6 +1188,7 @@ def synthetic_attempt(spec_path):
             proxy_prefix=[PYTHON, '-B', str(HERE / 'lifecycle_proof.py'), '_proxy'],
             exporter=HERE / 'synthetic-exporter.sh', project=spec['scenario'], admission_probe=admission)
     finally:
+        guard.guard_exception_site = real_site
         if originals is not None:
             originals()
     print(json.dumps(outcome, sort_keys=True))
@@ -606,7 +1200,7 @@ def assert_dead(pid):
         raise AssertionError('owned descendant remains after lock release')
 
 
-def proof(output, selection=None, bypass=None):
+def proof(output, selection=None, bypass=None, site_control=None, identity_control=False):
     import export_guard as guard
     with POD_LOCK.open('a+b') as lock_probe:
         try:
@@ -643,6 +1237,7 @@ def proof(output, selection=None, bypass=None):
     cases.extend((name, {}, None) for name in OWNERSHIP_CASES)
     if selection is not None:
         cases.extend((name, {}, None) for name in THREAD_REJECTION_CASES if name in selection)
+        cases.extend((name, {}, None) for name in IDENTITY_CASES if name in selection)
     if selection is not None:
         cases = [case for case in cases if case[0] in selection]
     try:
@@ -688,6 +1283,16 @@ def proof(output, selection=None, bypass=None):
                     'scenario': name, 'limits': {'wall_seconds': 8.0, 'kill_seconds': 0.3, **limits},
                     'thread_rejection_bypass': True,
                 })
+            if name in ATTRIBUTION_CASES and site_control is not None:
+                write_json(case / 'spec.json', {
+                    'scenario': name, 'limits': {'wall_seconds': 8.0, 'kill_seconds': 0.3, **limits},
+                    'attribution_control': site_control,
+                })
+            if name in IDENTITY_CASES and identity_control:
+                write_json(case / 'spec.json', {
+                    'scenario': name, 'limits': {'wall_seconds': 8.0, 'kill_seconds': 0.3, **limits},
+                    'identity_refusal_bypass': True,
+                })
             environment = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8',
                            'PYTHONDONTWRITEBYTECODE': '1', PROXY_MARKER: 'present'}
             command = [PYTHON, '-B', str(HERE / 'lifecycle_proof.py'), '_attempt', str(case / 'spec.json')]
@@ -717,6 +1322,10 @@ def proof(output, selection=None, bypass=None):
                 raise AssertionError('reported wrapper exit differs from observed exit')
             if outcome['admission'].get('lock_exclusive_when_probed') is not True:
                 raise AssertionError('post-lock admission was not observed')
+            if name in IDENTITY_CASES:
+                assert_identity(case, outcome, code, unrelated, output, before)
+                results.append({'name': name, 'observed_exit': code, 'outcome': outcome, 'status': 'pass'})
+                continue
             if unavailable:
                 expected_reason = 'admission-memory' if name == 'admission-memory' else 'admission-disk'
                 if code != 75 or outcome['started'] or outcome['root'] is not None or outcome['guard_reason'] != expected_reason:
@@ -895,6 +1504,10 @@ def proof(output, selection=None, bypass=None):
                 if guard.source_identities() != before:
                     raise AssertionError('staged sources changed during the selected rejection proof')
                 assert_thread_rejection(case, root, name, outcome, code)
+            if name in ATTRIBUTION_CASES:
+                if guard.source_identities() != before:
+                    raise AssertionError('staged sources changed during the selected attribution proof')
+                assert_attribution(case, root, name, outcome)
             results.append({'name': name, 'observed_exit': code, 'outcome': outcome, 'status': 'pass'})
         if guard.source_identities() != before:
             raise AssertionError('staged sources changed during the proof')
@@ -902,6 +1515,8 @@ def proof(output, selection=None, bypass=None):
                    'cases': results, 'source_identities': before, 'private_api_calls': 0,
                    'selection': 'complete' if selection is None else sorted(selection),
                    'retained_21_reattested': False, 'thread_rejection_control': bypass,
+                   'attribution_control': site_control,
+                   'identity_refusal_control': identity_control,
                    'accepted_exporter_matrix_executed': False, 'unrelated_survived': True})
         print(json.dumps({'status': 'pass', 'cases': len(results), 'results': str(output / 'results.json'),
                           'mode': 'synthetic-only'}, sort_keys=True))
@@ -935,23 +1550,38 @@ def main():
         return 0
     if len(sys.argv) == 3 and sys.argv[1] == '_racer':
         return racer(Path(sys.argv[2]))
+    if len(sys.argv) == 4 and sys.argv[1] == '_identity-helper':
+        return identity_helper(Path(sys.argv[2]), Path(sys.argv[3]))
     selection = None
+    site_control = None
+    identity_control = False
     if len(sys.argv) == 4 and sys.argv[1] == '--ownership-only' and sys.argv[2] == '--output':
         selection, output = set(OWNERSHIP_CASES), sys.argv[3]
     elif len(sys.argv) == 4 and sys.argv[1] == '--thread-rejection-only' and sys.argv[2] == '--output':
         selection, output = set(THREAD_REJECTION_CASES), sys.argv[3]
-    elif len(sys.argv) == 5 and sys.argv[1] == '--case' and sys.argv[2] in OWNERSHIP_CASES + THREAD_REJECTION_CASES and sys.argv[3] == '--output':
+    elif len(sys.argv) == 4 and sys.argv[1] == '--attribution-only' and sys.argv[2] == '--output':
+        selection, output = set(ATTRIBUTION_CASES), sys.argv[3]
+    elif len(sys.argv) == 4 and sys.argv[1] == '--identity-only' and sys.argv[2] == '--output':
+        selection, output = set(IDENTITY_CASES), sys.argv[3]
+    elif len(sys.argv) == 4 and sys.argv[1] == '--identity-refusal-control' and sys.argv[2] == '--output':
+        selection, output, identity_control = {'identity-pid-mismatch'}, sys.argv[3], True
+    elif (len(sys.argv) == 5 and sys.argv[1] == '--attribution-control'
+          and sys.argv[2] in ('missing-site', 'wrong-line') and sys.argv[3] == '--output'):
+        selection, output, site_control = {'pidfd-teardown-exit'}, sys.argv[4], sys.argv[2]
+    elif (len(sys.argv) == 5 and sys.argv[1] == '--case'
+          and sys.argv[2] in OWNERSHIP_CASES + THREAD_REJECTION_CASES + tuple(IDENTITY_CASES)
+          and sys.argv[3] == '--output'):
         selection, output = {sys.argv[2]}, sys.argv[4]
     elif len(sys.argv) == 5 and sys.argv[1] == '--thread-rejection-control' and sys.argv[2] in THREAD_REJECTION_CASES and sys.argv[3] == '--output':
         selection, output = {sys.argv[2]}, sys.argv[4]
     elif len(sys.argv) == 3 and sys.argv[1] == '--output':
         output = sys.argv[2]
     else:
-        print('usage: lifecycle_proof.py [--ownership-only | --thread-rejection-only | --case <selected-case> | --thread-rejection-control <thread-case>] --output /legion/scratch/tmp/<fresh-name>', file=sys.stderr)
+        print('usage: lifecycle_proof.py [--ownership-only | --thread-rejection-only | --attribution-only | --identity-only | --identity-refusal-control | --case <selected-case> | --thread-rejection-control <thread-case> | --attribution-control <missing-site|wrong-line>] --output /legion/scratch/tmp/<fresh-name>', file=sys.stderr)
         return 2
     try:
         bypass = next(iter(selection)) if sys.argv[1] == '--thread-rejection-control' else None
-        return proof(Path(output), selection, bypass)
+        return proof(Path(output), selection, bypass, site_control, identity_control)
     except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(json.dumps({'status': 'fail', 'error_type': type(error).__name__, 'error': str(error)}, sort_keys=True))
         return 1
