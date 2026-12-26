@@ -423,7 +423,23 @@ class ManifestTest(CommandTest):
             with self.subTest(key=key):
                 self.profile["placement_annotation_key"] = key
                 client = Dispatch()
-                self.refused(spec(), "profile.placement_annotation_key: expected a Kubernetes annotation key", client=client)
+                self.refused(
+                    spec(), "profile.placement_annotation_key: expected a lowercase ASCII Kubernetes annotation key",
+                    client=client,
+                )
+                self.assertFalse(self.runner.git)
+                self.assertFalse(client.calls)
+                self.assertFalse(self.uploads)
+
+    def test_noncanonical_placement_annotation_keys_are_refused_before_submission(self):
+        for key in ("Example.invalid/placement", "example.invalid/Placement", "Placement", "\u0130.example/\u212a"):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                client = Dispatch()
+                self.assertEqual(self.invoke(spec(), client=client), 1, self.runner.kube)
+                self.assertIn("profile.placement_annotation_key: expected a lowercase ASCII Kubernetes annotation key",
+                              self.error)
+                self.assertFalse(self.runner.kube)
                 self.assertFalse(self.runner.git)
                 self.assertFalse(client.calls)
                 self.assertFalse(self.uploads)
@@ -437,15 +453,17 @@ class ManifestTest(CommandTest):
         self.assertFalse(client.calls)
         self.assertFalse(self.uploads)
 
-    def test_kubernetes_annotation_keys_are_submitted_verbatim(self):
-        for key in ("Worker_Pin-1.2", "Example.invalid/Worker_Pin-1.2", f"{'a' * 253}/{'n' * 63}",
-                    "\u0130.example/\u212a"):
+    def test_lowercase_placement_keys_preserve_the_session_title_annotation(self):
+        title_key = "Example.invalid/Session-Title"
+        self.profile["session_title_annotation"] = title_key
+        for key in ("worker_pin-1.2", "example.invalid/session-title", f"{'a' * 253}/{'n' * 63}"):
             with self.subTest(key=key):
                 self.profile["placement_annotation_key"] = key
                 manifest = self.manifest(spec(), "--title", "Example title")
                 annotations = manifest["spec"]["template"]["metadata"]["annotations"]
                 self.assertEqual(annotations[key], "example-worker")
-                self.assertEqual(annotations["example.invalid/session-title"], "Example title")
+                self.assertEqual(annotations[title_key], "Example title")
+                self.assertEqual(manifest["metadata"]["annotations"][title_key], "Example title")
 
     def test_the_pod_annotation_selects_the_worker_read_back_from_the_manager(self):
         self.profile["placement_annotation_key"] = "example.invalid/placement"

@@ -129,10 +129,13 @@ kubectl --context <ctx> -n "$PREVIEW_NAMESPACE" port-forward pod/<pod> 8766:8766
 ./serve.sh finish <job>
 ```
 
-Both cleanup after `build` and `finish` require the preview ownership annotation that the wrapper writes on each Job.
-They send the Job's Kubernetes UID with the deletion request so Kubernetes refuses to delete a replacement with the same name.
-`finish` returns once the API accepts deletion, and Kubernetes removes the Job's dependents in the background.
-Preview Jobs created without the annotation are ineligible for wrapper cleanup and remain subject to their existing lifetime and cleanup limits.
+The wrapper writes a fresh ownership token on each Job and records the token, name, namespace, manager context, and Kubernetes UID in a private file before following the Job.
+Automatic build cleanup and `finish` require that record and a matching Job.
+Run `finish` from the same local account, manager context, and state directory as the launch.
+Records live in `$XDG_STATE_HOME/legion/dispatch-preview`, or `$HOME/.local/state/legion/dispatch-preview` when `XDG_STATE_HOME` is unset.
+Each deletion carries the recorded UID so Kubernetes refuses to delete a replacement with the same name.
+`finish` returns after the API accepts the deletion, removes the local record, and leaves dependent cleanup to Kubernetes.
+Jobs created without a matching local record, including Jobs from earlier wrapper versions, remain subject to their existing lifetime and cleanup limits.
 
 The copy and any agent reach the harness through that port-forward, never through the tailnet
 address, which answers members' own devices alone. A member opens
