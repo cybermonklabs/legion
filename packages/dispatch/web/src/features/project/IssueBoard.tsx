@@ -812,7 +812,8 @@ export function IssueBoard({
       moveFocus.current = null;
       return readPriorityLoss();
     }
-    const rail = boardNode(claim.column);
+    // CONTROL (not for merge): land in the column the move was refused into, on purpose.
+    const rail = boardNode(`[data-board-column="${claim.from.split("|")[1] ?? ""}"]`);
     if (card == null && !claim.asked) {
       claim.asked = true;
       askCell(claim.cell, claim.key);
