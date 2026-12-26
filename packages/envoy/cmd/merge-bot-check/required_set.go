@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
@@ -23,7 +24,6 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"gopkg.in/yaml.v3"
 )
 
 func requiredSetCommand() subcommand {
@@ -104,13 +104,13 @@ func (target requiredSetTarget) checkInputs() error {
 
 func (target *requiredSetTarget) readRulesetID(before json.RawMessage) error {
 	if target.RulesetID == 0 {
-		var recorded struct {
-			ID int64 `json:"id"`
+		value, err := evidenceJSON(before)
+		if err != nil {
+			return err
 		}
-		if err := json.Unmarshal(before, &recorded); err != nil || recorded.ID <= 0 {
-			return errors.New("--before records no positive ruleset ID. Give --ruleset-id or provide a ruleset with an ID")
+		if err := evidenceDecision(func() { target.RulesetID = observed("before", value).field("id").positive() }); err != nil {
+			return fmt.Errorf("--before records no positive ruleset ID. Give --ruleset-id or provide a ruleset with an ID: %w", err)
 		}
-		target.RulesetID = recorded.ID
 	}
 	return nil
 }
@@ -127,40 +127,51 @@ func decodeRequiredSetReplay(raw []byte, dst any) (string, error) {
 		MainProtectionReadError string          `json:"main_protection_read_error,omitempty"`
 		ReadError               string          `json:"read_error,omitempty"`
 	}]("recording", raw, true, "main_protection")
-	if recording.ReadError == "" {
+	root, err := requiredSetEvidence(raw)
+	if err != nil {
+		if shapeErr := requiredSetShapeError(missing); shapeErr != nil {
+			return "", shapeErr
+		}
+		return "", err
+	}
+	var readError string
+	if err := evidenceDecision(func() { readError = root.field("read_error").optionalText() }); err != nil {
+		return "", err
+	}
+	if readError == "" {
 		if err := requiredSetShapeError(missing); err != nil {
 			return "", err
 		}
 	}
-	rules, rulesGaps := decodeRequiredSetObservation[ruleset]("ruleset", recording.Ruleset)
-	branch, branchGaps := decodeRequiredSetObservation[*[]branchRule]("main_rules", recording.MainRules)
-	protection, protectionGaps := decodeRequiredSetObservation[*branchProtection]("main_protection", recording.MainProtection)
-	if recording.ReadError == "" {
-		for _, problems := range []gaps{rulesGaps, branchGaps} {
-			if err := requiredSetShapeError(problems); err != nil {
-				return "", err
-			}
-		}
-		if err := requiredSetShapeError(protectionGaps); err != nil {
-			recording.MainProtectionReadError = err.Error()
-		}
-		if recording.MainProtectionReadError == "" && protection != nil && protection.HTTPStatus == http.StatusOK &&
-			protection.RequiredStatusChecks == nil && (protection.Enabled == nil || *protection.Enabled) {
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(recording.MainProtection, &fields); err != nil || fields["required_status_checks"] == nil {
-				recording.MainProtectionReadError = "recording is missing main_protection.required_status_checks from the HTTP 200 response"
-			}
+	_, rulesGaps := decodeRequiredSetObservation[ruleset]("ruleset", recording.Ruleset)
+	_, beforeGaps := decodeRequiredSetObservation[ruleset]("before", recording.Before)
+	_, branchGaps := decodeRequiredSetObservation[*[]branchRule]("main_rules", recording.MainRules)
+	_, protectionGaps := decodeRequiredSetObservation[*branchProtection]("main_protection", recording.MainProtection)
+	for _, problems := range []gaps{rulesGaps, beforeGaps, branchGaps} {
+		if i := slices.IndexFunc(problems, func(g gap) bool { return g.ambiguous }); i >= 0 {
+			return "", requiredSetShapeError(problems[i : i+1])
 		}
 	}
 	*dst.(*requiredSetRecord) = requiredSetRecord{
-		requiredSetIdentity:     recording.requiredSetIdentity,
-		Ruleset:                 rules,
-		Before:                  recording.Before,
-		MainRules:               branch,
-		MainProtection:          protection,
-		MainProtectionReadError: recording.MainProtectionReadError,
+		replayProtectionError: requiredSetShapeError(protectionGaps),
+		replayJSON:            raw,
 	}
-	return recording.ReadError, nil
+	return readError, nil
+}
+
+func (r requiredSetRecord) MarshalJSON() ([]byte, error) {
+	if r.replayJSON != nil {
+		return r.replayJSON, nil
+	}
+	type wire requiredSetRecord
+	if r.liveRules == nil {
+		return json.Marshal(wire(r))
+	}
+	return json.Marshal(struct {
+		wire
+		Ruleset json.RawMessage   `json:"ruleset"`
+		Branch  []json.RawMessage `json:"main_rules"`
+	}{wire(r), r.liveRules, r.liveBranch})
 }
 
 func decodeRequiredSetObservation[T any](field string, raw json.RawMessage) (T, gaps) {
@@ -218,212 +229,86 @@ func requiredSetShapeError(problems gaps) error {
 
 func prepareRequiredSet(data any, o options, fs *flag.FlagSet) error {
 	record := data.(*requiredSetRecord)
-	if err := record.bindRequiredSet(); err != nil {
-		return err
-	}
-	if o.fromFile != "" {
-		return record.checkReplayFlags(fs)
-	}
-	return nil
-}
-
-func (record *requiredSetRecord) checkTarget() error {
-	target := record.Target
-	switch {
-	case record.Repo == "":
-		return errors.New("recording is missing repo")
-	case !repoName.MatchString(record.Repo):
-		return fmt.Errorf("recording repo must name owner/repository, got %q", record.Repo)
-	case record.Profile == "":
-		return errors.New("recording is missing profile")
-	case target == nil:
-		return errors.New("recording is missing target")
-	case target.RulesetID == 0:
-		return errors.New("recording is missing target.ruleset_id")
-	case strings.TrimSpace(target.Branch) == "":
-		return errors.New("recording is missing target.branch")
-	case target.Workflow == "":
-		return errors.New("recording is missing target.workflow")
-	case target.CIAppID == 0:
-		return errors.New("recording is missing target.ci_app_id")
-	case target.MergeBotAppID == 0:
-		return errors.New("recording is missing target.merge_bot_app_id")
-	}
-	return target.checkInputs()
-}
-
-func (record *requiredSetRecord) checkReplayFlags(fs *flag.FlagSet) error {
-	target := record.Target
-	supplied := make(map[string]string)
-	fs.Visit(func(f *flag.Flag) { supplied[f.Name] = f.Value.String() })
-	if repo, explicit := supplied["repo"]; explicit && !strings.EqualFold(repo, record.Repo) {
-		return fmt.Errorf("--repo names %s, but the record is for %q", repo, record.Repo)
-	}
-	for _, flag := range []struct{ name, recorded string }{
-		{"ruleset-id", strconv.FormatInt(target.RulesetID, 10)},
-		{"branch", target.Branch},
-		{"workflow", target.Workflow},
-		{"ci-app-id", strconv.FormatInt(target.CIAppID, 10)},
-		{"merge-bot-app-id", strconv.FormatInt(target.MergeBotAppID, 10)},
-	} {
-		if value, explicit := supplied[flag.name]; explicit && value != flag.recorded {
-			return fmt.Errorf("--%s=%q differs from recorded %q", flag.name, value, flag.recorded)
-		}
-	}
-	return nil
-}
-
-func (record *requiredSetRecord) bindRequiredSet() error {
-	if err := record.checkTarget(); err != nil {
-		return err
-	}
-	target := record.Target
-	profile, known := requiredSetProfiles[record.Profile]
-	switch {
-	case !known:
-		return fmt.Errorf("the record names the profile %q, not one of %s", record.Profile, requiredSetProfileNames())
-	case profile.unwritten && record.BeforeTaken == nil:
-		return errors.New("recording is missing before_taken (--before-taken)")
-	case profile.unwritten && record.RollbackStarted == nil:
-		return errors.New("recording is missing rollback_started (--rollback-started)")
-	case len(record.Ruleset.Rules) == 0:
-		return errors.New("ruleset enumerated no rules")
-	case record.Ruleset.ID <= 0:
-		return errors.New("recording is missing a positive ruleset.id")
-	case record.Ruleset.ID != target.RulesetID:
-		return fmt.Errorf("ruleset.id: the record holds ruleset %d, not %d (target.ruleset_id)", record.Ruleset.ID, target.RulesetID)
-	case record.MainRules == nil:
-		return fmt.Errorf("main_rules: the record holds no rules for %s", target.Branch)
-	}
-	if len(*record.MainRules) == 0 {
-		return fmt.Errorf("main_rules: no rules were read for %s", target.Branch)
-	}
-	if err := record.Ruleset.checkBranchTarget("ruleset"); err != nil {
-		return err
-	}
-
-	before, err := record.readBefore()
-	if err != nil {
-		return err
-	}
-	if err := record.bindRulesetSources(before); err != nil {
-		return err
-	}
-	for _, observed := range []struct {
-		field string
-		scope *branchObservation
-	}{
-		{"main_rules_scope", record.MainRulesScope},
-		{"main_protection_scope", record.MainProtectionScope},
-	} {
-		if err := record.bindBranchObservation(observed.field, observed.scope); err != nil {
+	raw := record.replayJSON
+	if raw == nil {
+		var err error
+		raw, err = json.Marshal(record)
+		if err != nil {
 			return err
 		}
 	}
-	if err := record.bindWorkflow(); err != nil {
+	root, err := requiredSetEvidence(raw)
+	if err != nil {
 		return err
 	}
-	for _, snapshot := range []struct {
-		field string
-		value ruleset
-	}{{"ruleset", record.Ruleset}, {"before", before}} {
-		for i, rule := range snapshot.value.Rules {
-			at := fmt.Sprintf("%s.rules[%d]", snapshot.field, i)
-			if err := readRulePolicy(at, rule.Type, rule.Parameters.values()); err != nil {
-				return err
-			}
-		}
+	audit, err := bindRequiredSet(root)
+	if err != nil {
+		return err
 	}
-	for i, rule := range *record.MainRules {
-		if rule.RulesetID == target.RulesetID {
-			if err := readRulePolicy(fmt.Sprintf("main_rules[%d]", i), rule.Type, jsonValues(rule.Parameters)); err != nil {
-				return err
-			}
-		}
-	}
-	if record.DispatchAppID == nil {
-		if requiresVerificationAnywhere(record, before) {
-			return fmt.Errorf("recording is missing dispatch_app_id (DISPATCH_APP_ID for %s)", checknames.DispatchVerificationCheck)
-		}
-	} else if *record.DispatchAppID <= 0 {
-		return fmt.Errorf("the record's dispatch_app_id %d is not an App id", *record.DispatchAppID)
-	}
-	record.beforeRuleset = before
-	return nil
-}
-
-func (record *requiredSetRecord) readBefore() (ruleset, error) {
-	id := record.Target.RulesetID
-	if len(record.Before) == 0 || string(record.Before) == "null" {
-		return ruleset{}, fmt.Errorf("the record holds no --before record of ruleset %d", id)
-	}
-	before, problems := decodeRequiredSetObservation[ruleset]("before", record.Before)
-	if err := requiredSetShapeError(problems); err != nil {
-		return ruleset{}, err
-	}
-	switch {
-	case before.ID <= 0:
-		return ruleset{}, errors.New("recording is missing a positive before.id")
-	case before.ID != id:
-		return ruleset{}, fmt.Errorf("before.id: the --before record holds ruleset %d, not %d (target.ruleset_id)", before.ID, id)
-	case len(before.Rules) == 0:
-		return ruleset{}, fmt.Errorf("the --before record of ruleset %d enumerated no rules", id)
-	}
-	if err := before.checkBranchTarget("before"); err != nil {
-		return ruleset{}, err
-	}
-	return before, nil
-}
-
-func (rules ruleset) checkBranchTarget(field string) error {
-	if strings.TrimSpace(rules.Target) == "" {
-		return fmt.Errorf("recording is missing %s.target", field)
-	}
-	if rules.Target != "branch" {
-		return fmt.Errorf("%s.target is %q, but the audit requires a branch ruleset", field, rules.Target)
+	audit.protectionError = record.replayProtectionError
+	record.audit = audit
+	if o.fromFile != "" {
+		supplied := make(map[string]string)
+		fs.Visit(func(f *flag.Flag) { supplied[f.Name] = f.Value.String() })
+		return audit.checkReplayFlags(supplied)
 	}
 	return nil
 }
+func checkRequiredSet(r *requiredSetRecord, _ options) result {
+	return evidenceVerdict(func(out *result) { *out = r.audit.check() })
+}
 
-// These settings are also consumed by the policy verdict, independently of equality.
-func readRulePolicy(at, kind string, parameters map[string]any) error {
-	path := at + ".parameters."
-	switch kind {
-	case "":
-		return fmt.Errorf("recording is missing %s.type", at)
-	case "required_status_checks":
-		checks, ok := parameters["required_status_checks"].([]any)
-		if !ok {
-			return fmt.Errorf("recording is missing %srequired_status_checks", path)
-		}
-		if len(checks) == 0 {
-			return fmt.Errorf("%srequired_status_checks enumerated no checks", path)
-		}
-		for i, entry := range checks {
-			check, _ := entry.(map[string]any)
-			name, _ := check["context"].(string)
-			if strings.TrimSpace(name) == "" {
-				return fmt.Errorf("recording is missing %srequired_status_checks[%d].context", path, i)
-			}
-		}
-		if _, read := parameters["strict_required_status_checks_policy"].(bool); !read {
-			return fmt.Errorf("recording is missing %sstrict_required_status_checks_policy", path)
-		}
-	case "pull_request":
-		methods, _ := parameters["allowed_merge_methods"].([]any)
-		if len(methods) == 0 {
-			return fmt.Errorf("%sallowed_merge_methods enumerated no merge methods", path)
-		}
-		for _, key := range []string{"dismiss_stale_reviews_on_push", "require_code_owner_review", "require_last_push_approval", "required_review_thread_resolution"} {
-			if _, read := parameters[key].(bool); !read {
-				return fmt.Errorf("recording is missing %s%s", path, key)
-			}
-		}
-		if _, read := parameters["required_approving_review_count"].(float64); !read {
-			return fmt.Errorf("recording is missing %srequired_approving_review_count", path)
-		}
+func requiredSetEvidence(raw []byte) (evidence, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	value, err := readStrictJSONValue(decoder, nil, "main_protection")
+	return observed("", value), err
+}
+func compareAuditParameters(out *result, kind string, left, right evidence, applied bool, different func(key string, left, right any)) {
+	if kind == "merge_queue" || kind == "workflows" {
+		return
 	}
-	return nil
+	shape, known := ruleParameterShape(kind)
+	if !known {
+		out.unread("%s has no parameter schema for rule type %s", left.path, kind)
+		return
+	}
+	judgeEvidence(out, func() {
+		if shape.kind != reflect.Map {
+			left, right = left.parameterObject(), right.parameterObject()
+		}
+		if left.missing() && right.missing() && kind != "required_status_checks" {
+			out.unread("%s enumerated no parameters for %s", left.path, kind)
+		}
+		l, r := left.object(), right.object()
+		if shape.kind == reflect.Map && len(l) == 0 && len(r) == 0 && kind != "required_status_checks" {
+			out.unread("%s enumerated no parameters for %s", left.path, kind)
+		}
+		for _, key := range shape.comparisonKeys(l, r) {
+			field := shape.child(key)
+			if _, required := shape.required[key]; required && (kind == "pull_request" || kind == "required_status_checks") {
+				field = requireBoth(field)
+			}
+			lhs, rhs := left.field(key), right.field(key)
+			if kind == "required_status_checks" && key == "required_status_checks" {
+				if !applied {
+					continue
+				}
+				check := evidenceObject(map[string]evidenceShape{"context": requireBoth(evidenceText)})
+				check.optional = map[string]evidenceShape{"integration_id": {kind: reflect.Int64, nullable: true}}
+				field = requireBoth(evidenceListOf(check, false))
+				lhs, rhs = lhs.sortedList(), rhs.sortedList()
+			}
+			var comparison evidenceComparison
+			comparison.compare(field, lhs.path, lhs, rhs)
+			for _, path := range comparison.unread {
+				out.unread("no evidence was read from %s", path)
+			}
+			if comparison.different {
+				different(key, lhs.rendered(), rhs.rendered())
+			}
+		}
+	})
 }
 
 type rulesetSource struct{ kind, name string }
@@ -452,97 +337,6 @@ func (s rulesetSource) check(repo, kindField, nameField string) error {
 		return fmt.Errorf("recording is missing %s", kindField)
 	default:
 		return fmt.Errorf("%s has unknown ruleset source type %q", kindField, s.kind)
-	}
-	return nil
-}
-
-func (record *requiredSetRecord) bindRulesetSources(before ruleset) error {
-	current := rulesetSource{record.Ruleset.SourceType, record.Ruleset.Source}
-	if err := current.check(record.Repo, "ruleset.source_type", "ruleset.source"); err != nil {
-		return err
-	}
-	old := rulesetSource{before.SourceType, before.Source}
-	if err := old.check(record.Repo, "before.source_type", "before.source"); err != nil {
-		return err
-	}
-	if !old.matches(current) {
-		return fmt.Errorf("before.source_type and before.source name %s %q while ruleset.source_type and ruleset.source name %s %q for ruleset %d",
-			old.kind, old.name, current.kind, current.name, before.ID)
-	}
-
-	corroborated := current.kind == "Repository"
-	hasOrganization := current.kind == "Organization"
-	// A branch rule from a different, identified ruleset is evidence for the policy check.
-	// Rows that name the same ruleset ID must agree on its origin.
-	sources := map[int64]rulesetSource{record.Ruleset.ID: current}
-	for i, rule := range *record.MainRules {
-		at := fmt.Sprintf("main_rules[%d]", i)
-		if rule.RulesetID <= 0 {
-			return fmt.Errorf("recording is missing a positive %s.ruleset_id", at)
-		}
-		if strings.TrimSpace(rule.Type) == "" {
-			return fmt.Errorf("recording is missing %s.type", at)
-		}
-		source := rulesetSource{rule.SourceType, rule.Source}
-		if err := source.check(record.Repo, at+".ruleset_source_type", at+".ruleset_source"); err != nil {
-			return err
-		}
-		if seen, ok := sources[rule.RulesetID]; ok && !source.matches(seen) {
-			return fmt.Errorf("%s.ruleset_source_type and %s.ruleset_source name %s %q while another observation names %s %q for ruleset %d",
-				at, at, source.kind, source.name, seen.kind, seen.name, rule.RulesetID)
-		}
-		sources[rule.RulesetID] = source
-		corroborated = corroborated || source.kind == "Repository"
-		hasOrganization = hasOrganization || source.kind == "Organization"
-	}
-	if !corroborated {
-		if hasOrganization {
-			owner, _, _ := strings.Cut(record.Repo, "/")
-			return fmt.Errorf("Organization ruleset sources corroborate repository owner %q but cannot corroborate repo %q", owner, record.Repo)
-		}
-		return fmt.Errorf("Enterprise ruleset sources do not corroborate repo %q", record.Repo)
-	}
-	return nil
-}
-
-func (record *requiredSetRecord) bindBranchObservation(field string, scope *branchObservation) error {
-	switch {
-	case scope == nil:
-		return fmt.Errorf("recording is missing %s (repository and branch used for the GitHub request)", field)
-	case strings.TrimSpace(scope.Repo) == "":
-		return fmt.Errorf("recording is missing %s.repo", field)
-	case !strings.EqualFold(scope.Repo, record.Repo):
-		return fmt.Errorf("%s.repo %q differs from recorded repo %q", field, scope.Repo, record.Repo)
-	case strings.TrimSpace(scope.Branch) == "":
-		return fmt.Errorf("recording is missing %s.branch", field)
-	case scope.Branch != record.Target.Branch:
-		return fmt.Errorf("%s.branch %q differs from target.branch %q", field, scope.Branch, record.Target.Branch)
-	}
-	return nil
-}
-
-func (record *requiredSetRecord) bindWorkflow() error {
-	w := record.CIWorkflow
-	target := record.Target
-	switch {
-	case strings.TrimSpace(w.Text) == "":
-		return fmt.Errorf("ci_workflow.text: the record holds no text for %s", target.Workflow)
-	case strings.TrimSpace(w.Path) == "":
-		return errors.New("recording is missing ci_workflow.path")
-	case strings.TrimSpace(w.Ref) == "":
-		return errors.New("recording is missing ci_workflow.ref")
-	case strings.TrimSpace(w.SHA) == "":
-		return errors.New("recording is missing ci_workflow.sha")
-	case strings.TrimSpace(w.Repo) == "":
-		return errors.New("recording is missing ci_workflow.repo")
-	case !strings.EqualFold(w.Repo, record.Repo):
-		return fmt.Errorf("ci_workflow.repo %q differs from recorded repo %q", w.Repo, record.Repo)
-	case w.Path != target.Workflow || w.Ref != target.Branch:
-		return fmt.Errorf("ci_workflow.path and ci_workflow.ref: the record holds %s at %s, not %s at %s",
-			w.Path, w.Ref, target.Workflow, target.Branch)
-	}
-	if blob := gitBlobSHA(w.Text); blob != w.SHA {
-		return fmt.Errorf("ci_workflow.sha: recorded %s at %s whose git blob hash is %s, not its sha %s", w.Path, w.Ref, blob, w.SHA)
 	}
 	return nil
 }
@@ -635,10 +429,6 @@ func (p ruleParameters) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields)
 }
 
-func (p ruleParameters) values() map[string]any {
-	return jsonValues(p)
-}
-
 type branchParameters struct {
 	branchParameterFields
 	read     json.RawMessage
@@ -680,37 +470,6 @@ func (p branchParameters) MarshalJSON() ([]byte, error) {
 		fields[name] = value
 	}
 	return json.Marshal(fields)
-}
-
-func jsonValues(v any) map[string]any {
-	b, err := json.Marshal(v)
-	var values map[string]any
-	if err == nil {
-		err = json.Unmarshal(b, &values)
-	}
-	if err != nil || values == nil {
-		return map[string]any{}
-	}
-	return values
-}
-
-func checkSet(values map[string]any) map[string]any {
-	checks, ok := values["required_status_checks"].([]any)
-	if !ok {
-		return values
-	}
-	slices.SortFunc(checks, func(a, b any) int { return strings.Compare(jsonValue(a), jsonValue(b)) })
-	return values
-}
-
-func rawValue(raw json.RawMessage) any {
-	var value any
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&value); err != nil {
-		return nil
-	}
-	return value
 }
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
@@ -765,21 +524,25 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 			*at.dst = &t
 		}
 	}
-	r.Ruleset, err = getRequiredSetResponse[ruleset](ctx, c, "ruleset", fmt.Sprintf("%s/rulesets/%d", repoPath, target.RulesetID))
+	r.liveRules, _, err = c.request(ctx, http.MethodGet, fmt.Sprintf("%s/rulesets/%d", repoPath, target.RulesetID), nil)
 	if err != nil {
 		return err
 	}
+	_, ruleGaps := decodeRequiredSetObservation[ruleset]("ruleset", r.liveRules)
+	if i := slices.IndexFunc(ruleGaps, func(g gap) bool { return g.ambiguous }); i >= 0 {
+		return requiredSetShapeError(ruleGaps[i : i+1])
+	}
 	scope := branchObservation{Repo: r.Repo, Branch: target.Branch}
-	rules, err := pageList[branchRule](ctx, c, repoPath+"/rules/branches/"+url.PathEscape(scope.Branch), "")
+	rules, err := pageList[json.RawMessage](ctx, c, repoPath+"/rules/branches/"+url.PathEscape(scope.Branch), "")
 	if err != nil {
 		return err
 	}
 	if rules == nil {
-		rules = []branchRule{}
+		rules = []json.RawMessage{}
 	}
-	r.MainRules = &rules
+	r.liveBranch = rules
 	r.MainRulesScope = &scope
-	protection, protectionErr := readBranchProtection(ctx, c, scope.Repo, scope.Branch)
+	protection, protectionErr := loadBranchProtection(ctx, c, scope.Repo, scope.Branch, true)
 	r.MainProtectionScope = &scope
 	if protectionErr == nil {
 		r.MainProtection = &protection
@@ -808,6 +571,10 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 }
 
 func readBranchProtection(ctx context.Context, c *apiClient, repo, branch string) (branchProtection, error) {
+	return loadBranchProtection(ctx, c, repo, branch, false)
+}
+
+func loadBranchProtection(ctx context.Context, c *apiClient, repo, branch string, requireObservation bool) (branchProtection, error) {
 	path := "/repos/" + repo + "/branches/" + url.PathEscape(branch) + "/protection"
 	body, _, status, err := c.requestWithStatus(ctx, http.MethodGet, path, nil)
 	var answer *statusError
@@ -823,6 +590,21 @@ func readBranchProtection(ctx context.Context, c *apiClient, repo, branch string
 	protection := branchProtection{HTTPStatus: status}
 	if status == http.StatusOK || status == http.StatusNotFound {
 		protection.protectionResponse, err = decodeRequiredSetResponse[protectionResponse]("main_protection", body)
+		if err == nil && status == http.StatusOK && requireObservation {
+			value, err := evidenceJSON(body)
+			if err != nil {
+				return protection, err
+			}
+			err = evidenceDecision(func() {
+				root := observed("main_protection", value)
+				if root.field("required_status_checks").missing() && root.field("enabled").missing() {
+					root.field("url").require(evidenceText, "HTTP 200 did not record branch protection or required_status_checks")
+				}
+			})
+			if err != nil {
+				return protection, err
+			}
+		}
 	}
 	return protection, err
 }
@@ -834,99 +616,22 @@ func gitBlobSHA(text string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func requiredContexts(rules ruleset) ([]string, error) {
-	var contexts []string
-	for _, rule := range rules.Rules {
-		if rule.Type == "required_status_checks" {
-			for _, check := range rule.Parameters.RequiredChecks {
-				contexts = append(contexts, check.Context)
-			}
-		}
-	}
-	if len(contexts) == 0 {
-		return nil, fmt.Errorf("ruleset enumerated no required checks")
-	}
-	return contexts, nil
-}
-
-func checkRequiredSet(r *requiredSetRecord, _ options) result {
-	var out result
-	profile := requiredSetProfiles[r.Profile]
-	var dispatchApp int64
-	dispatchAppInput := "unset"
-	if r.DispatchAppID != nil {
-		dispatchApp = *r.DispatchAppID
-		dispatchAppInput = strconv.FormatInt(dispatchApp, 10)
-	}
-	target := r.Target
-	out.summary = append(out.summary,
-		fmt.Sprintf("ruleset: %d on %s (%s)", target.RulesetID, target.Branch, r.Repo),
-		"profile: "+r.Profile, "workflow: "+target.Workflow)
-	if contexts, err := requiredContexts(r.Ruleset); err != nil {
-		out.unread("%v", err)
-		out.summary = append(out.summary, "required checks: unread")
-	} else {
-		out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
-	}
-	if !out.judged(func() {
-		if r.MainProtectionReadError != "" {
-			out.unread("%s", r.MainProtectionReadError)
-		} else {
-			target.checkBranchProtection(&out, r.MainProtection)
-		}
-	}) {
-		out.summary = append(out.summary, "classic branch protection: unread")
-	}
-	switch {
-	case r.Ruleset.Enforcement == "":
-		out.unread("ruleset %d records no enforcement", target.RulesetID)
-	case r.Ruleset.Enforcement != "active":
-		out.fail("ruleset %d enforcement is %s, not active, so GitHub requires none of its checks", target.RulesetID, r.Ruleset.Enforcement)
-	}
-	out.summary = append(out.summary, fmt.Sprintf("expected Apps: --ci-app-id=%d --merge-bot-app-id=%d DISPATCH_APP_ID=%s",
-		target.CIAppID, target.MergeBotAppID, dispatchAppInput))
-	after := target.wants(profile.to, dispatchApp)
-	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", requiredChecksOf(r.Ruleset), after, dispatchApp)
-	branchRequiresVerification := target.checkBranchRules(&out, r.MainRules, r.Ruleset, after, dispatchApp)
-	target.checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && branchRequiresVerification)
-	if len(r.Ruleset.BypassActors) == 0 {
-		out.unread("no bypass actor was read from ruleset.bypass_actors")
-	} else {
-		checkBypassActors(&out, r.Ruleset)
-	}
-	target.checkBefore(&out, r, r.beforeRuleset, profile, dispatchApp)
-	top, workflowErr := readWorkflow(r.CIWorkflow.Text)
-	var triggers []string
-	var triggerConfig map[string]*yaml.Node
-	if workflowErr == nil {
-		triggers, triggerConfig, workflowErr = workflowTriggers(top)
-	}
-	var jobs mapping
-	if workflowErr == nil {
-		jobs, workflowErr = workflowJobs(top)
-	}
-	if workflowErr != nil {
-		out.unread("%s: %v", target.Workflow, workflowErr)
-		return out
-	}
-	out.summary = append(out.summary, fmt.Sprintf("%s at %s (blob %s) triggers: %s", target.Workflow, r.CIWorkflow.Ref, r.CIWorkflow.SHA, strings.Join(triggers, ", ")))
-	target.checkPullRequestWorkflow(&out, jobs, triggers, triggerConfig, r.Profile, profile.trigger)
-	return out
-}
-
 type evidenceShape struct {
-	kind        reflect.Kind
-	required    map[string]evidenceShape
-	optional    map[string]evidenceShape
-	items       *evidenceShape
-	allowEmpty  bool
-	requireBoth bool
+	kind         reflect.Kind
+	required     map[string]evidenceShape
+	optional     map[string]evidenceShape
+	items        *evidenceShape
+	allowEmpty   bool
+	nullable     bool
+	presenceOnly bool
+	requireBoth  bool
 }
 
 var (
 	evidenceText   = evidenceShape{kind: reflect.String}
 	evidenceBool   = evidenceShape{kind: reflect.Bool}
-	evidenceNumber = evidenceShape{kind: reflect.Float64}
+	evidenceNumber = evidenceShape{kind: reflect.Int64}
+	objectValue    = evidenceShape{kind: reflect.Map, allowEmpty: true}
 )
 
 func evidenceListOf(item evidenceShape, allowEmpty bool) evidenceShape {
@@ -937,14 +642,14 @@ func evidenceObject(fields map[string]evidenceShape) evidenceShape {
 	return evidenceShape{kind: reflect.Map, required: fields}
 }
 
-func (shape evidenceShape) field(key string) evidenceShape {
+func (shape evidenceShape) child(key string) evidenceShape {
 	if required, ok := shape.required[key]; ok {
 		return required
 	}
 	return shape.optional[key]
 }
 
-func (shape evidenceShape) keys(left, right map[string]any) []string {
+func (shape evidenceShape) comparisonKeys(left, right map[string]any) []string {
 	keys := unionKeys(left, right)
 	for key := range shape.required {
 		keys = append(keys, key)
@@ -953,101 +658,87 @@ func (shape evidenceShape) keys(left, right map[string]any) []string {
 	return slices.Compact(keys)
 }
 
-func (shape evidenceShape) read(value any) bool {
-	if value == nil {
-		return false
-	}
-	if shape.kind != reflect.Invalid && reflect.TypeOf(value).Kind() != shape.kind {
-		return false
-	}
+func (shape evidenceShape) accepts(value any) bool {
 	switch value := value.(type) {
+	case nil:
+		return shape.nullable
 	case string:
-		return strings.TrimSpace(value) != ""
+		return (shape.kind == reflect.Invalid || shape.kind == reflect.String) && strings.TrimSpace(value) != ""
+	case bool:
+		return shape.kind == reflect.Invalid || shape.kind == reflect.Bool
+	case json.Number:
+		_, err := value.Int64()
+		return shape.kind == reflect.Invalid || shape.kind == reflect.Int64 && err == nil
 	case []any:
-		return len(value) > 0 || shape.allowEmpty
+		return (shape.kind == reflect.Invalid || shape.kind == reflect.Slice) && (len(value) > 0 || shape.allowEmpty)
 	case map[string]any:
-		return len(value) > 0 || len(shape.required) > 0
-	}
-	return true
-}
-
-func (shape evidenceShape) hasEvidence(value any) bool {
-	if !shape.read(value) {
-		return false
-	}
-	switch value := value.(type) {
-	case []any:
-		var item evidenceShape
-		if shape.items != nil {
-			item = *shape.items
-		}
-		return len(value) == 0 || slices.ContainsFunc(value, item.hasEvidence)
-	case map[string]any:
-		for key, child := range value {
-			if shape.field(key).hasEvidence(child) {
-				return true
-			}
-		}
-		return false
+		return (shape.kind == reflect.Invalid || shape.kind == reflect.Map) && (len(value) > 0 || shape.allowEmpty || len(shape.required) > 0)
 	default:
-		return true
+		return false
 	}
 }
 
-func (shape evidenceShape) compareDifferent(at string, left, right any) (bool, string) {
-	if !shape.hasEvidence(left) && !shape.hasEvidence(right) {
-		return false, at
-	}
-	return false, ""
+type evidenceComparison struct {
+	different bool
+	unread    []string
 }
 
-// Compare each field where agreement would be claimed. A required field comes
-// from the shape even when neither observation includes its key. New fields
-// and list entries that either observation supplies use the same comparison.
-func (shape evidenceShape) compare(at string, left, right any) (equal bool, unread string) {
-	leftRead, rightRead := shape.read(left), shape.read(right)
-	if !leftRead && !rightRead || shape.requireBoth && (!leftRead || !rightRead) {
-		return false, at
+func (comparison *evidenceComparison) compare(shape evidenceShape, at string, left, right evidence) {
+	l, r := left.read(shape), right.read(shape)
+	if !l.readable || !r.readable {
+		switch {
+		case !shape.requireBoth && l.readable && knownComparisonDifference(shape, r):
+			comparison.compare(shape, at, left, left)
+			comparison.different = true
+		case !shape.requireBoth && r.readable && knownComparisonDifference(shape, l):
+			comparison.compare(shape, at, right, right)
+			comparison.different = true
+		default:
+			comparison.unread = append(comparison.unread, at)
+		}
+		return
 	}
-	if !leftRead || !rightRead {
-		return shape.compareDifferent(at, left, right)
-	}
-	switch left := left.(type) {
+	switch value := l.value.(type) {
 	case map[string]any:
-		rightMap, ok := right.(map[string]any)
+		rightMap, ok := r.value.(map[string]any)
 		if !ok {
-			return shape.compareDifferent(at, left, right)
+			comparison.different = true
+			return
 		}
-		equal = true
-		for _, key := range shape.keys(left, rightMap) {
-			same, missing := shape.field(key).compare(strictPath(at, key), left[key], rightMap[key])
-			if missing != "" {
-				return false, missing
-			}
-			equal = equal && same
+		for _, key := range shape.comparisonKeys(value, rightMap) {
+			comparison.compare(shape.child(key), strictPath(at, key), left.field(key), right.field(key))
 		}
-		return equal, ""
 	case []any:
-		rightList, ok := right.([]any)
-		if !ok || len(left) != len(rightList) {
-			return shape.compareDifferent(at, left, right)
+		rightList, ok := r.value.([]any)
+		if !ok {
+			comparison.different = true
+			return
 		}
 		var item evidenceShape
 		if shape.items != nil {
 			item = *shape.items
 		}
-		equal = true
-		for i, value := range left {
-			same, missing := item.compare(fmt.Sprintf("%s[%d]", at, i), value, rightList[i])
-			if missing != "" {
-				return false, missing
+		comparison.different = comparison.different || len(value) != len(rightList)
+		leftItems, rightItems := left.items(true, ""), right.items(true, "")
+		for i := range max(len(leftItems), len(rightItems)) {
+			path := fmt.Sprintf("%s[%d]", at, i)
+			switch {
+			case i >= len(leftItems):
+				comparison.compare(item, path, rightItems[i], rightItems[i])
+			case i >= len(rightItems):
+				comparison.compare(item, path, leftItems[i], leftItems[i])
+			default:
+				comparison.compare(item, path, leftItems[i], rightItems[i])
 			}
-			equal = equal && same
 		}
-		return equal, ""
 	default:
-		return reflect.DeepEqual(left, right), ""
+		comparison.different = comparison.different || !reflect.DeepEqual(l.value, r.value)
 	}
+}
+
+func knownComparisonDifference(shape evidenceShape, unread evidenceRead) bool {
+	text, blank := unread.value.(string)
+	return !unread.present || shape.kind == reflect.String && blank && strings.TrimSpace(text) == ""
 }
 
 func requireBoth(shape evidenceShape) evidenceShape {
@@ -1123,128 +814,6 @@ func ruleParameterShape(kind string) (evidenceShape, bool) {
 	}
 }
 
-func compareRuleParameters(out *result, at, kind string, left, right map[string]any, different func(key string, left, right any)) {
-	if kind == "merge_queue" || kind == "workflows" {
-		return // The policy already refuses these rules.
-	}
-	shape, known := ruleParameterShape(kind)
-	switch {
-	case !known:
-		out.unread("%s has no parameter schema for rule type %s", at, kind)
-		return
-	case shape.kind == reflect.Map && len(left) == 0 && len(right) == 0 && kind != "required_status_checks":
-		out.unread("%s enumerated no parameters for %s", at, kind)
-	}
-	for _, key := range shape.keys(left, right) {
-		same, missing := shape.field(key).compare(strictPath(at, key), left[key], right[key])
-		switch {
-		case missing != "":
-			out.unread("no evidence was read from either observation of %s", missing)
-		case !same:
-			different(key, left[key], right[key])
-		}
-	}
-}
-
-func (target requiredSetTarget) checkBefore(out *result, r *requiredSetRecord, before ruleset, profile requiredSetProfile, dispatchApp int64) {
-	change := intendedChange(profile)
-	for _, field := range []struct{ name, now, was string }{
-		{"name", r.Ruleset.Name, before.Name},
-		{"enforcement", r.Ruleset.Enforcement, before.Enforcement},
-	} {
-		same, missing := requireBoth(evidenceText).compare("ruleset."+field.name, field.now, field.was)
-		switch {
-		case missing != "" && strings.TrimSpace(field.now) != "":
-			out.unread("recording is missing before.%s", field.name)
-		case missing != "":
-			out.unread("recording is missing %s", missing)
-		case !same:
-			out.fail("ruleset %d has %s %q, and the --before record has %q; the profile %s changes %s", target.RulesetID, field.name, field.now, field.was, r.Profile, change)
-		}
-	}
-	nowConditions, beforeConditions := rawValue(r.Ruleset.Conditions), rawValue(before.Conditions)
-	same, missing := branchConditions.compare("conditions", nowConditions, beforeConditions)
-	switch {
-	case missing != "" && beforeConditions == nil && nowConditions != nil:
-		out.unread("the --before record holds no conditions for comparison: %s was not read", missing)
-	case missing != "":
-		out.unread("ruleset %d's conditions are unread: %s was not read", target.RulesetID, missing)
-	case !same:
-		out.fail("ruleset %d has conditions %s, and the --before record has %s; the profile %s changes %s", target.RulesetID, jsonValue(nowConditions), jsonValue(beforeConditions), r.Profile, change)
-	}
-	switch {
-	case len(before.BypassActors) == 0:
-		out.unread("no bypass actor was read from before.bypass_actors")
-	case len(r.Ruleset.BypassActors) > 0 && bypassList(r.Ruleset.BypassActors) != bypassList(before.BypassActors):
-		out.fail("ruleset %d's bypass_actors are %s, and the --before record's are %s; the profile %s changes %s", target.RulesetID, bypassList(r.Ruleset.BypassActors), bypassList(before.BypassActors), r.Profile, change)
-	}
-	now, was := rulesByType(r.Ruleset), rulesByType(before)
-	for _, kind := range unionKeys(now, was) {
-		if len(now[kind]) != len(was[kind]) {
-			out.fail("ruleset %d has %d %s rules, and the --before record has %d", target.RulesetID, len(now[kind]), kind, len(was[kind]))
-			continue
-		}
-		for i := range now[kind] {
-			current, recorded := now[kind][i].Parameters.values(), was[kind][i].Parameters.values()
-			if kind == "required_status_checks" {
-				delete(current, "required_status_checks")
-				delete(recorded, "required_status_checks")
-			}
-			compareRuleParameters(out, fmt.Sprintf("ruleset %s[%d].parameters", kind, i), kind, current, recorded, func(key string, got, old any) {
-				out.fail("ruleset %d's %s rule has %s %s, and the --before record has %s; the profile %s changes %s", target.RulesetID, kind, key, jsonValue(got), jsonValue(old), r.Profile, change)
-			})
-		}
-	}
-	recordedChecks := requiredChecksOf(before)
-	if len(recordedChecks) == 0 {
-		out.unread("the --before record enumerated no required checks")
-	} else {
-		checkCutoverSet(out, "the --before record", recordedChecks, target.wants(profile.from, dispatchApp), dispatchApp)
-		expected := slices.Clone(recordedChecks)
-		if !profile.unwritten {
-			expected = slices.DeleteFunc(expected, func(check requiredCheck) bool { return check.Context == profile.from })
-			expected = append(expected, target.wantCheck(profile.to))
-		}
-		if got := requiredChecksOf(r.Ruleset); checkList(got) != checkList(expected) {
-			out.fail("ruleset %d requires %s; from the --before record's %s, the profile %s allows exactly %s", target.RulesetID, checkList(got), checkList(recordedChecks), r.Profile, checkList(expected))
-		}
-	}
-	if !profile.unwritten {
-		return
-	}
-	switch {
-	case r.Ruleset.UpdatedAt == nil || before.UpdatedAt == nil:
-		out.unread("ruleset %d's updated_at is unread, now or in the --before record, so a write after the record cannot be ruled out", target.RulesetID)
-	case r.Ruleset.UpdatedAt.After(*before.UpdatedAt):
-		out.fail("ruleset %d was written at %s, after the --before record's %s, so it is not the ruleset of a rollback that wrote nothing", target.RulesetID, r.Ruleset.UpdatedAt.Format(time.RFC3339), before.UpdatedAt.Format(time.RFC3339))
-	}
-	out.summary = append(out.summary, fmt.Sprintf("--before-taken=%s --rollback-started=%s",
-		r.BeforeTaken.Format(time.RFC3339Nano), r.RollbackStarted.Format(time.RFC3339Nano)))
-	if r.BeforeTaken.After(*r.RollbackStarted) {
-		out.fail("the --before record was taken at %s, after the rollback started at %s, so it is not the record of the cutover's start", r.BeforeTaken.Format(time.RFC3339), r.RollbackStarted.Format(time.RFC3339))
-	}
-}
-
-func requiredChecksOf(rules ruleset) []requiredCheck {
-	var checks []requiredCheck
-	for _, rule := range rules.Rules {
-		if rule.Type == "required_status_checks" {
-			checks = append(checks, rule.Parameters.RequiredChecks...)
-		}
-	}
-	return checks
-}
-
-func requiresVerificationAnywhere(r *requiredSetRecord, before ruleset) bool {
-	checks := append(requiredChecksOf(r.Ruleset), requiredChecksOf(before)...)
-	if r.MainRules != nil {
-		for _, rule := range *r.MainRules {
-			checks = append(checks, rule.Parameters.RequiredChecks...)
-		}
-	}
-	return slices.ContainsFunc(checks, func(check requiredCheck) bool { return check.Context == checknames.DispatchVerificationCheck })
-}
-
 func (target requiredSetTarget) wantCheck(check string) requiredCheck {
 	app := target.checkApp(check)
 	return requiredCheck{Context: check, IntegrationID: &app}
@@ -1279,14 +848,6 @@ func bypassList(actors []bypassActor) string {
 	return "[" + strings.Join(entries, "; ") + "]"
 }
 
-func rulesByType(rules ruleset) map[string][]rulesetEntry {
-	byType := map[string][]rulesetEntry{}
-	for _, rule := range rules.Rules {
-		byType[rule.Type] = append(byType[rule.Type], rule)
-	}
-	return byType
-}
-
 func unionKeys[A, B any](a map[string]A, b map[string]B) []string {
 	keys := slices.Collect(maps.Keys(a))
 	for key := range b {
@@ -1314,167 +875,6 @@ func jsonValue(value any) string {
 		return fmt.Sprint(value)
 	}
 	return string(b)
-}
-
-func (target requiredSetTarget) checkRulesetSettings(out *result, rules ruleset, requiresVerification bool) {
-	linear, pullRequest, deletion, nonFastForward := false, false, false, false
-	var reviews *int
-	for _, rule := range rules.Rules {
-		switch rule.Type {
-		case "merge_queue":
-			out.fail("ruleset %d has a merge_queue rule, so GitHub's merge queue, not the merge bot, merges into %s", rules.ID, target.Branch)
-		case "required_status_checks":
-			switch strict := rule.Parameters.StrictPolicy; {
-			case strict == nil:
-				out.unread("ruleset %d records no strict_required_status_checks_policy", rules.ID)
-			case *strict:
-				out.fail("ruleset %d's strict_required_status_checks_policy is true, so GitHub refuses a pull request whose branch is behind %s", rules.ID, target.Branch)
-			}
-		case "required_linear_history":
-			linear = true
-		case "deletion":
-			deletion = true
-		case "non_fast_forward":
-			nonFastForward = true
-		case "pull_request":
-			pullRequest = true
-			reviews = rule.Parameters.RequiredApprovingReviewCount
-			switch codeOwnerReview := rule.Parameters.RequireCodeOwnerReview; {
-			case codeOwnerReview == nil:
-				out.unread("ruleset %d's pull_request rule records no require_code_owner_review", rules.ID)
-			case !*codeOwnerReview:
-				out.fail("ruleset %d's pull_request rule requires require_code_owner_review to be true", rules.ID)
-			}
-			switch lastPush := rule.Parameters.RequireLastPushApproval; {
-			case lastPush == nil:
-				out.unread("ruleset %d's pull_request rule records no require_last_push_approval", rules.ID)
-			case *lastPush:
-				out.fail("ruleset %d's pull_request rule requires an approval of the last push, which the cutover keeps off", rules.ID)
-			}
-			if len(rule.Parameters.AllowedMergeMethods) == 0 {
-				out.unread("ruleset %d's pull_request rule records no allowed_merge_methods", rules.ID)
-			}
-			for _, method := range rule.Parameters.AllowedMergeMethods {
-				if method != "squash" {
-					out.fail("ruleset %d allows merge method %s, not squash alone", rules.ID, method)
-				}
-			}
-		}
-	}
-	if !linear {
-		out.fail("ruleset %d has no required_linear_history rule", rules.ID)
-	}
-	if !deletion {
-		out.fail("ruleset %d has no deletion rule, so %s can be deleted", rules.ID, target.Branch)
-	}
-	if !nonFastForward {
-		out.fail("ruleset %d has no non_fast_forward rule, so %s can be force-pushed", rules.ID, target.Branch)
-	}
-	switch {
-	case !pullRequest:
-		out.fail("ruleset %d has no pull_request rule, so it allows every merge method, not squash alone", rules.ID)
-	case reviews == nil:
-		out.unread("ruleset %d's pull_request rule records no required_approving_review_count", rules.ID)
-	case *reviews < 0 || *reviews > 1:
-		out.fail("ruleset %d's pull_request rule requires %d approving reviews; the cutover allows only 0 or 1", rules.ID, *reviews)
-	case *reviews == 0 && !requiresVerification:
-		out.fail("ruleset %d's pull_request rule requires %d approving reviews while the Dispatch check is not required from its own App on %s", rules.ID, *reviews, target.Branch)
-	}
-}
-
-func (target requiredSetTarget) checkBranchRules(out *result, rules *[]branchRule, recorded ruleset, want map[string]cutoverCheck, dispatchApp int64) bool {
-	rulesetIDs := make(map[int64]struct{})
-	var checks []requiredCheck
-	fromRuleset := map[string][]branchRule{}
-	for _, rule := range *rules {
-		rulesetIDs[rule.RulesetID] = struct{}{}
-		switch rule.Type {
-		case "merge_queue":
-			out.fail("%s has a merge_queue rule from ruleset %d, so GitHub's merge queue, not the merge bot, merges into %s", target.Branch, rule.RulesetID, target.Branch)
-		case "workflows":
-			out.fail("%s has a workflows rule from ruleset %d, which requires workflow runs outside the cutover's required checks", target.Branch, rule.RulesetID)
-		}
-		if rule.RulesetID != target.RulesetID {
-			out.fail("%s has a %s rule from ruleset %d, not only rules from ruleset %d", target.Branch, rule.Type, rule.RulesetID, target.RulesetID)
-			continue
-		}
-		if rule.Type == "required_status_checks" {
-			checks = append(checks, rule.Parameters.RequiredChecks...)
-		}
-		fromRuleset[rule.Type] = append(fromRuleset[rule.Type], rule)
-	}
-	if len(rulesetIDs) > 1 {
-		out.fail("%s has rules from multiple rulesets %v; the audit expects only ruleset %d",
-			target.Branch, slices.Sorted(maps.Keys(rulesetIDs)), target.RulesetID)
-	}
-	inRuleset := rulesByType(recorded)
-	for _, kind := range unionKeys(fromRuleset, inRuleset) {
-		if len(fromRuleset[kind]) != len(inRuleset[kind]) {
-			out.fail("%s holds %d %s rules from ruleset %d, and the ruleset has %d, so GitHub does not apply the ruleset to %s as recorded", target.Branch, len(fromRuleset[kind]), kind, target.RulesetID, len(inRuleset[kind]), target.Branch)
-			continue
-		}
-		for i := range fromRuleset[kind] {
-			onMain, inRecord := checkSet(jsonValues(fromRuleset[kind][i].Parameters)), checkSet(inRuleset[kind][i].Parameters.values())
-			compareRuleParameters(out, fmt.Sprintf("main_rules %s[%d].parameters", kind, i), kind, onMain, inRecord, func(key string, onBranch, inRuleset any) {
-				out.fail("%s's %s rule from ruleset %d has %s %s, and the ruleset has %s", target.Branch, kind, target.RulesetID, key, jsonValue(onBranch), jsonValue(inRuleset))
-			})
-		}
-	}
-	return checkCutoverSet(out, target.Branch, checks, want, dispatchApp)
-}
-
-func (target requiredSetTarget) checkBranchProtection(out *result, protection *branchProtection) {
-	switch {
-	case protection == nil:
-		out.unread("the record holds no classic branch protection for %s", target.Branch)
-		return
-	case protection.HTTPStatus == http.StatusNotFound && protection.Message == "Branch not protected":
-		switch {
-		case protection.RequiredStatusChecks != nil:
-			out.unread(`HTTP 404 "Branch not protected" conflicts with main_protection.required_status_checks`)
-			return
-		case protection.Enabled != nil && *protection.Enabled:
-			out.unread(`HTTP 404 "Branch not protected" conflicts with main_protection.enabled`)
-			return
-		}
-		out.summary = append(out.summary, `classic branch protection: HTTP 404 "Branch not protected"`)
-		return
-	case protection.HTTPStatus != http.StatusOK:
-		out.unread("%s's classic branch protection is unreadable: HTTP %d %q", target.Branch, protection.HTTPStatus, protection.Message)
-		return
-	case protection.Enabled != nil && !*protection.Enabled:
-		out.summary = append(out.summary, "classic branch protection: HTTP 200 with enabled=false")
-		return
-	case protection.RequiredStatusChecks == nil:
-		out.summary = append(out.summary, "classic branch protection: HTTP 200 with no required_status_checks object")
-		return
-	}
-	status := protection.RequiredStatusChecks
-	switch {
-	case status.Contexts == nil && status.Checks == nil:
-		out.unread("no required status check was read from the branch protection response (missing main_protection.required_status_checks.contexts and checks)")
-		return
-	case status.Contexts == nil:
-		out.unread("recording is missing main_protection.required_status_checks.contexts")
-		return
-	case status.Checks == nil:
-		out.unread("recording is missing main_protection.required_status_checks.checks")
-		return
-	}
-	names := slices.Clone(status.Contexts)
-	for _, check := range status.Checks {
-		names = append(names, check.Context)
-	}
-	if len(names) == 0 {
-		out.unread("no required status check was read from the branch protection response")
-		return
-	}
-	if slices.ContainsFunc(names, func(name string) bool { return strings.TrimSpace(name) == "" }) {
-		out.unread("the branch protection response contains a required status check with no name")
-		return
-	}
-	slices.Sort(names)
-	out.fail("%s's classic branch protection requires status checks %s, beside ruleset %d", target.Branch, strings.Join(slices.Compact(names), ", "), target.RulesetID)
 }
 
 func checkCutoverSet(out *result, source string, checks []requiredCheck, wants map[string]cutoverCheck, dispatchApp int64) (requiresVerification bool) {
@@ -1508,271 +908,4 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck, wants m
 		}
 	}
 	return requiresVerification
-}
-
-func readWorkflow(text string) (mapping, error) {
-	decoder := yaml.NewDecoder(strings.NewReader(text))
-	var doc, next yaml.Node
-	if err := decoder.Decode(&doc); err != nil {
-		return mapping{}, fmt.Errorf("not YAML: %w", err)
-	}
-	if err := decoder.Decode(&next); !errors.Is(err, io.EOF) {
-		if err != nil {
-			return mapping{}, fmt.Errorf("not YAML: %w", err)
-		}
-		return mapping{}, errors.New("it holds more than one YAML document")
-	}
-	return mappingPairs(&doc)
-}
-
-func workflowJobs(top mapping) (mapping, error) {
-	node, found := top.values["jobs"]
-	if !found {
-		return mapping{}, errors.New("the workflow enumerated no jobs (missing jobs: key)")
-	}
-	jobs, err := mappingPairs(node)
-	if err != nil {
-		return mapping{}, fmt.Errorf("its jobs: %w", err)
-	}
-	if len(jobs.keys) == 0 {
-		return mapping{}, errors.New("the workflow enumerated no jobs")
-	}
-	return jobs, nil
-}
-
-const stagingBranches = "automation/merge-bot/**"
-
-func (target requiredSetTarget) checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, triggerConfig map[string]*yaml.Node, profile string, wantStagingPush bool) {
-	var hasPullRequest, hasPush, hasStagingPush bool
-	for _, event := range triggers {
-		switch event {
-		case "pull_request":
-			hasPullRequest = true
-		case "push":
-			hasPush = true
-			staging, alone, err := stagingPushFilter(triggerConfig["push"])
-			hasStagingPush = staging
-			switch {
-			case err != nil:
-				out.unread("%s's push trigger: %v", target.Workflow, err)
-			case !alone:
-				out.fail("%s has a push trigger other than branches: ['%s'] alone", target.Workflow, stagingBranches)
-			}
-		default:
-			out.fail("%s has a %s trigger; the pull-request workflow permits only pull_request and pushes to %s", target.Workflow, event, stagingBranches)
-		}
-	}
-	if !hasPullRequest {
-		out.fail("%s has no pull_request trigger", target.Workflow)
-	}
-	switch {
-	case wantStagingPush && !hasStagingPush:
-		out.fail("%s has no push trigger for %s, so no merge bot staging push starts its run", target.Workflow, stagingBranches)
-	case !wantStagingPush && hasPush:
-		out.fail("%s has a push trigger, but under the profile %s it has none", target.Workflow, profile)
-	}
-	if jobs.values[mergebot.CICheck] == nil {
-		out.fail("%s has no job %s", target.Workflow, mergebot.CICheck)
-	}
-	for _, key := range jobs.keys {
-		job := key.Value
-		fields, err := mappingPairs(jobs.values[job])
-		if err != nil {
-			out.unread("%s job %q: %v", target.Workflow, job, err)
-			continue
-		}
-		if len(fields.keys) == 0 {
-			out.unread("%s job %q enumerated no fields", target.Workflow, job)
-			continue
-		}
-		if fields.values["needs"] != nil {
-			out.fail("%s job %q must not depend on other jobs", target.Workflow, job)
-		}
-		if job != mergebot.CICheck {
-			out.fail("%s has unexpected job %q; a staging push's run must list ci alone, since GitHub lists a skipped job too", target.Workflow, job)
-			continue
-		}
-		target.checkCIJob(out, job, fields, triggerConfig["pull_request"])
-	}
-}
-
-const (
-	ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
-	ciReadyName      = "${{ (" + ciReadyCondition + ") && 'ci' || 'ci (not run)' }}"
-)
-
-var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
-
-func (target requiredSetTarget) checkCIJob(out *result, job string, fields mapping, pullRequest *yaml.Node) {
-	name, condition := fields.values["name"], fields.values["if"]
-	draftName := yamlStringIs(name, ciReadyName)
-	switch {
-	case draftName:
-		if !yamlStringIs(condition, ciReadyCondition) {
-			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", target.Workflow, job, mergebot.CICheck, ciReadyCondition)
-		}
-	case name != nil && !yamlStringIs(name, mergebot.CICheck):
-		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", target.Workflow, job, mergebot.CICheck, ciReadyName)
-	case yamlStringIs(condition, ciReadyCondition):
-		out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", target.Workflow, job, mergebot.CICheck, ciReadyName)
-	case condition != nil:
-		out.fail("%s job %q must run on every pull request and every push to %s, with no if, or skip only a draft with if: %s", target.Workflow, job, stagingBranches, ciReadyCondition)
-	}
-	want := slices.Clone(defaultPullRequestTypes)
-	if draftName {
-		want = append(want, "ready_for_review")
-	}
-	target.checkPullRequestTrigger(out, job, pullRequest, want)
-}
-
-func (target requiredSetTarget) checkPullRequestTrigger(out *result, job string, trigger *yaml.Node, want []string) {
-	var filters mapping
-	if trigger != nil && (trigger.Kind != yaml.ScalarNode || trigger.ShortTag() != "!!null") {
-		var err error
-		if filters, err = mappingPairs(trigger); err != nil {
-			out.unread("%s's pull_request trigger: %v", target.Workflow, err)
-			return
-		}
-	}
-	for _, key := range filters.keys {
-		switch key.Value {
-		case "types":
-		case "branches", "branches-ignore", "paths", "paths-ignore":
-			out.fail("%s's pull_request trigger has a %s filter, but job %q must run for every pull request into %s, so the trigger takes no branch or path filter", target.Workflow, key.Value, job, target.Branch)
-		default:
-			out.unread("%s's pull_request trigger has the key %q, which this check does not read", target.Workflow, key.Value)
-		}
-	}
-	types, ok := defaultPullRequestTypes, true
-	if node := filters.values["types"]; node != nil {
-		types, ok = yamlStrings(node)
-	}
-	var missing []string
-	for _, kind := range want {
-		if !slices.Contains(types, kind) {
-			missing = append(missing, kind)
-		}
-	}
-	switch {
-	case !ok:
-		out.unread("%s's pull_request trigger: its types are not a string or a list of strings", target.Workflow)
-	case len(types) == 0:
-		out.unread("%s's pull_request trigger enumerated no types", target.Workflow)
-	case len(missing) > 0:
-		out.fail("%s job %q must run on the pull_request types %s, but the trigger leaves out %s", target.Workflow, job, strings.Join(want, ", "), strings.Join(missing, ", "))
-	}
-}
-
-func yamlStrings(node *yaml.Node) ([]string, bool) {
-	if node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str" {
-		return []string{node.Value}, true
-	}
-	if node.Kind != yaml.SequenceNode {
-		return nil, false
-	}
-	values := make([]string, 0, len(node.Content))
-	for _, item := range node.Content {
-		if item = resolved(item); item.Kind != yaml.ScalarNode || item.ShortTag() != "!!str" {
-			return nil, false
-		}
-		values = append(values, item.Value)
-	}
-	return values, true
-}
-
-func stagingPushFilter(push *yaml.Node) (staging, alone bool, err error) {
-	if push == nil || push.Kind == yaml.ScalarNode && push.ShortTag() == "!!null" {
-		return true, false, nil
-	}
-	filters, err := mappingPairs(push)
-	if err != nil {
-		return false, false, err
-	}
-	branches, ok := []string(nil), false
-	if node := filters.values["branches"]; node != nil && node.Kind == yaml.SequenceNode {
-		branches, ok = yamlStrings(node)
-		if ok && len(branches) == 0 {
-			return false, false, errors.New("push trigger enumerated no branches")
-		}
-	}
-	staging = ok && slices.Contains(branches, stagingBranches)
-	return staging, staging && len(filters.keys) == 1 && len(branches) == 1, nil
-}
-
-func yamlStringIs(node *yaml.Node, want string) bool {
-	return node != nil && node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str" && node.Value == want
-}
-
-func workflowTriggers(top mapping) (triggers []string, config map[string]*yaml.Node, err error) {
-	on, found := top.values["on"]
-	if !found {
-		return nil, nil, errors.New("it has no on: key")
-	}
-	var events []*yaml.Node
-	switch on.Kind {
-	case yaml.ScalarNode:
-		events = []*yaml.Node{on}
-	case yaml.SequenceNode:
-		events = on.Content
-	case yaml.MappingNode:
-		pairs, err := mappingPairs(on)
-		if err != nil {
-			return nil, nil, fmt.Errorf("its on: key %w", err)
-		}
-		events = pairs.keys
-		config = pairs.values
-	}
-	if len(events) == 0 {
-		return nil, nil, errors.New("its on: key names no event")
-	}
-	triggers = make([]string, 0, len(events))
-	for _, event := range events {
-		event = resolved(event)
-		if event.Kind != yaml.ScalarNode || event.ShortTag() != "!!str" || strings.TrimSpace(event.Value) == "" {
-			return nil, nil, errors.New("its on: key names an event that is not a non-empty string")
-		}
-		if event.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
-			return nil, nil, errors.New("its on: key names an event as a block scalar")
-		}
-		triggers = append(triggers, event.Value)
-	}
-	return triggers, config, nil
-}
-
-type mapping struct {
-	keys   []*yaml.Node
-	values map[string]*yaml.Node
-}
-
-func mappingPairs(node *yaml.Node) (mapping, error) {
-	node = resolved(node)
-	if node.Kind != yaml.MappingNode {
-		return mapping{}, errors.New("not a YAML mapping")
-	}
-	m := mapping{values: map[string]*yaml.Node{}}
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		key := resolved(node.Content[i])
-		if key.Kind != yaml.ScalarNode {
-			return mapping{}, errors.New("has a key that is not a scalar")
-		}
-		if key.ShortTag() == "!!merge" {
-			return mapping{}, errors.New("uses a merge key (<<), which this check does not read")
-		}
-		if _, repeated := m.values[key.Value]; repeated {
-			return mapping{}, fmt.Errorf("repeats the key %q", key.Value)
-		}
-		m.keys = append(m.keys, key)
-		m.values[key.Value] = resolved(node.Content[i+1])
-	}
-	return m, nil
-}
-
-func resolved(node *yaml.Node) *yaml.Node {
-	switch {
-	case node.Kind == yaml.AliasNode:
-		return node.Alias
-	case node.Kind == yaml.DocumentNode && len(node.Content) == 1:
-		return node.Content[0]
-	}
-	return node
 }

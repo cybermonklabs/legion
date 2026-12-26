@@ -32,6 +32,9 @@ go_library(
         "read_objects.go",
         "record.go",
         "required_set.go",
+        "required_set_audit.go",
+        "required_set_evidence.go",
+        "required_set_workflow.go",
         "scratch_repository.go",
         "staging.go",
         "staging_window.go",
@@ -97,6 +100,7 @@ go_test(
         "native_invocation_test.go",
         "private_names_test.go",
         "read_table_test.go",
+        "required_set_evidence_test.go",
         "required_set_profile_test.go",
         "required_set_test.go",
         "scratch_repository_test.go",
@@ -108,7 +112,13 @@ go_test(
         "verdict_time_test.go",
         "writer_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = glob(
+        [
+            "*.go",
+            "testdata/**",
+        ],
+        exclude = ["*_test.go"],
+    ) + [
         "job-minutes.sh",
         "//:.github/workflows/ci.yaml",
         "//packages/contracts:api_documents",

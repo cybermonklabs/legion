@@ -103,7 +103,11 @@ type requiredSetRecord struct {
 	MainProtection          *branchProtection `json:"main_protection"`
 	MainProtectionReadError string            `json:"main_protection_read_error,omitempty"`
 
-	beforeRuleset ruleset
+	replayJSON            json.RawMessage
+	replayProtectionError error
+	liveRules             json.RawMessage
+	liveBranch            []json.RawMessage
+	audit                 requiredSetAudit
 }
 
 type branchObservation struct {

@@ -704,6 +704,7 @@ func TestRequiredSetLiveRead(t *testing.T) {
 		{name: "protection hidden as not found", protectionStatus: http.StatusNotFound, protection: `{"message":"Not Found","status":"404"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 404"},
 		{name: "protection that requires a check", protectionStatus: http.StatusOK, protection: `{"required_status_checks":{"contexts":["ci-ok"],"checks":[{"context":"ci-ok","app_id":15368}]}}`, code: 1, want: "main's classic branch protection requires status checks ci-ok"},
 		{name: "200 without a status check object", protectionStatus: http.StatusOK, protection: `{"required_status_checks":null}`, code: 0, want: "HTTP 200 with no required_status_checks object"},
+		{name: "error object returned as 200", protectionStatus: http.StatusOK, protection: `{"message":"Not Found"}`, unreadResponse: true, code: 3, want: "main_protection"},
 		{name: "null 200 protection", protectionStatus: http.StatusOK, protection: `null`, unreadResponse: true, code: 3, want: "main_protection"},
 		{name: "202 protection", protectionStatus: http.StatusAccepted, protection: `{"required_status_checks":null}`, unreadResponse: true, code: 3, want: "HTTP 202"},
 		{name: "duplicate enabled 404 protection", protectionStatus: http.StatusNotFound, protection: `{"message":"Branch not protected","enabled":true,"enabled":false}`, unreadResponse: true, code: 3, want: "main_protection.enabled"},
@@ -1405,6 +1406,84 @@ func TestRequiredSetReportsIndependentFindings(t *testing.T) {
 			checkResult(t, fixtureCase{"duplicate protection member", 3, want}, code, output)
 		}
 	})
+	t.Run("unread setting beside independent violations", func(t *testing.T) {
+		code, output := runRequiredSet(t, r, setParameter("ruleset", "pull_request", "required_review_thread_resolution", nil))
+		for _, want := range []string{
+			"ruleset: 12331919 on main",
+			"FAIL: ruleset 12331919 enforcement is disabled",
+			"UNKNOWN: main's classic branch protection is unreadable: HTTP 403",
+			"parameters.required_review_thread_resolution",
+		} {
+			checkResult(t, fixtureCase{"independent findings", 3, want}, code, output)
+		}
+	})
+	t.Run("unread exclusion beside different inclusions", func(t *testing.T) {
+		code, output := runRequiredSet(t, r, func(m map[string]any) {
+			includeEvidence([]any{"refs/heads/main"}, []any{"~DEFAULT_BRANCH"})(m)
+			for _, snapshot := range []string{"ruleset", "before"} {
+				stackSet(m, []any{nil}, snapshot, "conditions", "ref_name", "exclude")
+			}
+		})
+		checkResult(t, fixtureCase{"comparison disagreement", 3, "FAIL: ruleset 12331919 has conditions"}, code, output)
+		checkResult(t, fixtureCase{"unread comparison", 3, "conditions.ref_name.exclude[0]"}, code, output)
+	})
+}
+
+func TestRequiredSetRefusesUnreadSelectorsAndEvents(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, want string
+		edit       func(*requiredSetRecord)
+		raw        func(map[string]any)
+	}{
+		{"numeric selector in both snapshots", "conditions.ref_name.include[0]", nil, includeEvidence([]any{0}, []any{0})},
+		{"numeric selector compared with null", "conditions.ref_name.include[0]", nil, includeEvidence([]any{0}, []any{nil})},
+		{"blank workflow event", "on.pull_request.types[3]", withCI(
+			"on:\n  pull_request:\n    types: [opened, synchronize, reopened, '']\n" + stagingPush + ciJobs), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+			if tc.edit != nil {
+				tc.edit(&r)
+			}
+			code, output := runRequiredSet(t, r, tc.raw)
+			t.Logf("exit=%d\n%s", code, output)
+			checkResult(t, fixtureCase{tc.name, 3, tc.want}, code, output)
+		})
+	}
+}
+
+func TestRequiredSetDecisionRefusesAnUnsetNewField(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, recording string
+		wantRead        bool
+		wantFailures    int
+	}{
+		{"present and verified", `{"future_check":"verified"}`, true, 0},
+		{"present and different", `{"future_check":"rejected"}`, true, 1},
+		{"unset", `{}`, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recording, err := evidenceJSON([]byte(tc.recording))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := evidenceVerdict(func(out *result) {
+				if observed("record", recording).field("future_check").text() != "verified" {
+					out.fail("the new check did not verify")
+				}
+			})
+			t.Logf("failures=%q unknown=%q", out.failures, out.unknown)
+			if len(out.failures) != tc.wantFailures {
+				t.Fatalf("unexpected failures: %+v", out.failures)
+			}
+			if tc.wantRead && len(out.unknown) != 0 ||
+				!tc.wantRead && (len(out.unknown) != 1 || !strings.Contains(out.unknown[0], "record.future_check")) {
+				t.Fatalf("incorrect verdict: %+v", out)
+			}
+		})
+	}
 }
 
 func TestRequiredSetComparesReadEvidence(t *testing.T) {
