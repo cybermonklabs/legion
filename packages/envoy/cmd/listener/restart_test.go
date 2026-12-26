@@ -17,7 +17,7 @@ import (
 func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	listener := startListenerProcess(t, promptListenerBinary(t), uri, "restart-test")
+	listener := startListenerProcess(t, heldInterestScanListenerBinary(t), uri, "restart-test")
 	listener.waitHealthy(t)
 	ctx := testwait.Context(t)
 

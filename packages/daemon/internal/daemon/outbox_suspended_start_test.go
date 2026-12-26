@@ -41,7 +41,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 				Role: claim.RoleImplementer, State: tc.state, Generation: 1, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
 				SuspendedBy: supervise.SuspendedByDaemon,
 				Pending:     &supervise.Delivery{ID: "outbox:17", Task: kept, Phase: issue.Phase, Generation: issue.Generation},
-			}, "")
+			})
 			if err != nil {
 				t.Fatalf("create the implementer claim: %v", err)
 			}

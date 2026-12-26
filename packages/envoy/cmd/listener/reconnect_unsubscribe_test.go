@@ -106,13 +106,13 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	cfg := listenerDeliveryHandlerConfig{client: client, registry: registry, sessions: sessions, logger: logger, machineID: "test-machine", now: func() time.Time { return now }}
 	delivery, err := connectSessionDelivery([]string{consumerURL},
 		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, logger, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))
+		client, logger, heldClient(t, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))...)
 	if err != nil {
 		t.Fatalf("connect the listener's session consumers: %v", err)
 	}
 	t.Cleanup(delivery.close)
 	delivery.relay = &recordingRelay{}
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, cfg.machineID, logger)
 	return &sessionConsumerRig{
@@ -158,22 +158,27 @@ func registerReconnectSession(t *testing.T, rig *sessionConsumerRig, body string
 type consumerCallCutRig struct {
 	*sessionConsumerRig
 	proxy *testnats.Proxy
+	clock *clocktest.Fake
 }
 
 func newConsumerCallCutRig(t *testing.T) *consumerCallCutRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	proxy := testnats.StartProxy(t, uri)
-	rig := &consumerCallCutRig{sessionConsumerRig: newPromptSessionConsumerRig(t, uri, proxy.URL()), proxy: proxy}
+	rig := &consumerCallCutRig{
+		sessionConsumerRig: newPromptSessionConsumerRig(t, uri, proxy.URL()),
+		proxy:              proxy,
+		clock:              clocktest.New(time.Unix(0, 0)),
+	}
+	rig.deps.clock = rig.clock
+	rig.deps.consumers.clock = rig.clock
 	t.Cleanup(proxy.Restore)
 	return rig
 }
 
 func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	fake := clocktest.New(time.Unix(0, 0))
-	rig.deps.clock = fake
-	rig.deps.consumers.clock = fake
+	fake := rig.clock
 	arrived := fake.Now()
 	ctx := testwait.Context(t)
 	disconnected := make(chan struct{})

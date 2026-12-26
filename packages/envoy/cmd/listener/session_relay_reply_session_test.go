@@ -95,7 +95,7 @@ func (s *sessionUser) refusals() []string {
 	return slices.Clone(s.refused)
 }
 
-func startSessionGrantHub(t *testing.T, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
+func startSessionGrantHub(t *testing.T, binary, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
 	t.Helper()
 	entries := make([]string, len(sessions))
 	for i, user := range sessions {
@@ -111,7 +111,7 @@ authorization {
 `, strings.Join(entries, "\n    "))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	listenerURI := asListenerUser(t, uri)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), listenerURI, machineID)
+	listener := startListenerProcess(t, binary, listenerURI, machineID)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
@@ -173,7 +173,7 @@ func TestAnotherSessionsDoneStillDeliversAfterALateFrameFromThePreviousEpoch(t *
 func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T, lateFrame bool) {
 	t.Helper()
 	s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
-	uri, listenerURI, listener := startSessionGrantHub(t, "relay-reply-sessions", s1, s2)
+	uri, listenerURI, listener := startSessionGrantHub(t, secondListenerBinary(t), "relay-reply-sessions", s1, s2)
 	consumers := observeConsumers(t, listenerURI)
 	publisher := connectPublisher(t, listenerURI)
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
@@ -360,7 +360,7 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T) {
 	t.Parallel()
 	s1 := newSessionUser(t, "ses_own_grant_")
-	uri, listenerURI, listener := startSessionGrantHub(t, "relay-own-grant", s1)
+	uri, listenerURI, listener := startSessionGrantHub(t, cmdtest.Build(t, "envoy-listener"), "relay-own-grant", s1)
 	consumers := observeConsumers(t, listenerURI)
 	publisher := connectPublisher(t, listenerURI)
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
