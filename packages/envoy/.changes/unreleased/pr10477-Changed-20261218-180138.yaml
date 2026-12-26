@@ -51,6 +51,11 @@ body: |-
   unmeasured route remain excluded before validation. Measured routes retain their duplicate,
   quoting, missing-value and truncation checks.
 
+  The heads-read inventory includes the stored same-pull-request lookup used to carry check
+  results between commits. Its composed SQL retains one snapshot; the analyzer checks its
+  registered statement and owner without treating that scalar lookup as another heads-list
+  entry point.
+
   The shared text readers reject repeated field names and a quoted value followed immediately by
   other characters, rather than reading an overwritten field or a valid prefix. CI checks raw
   text-form reads through the `textreaders` analyzer in nogo and a repository-wide script rule,
