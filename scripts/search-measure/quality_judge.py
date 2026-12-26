@@ -632,7 +632,7 @@ def _grade(judge, store, items, queries, candidates, stored, gateway, workers, *
     def grade(pair):
         qid, key = pair
         hit = candidates[pair] or {}
-        text = items.text(key, block_id=hit.get("block_id"), snippet=hit.get("snippet"))
+        text = items.ranked_text(key, hit)
         if text is None:
             verdict, calls = {"grade": None, "unjudged": "item unavailable"}, 0
         else:

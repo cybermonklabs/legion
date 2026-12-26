@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
+from quality_run import block_reference
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_key, item_owner, jsonl_object_lines,
                          read_set, read_set_header, with_diagnostics)
 
@@ -316,16 +317,22 @@ class ItemReads:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    def text(self, key, block_id=None, snippet=None):
+    def ranked_text(self, key, hit):
+        return self.text(key, hit.get("block_id"), hit.get("snippet"), block_sha256=hit.get("block_sha256"))
+
+    def text(self, key, block_id=None, snippet=None, *, block_sha256=None):
         """Return rubric text, or None when neither Dispatch nor a seed has it."""
         kind, _, identifier = key.partition(":")
         path = self._item_path(key)
-        target = self._cache_path("judge-text", key, (block_id or "") if kind == "doc" else "")
+        if kind == "doc" and block_sha256:
+            target = self._cache_path("judge-text-block-sha256", key, block_sha256)
+        else:
+            target = self._cache_path("judge-text", key, (block_id or "") if kind == "doc" else "")
         try:
             text = json.loads(target.read_text(encoding="utf-8"))
         except FileNotFoundError:
             try:
-                text = self._build_text(kind, identifier, path, block_id)
+                text = self._build_text(kind, identifier, path, block_id, block_sha256)
             except DispatchRefused as error:
                 if error.status not in (403, 404, 410):
                     raise
@@ -354,7 +361,7 @@ class ItemReads:
                 return reply
         raise SetRefused(f"message:{identifier}: message not found in its thread")
 
-    def _build_text(self, kind, identifier, path, block_id):
+    def _build_text(self, kind, identifier, path, block_id, block_sha256):
         row = self._row(path)
         if kind == "issue":
             title = f"Issue {self._issue_title(identifier)}"
@@ -369,7 +376,8 @@ class ItemReads:
             else:
                 title = f"Project document {row['name']} of project {row['project']}"
             text = self._row(path + "/text")["markdown"]
-            excerpt = _block_excerpt(text, self._row(path + "/blocks"), block_id) if block_id else text[:1500]
+            excerpt = (_block_excerpt(text, self._row(path + "/blocks"), block_id, block_sha256)
+                       if block_id or block_sha256 else text[:1500])
             return title, excerpt
         record = self.record(row, kind, identifier)
         owner, project = record.get("issue_key"), None
@@ -394,8 +402,12 @@ class ItemReads:
                 f"Options:\n{options}\nLatest answer: {selected} {answer.get('text') or ''}").rstrip()[:1500]
 
 
-def _block_excerpt(text, blocks, block_id):
-    block = next((row for row in (blocks or ()) if row["id"] == block_id), None)
+def _block_excerpt(text, blocks, block_id, block_sha256=None):
+    if block_sha256:
+        block = next((row for row in blocks or ()
+                      if block_reference({"block_id": row["id"]}).get("block_sha256") == block_sha256), None)
+    else:
+        block = next((row for row in blocks or () if row["id"] == block_id), None)
     if block is None:
         return text[:1500]
 

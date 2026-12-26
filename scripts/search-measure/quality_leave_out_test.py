@@ -337,6 +337,49 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertIn("over 1 pairs", out)
         self.assertNotIn("/api/v1/issues/ACME-900", self.client.reads)
 
+    def test_v3_gate_judges_the_first_matched_block_from_a_digest(self):
+        self.version_three()
+        kept = self.tuning[-1]
+        index = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.client.routes[index].extend([
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+            {"kind": "file", "slug": "judge2-sample-v3-jsonl", "name": "judge2-sample-v3.jsonl",
+             "versions": [{"number": 1}]},
+        ])
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        self.client.routes[f"{index}/judge2-sample-v3-jsonl/versions/1"] = json.dumps(
+            {"pair": f"{kept}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode() + b"\n"
+
+        doc = "12345678-1234-4234-8234-123456789abc"
+        prose = ("Document introduction " * 100 + " " * 2000 + "First matched excerpt" +
+                 " " * 2000 + "Later matched excerpt")
+        blocks = [("first author-controlled block", "First matched excerpt"),
+                  ("later author-controlled block", "Later matched excerpt")]
+        path = f"/api/v1/artifacts/{doc}"
+        self.client.routes[path] = {"name": "Synthetic document", "issue_key": "ACME-1"}
+        self.client.routes[path + "/text"] = {"markdown": prose}
+        self.client.routes[path + "/blocks"] = [
+            {"id": block_id, "from": prose.index(text), "to": prose.index(text) + len(text)} for block_id, text in blocks
+        ]
+        for mode, (block_id, _) in zip(MODES, blocks, strict=True):
+            answers = [answer(qid, ITEM, f"doc:{doc}") if qid == kept else answer(qid, ITEM) for qid in self.ids]
+            hit = answers[-2]["results"][-1]
+            self.assertEqual((answers[-2]["id"], hit["id"]), (kept, doc))
+            hit["block_sha256"] = hashlib.sha256(block_id.encode()).hexdigest()
+            self.write_run(self.paths["change", mode], mode, 3, "change", answers)
+
+        gateway_token = self.root / "gateway-token"
+        gateway_token.write_text("fixture-token", encoding="utf-8")
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade:
+            _, err = self.gate("--gateway-url", "http://127.0.0.1:1",
+                               "--gateway-token-file", str(gateway_token), no_judge=False)
+        self.assertEqual(err, "")
+        self.assertEqual(grade.call_count, 1)
+        prompt = grade.call_args.args[1]
+        self.assertIn("First matched excerpt", prompt)
+        self.assertNotIn("Later matched excerpt", prompt)
+        self.assertNotIn("Document introduction", prompt)
+
     def test_v3_gate_refuses_when_exclusions_remove_the_only_held_out_person(self):
         self.version_three()
         self.client.routes[RULING_FILE] = json.dumps(pinned_cases("where is my parcel?")).encode()

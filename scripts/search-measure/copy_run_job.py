@@ -1421,7 +1421,7 @@ class CopyJob:
             prefix, identifier = key.split(":", 1)
             hit = top.get(key, {})
             owner = hit.get("owner") or reader.owner(key)
-            text = reader.text(key, block_id=hit.get("block_id"))
+            text = reader.ranked_text(key, hit)
             if not owner or text is None:
                 raise JobError(f"Seeded item {key} has no owner or text in the read API")
             kind = "document" if prefix == "doc" else prefix

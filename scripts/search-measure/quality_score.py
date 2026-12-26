@@ -152,9 +152,9 @@ def _ndcg(ranked, pool):
 
 
 def merge_candidate(pairs, pair, hit):
-    """Keep the first hit with a block ID, or a hit without one over a pool-only pair."""
+    """Keep the first hit with a block reference, or a hit over a pool-only pair."""
     previous = pairs.get(pair)
-    if previous is None or (hit is not None and not previous.get("block_id")):
+    if previous is None or (hit is not None and not (previous.get("block_id") or previous.get("block_sha256"))):
         pairs[pair] = hit
 
 

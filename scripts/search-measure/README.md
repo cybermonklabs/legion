@@ -639,6 +639,7 @@ A gate or dry run on set version 3 or later prints a `Tuning judgment: ` JSON li
 Each line carries `result`, `judge`, `query_id`, and `item_key`.
 Saved answers go to the set's issue and carry checked item identifiers and ranks.
 In protected comparisons, `block_sha256` preserves block identity for matching without retaining the user-supplied block ID.
+The judge uses that digest to find the matched block in the document's existing block read.
 
 The command prints the name of the JSON run record on `record_issue`.
 The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.
