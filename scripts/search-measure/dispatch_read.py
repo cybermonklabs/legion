@@ -186,10 +186,24 @@ class ReadOnlyDispatch:
         spoken = done.stdout if _cli_code(_cli_warnings(done.stdout)[:400].decode(
             "utf-8", "replace")) else (done.stderr.strip() and done.stderr or done.stdout)
         body = spoken[:400].decode("utf-8", "replace")
-        status = _cli_status(_cli_warnings(spoken)[:400].decode("utf-8", "replace"))
+        seen = _cli_warnings(spoken)[:400].decode("utf-8", "replace")
+        # The command states the status of the answer it could not use, so the code word is read
+        # only where it did not: an older command, or a failure that reached no server.
+        spoken_status = _spoken_status(done.stderr[:4000].decode("utf-8", "replace"))
+        if spoken_status is not None:
+            if spoken_status < 500:
+                raise DispatchRefused(spoken_status, body)
+            raise urllib.error.HTTPError(self.base + path, spoken_status, body, None,
+                                         io.BytesIO(spoken[:400]))
+        status = _cli_status(seen)
+        if status is None and _cli_code(seen) in _CLI_RETRY_CODES:
+            # The server answers this code with more than one status and every one of them is a
+            # server failure, so the number is unknown and the decision is not: try it again, and
+            # report it unanswered with no status rather than under a number it may not have had.
+            raise _CLIRetry(body or f"dispatch api exited {done.returncode}")
         if status is None or status >= 500:
-            # A 5xx is worth another try, as it is on the other routes; a code the map does not
-            # name keeps its words and is not tried again, since the command already refused it.
+            # A 5xx is worth another try, as it is on the other routes; a code that names no
+            # status keeps its words and is not tried again, since the command already refused it.
             if status is None:
                 raise DispatchRefused(None, body or f"dispatch api exited {done.returncode}")
         raise urllib.error.HTTPError(self.base + path, status, body, None,
@@ -225,11 +239,12 @@ _CLI_STATUSES = {
     "ACCOUNT_TOKEN_EXPIRED": 502, "ACCOUNT_TOKEN_INVALID": 502, "ACCOUNT_TOKEN_TOO_LONG_LIVED":
     502, "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500, "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
     "AGENT_SECRETS_UNAVAILABLE": 503, "ASK_STATE_INVALID": 500, "BAD_REQUEST": 400,
-    "BROKER_UNAVAILABLE": 503, "CHECK_RUN_UNREADABLE": 503, "CONFLICT": 409, "DATABASE_BUSY":
-    503, "DATABASE_UNAVAILABLE": 503, "DEFINE_NO_MODEL": 503, "DOC_SERVICE_UNAVAILABLE": 503,
-    "ENVOY_REFILLING": 503, "ENVOY_UNAVAILABLE": 503, "ENVOY_UNSUBSCRIBE_FAILED": 502,
-    "FILES_UNREADABLE": 503, "FILE_MISSING": 500, "FORBIDDEN": 403, "GITHUB_APP_UNCONFIGURED":
-    503, "GITHUB_UNREADABLE": 502, "GONE": 410, "IDENTITY_ERROR": 500, "INTERNAL": 500,
+    "BROKER_UNAVAILABLE": 503, "CHECK_RUN_UNREADABLE": 503, "CHECK_STATES_UNSETTLED": 503,
+    "CONFLICT": 409, "DATABASE_BUSY": 503, "DATABASE_UNAVAILABLE": 503, "DEFINE_NO_MODEL": 503,
+    "DOC_SERVICE_UNAVAILABLE": 503, "ENVOY_REFILLING": 503, "ENVOY_UNAVAILABLE": 503,
+    "ENVOY_UNSUBSCRIBE_FAILED": 502, "FILES_UNREADABLE": 503, "FILE_MISSING": 500,
+    "FILE_STORE_UNCONFIGURED": 503, "FORBIDDEN": 403, "GITHUB_APP_UNCONFIGURED": 503,
+    "GITHUB_UNREADABLE": 502, "GONE": 410, "IDENTITY_ERROR": 500, "INTERNAL": 500,
     "ISSUER_UNAVAILABLE": 503, "ISSUE_CHECKS_CHANGED": 503, "ISSUE_CHECKS_UNREADABLE": 503,
     "MEMBER_KIND_UNCHECKABLE": 503, "METHOD_NOT_ALLOWED": 405, "NOT_FOUND": 404, "NO_IDENTITY":
     401, "OIDC_ISSUER_UNAVAILABLE": 503, "OUTAGE_NOT_READY": 503, "PAYLOAD_TOO_LARGE": 413,
@@ -244,10 +259,17 @@ _CLI_STATUSES = {
     "TRANSACTION_OUTCOME_UNKNOWN": 503, "TRANSACTION_TIMEOUT": 503, "UNAUTHORIZED": 401,
     "UNAVAILABLE": 503, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
     "WORKFLOW_UNREADABLE": 503,
-}# A code the server answers with ONE status is above, with that status. A code it answers with
-# more than one, DOC_SCHEMA among them (409 on an artifact's text, 500 elsewhere), is deliberately
-# absent: the word alone cannot say which answer came, so such a read is refused once with its own
-# words rather than retried under a status it may not have.
+}
+
+# Codes the server answers with more than one status, every one of them a server failure:
+# the number is unknown, but the decision is not, so a read of one is tried again and
+# reported unanswered with no status, never refused and never given a number it may not
+# have had. A code whose statuses span both sides, DOC_SCHEMA (409 on an artifact's text,
+# 500 elsewhere), is in neither list: that one is refused once, with its own words.
+_CLI_RETRY_CODES = frozenset({
+    "FILE_STORE_UNAVAILABLE",
+})
+
 # dispatch_read_test reads packages/envoy/internal/dispatch/api/apicode/codes.go and requires
 # every code the server answers with a 5xx to be above, so a code the server adds cannot quietly
 # become a refusal this client never tries again.
@@ -266,6 +288,18 @@ def _cli_warnings(stream):
             break
         kept = rest
     return kept
+
+
+def _spoken_status(stderr):
+    """The status `dispatch api` stated for an answer it could not use, else None.
+
+    The command writes `dispatch: status: <n>` on standard error. A reader takes the number from
+    there, so a code word the server answers with several statuses, FILE_STORE_UNAVAILABLE (502 and
+    503) and DOC_SCHEMA (409 and 500) among them, needs no guess. An older command states nothing,
+    and then the code word below decides.
+    """
+    found = re.findall(r"^dispatch: status: ([1-5][0-9][0-9])\s*$", stderr, re.M)
+    return int(found[-1]) if found else None
 
 
 def _cli_code(text):
@@ -306,6 +340,14 @@ def _one_json(answer):
 
 class _CLIAnswer(io.BytesIO):
     """What decode reads: the command's standard output, as a file and as read()."""
+
+
+class _CLIRetry(RuntimeError):
+    """A `dispatch api` refusal whose code the server answers with several server failures.
+
+    The retry loop treats it as a transport error, so the read is tried again and, if every try
+    fails, reported unanswered with no status: the decision is known, the number is not.
+    """
 
 
 class DispatchRefused(Exception):

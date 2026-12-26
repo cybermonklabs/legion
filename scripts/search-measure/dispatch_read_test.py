@@ -13,7 +13,7 @@ import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import call, patch
 
-from dispatch_read import (SEARCH_USER_AGENT, _CLI_STATUSES, DispatchRefused, _cli_code,
+from dispatch_read import (SEARCH_USER_AGENT, _CLI_RETRY_CODES, _CLI_STATUSES, DispatchRefused, _cli_code,
                            DispatchUnanswered, ReadOnlyDispatch)
 
 
@@ -262,49 +262,154 @@ class TheLocalCommandRoute(unittest.TestCase):
                     self.assertEqual(client.get(ISSUE_PATH, tries=3), ISSUE)
                 self.assertEqual(run.call_count, 2)
 
-    def test_the_map_agrees_with_every_status_the_server_declares(self):
-        """The server's own file decides, and the status must match, not only the name: a code
-        mapped to the wrong status retries a refusal or refuses a failure. A code the server
-        answers with more than one status must be absent, since its word cannot say which came.
+    @staticmethod
+    def _declared():
+        """Every code the server declares, with every status it declares for it.
+
+        It reads the server's own two files: a declaration names its code as a quoted word, as two
+        quoted words where /api/v2 renamed it, or as a constant of the contracts package. Missing
+        any of those forms is how FILE_STORE_UNCONFIGURED and CHECK_STATES_UNSETTLED went unseen.
         """
         here = Path(__file__).resolve()
-        codes = next((root / "packages/envoy/internal/dispatch/api/apicode/codes.go"
-                      for root in here.parents
-                      if (root / "packages/envoy/internal/dispatch/api/apicode/codes.go").exists()),
-                     None)
-        self.assertIsNotNone(codes, "the server's code list is not beside this test; it is data of "
-                                    "this target, so a missing file is a fault, not a skip")
+        def beside(name):
+            found = next((root / name for root in here.parents if (root / name).exists()), None)
+            if found is None:
+                raise AssertionError(f"{name} is not beside this test; it is this target's data, "
+                                     f"so a missing file is a fault, not a silent pass")
+            return found.read_text()
+        codes = beside("packages/envoy/internal/dispatch/api/apicode/codes.go")
+        named = dict(re.findall(r'^\s*(?:const\s+)?(\w+)\s*(?::?=)\s*"([A-Z][A-Z0-9_]+)"',
+                                beside("packages/envoy/internal/contracts/generated.go"), re.M))
         statuses = {"ServiceUnavailable": 503, "GatewayTimeout": 504, "InternalServerError": 500,
                     "BadGateway": 502, "NotImplemented": 501, "Conflict": 409, "BadRequest": 400,
-                    "RequestEntityTooLarge": 413}
-        pairs = re.findall(r'(?:both|renamed|v1Only|v2Only)\(\s*"([A-Z_0-9]+)"[^)]*?'
-                           r'http\.Status(\w+)', codes.read_text(), re.S)
-        self.assertGreater(len(pairs), 40, "the reader found almost no declarations, so it is "
-                                           "reading the wrong file or shape and its silence would "
-                                           "mean nothing")
-        declared = {}
-        for name, where in pairs:
-            declared.setdefault(name, set()).add(where)
-        wrong, absent, claimed = [], [], []
+                    "RequestEntityTooLarge": 413, "NotFound": 404, "Forbidden": 403,
+                    "Unauthorized": 401, "TooManyRequests": 429, "UnprocessableEntity": 422,
+                    "MethodNotAllowed": 405, "Gone": 410}
+        seen, unresolved = {}, set()
+        for call in re.finditer(r'(?:both|renamed|v1Only|v2Only)\((.*?)\)', codes, re.S):
+            where = re.search(r'http\.Status(\w+)', call[1])
+            if where is None or where[1] not in statuses:
+                continue
+            words = re.findall(r'"([A-Z][A-Z0-9_]+)"', call[1])
+            for ref in re.findall(r'contracts\.(\w+)', call[1]):
+                words.append(named[ref]) if ref in named else unresolved.add(ref)
+            for word in words:
+                seen.setdefault(word, set()).add(statuses[where[1]])
+        return seen, unresolved
+
+    def test_the_map_agrees_with_every_status_the_server_declares(self):
+        """The server's own files decide. A code it answers with one status must carry THAT status
+        here; one it answers with several, every one a server failure, must be tried again under no
+        number; one whose statuses disagree must be in neither list, and is refused once.
+        """
+        declared, unresolved = self._declared()
+        self.assertEqual(sorted(unresolved), [], "a declaration names a constant this test cannot "
+                                                 "resolve, so its status is unknown to it")
+        self.assertGreater(len(declared), 400, "the reader found almost no declarations, so it is "
+                                               "reading the wrong file or shape and its silence "
+                                               "would mean nothing")
+        wrong, absent, claimed, misfiled = [], [], [], []
         for name, found in declared.items():
-            one = next(iter(found)) if len(found) == 1 else None
             if len(found) > 1:
                 if name in _CLI_STATUSES:
                     claimed.append(name)
+                if all(number >= 500 for number in found):
+                    if name not in _CLI_RETRY_CODES:
+                        misfiled.append(f"{name} is tried again nowhere, though {sorted(found)} "
+                                        f"are all server failures")
+                elif name in _CLI_RETRY_CODES:
+                    misfiled.append(f"{name} is tried again, though {sorted(found)} do not agree "
+                                    f"on whether to")
                 continue
-            if one not in statuses or statuses[one] < 500:
+            one = next(iter(found))
+            if one < 500:
                 continue
             if name not in _CLI_STATUSES:
                 absent.append(name)
-            elif _CLI_STATUSES[name] != statuses[one]:
-                wrong.append(f"{name} is {_CLI_STATUSES[name]} here and {statuses[one]} there")
+            elif _CLI_STATUSES[name] != one:
+                wrong.append(f"{name} is {_CLI_STATUSES[name]} here and {one} there")
             if _cli_code(f"{name}: a refusal") != name:
                 self.fail(f"the code parser cannot read {name}")
         self.assertEqual(sorted(absent), [], f"5xx codes this client does not map: {sorted(absent)}")
         self.assertEqual(sorted(wrong), [], f"codes mapped to the wrong status: {sorted(wrong)}")
+        self.assertEqual(sorted(misfiled), [],
+                         "a code whose statuses are every one a server failure is tried again, and "
+                         f"one whose statuses disagree is not: {sorted(misfiled)}")
         self.assertEqual(sorted(claimed), [],
                          "codes the server answers with more than one status must claim none here, "
                          f"or a refusal is retried under a status it may not have: {sorted(claimed)}")
+
+    def test_the_renamed_and_constant_spellings_are_read(self):
+        """The two spellings a review found missing: one named only by /api/v2's rename, one named
+        only by a constant. Each must reach the map with its status."""
+        declared, _ = self._declared()
+        self.assertEqual(sorted(declared.get("FILE_STORE_UNCONFIGURED", [])), [503])
+        self.assertEqual(sorted(declared.get("CHECK_STATES_UNSETTLED", [])), [503])
+        self.assertEqual(_CLI_STATUSES.get("FILE_STORE_UNCONFIGURED"), 503)
+        self.assertEqual(_CLI_STATUSES.get("CHECK_STATES_UNSETTLED"), 503)
+
+    def test_the_status_the_command_states_decides_and_the_code_word_does_not(self):
+        """`dispatch api` writes `dispatch: status: <n>` on standard error. Where it does, that
+        number decides, even where the code word would have said something else: the word
+        FILE_STORE_UNAVAILABLE is 502 and 503, and no guess is needed when the command said which.
+        """
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"DOC_SCHEMA: outside its schema",
+                    stderr=b"dispatch: status: 409\n")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get("/api/v1/artifacts/a/text", tries=3)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(refused.exception.status, 409)
+
+            with patch("dispatch_read.subprocess.run") as run:
+                run.side_effect = [
+                    unittest.mock.Mock(returncode=1, stdout=b"FILE_STORE_UNAVAILABLE: busy",
+                                       stderr=b"dispatch: status: 503\n"),
+                    unittest.mock.Mock(returncode=0, stdout=b'{"key": "INFRA-1"}', stderr=b""),
+                ]
+                self.assertEqual(client.get("/api/v1/issues/INFRA-1", tries=3)["key"], "INFRA-1")
+                self.assertEqual(run.call_count, 2)
+
+            # a word whose map entry says 503, stated as a 404: the stated number wins, and the
+            # read is not tried again
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"SEARCH_TIMEOUT: gone", stderr=b"dispatch: status: 404\n")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get("/api/v1/issues/INFRA-1", tries=3)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(refused.exception.status, 404)
+
+    def test_a_command_that_states_no_status_falls_back_to_the_code_word(self):
+        """An older `dispatch` states nothing, so the word still decides and the client still
+        works: this is what keeps the map worth holding."""
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"NOT_FOUND: no such issue", stderr=b"")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get("/api/v1/issues/INFRA-1", tries=3)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(refused.exception.status, 404)
+
+    def test_a_code_whose_statuses_are_all_server_failures_is_tried_again(self):
+        """FILE_STORE_UNAVAILABLE is 502 or 503, so which number came is unknown and whether to
+        try again is not: the read is repeated and reported unanswered with no status."""
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"FILE_STORE_UNAVAILABLE: the file store failed",
+                    stderr=b"")
+                with self.assertRaises(DispatchUnanswered) as unanswered:
+                    client.get("/api/v1/artifacts/a/text", tries=3)
+            self.assertEqual(run.call_count, 3)
+            self.assertIsNone(unanswered.exception.status)
+            self.assertIn("the file store failed", str(unanswered.exception))
 
     def test_a_code_with_more_than_one_status_refuses_once_with_its_words(self):
         """DOC_SCHEMA is 409 on an artifact's text and 500 elsewhere, so it is refused once and

@@ -449,6 +449,27 @@ describe("a request", () => {
     expect(ran.stdout).not.toStartWith("UPSTREAM_DOWN");
   });
 
+  test("states the status of an answer it could not use on standard error", async () => {
+    // A refusal's code word does not always name one status: the server answers
+    // FILE_STORE_UNAVAILABLE with 502 and with 503, DOC_SCHEMA with 409 and with 500. A reader
+    // that must decide whether to ask again takes the number from this line instead of the word.
+    for (const [path, status] of [
+      ["/api/v1/no-such-route", 404],
+      ["/api/v1/foreign", 503],
+    ] as const) {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const ran = await dispatch(
+        ["api", "--path", path],
+        jobEnvironment(broker.url, server.url, tempDir())
+      );
+      expect(ran.code, ran.stdout).toBe(1);
+      expect(ran.stderr).toContain(`dispatch: status: ${status}\n`);
+      // standard output keeps the refusal alone, so a reader of it never meets this line
+      expect(ran.stdout).not.toContain("dispatch: status:");
+    }
+  });
+
   test("/api/v1 itself is sent", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();

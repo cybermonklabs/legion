@@ -71,7 +71,7 @@ import {
   writePicture,
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
-import { DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
+import { DISPATCH_STATUS_PREFIX, DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
 import { printable } from "./runner-log";
@@ -641,6 +641,9 @@ export async function runDispatchCli(
   const problems: string[] = [];
   let entry: ResultInput;
   let code: number;
+  // The HTTP status of an answer `dispatch api` could not use. It goes to standard error as
+  // `dispatch: status: <n>`, so a reader never has to guess it from a refusal's code word.
+  let apiStatus: number | undefined;
   try {
     const result = await executeDispatchTool({
       ...callFields(),
@@ -689,6 +692,14 @@ export async function runDispatchCli(
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
     text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
+    // A refusal's code word does not always name one status: the server answers
+    // FILE_STORE_UNAVAILABLE with 502 and with 503, and DOC_SCHEMA with 409 and with 500. A
+    // reader that must decide whether to ask again reads the number from here instead of guessing
+    // it from the word.
+    if (tool === "dispatch_api" && error instanceof EnvoyApiError) {
+      const status = error.details.status;
+      if (Number.isInteger(status) && status >= 100 && status <= 599) apiStatus = status;
+    }
     if (error instanceof DispatchWriteLandedError) {
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
@@ -704,7 +715,11 @@ export async function runDispatchCli(
       problems.push(messageFor(error));
     }
   }
-  const kept = [...notes, ...problems.map(stateWriteFailed)];
+  const kept = [
+    ...(apiStatus === undefined ? [] : [`${DISPATCH_STATUS_PREFIX}${apiStatus}`]),
+    ...notes,
+    ...problems.map(stateWriteFailed),
+  ];
   if (body !== undefined) {
     writeBody(body, kept);
     return code;
