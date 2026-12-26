@@ -575,7 +575,31 @@ for (const total of [58, 70] as const) {
         new Set(await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href"))))
       ).toEqual(new Set([...revealed, `${path}?handoff=${added.id}`]));
 
-      await threadsView(page).getByRole("button", { name: "Back to the list" }).click();
+      const back = threadsView(page).getByRole("button", { name: "Back to the list" });
+      await opener.evaluate((anchor, top) => {
+        anchor.addEventListener(
+          "focus",
+          () => {
+            const restored = () => {
+              if (document.activeElement !== anchor) return;
+              if (Math.abs(anchor.getBoundingClientRect().top - top) > 2) {
+                requestAnimationFrame(restored);
+                return;
+              }
+              performance.measure("handoff-back-restored", "handoff-back-pressed");
+            };
+            requestAnimationFrame(restored);
+          },
+          { once: true }
+        );
+      }, originalTop);
+      await back.evaluate((button) => {
+        button.addEventListener("click", () => performance.mark("handoff-back-pressed"), {
+          capture: true,
+          once: true,
+        });
+      });
+      await back.click();
       await expect(page).toHaveURL(path);
       await expect(opener).toBeFocused();
       expect(await original.evaluate((link) => link.isConnected)).toBe(true);
@@ -587,6 +611,10 @@ for (const total of [58, 70] as const) {
         )
         .toBeLessThanOrEqual(2);
       expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      const backDuration = () =>
+        page.evaluate(() => performance.getEntriesByName("handoff-back-restored")[0]?.duration);
+      await expect.poll(backDuration).toBeDefined();
+      console.log(`Handoffs Back (${total}+1): ${Math.round((await backDuration()) ?? NaN)} ms`);
       await expect(next).toHaveText(`Show the next 20 · ${total - 40} left`);
       await opener.press("Enter");
       await expect(page).toHaveURL(href);
