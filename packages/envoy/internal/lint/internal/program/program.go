@@ -76,21 +76,22 @@ func (s *Summary) String() string {
 }
 
 type Package struct {
-	Path       string
-	Name       string
-	Files      []string
-	Refs       []Ref
-	Strings    []string
-	Imports    []Import
-	Declared   int
-	Clause     Pos
-	CopyLock   string
-	CopyLockAt Pos
-	Bodies     []string
-	Functions  []Function
-	Types      []Type
-	Interfaces []Interface
-	Stores     []Store
+	Path               string
+	Name               string
+	Files              []string
+	Refs               []Ref
+	Strings            []string
+	Imports            []Import
+	Declared           int
+	Clause             Pos
+	CopyLock           string
+	CopyLockAt         Pos
+	Bodies             []string
+	Functions          []Function
+	Types              []Type
+	Interfaces         []Interface
+	Stores             []Store
+	DatabaseSelections []Selector
 }
 
 type Pos struct {
@@ -107,23 +108,32 @@ type Import struct {
 }
 
 type Function struct {
-	Name           string
-	Receiver       string
-	Declaring      int
-	At             Pos
-	Calls          []Call
-	Statements     []Statement
-	Pools          []Pool
-	Interfaces     []InterfaceStatement
-	Assigned       []int
-	Uses           []ParameterUse
-	Carries        []int
-	RawQueries     []Selector
-	Builds         []Selector
-	Projections    []Literal
-	RuntimeWrites  []RuntimeWrite
-	StoreWrites    []Selector
-	DecisionChecks []Pos
+	Name              string
+	Receiver          string
+	Parameters        int
+	ContextParameters []int
+	Declaring         int
+	At                Pos
+	Calls             []Call
+	Statements        []Statement
+	Pools             []Pool
+	Interfaces        []InterfaceStatement
+	Assigned          []int
+	Uses              []ParameterUse
+	Carries           []int
+	Returns           []Value
+	ReturnCalls       []int
+	ReturnParams      []int
+	Fills             []Fill
+	ContextResults    []Origin
+	Begins            []Begin
+	ContextFields     []ContextField
+	RawQueries        []Selector
+	Builds            []Selector
+	Projections       []Literal
+	RuntimeWrites     []RuntimeWrite
+	StoreWrites       []Selector
+	DecisionChecks    []Pos
 }
 
 type Value struct {
@@ -132,26 +142,115 @@ type Value struct {
 	Method    int
 }
 
+// Call's argument indices follow its called signature, excluding a direct method expression's
+// receiver. Parameters is that signature's parameter count, or -1 when no signature is available.
 type Call struct {
-	At       Pos
-	Names    Value
-	Var      int
-	Expr     string
-	Passed   []Value
-	PassedAt []int
-	Handed   []int
-	HandedAt []int
-	Field    int
-	Flags    Flags
-	After    []int
-	Args     []Arg
-	Arity    int
-	Inside   []int
-	Holds    []Held
+	At         Pos
+	Names      Value
+	Var        int
+	Expr       string
+	Passed     []Value
+	PassedAt   []int
+	Handed     []int
+	HandedAt   []int
+	Field      int
+	Flags      Flags
+	After      []int
+	Args       []Arg
+	Parameters int
+	Inside     []int
+	Holds      []Held
+	Through    ParamRef
+	Returning  []ArgCall
+	Contexts   []ContextArg
 }
 
 type Held struct {
 	Arg, Param int
+}
+
+// ArgCall is an argument of a call, by its index, that is the call Call of the function's Calls.
+type ArgCall struct {
+	Arg, Call int
+}
+
+// ParamRef is the parameter Index, counted from 0, of the package's function Functions[Func-1].
+type ParamRef struct {
+	Func, Index int
+}
+
+// Fill is a struct field, Strings[Var] its key, that a function writes from its parameter Param.
+type Fill struct {
+	Param, Var int
+}
+
+// CallRef is the call Call of Functions[Func-1].Calls.
+type CallRef struct {
+	Func, Call int
+}
+
+// ContextArg is a context argument of a call, by its index as Call counts it, and where it comes
+// from.
+type ContextArg struct {
+	Index   int
+	Origins []Origin
+}
+
+// Begin is one transaction of the shared pool a function begins, and where its context comes
+// from.
+type Begin struct {
+	At      Pos
+	Origins []Origin
+}
+
+// ContextField is a context a function writes to a struct field, Strings[Var] its key, and where
+// it comes from.
+type ContextField struct {
+	Var     int
+	Origins []Origin
+}
+
+// OriginKind is what a context comes from.
+type OriginKind uint8
+
+const (
+	// FromRequest is a request's own context, http.Request.Context, a context store.WithFenceStep
+	// gives the step the fence's check makes for a daemon's write (legion.TransactionStep), or nil.
+	FromRequest OriginKind = iota + 1
+	// FromNothing is a context made from no request, What saying how: a call of a function of
+	// no body in the module that takes no context (context.Background), a package variable, a
+	// variable no assignment fills, a struct literal that sets no embedded context, an argument
+	// supplied by a tuple result whose expression is unavailable, store.WithFenceStep with a step
+	// that is no request's, or an expression the summary does not follow.
+	FromNothing
+	// FromParam is a parameter of a function of the package, Param, named What.
+	FromParam
+	// FromField is a struct field, Strings[Var] its key, named What.
+	FromField
+	// FromCall is the context a call of a function of the module, Callee, returns, its context
+	// arguments Args.
+	FromCall
+	// FromStep is store.WithFenceStep with the step store.FenceStepOf reads off the context Of.
+	FromStep
+)
+
+// Origin is one place a context may come from; a list of them is every place one expression's
+// context may come from.
+// For a call of a function of no body in the module (another module's, package context's, a
+// function value), the context it returns comes from its first context argument. So does the one
+// a clock returns from each method of clock.Clock that returns a context, called on an interface of
+// package clock: the clock's contract decides it, not whichever implementation the program holds, a
+// test double among them.
+type Origin struct {
+	Kind   OriginKind
+	At     Pos
+	In     int
+	What   string
+	Param  ParamRef
+	Var    int
+	Callee Value
+	Args   []ContextArg
+	Of     []Origin
 }
 
 type InterfaceStatement struct {
@@ -251,9 +350,11 @@ type Interface struct {
 	Methods []Method
 }
 
+// Store holds function values and calls whose function result is stored in a variable or field.
 type Store struct {
 	Var    int
 	Values []Value
+	Calls  []CallRef
 }
 
 func run(pass *analysis.Pass) (any, error) {

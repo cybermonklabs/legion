@@ -747,7 +747,6 @@ var callerCodes = []apicode.Code{
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
-// refuseUnstorableParameters), and the server's own fault (INTERNAL);
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {
@@ -826,6 +825,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		}
 		if tooLarge != nil {
 			codes = append(codes, tooLarge.code)
+		}
+		if !route.RaisesFence {
+			codes = append(codes, apicode.StaleEpoch, apicode.EpochNotRaised, apicode.EpochInput)
 		}
 	}
 	if addressesOneSession(route) || addressesSessions(route.Body) {

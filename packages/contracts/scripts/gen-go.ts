@@ -67,6 +67,9 @@ import {
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
+  EPOCH_NOT_RAISED_CODE,
+  FENCE_BUSY_CODE,
+  FENCE_NOT_CHECKED_CODE,
   GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
@@ -101,6 +104,7 @@ import {
   JSON_REQUEST_MAX_BYTES,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   KNOWN_SESSIONS_MAX,
+  LEGION_EPOCH_HEADER,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_MAX_AGE_MS,
@@ -125,6 +129,7 @@ import {
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   RESULT_CARRY_REASON_MAX,
+  ROLE_HOLDERS_CHANGED_CODE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -137,6 +142,7 @@ import {
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
   SPEC_CHECK_RESULT_BOUND_MS,
+  STALE_EPOCH_CODE,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
@@ -1342,6 +1348,23 @@ const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
 // packages/contracts so the server's check and the page's header cannot drift apart.
 const DispatchLoginHeader = ${JSON.stringify(DISPATCH_LOGIN_HEADER)}
 const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
+
+// LegionEpochHeader is the request header that names a Legion daemon write's project and epoch
+// (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
+// is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
+// a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
+// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
+// them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
+// expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
+// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
+const (
+	LegionEpochHeader      = ${JSON.stringify(LEGION_EPOCH_HEADER)}
+	StaleEpochCode         = ${JSON.stringify(STALE_EPOCH_CODE)}
+	EpochNotRaisedCode     = ${JSON.stringify(EPOCH_NOT_RAISED_CODE)}
+	FenceBusyCode          = ${JSON.stringify(FENCE_BUSY_CODE)}
+	FenceNotCheckedCode    = ${JSON.stringify(FENCE_NOT_CHECKED_CODE)}
+	RoleHoldersChangedCode = ${JSON.stringify(ROLE_HOLDERS_CHANGED_CODE)}
+)
 
 // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
 // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should

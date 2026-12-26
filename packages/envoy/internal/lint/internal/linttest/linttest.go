@@ -25,7 +25,10 @@ func (r *Recorder) Errorf(format string, args ...any) {
 	r.Complaints = append(r.Complaints, fmt.Sprintf(format, args...))
 }
 
-var missing = regexp.MustCompile(`^(\S+):(\d+): no diagnostic was reported matching `)
+var (
+	missing     = regexp.MustCompile(`^(\S+):(\d+): no diagnostic was reported matching `)
+	expectation = regexp.MustCompile("`[^`]*`|\"(?:[^\"\\\\]|\\\\.)*\"")
+)
 
 func RunTestPass(t *testing.T, dir string, a *analysis.Analyzer, path string) {
 	t.Helper()
@@ -52,14 +55,14 @@ func RunTestPass(t *testing.T, dir string, a *analysis.Analyzer, path string) {
 		t.Errorf("analysistest ran %d passes whose files hold a test file, want 1", testPasses)
 	}
 
-	var want []string
 	source := filepath.Join(dir, "src", filepath.FromSlash(path))
 	entries, err := os.ReadDir(source)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var want []string
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), "_test.go") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
 			continue
 		}
 		text, err := os.ReadFile(filepath.Join(source, entry.Name()))
@@ -67,11 +70,16 @@ func RunTestPass(t *testing.T, dir string, a *analysis.Analyzer, path string) {
 			t.Fatal(err)
 		}
 		for index, line := range strings.Split(string(text), "\n") {
-			if strings.Contains(line, "// want") {
+			_, after, found := strings.Cut(line, "// want")
+			if !found {
+				continue
+			}
+			for range expectation.FindAllString(after, -1) {
 				want = append(want, path+"/"+entry.Name()+":"+strconv.Itoa(index+1))
 			}
 		}
 	}
+
 	var got []string
 	for _, complaint := range complaints.Complaints {
 		match := missing.FindStringSubmatch(complaint)
@@ -84,7 +92,7 @@ func RunTestPass(t *testing.T, dir string, a *analysis.Analyzer, path string) {
 	slices.Sort(want)
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
-		t.Errorf("the rows no pass matched are %q, want each row of a non-test file once, which the plain pass alone leaves: %q", got, want)
+		t.Errorf("the expectations no pass matched are %q, want each expectation of a non-test file once, which the plain pass alone leaves: %q", got, want)
 	}
 }
 

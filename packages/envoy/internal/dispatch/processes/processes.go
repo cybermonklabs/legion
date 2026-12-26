@@ -21,7 +21,7 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Four registration tables hold
+// project's starting point (EarlierLegionIntake). These registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -111,8 +111,10 @@ var ErrKeySetMismatch = errors.New("this process's signing key set does not matc
 var ErrNotYet = errors.New("this server process is not ready to register")
 
 // Instance is what a process registers: the build it serves, the keys it signs and verifies with,
-// and what the decisions over the fleet read (migration 20261101030537); and the clock its own
-// timers in the registry run on, which no row holds.
+// and what the decisions over the fleet read (migration 20261101030537); and what no row holds:
+// the clock its own timers in the registry run on, the bound of each heartbeat (heartbeatTimeout
+// where it is zero), and a test's hooks into the registration (AfterFenceRow) and into each
+// heartbeat (AfterBeatBegin).
 type Instance struct {
 	Commit             string
 	DashboardBuild     string
@@ -124,6 +126,9 @@ type Instance struct {
 	GoingRunShape      int
 	MergeableReadSince time.Time
 	Clock              clock.Clock
+	AfterFenceRow      func()
+	HeartbeatTimeout   time.Duration
+	AfterBeatBegin     func(uint32)
 }
 
 // Process is one row of the registry.
@@ -154,11 +159,12 @@ func (p Process) PredatesFleetColumns() bool { return p.SchemaVersion == 0 }
 // Build names the build p serves: "commit " and its commit, "unstamped" for an unstamped build.
 func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped") }
 
-const selectLive = `
-	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
+const processColumns = `instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
-		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)
+		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)`
+const selectLive = `
+	select ` + processColumns + `
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -228,6 +234,35 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 	return earlier, nil
 }
 
+// FenceProtocol is the Legion fence protocol this build registers in server_process_fence_protocols
+// (migration 20261202165325_legion_fences; admit): 1, a build that checks the Legion fence of each
+// daemon write (legion.TransactionStep). A process with no row there at 1 is of a build before this
+// one, which registers no fence protocol and writes a deposed daemon's writes unchecked: a raise to
+// a higher epoch answers 503 FENCE_NOT_CHECKED while one is in the registry (EarlierFenceBuilds),
+// and the database refuses its insert into server_processes once a fence stands (the trigger of
+// migration 20261208055908).
+const FenceProtocol = 1
+
+const selectEarlierFenceBuilds = `
+	select ` + processColumns + `
+	from server_processes
+	where not exists (select from server_process_fence_protocols f where f.instance = server_processes.instance and f.fence_protocol = $1)
+	order by started_at, instance`
+
+// EarlierFenceBuilds returns every process of a build before FenceProtocol in the registry: each
+// server_processes row with no row in server_process_fence_protocols at FenceProtocol, live or
+// lapsed, until it is deregistered or pruned (PruneAge), the oldest first. A lapsed process may
+// still serve, its registry's one connection cut while its request pool commits, so a raise of a
+// fence counts it until its row is gone (legion.RaiseFence, which reads this through its own
+// transaction after the fence's activation lock).
+func EarlierFenceBuilds(ctx context.Context, db store.Queryer) ([]Process, error) {
+	earlier, err := queryProcesses(ctx, db, selectEarlierFenceBuilds, FenceProtocol)
+	if err != nil {
+		return nil, fmt.Errorf("read the server processes of a build that does not check the Legion fence: %w", err)
+	}
+	return earlier, nil
+}
+
 // RankLockOrder is the rank lock order this build registers in server_process_rank_lock_order
 // (migration 20261217112819; admit): 1, a move between equal neighbours takes the owner locks
 // first and then only tries the board rank keys. A process with no registration row, or a row at
@@ -257,11 +292,11 @@ func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
 func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
-	rows, err := db.Query(ctx, selectLive, LiveWindow.Seconds())
+	live, err := queryProcesses(ctx, db, selectLive, LiveWindow.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
-	return collectLive(rows)
+	return live, nil
 }
 
 // EveryLiveServes reports whether every live process (Live) serves commit, comparing each
@@ -292,28 +327,36 @@ func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool
 // kept for one release: stored-ask-state
 func QueueLive(b *pgx.Batch, live *[]Process) {
 	b.Queue(selectLive, LiveWindow.Seconds()).Query(func(rows pgx.Rows) error {
-		read, err := collectLive(rows)
+		read, err := collectProcesses(rows)
+		if err != nil {
+			return fmt.Errorf("read the live server processes: %w", err)
+		}
 		*live = read
-		return err
+		return nil
 	})
 }
 
-func collectLive(rows pgx.Rows) ([]Process, error) {
+func queryProcesses(ctx context.Context, db store.Queryer, sql string, args ...any) ([]Process, error) {
+	rows, err := db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return collectProcesses(rows)
+}
+
+func collectProcesses(rows pgx.Rows) ([]Process, error) {
 	defer rows.Close()
-	var live []Process
+	var found []Process
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
 			&p.ExcerptsOwedByDocument); err != nil {
-			return nil, fmt.Errorf("read the live server processes: %w", err)
+			return nil, err
 		}
-		live = append(live, p)
+		found = append(found, p)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the live server processes: %w", err)
-	}
-	return live, nil
+	return found, rows.Err()
 }
 
 // LiveDashboardBuilds returns the distinct non-empty dashboard build IDs from Live, in the same
@@ -563,7 +606,14 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	return nil, tx.Commit(ctx)
 }
 
+func lockInstanceRow(ctx context.Context, tx pgx.Tx, id string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from server_processes where instance = $1 for update`, id)
+}
+
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
+	if err := lockInstanceRow(ctx, tx, id); err != nil {
+		return nil, err
+	}
 	live, err := Live(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -579,6 +629,16 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	var mergeableReadSince *time.Time
 	if !instance.MergeableReadSince.IsZero() {
 		mergeableReadSince = &instance.MergeableReadSince
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into server_process_fence_protocols (instance, fence_protocol)
+		values ($1, $2)
+		on conflict (instance) do nothing`,
+		id, FenceProtocol); err != nil {
+		return nil, err
+	}
+	if instance.AfterFenceRow != nil {
+		instance.AfterFenceRow()
 	}
 	if _, err := tx.Exec(ctx, `
 		with registered as (
@@ -671,7 +731,7 @@ func (r *Registration) PoolStat() *pgxpool.Stat {
 }
 
 func (r *Registration) beat(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.instance.HeartbeatTimeout, heartbeatTimeout))
 	defer cancel()
 	refusal, err := r.renew(ctx)
 	if err != nil {
@@ -689,6 +749,9 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if hook := r.instance.AfterBeatBegin; hook != nil {
+		hook(tx.Conn().PgConn().PID())
+	}
 	if err := LockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -772,7 +835,7 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and its feature registration rows
+// Deregister stops the heartbeat, deletes the process's row and its registration rows
 // (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
@@ -804,6 +867,8 @@ const deregisterStatement = `
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), forms as (
 		delete from server_process_version_forms f using removed where f.instance = removed.instance
+	), fences as (
+		delete from server_process_fence_protocols f using removed where f.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
@@ -822,7 +887,7 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 
 func runPruneOn(ctx context.Context, pool *store.Pool, leases duty.Leases, clk clock.Clock) {
 	duty.RunLeasedOn(ctx, clk, nil, leases, pruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
-		pruned, err := prune(ctx, pool)
+		pruned, err := Prune(ctx, pool)
 		if err != nil {
 			slog.Warn("dispatch: prune the server process registry", "error", err)
 		} else if pruned > 0 {
@@ -843,6 +908,8 @@ const pruneStatement = `
 		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
+	), fences as (
+		delete from server_process_fence_protocols f using pruned where f.instance = pruned.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b
 		where b.instance in (select instance from pruned)
@@ -850,7 +917,12 @@ const pruneStatement = `
 	)
 	select count(*) from pruned`
 
-func prune(ctx context.Context, db store.Queryer) (int64, error) {
+// Prune is one pass of RunPrune (pruneStatement), on the shared pool or a transaction its caller
+// holds, and answers how many processes it pruned. RunPrune's leased pass (runPruneOn) is its one
+// caller outside tests; a test of another package calls it to prune at a moment of its own beside
+// a registration's heartbeat, in a transaction it holds open as a barrier where it needs one (api's
+// fence tests of a checking build's registration).
+func Prune(ctx context.Context, db store.Queryer) (int64, error) {
 	var pruned int64
 	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
 		return 0, err

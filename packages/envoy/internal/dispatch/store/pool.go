@@ -1788,9 +1788,10 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	if err != nil {
 		return nil, err
 	}
-	beforeCommit := beforeCommitOf(ctx)
-	if poolguard.Tracked(ctx) || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
+	fence, _ := ctx.Value(fenceStepKey{}).(BeforeCommit)
+	steps := beforeCommitOf(ctx)
+	if poolguard.Tracked(ctx) || fence != nil || steps != nil {
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), fence: fence, steps: steps}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
@@ -1798,8 +1799,14 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	return tx, nil
 }
 
-// BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
-// An error rolls the transaction back, and Commit returns that error.
+// BeforeCommit is a step a transaction takes just before its COMMIT, inside that transaction, so
+// what it writes commits with the transaction's own writes or not at all. A request's context
+// holds them in three slots, which the transaction takes in this order: the Legion fence's
+// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), and the ordinary steps
+// (WithBeforeCommit), the keyed layer's commit mark among them. An error from any step rolls the
+// transaction back before any COMMIT is sent, no step after it runs, and Commit returns it
+// wrapped in a *BeforeCommitError; a caller that set a call with WithStepRefused is handed
+// the error first, before the rollback.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
@@ -1842,26 +1849,28 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 }
 
 // WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
-// context derived from it, before ordinary steps. Steps in this slot run in installation order. An
-// independent side effect must use WithoutRequestWriteCommit to omit them without removing
-// ordinary steps.
+// context derived from it, after the fence's step (WithFenceStep) and before ordinary steps. Steps
+// in this slot run in installation order. An independent side effect must use
+// WithoutRequestWriteCommit to omit them without removing ordinary steps.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
-// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
+// WithoutRequestWriteCommit leaves ordinary before-commit steps, and the fence's step, on a side
+// effect's context.
 func WithoutRequestWriteCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
 
-// WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
-// or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
+// WithBeforeCommit returns ctx carrying step in the ordinary steps' slot, which every transaction
+// this pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit),
+// after the fence's step (WithFenceStep) and the request-write steps. A keyed write marks its
 // Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
-// A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
-// a layer that installs its step inside another's keeps both. A transaction already failed when
-// its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
-// it would without one.
+// A step already in the slot stays: it runs first, then step, and the first error ends the commit,
+// so a layer that installs its step inside another's keeps both; the fence's slot stays as it is.
+// A transaction already failed when its caller commits it skips the steps: pgx answers that
+// commit with its own rollback error, as it would without one.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	step = chainBeforeCommit(earlier, step)
@@ -1869,33 +1878,44 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 }
 
 // WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
-// transaction that writes none of the request's own work: the document rooms' conditional-edit queue takes its
-// bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
-// the request's write and a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
-// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
-// of the request's write and no part of that write, so its transaction must not take the step
-// that marks the request's key committed.
+// transaction of a request's that writes none of the request's own work: the document rooms'
+// conditional-edit queue takes its bookkeeping transaction this way
+// (docs.Service.admitConditionalEdit), since it commits before the request's write and a crash
+// between the two must leave the key for the repeat to run rather than answer it KEY_COMMITTED for
+// a write nobody made, and so do the records of a write's related checks and suggestions (api's
+// insertRelatedChecks and persistSuggestions) and of a going run's posts and searches (api's
+// execRecord). The writing check's events log opens the transaction of each row with it
+// (Store.InsertWritingCheckEvent): the row is the check's record of the request's write and no
+// part of that write, so its transaction must not take the step that marks the request's key
+// committed. It leaves the fence's step (WithFenceStep): the conditional-edit queue's and the
+// records' transactions still commit for the request, so a daemon write's transaction of each kind
+// checks the Legion fence before it commits. The writing-check log uses a detached context without
+// the request's fence.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
 }
 
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
 type trackedTx struct {
 	pgx.Tx
-	release      func()
-	beforeCommit BeforeCommit
+	release func()
+	fence   BeforeCommit
+	steps   BeforeCommit
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
-		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = t.Tx.Rollback(ctx)
-			return &BeforeCommitError{Err: err}
+	if (t.fence != nil || t.steps != nil) && t.Tx.Conn().PgConn().TxStatus() == 'T' {
+		for _, step := range [...]BeforeCommit{t.fence, t.steps} {
+			if step == nil {
+				continue
+			}
+			if err := step(ctx, t.Tx); err != nil {
+				if refused, _ := ctx.Value(stepRefusedKey{}).(func(error)); refused != nil {
+					refused(err)
+				}
+				_ = t.Tx.Rollback(ctx)
+				return &BeforeCommitError{Err: err}
+			}
 		}
 	}
 	return t.Tx.Commit(ctx)

@@ -195,10 +195,12 @@ go_sdk_command(
     command = "cmd/test2json",
     visibility = [
         "//:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
     ],
 )
 

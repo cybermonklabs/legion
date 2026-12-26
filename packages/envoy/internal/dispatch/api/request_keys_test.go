@@ -767,8 +767,9 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		t.Fatalf("the repeat past the lease: status=%d body=%s, want run 2", takeover.Code, takeover.Body.String())
 	}
 	releaseOnce()
-	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.Is(err, errRequestKeyTakenOver) {
-		t.Fatalf("the slow holder's commit = %v, want %v", err, errRequestKeyTakenOver)
+	var rolledBack *store.BeforeCommitError
+	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.As(err, &rolledBack) || rolledBack.Err != errRequestKeyTakenOver {
+		t.Fatalf("the slow holder's commit = %v, want %v rolled back before its COMMIT", err, errRequestKeyTakenOver)
 	}
 	if first := awaitResponse(t, answered); first.Code != http.StatusConflict {
 		t.Fatalf("the slow holder's answer: status=%d body=%s, want 409", first.Code, first.Body.String())

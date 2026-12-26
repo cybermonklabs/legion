@@ -39,38 +39,8 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if s.afterSettleLock != nil {
 		s.afterSettleLock(room)
 	}
-	if st.roomRefusedUpdate() {
-		return settleDone, st.endOnRefusedUpdate()
-	}
-	head, deletes, err := currentHeadAndDeletes(ctx, tx, room)
-	if err != nil {
-		return settleDone, st.stoppedShort(err)
-	}
-	if s.closeStaleRoom(room, s.instanceOf(st.doc), deletes) {
-		return settleDone, st.endOnRefusedUpdate()
-	}
-	st.readHead = head
-	if st.cursor != nil && st.cursor.heldThrough() != head {
-		outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
-		switch {
-		case err != nil:
-			return settleDone, st.stoppedShort(err)
-		case outcome == catchUpGone:
-			return settleDone, st.stoppedShort(fmt.Errorf("catch the room up to the durable head: %w", errRoomReplaced))
-		case outcome == catchUpReplaced:
-			_ = tx.Rollback(ctx)
-			refusal := fmt.Errorf("%w: room %s holds the document through update %d, and the stored history was replaced under it (head %d)",
-				ErrRoomBehindHead, room, st.cursor.heldThrough(), head)
-			if parent.Err() != nil {
-				return settleDone, st.stoppedShort(refusal)
-			}
-			s.reloadReplacedRoom(parent, room, state, st.generation, st.doc, refusal)
-			return settleDone, settleOutcome{next: settleReloaded}
-		}
-		if through := st.cursor.heldThrough(); through != head {
-			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d after its catch-up, the stored document stands at %d",
-				ErrRoomBehindHead, room, through, head))
-		}
+	if step, outcome := st.catchUpToHead(ctx, parent); step != settleOn {
+		return settleDone, outcome
 	}
 	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
 	if err != nil {
@@ -92,6 +62,45 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	st.markdown, st.offsets, st.renderErr = renderTreeWithOffsets(st.read)
 	if s.afterSettleRead != nil {
 		s.afterSettleRead(room)
+	}
+	return settleOn, settleOutcome{}
+}
+
+func (st *settlement) catchUpToHead(ctx context.Context, parent context.Context) (settleStep, settleOutcome) {
+	s, room, tx := st.service, st.room, st.tx
+	if st.roomRefusedUpdate() {
+		return settleDone, st.endOnRefusedUpdate()
+	}
+	head, deletes, err := currentHeadAndDeletes(ctx, tx, room)
+	if err != nil {
+		return settleDone, st.abandon(err)
+	}
+	if s.closeStaleRoom(room, s.instanceOf(st.doc), deletes) {
+		return settleDone, st.endOnRefusedUpdate()
+	}
+	st.readHead = head
+	if st.cursor == nil || st.cursor.heldThrough() == head {
+		return settleOn, settleOutcome{}
+	}
+	outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
+	switch {
+	case err != nil:
+		return settleDone, st.abandon(err)
+	case outcome == catchUpGone:
+		return settleDone, st.abandon(fmt.Errorf("catch the room up to the durable head: %w", errRoomReplaced))
+	case outcome == catchUpReplaced:
+		_ = tx.Rollback(ctx)
+		refusal := fmt.Errorf("%w: room %s holds the document through update %d, and the stored history was replaced under it (head %d)",
+			ErrRoomBehindHead, room, st.cursor.heldThrough(), head)
+		if parent.Err() != nil || len(st.slots) > 0 {
+			return settleDone, st.abandon(refusal)
+		}
+		s.reloadReplacedRoom(parent, room, st.state, st.generation, st.doc, refusal)
+		return settleDone, settleOutcome{next: settleReloaded}
+	}
+	if through := st.cursor.heldThrough(); through != head {
+		return settleDone, st.abandon(fmt.Errorf("%w: room %s holds the document through update %d after its catch-up, the stored document stands at %d",
+			ErrRoomBehindHead, room, through, head))
 	}
 	return settleOn, settleOutcome{}
 }

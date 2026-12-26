@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -85,6 +86,9 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	seedExec(t, tour.database, "name HIDDEN's controller", `insert into project_controllers
 		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)`,
 		sightHidden, sightHiddenSession)
+	if _, err := legion.RaiseFence(t.Context(), tour.database.Pool, sightHidden, 1, sightHiddenSession, legion.RaiseHooks{}); err != nil {
+		t.Fatalf("raise HIDDEN's fence to 1: %v", err)
+	}
 	if asked := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way for HIDDEN's work?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
 	}, "alice"); asked.Code != http.StatusCreated {

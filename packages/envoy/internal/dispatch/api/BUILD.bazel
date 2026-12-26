@@ -227,6 +227,7 @@ go_test(
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:fixtures/references-sections.json",  # keep
         "//packages/contracts:srcs",  # keep
+        "//packages/daemon/internal/dispatch:client_go_files",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
@@ -423,6 +424,8 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/lint/daemonclient",
+        "//packages/envoy/internal/lint/fencewrite",
         "//packages/envoy/internal/lint/lockwaits",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -758,6 +761,18 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
+exports_files(
+    [
+        "handler_errors.go",
+        "legion_fence.go",
+        "route_api_v2_projects_{key}_legion_fence+put.go",
+        "routes_versions.go",
+        "server.go",
+        "server_fence_state.go",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
 )
 
 # keep

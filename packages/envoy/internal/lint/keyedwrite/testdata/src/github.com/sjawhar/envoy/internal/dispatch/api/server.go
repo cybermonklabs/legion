@@ -43,11 +43,6 @@ func (s *server) versionAtTheCut(ctx context.Context) {
 	_ = s.pool.SendBatch(ctx, nil)
 }
 
-// persistSuggestions records what a committed write offered.
-func (s *server) persistSuggestions(ctx context.Context) {
-	_ = s.pool.Exec(ctx, "insert into suggestions (id) values ($1)") // allowed: keyedwrite.Allowed names persistSuggestions
-}
-
 // rooms runs the statement its caller names.
 func (s *server) rooms(ctx context.Context, sql string) error { return s.pool.Query(ctx, sql) }
 
@@ -55,7 +50,7 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	_ = s.optionalActor(ctx)
 	s.writeComment(ctx)
-	s.persistSuggestions(ctx)
+	s.storeTrees(ctx)
 	s.detached.Go(func() { _ = s.pool.Exec(ctx, "update issues set seen = true") }) // allowed: the server's detached work runs after the commit step
 	var g group
 	g.Go(func() error { return s.pool.Exec(ctx, "insert into reads (id) values ($1)") })

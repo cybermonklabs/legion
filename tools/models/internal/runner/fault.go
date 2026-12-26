@@ -251,6 +251,18 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if row.Verdict.Status != verdict.Pass {
 		return faultError(row, unpatched)
 	}
+	declared, err := s.declaredGoTest(m, test)
+	if err != nil {
+		return faultError(row, err.Error())
+	}
+	if declared != nil && declared.Faults[f.Name] != "" {
+		ran, err := s.runDeclaredGoTest(ctx, m, test, depth, row, declared, declared.Faults[f.Name])
+		if err != nil {
+			return faultError(row, err.Error())
+		}
+		ran.Verdict = verdict.Fault(ran.Verdict)
+		return []report.Row{ran}
+	}
 	patched, err := manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
 	if err != nil {
 		return faultError(row, err.Error())

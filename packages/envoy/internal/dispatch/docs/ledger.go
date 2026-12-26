@@ -740,6 +740,13 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 	return ledger.tx, true
 }
 
+// A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
+// among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
+// returns the *store.BeforeCommitError that holds the step's error, the live writes are
+// dropped, and nothing reaches a room but one whose load had already taken in the transaction's
+// versions, which is failed and reloads the durable document. When the commit itself returns any
+// other error its outcome is unknown, so the rooms the transaction wrote are failed and reload the
+// durable document.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -796,8 +803,8 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}
-	l.takeRoomCursors()
-	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
+	marks := l.takeRoomCursors()
+	err = l.service.commitConsuming(marks.commitContext(ctx), l.tx, captures, func(error) {
 		l.endRebuilds()
 	})
 	if err == nil && l.service.afterLiveCommit != nil {
@@ -807,6 +814,16 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	}
 	l.versions = nil
 	if err != nil {
+		if errors.As(err, new(*store.BeforeCommitError)) {
+			if l.service.afterRefusedCommit != nil {
+				for _, artifactID := range l.order {
+					l.service.afterRefusedCommit(artifactID)
+				}
+			}
+			marks.failStarted(l.service, err)
+			l.Discard()
+			return err
+		}
 		l.fail(err)
 		l.flushes = nil
 		return err
@@ -846,24 +863,93 @@ func (l *Ledger) noteAppended() {
 	}
 }
 
-func (l *Ledger) takeRoomCursors() {
+func (l *Ledger) takeRoomCursors() roomCursorMarks {
+	var marks roomCursorMarks
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
 		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
 			taken[flush] = true
-			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
+			marks.advance(flush.cursor, flush.appended(write.versions))
 		} else {
-			advanceRoomCursorThrough(write.point.cursor, write.versions)
+			marks.advance(write.point.cursor, write.versions)
 		}
-		for _, version := range write.versions {
-			l.service.tookResidentVersion(artifactID, version)
-		}
+		l.service.takeResidentVersions(&marks, artifactID, write.versions)
 	}
 	for _, flush := range l.flushes {
 		if !taken[flush] {
-			advanceRoomCursorThrough(flush.cursor, flush.appended(nil))
+			marks.advance(flush.cursor, flush.appended(nil))
 		}
+	}
+	return marks
+}
+
+type roomCursorMarks struct {
+	cursors []roomCursorMark
+	loads   []roomLoadMark
+	started []string
+}
+
+type roomCursorMark struct {
+	cursor  *roomCursor
+	through int64
+	above   []int64
+}
+
+type roomLoadMark struct {
+	room     string
+	load     *roomLoad
+	appended int
+}
+
+func (marks *roomCursorMarks) advance(cursor *roomCursor, versions []persistence.Version) {
+	if len(versions) > 0 {
+		marks.mark(cursor)
+	}
+	advanceRoomCursorThrough(cursor, versions)
+}
+
+func (marks *roomCursorMarks) mark(cursor *roomCursor) {
+	if cursor == nil || slices.ContainsFunc(marks.cursors, func(marked roomCursorMark) bool { return marked.cursor == cursor }) {
+		return
+	}
+	through, above := cursor.held()
+	marks.cursors = append(marks.cursors, roomCursorMark{cursor: cursor, through: through, above: above})
+}
+
+func (marks *roomCursorMarks) moved() bool {
+	return len(marks.cursors) > 0 || len(marks.loads) > 0
+}
+
+func (marks *roomCursorMarks) commitContext(ctx context.Context) context.Context {
+	if !marks.moved() {
+		return ctx
+	}
+	return store.WithStepRefused(ctx, func(error) { marks.setBack() })
+}
+
+func (marks *roomCursorMarks) setBack() {
+	for _, marked := range marks.cursors {
+		marked.cursor.mu.Lock()
+		marked.cursor.through, marked.cursor.above = marked.through, marked.above
+		marked.cursor.mu.Unlock()
+	}
+	for _, marked := range marks.loads {
+		marked.load.mu.Lock()
+		started := marked.load.instance != nil
+		if !started {
+			marked.load.appended = marked.load.appended[:marked.appended]
+		}
+		marked.load.mu.Unlock()
+		if started {
+			marks.started = append(marks.started, marked.room)
+		}
+	}
+}
+
+func (marks *roomCursorMarks) failStarted(s *Service, cause error) {
+	for _, room := range marks.started {
+		s.failRoom(room, fmt.Errorf("a room started holding versions of a commit that rolled back: %w", cause))
 	}
 }
 

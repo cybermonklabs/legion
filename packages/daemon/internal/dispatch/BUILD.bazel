@@ -1,5 +1,7 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 # gazelle:build_tags e2e
 
@@ -125,6 +127,17 @@ filegroup(
     name = "reads_contracts",
     srcs = ["keyed_generated.go"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+workspace_sources(name = "tree")
+
+# keep
+tree_files(
+    name = "client_go_files",
+    srcs = [":tree"],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
 # keep

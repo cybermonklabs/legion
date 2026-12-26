@@ -285,6 +285,11 @@ type testServerOptions struct {
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
+
+	afterConditionalEditAdmission func(artifactID string)
+	afterSettleVersionWrite       func(room string) error
+
+	afterFenceCheck, afterFenceGate, afterRaiseGate func()
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -427,6 +432,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		NoCompactionQueue: options.noCompactionQueue,
 		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
+	if options.afterConditionalEditAdmission != nil {
+		documentService.AfterConditionalEditAdmissionForTest(options.afterConditionalEditAdmission)
+	}
+	if options.afterSettleVersionWrite != nil {
+		documentService.AfterSettleVersionWriteForTest(options.afterSettleVersionWrite)
+	}
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -573,6 +584,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.afterFenceCheck, served.afterFenceGate, served.afterRaiseGate = options.afterFenceCheck, options.afterFenceGate, options.afterRaiseGate
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
 	}

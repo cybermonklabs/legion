@@ -3,7 +3,8 @@
 // wait and keeps any bound its transaction set of its own (cmd/dispatch/doc.go, the lock-wait
 // section): it reaches Postgres through a lock-wait helper (helperNames), or by hand, as a Queue
 // after a Queue of store.LiftDefaultStatementTimeout or a store.QueueLiftDefaultStatementTimeout,
-// on a connection that holds no transaction (docs' lockRoom and stepConn.lock).
+// on a connection that holds no transaction (docs' lockRoom and stepConn.lock) or in a
+// transaction, whose own bound the lift keeps (legion.TransactionStep's take of the fence's gate).
 //
 // The rule reads every non-test Go file of a package under scopeRoots but test support (inScope),
 // with the lock functions of the server's migrations (LockFunctions). Its sites are the statements
@@ -224,13 +225,14 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/graphstore/reasoning.go":                      {"planRetarget"},
 	"internal/dispatch/graphstore/pointer_check.go":                  {"lockLenses"},
 	"internal/dispatch/graphstore/scope.go":                          {"lockScopeNodes"},
+	"internal/dispatch/legion/fence.go":                              {"RaiseFence", "TransactionStep", "fenceStepGate", "raiseActivation", "raiseGate"},
 	"internal/dispatch/legion/store.go":                              {"QueueLockObservations"},
 	"internal/dispatch/legionfacts/feeds.go":                         {"lockCursors"},
 	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"lockStagingStarts"},
 	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"lockStagingPullRequests"},
 	"internal/dispatch/mergewindow/evaluator_state.go":               {"lockPostBudget"},
 	"internal/dispatch/prioritystore/rank.go":                        {"lockRankAllocation"},
-	"internal/dispatch/processes/processes.go":                       {"LockRegistry"},
+	"internal/dispatch/processes/processes.go":                       {"LockRegistry", "lockInstanceRow"},
 	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
 	"internal/dispatch/refs/excerpts.go":                             {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
