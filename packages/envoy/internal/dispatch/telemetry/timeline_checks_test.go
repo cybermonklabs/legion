@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
