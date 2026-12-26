@@ -432,6 +432,7 @@ jobs:
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
           # Preserve the invocation syntax read by the deadline inventory.
           bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+            --build_event_max_named_set_of_file_entries=1000 \
             --build_event_json_file="$BEP_DIR/build.json" \
             --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
           status=0
