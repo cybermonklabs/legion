@@ -46,6 +46,11 @@ def a_value(depth, random_):
     return {key: a_value(depth - 1, random_) for key in keys}
 
 
+def generated_cases(count=500, seed=6759):
+    random_ = random.Random(seed)
+    return [(f"generated {number}", a_value(random_.randint(1, 4), random_)) for number in range(count)]
+
+
 NAMED = [
     ("r38 a nested miss keeps the outer default", {"bun": {"types": "./y.js"}, "default": "./x.js"}),
     ("r38 an empty array blocks", []),
@@ -74,8 +79,10 @@ def bun_resolutions(exports_list, bun):
                 held.write(f"export const C = {target!r};\n")
         with open(os.path.join(package, "package.json"), "w") as manifest:
             json.dump({"name": f"probe{number}", "version": "1.0.0", "exports": {".": exports}}, manifest)
+    # `bun -e SCRIPT -- 5` gives process.argv ["<bun>", "5"]: the count is argv[1]. Reading argv[2]
+    # left it NaN, the loop ran no times, and the comparison below compared nothing while passing.
     script = (
-        "const count = Number(process.argv[2]);\n"
+        "const count = Number(process.argv[1]);\n"
         "const out = [];\n"
         "for (let i = 0; i < count; i++) {\n"
         "  try { out.push(Bun.resolveSync(`probe${i}`, process.cwd())); }\n"
@@ -87,6 +94,9 @@ def bun_resolutions(exports_list, bun):
                             capture_output=True, text=True, check=True)
     shutil.rmtree(root, ignore_errors=True)
     resolved = json.loads(answer.stdout.strip().splitlines()[-1])
+    if len(resolved) != len(exports_list):
+        raise AssertionError(f"Bun answered for {len(resolved)} of the {len(exports_list)} manifests asked: "
+                             "this comparison compares nothing unless it answers for every one")
     return [None if path is None else "./" + os.path.basename(path) for path in resolved]
 
 
@@ -96,23 +106,41 @@ class BunExportsTest(unittest.TestCase):
         if not self.bun:
             self.skipTest("no bun on PATH or in BUN_BINARY to resolve against")
 
-    def differ(self, cases):
+    def compare(self, cases, resolver=export_target):
+        """(how many manifests were compared with Bun, what differed). The count is the test's
+        own coverage: a run that compares nothing must fail, not pass, which is how an argument
+        read from the wrong slot hid behind a green suite."""
         exports = [value for _name, value in cases]
         theirs = bun_resolutions(exports, self.bun)
-        wrong = []
+        compared, wrong = 0, []
         for (name, value), bun_said in zip(cases, theirs):
-            mine = export_target(value)
+            compared += 1
+            mine = resolver(value)
             if mine != bun_said:
                 wrong.append(f"{name}: this check {mine!r}, Bun {bun_said!r} :: {json.dumps(value)[:90]}")
+        return compared, wrong
+
+    def checked(self, cases, resolver=export_target):
+        compared, wrong = self.compare(cases, resolver)
+        self.assertEqual(compared, len(cases), "every manifest generated must be compared with Bun")
+        self.assertGreater(compared, 0, "a comparison of no manifest is no comparison")
+        print(f"compared {compared} manifests with Bun", file=sys.stderr)
         return wrong
 
     def test_named_shapes_resolve_as_bun_does(self):
-        self.assertEqual(self.differ(NAMED), [])
+        self.assertEqual(self.checked(NAMED), [])
 
     def test_generated_manifests_resolve_as_bun_does(self):
-        random_ = random.Random(6759)
-        cases = [(f"generated {number}", a_value(random_.randint(1, 4), random_)) for number in range(500)]
-        self.assertEqual(self.differ(cases), [])
+        self.assertEqual(self.checked(generated_cases()), [])
+
+    def test_a_resolver_that_answers_nothing_fails_this_comparison(self):
+        """The control of this instrument: a resolver that misses everything must be caught."""
+        wrong = self.checked(NAMED + generated_cases(), resolver=lambda value: None)
+        self.assertTrue(wrong, "an always-miss resolver must differ from Bun")
+
+    def test_a_resolver_that_answers_one_fixed_target_fails_this_comparison(self):
+        wrong = self.checked(NAMED + generated_cases(), resolver=lambda value: "./x.js")
+        self.assertTrue(wrong, "a resolver that answers one fixed target must differ from Bun")
 
 
 if __name__ == "__main__":
