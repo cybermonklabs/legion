@@ -246,10 +246,11 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 }
 
 func threeBadRequests(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	broker := newBrokerTokenRigOn(t, testServerOptions{
 		dashboardAssets: holdingSourceMap(storedSourceMapName),
 		ciStamps:        stampedCIStamps{},
 	})
+	handler, database, served := broker.handler, broker.database, broker.served
 	rows := routesBeforeThisChild(t, false)
 
 	for _, route := range rows {
@@ -343,6 +344,13 @@ func threeBadRequests(t *testing.T) {
 	}
 	t.Logf("%d routes were probed with another project's identifier: %s", len(probed), strings.Join(probed, ", "))
 
+	reportIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "A report for the traversal probe", "force": true}, "alice"))
+	const reportBodyText = "A worker's report for the traversal probe"
+	reportRead := seedStepReportRead(t, broker, reportIssue.Key, "alice", `{"summary":"`+reportBodyText+`"}`)
+	reportPaths := reportRead.paths()
+	otherWorker := newReportReadWorker(t, broker, "TEST", "alice")
+
 	if _, err := served.horizon().Await(t.Context()); err != nil {
 		t.Fatalf("await an event horizon above the seeded events: %v", err)
 	}
@@ -353,11 +361,32 @@ func threeBadRequests(t *testing.T) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		target := seededProbePath(route.Pattern, owned)
+		target, signed := reportPaths[name]
+		if signed {
+			delete(reportPaths, name)
+		} else {
+			target = seededProbePath(route.Pattern, owned)
+		}
 		if query, held := queries[name]; held {
 			target += "?" + query
 		}
-		plain := dispatchRequest(t, handler, route.Method, target, nil, "alice")
+		send := func(path string) *httptest.ResponseRecorder {
+			if signed {
+				return broker.serve(reportRead.worker.Broker.presenting(t, route.Method, path, reportRead.worker.Token, nil))
+			}
+			return dispatchRequest(t, handler, route.Method, path, nil, "alice")
+		}
+		plain := send(target)
+		if signed {
+			reportRead.requireReceipt(t, target, plain)
+			refused := broker.serve(otherWorker.Broker.presenting(t, route.Method, target, otherWorker.Token, nil))
+			requireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
+			if body := refused.Body.String(); strings.Contains(body, reportRead.ID) || strings.Contains(body, reportBodyText) {
+				t.Errorf("%s discloses the receipt to another worker in its project: %s", name, body)
+			}
+			otherIssue := strings.Replace(target, reportRead.Issue, owned.issue, 1)
+			requireRefused(t, send(otherIssue), http.StatusNotFound, apicode.RunReportMissing.Name())
+		}
 		walk := undeclaredTraversal(route)
 		if bound, grows := growingReads[name]; grows && plain.Code < 400 {
 			held, readRows := bound(plain.Body.Bytes())
@@ -372,7 +401,7 @@ func threeBadRequests(t *testing.T) {
 		if _, held := queries[name]; held {
 			walkedTarget = target + "&" + walk
 		}
-		walked := dispatchRequest(t, handler, route.Method, walkedTarget, nil, "alice")
+		walked := send(walkedTarget)
 		if reason, exempt := routesNoSeedAnswers[name]; exempt {
 			if plain.Code < 400 {
 				t.Errorf("%s answers %d at %s, and routesNoSeedAnswers holds it as a route no seed answers (%s): take it off that list",
@@ -405,6 +434,9 @@ func threeBadRequests(t *testing.T) {
 			t.Errorf("%s answers %s at %s on its own and %s with a traversal parameter",
 				name, before, target, after)
 		}
+	}
+	if len(reportPaths) != 0 {
+		t.Errorf("the traversal walk missed report routes %v", slices.Sorted(maps.Keys(reportPaths)))
 	}
 	if answered < 60 {
 		t.Fatalf("only %d read answered a row for the traversal probe, which is too few to prove anything", answered)
