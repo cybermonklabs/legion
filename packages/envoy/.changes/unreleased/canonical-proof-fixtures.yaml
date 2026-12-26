@@ -1,0 +1,4 @@
+kind: Fixed
+body: Readiness race tests identify the sweep that blocks an event, and read-class tests capture the shared comment hydration query without assuming its internal clause layout.
+custom:
+  Issue: INFRA-8500
