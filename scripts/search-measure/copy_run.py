@@ -981,15 +981,8 @@ def _public_saved_header(meta, build, mode, query_set):
 
 
 def _evaluation_result(row):
-    kind = choice(row["kind"], ITEM_KINDS, "ranked item kind")
-    identifier = token(row["id"], "ranked item ID", "issue" if kind == "issue" else "uuid")
-    owner, block = row.get("owner"), row.get("block_id")
-    if owner is not None and (not isinstance(owner, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*(?:-[0-9]+)?", owner)):
-        raise PublicRefused(phrase("saved run contains an invalid item owner"))
-    if block is not None and (not isinstance(block, str) or not block or not block.isprintable()):
-        raise PublicRefused(phrase("saved run contains an invalid result block ID"))
-    return {"id": identifier, "kind": kind, "rank": row["rank"], "owner": owner, "block_id": block,
-            "score": _bounded_number(row.get("score"))}
+    return quality_run.ranking_reference(row, framed=True) | {
+        "rank": row["rank"], "score": _bounded_number(row.get("score"))}
 
 
 def _evaluation_answer(answer):
@@ -1106,15 +1099,15 @@ def _score(argv, runner, out, *, public=None, tuning_ids=()):
     lines = stdout.splitlines()
     verdict = "Dry run" if "--dry-run" in argv else "Gate"
     failed = result.returncode == 1 and lines[-1:] == [f"{verdict} verdict: fail"]
+    passed = result.returncode == 0 and lines[-1:] == [f"{verdict} verdict: pass"]
+    if argv[0] == "gate" and result.returncode == 0 and not passed:
+        raise PublicRefused(phrase("score_set.py completed without its terminal verdict"))
     if public is not None:
-        if failed or result.returncode == 0:
+        if passed or failed:
             for judgment in _copy_tuning_judgments(lines, tuning_ids):
                 public.line(judgment)
-            if failed or lines[-1:] == [f"{verdict} verdict: pass"]:
-                public.line(message("{} verdict: {}", choice(verdict, ("Dry run", "Gate")),
-                                    phrase("fail") if failed else phrase("pass")))
-            else:
-                public.line(message("{} scoring completed", choice(verdict, ("Dry run", "Gate"))))
+            public.line(message("{} verdict: {}", choice(verdict, ("Dry run", "Gate")),
+                                phrase("fail") if failed else phrase("pass")))
             return result.returncode
         raise PublicRefused(message("score_set.py gate failed (exit {})", result.returncode))
     if stdout:
@@ -1248,6 +1241,15 @@ def record_restore_time(spec, record, scratch, publish, *, public=None):
     _write_json(publish, spec["rates_issue"], "copy-run-times.json", value, scratch)
 
 
+def _keyword_control(build, saved):
+    return {"build": build, "set_version": saved.header["set_version"], "queries": [
+        {"id": line["id"], "answered": quality_run.standing_request(line) is not None,
+         "results": [{field: row.get(field) for field in ("kind", "id", "block_id")} |
+                     ({"block_sha256": row["block_sha256"]} if "block_sha256" in row else {})
+                     for row in line["results"][:TOP]]}
+        for line in saved.lines]}
+
+
 def _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, *, placement):
     builds = {build["name"]: {key: build[key] for key in (
         "commit", "rows", "mark", "production_model", "identity", "sentinel_identity", "vector_set")}
@@ -1283,11 +1285,7 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
         main = comparison["main"] if comparison else ("main" if "main" in candidates else next(iter(candidates), None))
         if main is not None:
             saved = quality_run.read_saved_run(paths[main, "keywords_only"])
-            record["keyword_control"] = {"build": main, "set_version": saved.header["set_version"], "queries": [
-                {"id": line["id"], "answered": quality_run.standing_request(line) is not None,
-                 "results": [{field: row.get(field) for field in ("kind", "id", "block_id")}
-                             for row in line["results"][:TOP]]}
-                for line in saved.lines]}
+            record["keyword_control"] = _keyword_control(main, saved)
     return record
 
 
@@ -1406,7 +1404,8 @@ def _public_run_record(spec, plan, estimate, profile_source, manifest, job, reco
                            version=profile_source["version"]))
     placement_record = (fields(workload=fingerprint(placement["workload"]), cluster=fingerprint(placement["cluster"]),
                                matches_profile=True, matches_local_worker=True) if placement is not None else None)
-    restore = [_public_restore(row["report"]) for row in records if row["kind"] == "restore"]
+    reports = [row["report"] for row in records if row["kind"] == "restore"]
+    restore = [_public_restore(report) for report in reports]
     night = next((row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"), None)
     bucket = bucket_report(records, plan["profile"]["export_prefix"], blind_gate=True)
     inventories = bucket["inventories"]
@@ -1450,10 +1449,12 @@ def _public_run_record(spec, plan, estimate, profile_source, manifest, job, reco
     if spec["source"]["kind"] == "export":
         main = (spec["gate"] or spec["dry_run"])["main"]
         saved = quality_run.read_saved_run(paths[main, "keywords_only"])
+        evidence = _keyword_evidence_sha256(night, _keyword_control(main, saved), reports)
         record.update(fields(keyword_control=fields(build=token(main, "baseline build", "build"),
                                                     set_version=saved.header["set_version"], queries=len(saved.lines),
                                                     answered=sum(quality_run.standing_request(line) is not None
-                                                                 for line in saved.lines))))
+                                                                 for line in saved.lines),
+                                                    evidence_sha256=token(evidence, "keyword evidence digest", "sha256"))))
     return record
 
 
@@ -1501,22 +1502,78 @@ _SEARCH_BLOCKS = {"document_blocks": ("document", "artifact_id"),
                   "ask_blocks": ("ask", "ask_id"), "ask_block_texts": ("ask", "ask_id")}
 
 
-def _deleted_hits(restore):
+def _deleted_hits(restore, *, required_keys=False):
     whole_tables = {table: (kind, column) for kind, (table, column) in _SEARCH_ROWS.items()}
     whole_tables["document_search"] = "document", "artifact_id"
     items, blocks = set(), set()
     for row in restore:
-        if row["kind"] != "deleted" or "row_key" not in row:
+        if row["kind"] != "deleted":
             continue
         table = row["table"].removeprefix("public.")
+        if table not in whole_tables and table not in _SEARCH_BLOCKS:
+            continue
+        if "row_key" not in row:
+            if required_keys:
+                raise PublicRefused(phrase("copy log lacks complete restore deletion references"))
+            continue
         key = row["row_key"]
         if table in whole_tables:
             kind, column = whole_tables[table]
             items.add(item_key(kind, key[column]))
         elif table in _SEARCH_BLOCKS:
             kind, column = _SEARCH_BLOCKS[table]
-            blocks.add((item_key(kind, key[column]), key["block_id"]))
+            block = quality_run.block_reference(key)
+            if not block:
+                raise PublicRefused(phrase("missing restore deletion block reference"))
+            blocks.add((item_key(kind, key[column]), block["block_sha256"]))
     return items, blocks
+
+
+def _keyword_evidence_sha256(night, control, restore):
+    items, blocks = _deleted_hits(restore, required_keys=True)
+    evidence = [night, control, sorted(items), sorted(blocks)]
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _keyword_record_from_log(record, path):
+    """Reconstruct the checked keyword comparison input in the trusted submitter."""
+    summary = record.get("keyword_control") or {}
+    if not summary.get("evidence_sha256"):
+        raise PublicRefused(phrase("copy receipt has no keyword evidence digest"))
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, encoding="utf-8", errors="replace", newline="\n") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise PublicRefused(phrase("copy log must be a private regular file owned by this user"))
+            records = copy_frames.read_frames(stream)
+        if any(row["kind"] == "error" for row in records):
+            raise PublicRefused(phrase("copy log records a failed Job"))
+        build = summary["build"]
+        [start] = [row for row in records if row["kind"] == "start"]
+        run_id = token(start["run_id"], "copy log run ID", "run_id")
+        baseline = record["builds"][build]
+        expected = f"answers-{run_id}-{build.replace(' ', '-')}-keywords_only.jsonl.gz"
+        if baseline["answers"]["keywords_only"] != expected:
+            raise PublicRefused(phrase("copy log does not match the receipt's run ID"))
+        [saved] = [row for row in records if row["kind"] == "saved_run" and row["mode"] == "keywords_only"
+                   and row["build"] == build]
+        first, *answers = saved["lines"]
+        header = first["saved_run"]
+        if (header["mode"], header["set_version"], header["commit"]) != (
+                "keywords_only", summary["set_version"], baseline["commit"]):
+            raise PublicRefused(phrase("copy log does not match the receipt's baseline run"))
+        restore = [row["report"] for row in records if row["kind"] == "restore"]
+        [night] = [row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"]
+        control = _keyword_control(build, quality_run.SavedRun(header, [_evaluation_answer(row) for row in answers]))
+        digest = _keyword_evidence_sha256(night, control, restore)
+    except PublicRefused:
+        raise
+    except (OSError, TypeError, ValueError, KeyError, AttributeError, RecursionError):
+        raise PublicRefused(phrase("invalid private keyword evidence")) from None
+    if night != record["export_night"] or digest != summary["evidence_sha256"]:
+        raise PublicRefused(phrase("copy log does not match the receipt's keyword evidence"))
+    return record | {"keyword_control": control, "restore": restore}
 
 
 def _changed_at(client, kind, identifier):
@@ -1542,7 +1599,7 @@ def keyword_agreement(record, production, client):
         raise Refused("keyword agreement requires an export record with main's keywords-only answers")
     control = record["keyword_control"]
     if not isinstance(control.get("queries"), list):
-        raise PublicRefused(phrase("keyword agreement requires per-query answers and restore deletion evidence"))
+        raise PublicRefused(phrase("keyword agreement on a projected receipt requires --copy-log"))
     if production.mode != "keywords_only" or production.header["set_version"] != control["set_version"]:
         raise Refused("production run must be keywords_only on the same set version")
     actual = {line["id"]: line for line in production.lines}
@@ -1559,7 +1616,8 @@ def keyword_agreement(record, production, client):
         for hit in results[:TOP]:
             kind, identifier = hit["kind"], hit["id"]
             key = item_key(kind, identifier)
-            if key in deleted_items or (key, hit.get("block_id")) in deleted_blocks:
+            block = quality_run.block_reference(hit).get("block_sha256")
+            if key in deleted_items or (key, block) in deleted_blocks:
                 counts["deleted"] += 1
                 continue
             if key not in times:
@@ -1719,6 +1777,7 @@ def main(argv=None, **options):
     keywords = commands.add_parser("keyword-agreement", help="compare copy and production keyword-only top 10",
                                    private_errors=True)
     keywords.add_argument("--record", type=Path, required=True)
+    keywords.add_argument("--copy-log", type=Path, help="read protected evidence from this run's private log")
     keywords.add_argument("--production-run", type=Path, required=True)
     args = parser.parse_args(argv)
     public = PublicOutput(options.get("out", print))
@@ -1742,7 +1801,10 @@ def main(argv=None, **options):
                     public.line(message("Worker error at {}", choice(record["step"], LOG_STEPS)))
             return 0
         if args.command == "keyword-agreement":
-            result = keyword_agreement(_json(args.record), quality_run.read_saved_run(args.production_run, blind_gate=True),
+            record = _json(args.record)
+            if args.copy_log is not None:
+                record = _keyword_record_from_log(record, args.copy_log)
+            result = keyword_agreement(record, quality_run.read_saved_run(args.production_run, blind_gate=True),
                                        options.get("client") or ReadOnlyDispatch())
             public.line(message("Keyword agreement: {}/{} ({:.1%})", result["matched"], result["queries"],
                                 result["share"]))
@@ -1750,6 +1812,8 @@ def main(argv=None, **options):
                                 result["deleted"], result["changed"], _validated_timestamp(result["cutoff"])))
             public.line(message("Queries without both answers: {}; items without readable times: {}",
                                 result["failed_queries"], result["unread_items"]))
+            if args.copy_log is not None and result["matched"] * 10 < result["queries"] * 9:
+                return 1
             return 0
         return run_command(args, **options)
     except KeyboardInterrupt:

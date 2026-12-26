@@ -1,6 +1,7 @@
 """Run the frozen queries and store ranked answers without query or item text."""
 
 import gzip
+import hashlib
 import http.client
 import io
 import json
@@ -17,11 +18,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
-from quality_output import PublicOutput, choice, commit as checked_commit, fields, message, token as public_token
+from quality_output import OutputRefused, PublicOutput, choice, commit as checked_commit, fields, message, token as public_token
 from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, jsonl_object_lines, read_set,
                          select_half, with_diagnostics, worker_query_marker)
 
 MODES = ("full", "keywords_only")
+ITEM_KINDS = ("issue", "document", "comment", "message", "ask")
 
 
 class RunRefused(ValueError):
@@ -63,6 +65,27 @@ def write_saved_run(path, header, lines):
             stream.write(json.dumps(line) + "\n")
 
 
+def block_reference(row, *, framed=False):
+    """Preserve equality with a deleted block without retaining its author-controlled ID."""
+    raw, digest = row.get("block_id"), row.get("block_sha256")
+    if raw is not None:
+        if framed or digest is not None or not isinstance(raw, str) or not raw or "\0" in raw:
+            raise OutputRefused("invalid saved item block reference")
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    if digest is None:
+        return {}
+    return {"block_sha256": public_token(digest, "saved block reference", "sha256")}
+
+
+def ranking_reference(row, *, framed=False):
+    kind = choice(row.get("kind"), ITEM_KINDS, "saved item kind")
+    identifier = public_token(row.get("id"), "saved item identifier", "issue" if kind == "issue" else "uuid")
+    owner = row.get("owner")
+    if owner is not None:
+        owner = public_token(owner, "saved item owner", "owner")
+    return {"id": identifier, "kind": kind, "owner": owner, "block_id": None} | block_reference(row, framed=framed)
+
+
 def write_comparison_run(path, run, label):
     """Write the ranking transport using a public header and explicitly selected ranking fields."""
     source = run.header
@@ -92,8 +115,7 @@ def write_comparison_run(path, run, label):
         return receipt
 
     def result(row, rank):
-        return {"id": row["id"], "kind": row["kind"], "rank": rank, "owner": row.get("owner"),
-                "block_id": row.get("block_id"), "score": number(row.get("score"))}
+        return ranking_reference(row) | {"rank": rank, "score": number(row.get("score"))}
 
     lines = [{"id": line["id"], "requests": [request(row) for row in line["requests"]],
               "results": [result(row, rank) for rank, row in enumerate(line["results"], 1)]} for line in run.lines]

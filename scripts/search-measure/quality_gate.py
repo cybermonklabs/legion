@@ -16,7 +16,7 @@ from quality_output import PublicOutput, choice, commit as public_commit, fields
 from quality_run import MODES, RunRefused
 from quality_score import (Estimate, ScoreRefused, group_failure_counts, paired_differences, print_run_details,
                            public_failed_counts, query_half_summary, score_runs, tuning_ids_text)
-from quality_set import CLASSES, Diagnostic, SetRefused, diagnostic_id, select_half, with_diagnostics
+from quality_set import CLASSES, REFERENCE_SET_ISSUE, Diagnostic, SetRefused, diagnostic_id, select_half, with_diagnostics
 
 GATE_RECORD = "search-gate-record.json"
 DRY_RECORD = "search-gate-dry-run.json"
@@ -146,14 +146,17 @@ def _source_read(source, problem, *, blind_gate):
                                Diagnostic(source, f"{problem} ({reason})")) from None
 
 
-def _leave_out(versions, artifacts, references, *, defaults, blind_gate):
+def _leave_out(versions, artifacts, references, *, blind_gate):
     """Read each (label, [(id, text), ...]) that a measurement scored, for leave_out_queries."""
     sources = []
     for version in versions:
         label = f"set-v{version}.jsonl.gz" if blind_gate else f"{artifacts.issue}/set-v{version}.jsonl.gz"
         with _source_read(label, "required frozen set", blind_gate=blind_gate):
-            prior = artifacts.read(version)
-        if defaults and not prior.meta.get("frozen_at"):
+            owner = artifacts
+            if blind_gate and version == 2 and artifacts.issue != REFERENCE_SET_ISSUE:
+                owner = SetArtifacts(REFERENCE_SET_ISSUE, client=artifacts.client)
+            prior = owner.read(version)
+        if blind_gate and version == 2 and not prior.meta.get("frozen_at"):
             raise with_diagnostics(SetRefused(f"{label}: expected a frozen set"),
                                    Diagnostic(label, "expected a frozen set"))
         display = message("set version {}", version) if blind_gate else f"set version {version}"
@@ -216,11 +219,12 @@ def resolve_leave_out(query_set, artifacts, versions=(), references=()):
         raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
                            "so it would leave out every query")
     blind_gate = query_set.version >= 3
-    defaults = blind_gate and not (versions or references)
-    if defaults:
-        versions = (2,)
-        references = cases_references([DEFAULT_LEAVE_OUT_CASES])
-    sources = _leave_out(versions, artifacts, references, defaults=defaults, blind_gate=blind_gate)
+    if blind_gate:
+        if 2 not in versions:
+            versions = (2, *versions)
+        if not any(reference[0] == DEFAULT_LEAVE_OUT_CASES for reference in references):
+            references = (*references, *cases_references([DEFAULT_LEAVE_OUT_CASES]))
+    sources = _leave_out(versions, artifacts, references, blind_gate=blind_gate)
     return leave_out_queries(query_set, sources)
 
 

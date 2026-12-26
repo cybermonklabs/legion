@@ -162,7 +162,7 @@ PUBLIC_STEPS = (
     "rewrite", "run-plan", "schema-migrations", "script", "search", "seed", "seed-plan",
     "seed-postgres", "seeded-items", "source", "stop",
 )
-ITEM_KINDS = ("issue", "document", "comment", "message", "ask")
+ITEM_KINDS = quality_run.ITEM_KINDS
 QUALITY_SETTINGS = ("embedder_unavailable", "meaning_timeout", "indexes_building", "")
 
 
@@ -327,18 +327,9 @@ def public_restore(row):
             row_key = field_map({column: token(key[column], "deleted item identifier", shape)},
                                 ("key", "id", "artifact_id", "comment_id", "message_id", "ask_id"))
             if table.endswith(("_blocks", "_block_texts")):
-                block = key["block_id"]
-                if isinstance(block, str) and block.startswith("b-"):
-                    try:
-                        row_key.update(fields(block_id=message("b-{}", token(block[2:], "block id", "uuid"))))
-                    except OutputRefused:
-                        row_key = None
-                else:
-                    row_key = None
-            if row_key is not None:
-                result.update(fields(row_key=row_key))
-            else:
-                result.update(fields(row_key_fingerprint=fingerprint(key), comparison_key_unavailable=True))
+                block = quality_run.block_reference({"block_id": key["block_id"]})
+                row_key.update(field_map(block, ("block_sha256",)))
+            result.update(fields(row_key=row_key))
         else:
             result.update(fields(row_key_fingerprint=fingerprint(key)))
     return result
@@ -392,13 +383,8 @@ def private_saved_run(path, set_path, *, build_commit, mode, label, planned_vers
             if (result.keys() != {"kind", "id", "owner", "rank", "score", "block_id"}
                     or type(result["rank"]) is not int or result["rank"] != rank):
                 raise OutputRefused("invalid saved ranked item")
-            kind = choice(result["kind"], ITEM_KINDS, "saved item kind")
-            token(result["id"], "saved item identifier", "issue" if kind == "issue" else "uuid")
-            owner, block, score = result["owner"], result["block_id"], result["score"]
-            if owner is not None and (not isinstance(owner, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*(?:-[0-9]+)?", owner)):
-                raise OutputRefused("invalid saved item owner")
-            if block is not None and (not isinstance(block, str) or not block or not block.isprintable()):
-                raise OutputRefused("invalid saved item block identifier")
+            score = result["score"]
+            result.update(quality_run.ranking_reference(result))
             if score is not None and (type(score) not in (int, float) or not math.isfinite(score)):
                 raise OutputRefused("invalid saved item score")
     return quality_run.SavedRun(header, saved.lines)

@@ -852,11 +852,11 @@ def main(argv=None):
     gate.add_argument("--cache", type=Path)
     gate.add_argument("--seed", type=int, default=7)
     gate.add_argument("--leave-out-set-version", type=int, action="append", default=[], metavar="VERSION",
-                      help="leave out each query of this set version by id or folded text. From set version 3, "
-                           "with neither leave-out flag, set version 2 is required")
+                      help="also exclude queries from this set version by id or folded text. "
+                           "Set version 2 is required for gates on version 3 or later")
     gate.add_argument("--leave-out-cases", action="append", default=[], metavar="ISSUE/FILE@VERSION",
-                      help="leave out each scored wording of this cases file. From set version 3, with neither "
-                           f"leave-out flag, {DEFAULT_LEAVE_OUT_CASES} is required")
+                      help="also exclude scored wordings in this cases file. "
+                           f"{DEFAULT_LEAVE_OUT_CASES} is required for gates on version 3 or later")
     add_judge_arguments(gate)
 
     check = commands.add_parser("gate-check", private_errors=True, help="read the kept classes and count without scoring")

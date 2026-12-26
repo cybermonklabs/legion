@@ -27,6 +27,7 @@ _TOKEN_SHAPES = {
     "run_id": (r"[a-f0-9]{32}", "expected a 32-hex run ID"),
     "uuid": (_UUID, "expected a UUID"),
     "issue": (_ISSUE, "expected an issue key"),
+    "owner": (rf"{_ISSUE}|[A-Z][A-Z0-9]*", "expected an issue or project key"),
     "date": (r"[0-9]{4}-[0-9]{2}-[0-9]{2}", "expected a date"),
     "timestamp": (r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})",
                   "expected a timestamp"),

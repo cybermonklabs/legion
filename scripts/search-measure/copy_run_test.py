@@ -140,7 +140,7 @@ class Runner:
     def completed_job(self):
         manifest = self.manifests[-1]
         plan = copy_run.decode_run_plan(container(manifest)["args"][0])
-        records = [{"kind": "start"}]
+        records = [{"kind": "start", "run_id": plan["run_id"]}]
         if plan["source"]["kind"] == "export" and not plan["source"].get("list_only"):
             records.extend(restore_records())
         if plan["set"]:
@@ -242,6 +242,9 @@ class Runner:
             assert self.kube[-1][:2] == ["delete", "job"], argv
             if self.score_status:
                 status, output = self.score_status.pop(0)
+            elif argv[2] == "gate":
+                label = "Dry run" if "--dry-run" in argv else "Gate"
+                output = f"{label} verdict: pass"
             else:
                 output = "nDCG@10 0.800"
         else:
@@ -1686,8 +1689,9 @@ class ScoringJoinTest(CommandTest):
         self.assertEqual(pod_template["metadata"]["annotations"]["theorem.dev/cluster"],
                          receipt["placement"]["cluster"])
         self.assertNotIn("args", pod_template["spec"]["containers"][0])
-        self.assertEqual(receipt["keyword_control"], {"build": "build 2", "set_version": 3,
-                                                     "queries": 301, "answered": 301})
+        keyword = receipt["keyword_control"].copy()
+        self.assertRegex(keyword.pop("evidence_sha256"), r"^[0-9a-f]{64}$")
+        self.assertEqual(keyword, {"build": "build 2", "set_version": 3, "queries": 301, "answered": 301})
         self.assertNotIn("P003", json.dumps(receipt))
         uploaded_answers = {(issue, name): data for issue, name, data in self.uploads if name.startswith("answers-")}
         self.assertEqual(len(uploaded_answers), 6)
@@ -1755,6 +1759,124 @@ class ScoringJoinTest(CommandTest):
         self.assertEqual(status, 1)
         self.assertIn("score_set.py gate failed", self.error)
         self.assertEqual(len(self.runner.scores), 1)
+
+    def test_a_zero_exit_without_the_terminal_verdict_refuses_the_comparison(self):
+        client = reference_set_v3(quality_set_test.person("P003"))
+        for comparison in ("gate", "dry_run"):
+            with self.subTest(comparison=comparison):
+                self.runner = Runner(self.kubeconfig)
+                self.runner.score_status = [(0, "ordinary scorer progress without a verdict")]
+                request = spec(builds=[build("main", "main"), build("change")],
+                               set={"issue": REFERENCE_SET_ISSUE}, **PLACEMENT_JUDGES,
+                               **{comparison: {"issue": "ACME-9", "aim": ["short"]}})
+                with patch("copy_run.start_check"):
+                    result = self.invoke(request, client=client)
+                self.assertEqual(result, 1, (self.out, self.error))
+                self.assertIn("terminal verdict", self.error)
+                self.assertNotIn("scoring completed", "\n".join(self.out))
+
+    def test_protected_copy_refuses_raw_block_wording_in_a_valid_worker_frame(self):
+        wording = "synthetic query wording in a raw frame"
+        self.runner.saved_answers = {"P003": {"results": [hit("issue", "ACME-1") | {"block_id": wording}]}}
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
+        with patch("copy_run.start_check"):
+            self.assertEqual(self.invoke(request, client=reference_set_v3(quality_set_test.person("P003"))), 1)
+        self.assertEqual(self.uploads, [])
+        self.assertEqual(self.runner.scores, [])
+        self.assertNotIn(wording, "\n".join([*self.out, self.error]))
+
+
+    def test_projected_keyword_agreement_uses_protected_log_and_checks_deletions(self):
+        client = reference_set_v3(quality_set_test.person("P003"))
+        deleted = {"kind": "restore", "report": {"kind": "deleted", "table": "issues",
+                                                "row_key": {"key": "ACME-8"}}}
+        block_id = "synthetic wording as a deleted block identifier"
+        block_item = "12345678-1234-4234-8234-123456789abc"
+        deleted_block = {"kind": "restore", "report": job.public_restore({
+            "kind": "deleted", "table": "document_blocks", "row_key": {"artifact_id": block_item, "block_id": block_id},
+        })}
+        self.runner.extra_records = [deleted, deleted_block]
+        self.runner.score_status = [(0, "Gate verdict: pass")]
+        request = spec("export", [build("main", "main", AZURE, production_model=True),
+                                  build("change", rows=AZURE, production_model=True)],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
+        with patch("copy_run.start_check"):
+            self.assertEqual(self.invoke(request, client=client), 0, (self.out, self.error))
+        [raw_log] = self.directory.glob("copy-run-*.log")
+        [receipt] = [payload for _, name, payload in self.uploads
+                     if name.startswith("copy-run-") and name != "copy-run-times.json"]
+        record_path = self.directory / "public-record.json"
+        record_path.write_bytes(receipt)
+        self.assertNotIn(b"ACME-8", receipt)
+        self.assertNotIn(block_id.encode(), receipt)
+        control = json.loads(receipt)["keyword_control"]
+        self.assertIsInstance(control["queries"], int)
+        [answer_bytes] = [payload for _, name, payload in self.uploads if name.endswith("-build-1-keywords_only.jsonl.gz")]
+        _, *answers = map(json.loads, gzip.decompress(answer_bytes).splitlines())
+        production = self.directory / "production-keywords.jsonl.gz"
+        for row in answers[:16]:
+            row["results"] = [hit("issue", "ACME-8")]
+        for row in answers[16:31]:
+            row["results"] = [hit("document", block_item) | {"block_id": block_id}]
+        meta = {"mode": "keywords_only", "set_version": 3, "started_at": "2026-01-02T00:00:00Z"}
+        write_saved_run(production, meta, answers)
+        args = ["keyword-agreement", "--record", str(record_path), "--production-run", str(production)]
+
+        def compare(*options):
+            out, err = [], io.StringIO()
+            with redirect_stderr(err):
+                try:
+                    status = copy_run.main([*args, *options], client=Mock(get=Mock(
+                        return_value={"created_at": "2025-12-30T00:00:00Z"})), out=out.append)
+                except SystemExit as exc:
+                    status = exc.code
+            return status, out, err.getvalue()
+
+        self.assertEqual(compare()[0], 1)
+        status, out, err = compare("--copy-log", str(raw_log))
+        self.assertEqual(status, 0, err)
+        self.assertIn("Keyword agreement: 301/301 (100.0%)", out)
+        self.assertIn("Left out: 31 deleted and 0 created or changed hits (cutoff 2026-01-01T02:00:00+00:00)", out)
+        self.assertNotIn("ACME-8", "\n".join(out))
+        raw_log.chmod(0o644)
+        status, out, err = compare("--copy-log", str(raw_log))
+        raw_log.chmod(0o600)
+        self.assertEqual((status, out), (1, []))
+        self.assertIn("private regular file", err)
+
+
+        bad_log = self.directory / "wrong-copy.log"
+        with bad_log.open("w", encoding="ascii") as stream:
+            writer = copy_frames.FrameWriter(stream)
+            for row in copy_frames.check_log(raw_log):
+                if row != deleted:
+                    writer.write(row)
+            writer.end()
+        bad_log.chmod(0o600)
+        status, out, err = compare("--copy-log", str(bad_log))
+        self.assertEqual(status, 1)
+        self.assertEqual(out, [])
+        self.assertIn("does not match", err)
+
+        with bad_log.open("w", encoding="ascii") as stream:
+            writer = copy_frames.FrameWriter(stream)
+            for row in copy_frames.check_log(raw_log):
+                writer.write(row | {"run_id": "0" * 32} if row["kind"] == "start" else row)
+            writer.end()
+        status, out, err = compare("--copy-log", str(bad_log))
+        self.assertEqual((status, out), (1, []))
+        self.assertIn("run ID", err)
+
+        for row in answers[:31]:
+            row["results"] = [hit("issue", "ACME-7")]
+        write_saved_run(production, meta, answers)
+        status, out, err = compare("--copy-log", str(raw_log))
+        self.assertEqual(status, 1, err)
+        self.assertIn("Keyword agreement: 270/301 (89.7%)", out)
+
 
     def test_a_copy_run_writes_a_new_restore_time_version_and_a_seeded_run_none(self):
         self.assertEqual(self.invoke(spec("export")), 0, self.error)

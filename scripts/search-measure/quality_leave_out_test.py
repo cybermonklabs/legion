@@ -240,6 +240,13 @@ class LeaveOutGateTest(unittest.TestCase):
             meta=header(2))
         self.client.routes[f"{prefix}/set-v3-jsonl-gz/versions/1"] = data(
             *(sourced(row) for row in rows), meta=meta)
+        reference = f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts"
+        self.client.routes[reference] = [entry for entry in self.client.routes[prefix]
+                                         if entry["slug"] == "set-v2-jsonl-gz"]
+        self.client.routes[f"{reference}/set-v2-jsonl-gz/versions/1"] = data(
+            *(dict(agent(qid, text="parcel conveyor"), context=context()) for qid in (by_id, tuning_left)),
+            *(dict(agent(f"PRIOR{i:03d}", text=f"archived manifest {i}"), context=context()) for i in range(298)),
+            meta=header(2))
         self.client.routes[RULING_INDEX] = [
             {"kind": "file", "slug": "ruling-search-cases-json", "name": "ruling-search-cases.json",
              "versions": [{"number": 1}, {"number": 2}]}]
@@ -252,7 +259,7 @@ class LeaveOutGateTest(unittest.TestCase):
     def assert_default_sources(self, out, excluded):
         record = json.loads(self.records[CHANGE, GATE_RECORD][-1])
         self.assertEqual(record["numbers"]["leave_out"], {
-            "sources": ["set version 2 (2 queries)", f"{RULING_CASES} (104 queries)"],
+            "sources": ["set version 2 (300 queries)", f"{RULING_CASES} (104 queries)"],
             "left_out": 3,
             "scored": {"count": 99, "by_part": {"a": 98, "b": 1}, "sha256": sha256_of(set(self.held) - set(excluded))},
         })
@@ -374,9 +381,60 @@ class LeaveOutGateTest(unittest.TestCase):
                 self.assertEqual(reading["verdict"], "pass")
         self.assertIn("Gate verdict: pass", out)
 
+    def test_v3_gate_refuses_wording_in_item_identity_before_upload(self):
+        self.version_three()
+        held = self.held[2]
+        wording = "synthetic hidden ranking wording"
+        path = self.paths["change", "full"]
+        for field in ("owner", "id", "kind"):
+            with self.subTest(field=field):
+                self.records.clear()
+                answers = [answer(qid, ITEM) for qid in self.ids]
+                next(row for row in answers if row["id"] == held)["results"][0][field] = wording
+                self.write_run(path, "full", 3, "change", answers)
+                out, err = self.gate(status=1)
+                self.assertEqual(self.records, {})
+                self.assertNotIn(wording, out + err)
+
+    def test_v3_gate_uploads_only_a_digest_for_an_author_controlled_block_reference(self):
+        self.version_three()
+        wording = "synthetic hidden ranking wording"
+        answers = [answer(qid, ITEM) for qid in self.ids]
+        answers[2]["results"][0]["block_id"] = wording
+        self.write_run(self.paths["change", "full"], "full", 3, "change", answers)
+        out, err = self.gate()
+        [saved] = self.records[ISSUE, f"answers-gate-{CHANGE.lower()}-change-full.jsonl.gz"]
+        decoded = gzip.decompress(saved).decode()
+        self.assertNotIn(wording, out + err + decoded)
+        self.assertEqual(json.loads(decoded.splitlines()[3])["results"][0]["block_sha256"],
+                         hashlib.sha256(wording.encode()).hexdigest())
+
+    def test_v3_gate_explicit_source_flags_cannot_skip_either_required_source(self):
+        self.version_three()
+        index = f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts"
+        faults = [
+            (RULING_FILE, ("--leave-out-set-version", "2"), RULING_CASES),
+            (f"{index}/set-v2-jsonl-gz/versions/1", ("--leave-out-cases", RULING_CASES), "set-v2.jsonl.gz"),
+        ]
+        for path, options, source in faults:
+            for dry_run in (False, True):
+                with self.subTest(source=source, dry_run=dry_run):
+                    self.records.clear()
+                    saved = self.client.routes.pop(path)
+                    self.client.routes.setdefault(f"/api/v1/issues/{DRY_ISSUE}/artifacts", [])
+                    try:
+                        flags = ("--dry-run", "--record-issue", DRY_ISSUE) if dry_run else ()
+                        out, err = self.gate(*options, *flags, status=1)
+                        self.assertIn(source, err)
+                        self.assertEqual(out, "")
+                        self.assertEqual(self.records, {})
+                    finally:
+                        self.client.routes[path] = saved
+
+
     def test_v3_gate_refuses_missing_default_sources_before_writing(self):
         self.version_three()
-        prefix = f"/api/v1/issues/{ISSUE}/artifacts"
+        prefix = f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts"
         self.enterContext(patch("score_set._prepare_scoring", side_effect=AssertionError("scoring started")))
         for path, name in ((RULING_INDEX, RULING_CASES), (RULING_FILE, RULING_CASES),
                            (f"{prefix}/set-v2-jsonl-gz/versions/1", "set-v2.jsonl.gz")):
@@ -441,7 +499,7 @@ class LeaveOutGateTest(unittest.TestCase):
     def test_invalid_default_set_does_not_expose_its_held_out_ids(self):
         self.version_three()
         repeated = self.held[0]
-        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v2-jsonl-gz/versions/1"] = data(
+        self.client.routes[f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts/set-v2-jsonl-gz/versions/1"] = data(
             dict(agent(repeated), context=context(), held_out=False), meta=header(2))
         for flags in ((), ("--leave-out-set-version", "2")):
             with self.subTest(flags=flags):
@@ -632,7 +690,9 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(err, "")
         record = json.loads(self.records[CHANGE, GATE_RECORD][-1])
         self.assertEqual(record["commit"], CHANGED_COMMIT)
-        self.assertEqual(record["numbers"]["leave_out"]["sources"], ["leave-out cases file 1 (1 queries)"])
+        self.assertEqual(record["numbers"]["leave_out"]["sources"],
+                         ["set version 2 (300 queries)", "leave-out cases file 1 (1 queries)",
+                          f"{RULING_CASES} (104 queries)"])
         self.assertEqual(list(record["numbers"]["steps"]), ["step-1"])
         self.assertIn("step-1: full", out)
         self.assertEqual(set(self.records), {(CHANGE, GATE_RECORD)} | {
@@ -960,27 +1020,25 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assert_default_sources(out, excluded)
         self.assertNotIn(f"{prefix}/set-v3-jsonl-gz/versions/1", self.client.reads)
 
-    def test_v3_gate_keeps_an_explicit_source_list(self):
-        by_id, _ = self.version_three()
-        del self.client.routes[RULING_INDEX]
+    def test_v3_gate_loads_each_required_source_once_when_v2_is_explicit(self):
+        excluded = self.version_three()
         out, err = self.gate("--leave-out-set-version", "2")
         self.assertEqual(err, "")
-        self.assertIn("Left out of scoring: 2 queries that set version 2 (2 queries) hold", out)
-        numbers = json.loads(self.records[CHANGE, GATE_RECORD][-1])["numbers"]["leave_out"]
-        self.assertEqual(numbers["scored"]["sha256"], sha256_of(set(self.held) - {by_id}))
+        self.assert_default_sources(out, excluded)
 
-    def test_v3_gate_with_only_a_cases_override_does_not_load_earlier_sets(self):
-        self.version_three()
+    def test_v3_gate_adds_an_explicit_cases_file_to_the_required_sources(self):
+        excluded = self.version_three()
         explicit = RULING_CASES[:-1] + "2"
         _, err = self.gate("--leave-out-cases", explicit)
         self.assertEqual(err, "")
         numbers = json.loads(self.records[CHANGE, GATE_RECORD][-1])["numbers"]["leave_out"]
-        self.assertEqual(numbers["sources"], ["leave-out cases file 1 (1 queries)"])
-        self.assertEqual(numbers["left_out"], 0)
-        self.assertEqual(numbers["scored"]["sha256"], sha256_of(self.held))
+        self.assertEqual(numbers["sources"], ["set version 2 (300 queries)", "leave-out cases file 1 (1 queries)",
+                                              f"{RULING_CASES} (104 queries)"])
+        self.assertEqual(numbers["left_out"], 3)
+        self.assertEqual(numbers["scored"]["sha256"], sha256_of(set(self.held) - set(excluded)))
         prefix = f"/api/v1/issues/{ISSUE}/artifacts"
         self.assertNotIn(f"{prefix}/set-v1-jsonl-gz/versions/1", self.client.reads)
-        self.assertNotIn(f"{prefix}/set-v2-jsonl-gz/versions/1", self.client.reads)
+        self.assertIn(f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts/set-v2-jsonl-gz/versions/1", self.client.reads)
 
     def test_copy_run_gate_invocation_uses_the_same_default(self):
         excluded = self.version_three()

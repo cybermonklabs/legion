@@ -285,10 +285,10 @@ From version 3, each reading fails if neither people's part has a paired held-ou
 The class minimum is 20 scored held-out agent queries (the held-out queries of the class that no leave-out list removes), even if fewer have a paired nDCG@10.
 The report and record show both the class size and the number of scored pairs.
 The gate leaves out a query whose id or folded text matches a query in a source set or a scored wording in a source cases file.
-From set version 3, the default sources are frozen set version 2 and `INFRA-8556/ruling-search-cases.json@1`.
+From set version 3, the required sources are `INFRA-4896`'s frozen set version 2 and `INFRA-8556/ruling-search-cases.json@1`.
 The copy runner checks both sources and the surviving held-out queries before starting the comparison Job.
 The scorer checks the sources again before preparing candidates and refuses a missing source or a pinned cases file with invalid rows or a count other than 104 scored wordings.
-Supply either repeatable option, `--leave-out-set-version N` or `--leave-out-cases ISSUE/FILE@VERSION`, to use only the sources named by the options.
+The repeatable options `--leave-out-set-version N` and `--leave-out-cases ISSUE/FILE@VERSION` add exclusion sources.
 Versions 1 and 2 use an empty list unless the caller names a source.
 The cases reader skips controls and numbers each scored case's wordings `<case id>.1`, `.2`, and so on.
 Folding is Unicode NFKC, then case folding, then removing every character of the Unicode categories P (punctuation) and S (symbols, such as a backtick, `$`, `+` or `|`), then making each run of white space one space, with none at either end.
@@ -629,6 +629,7 @@ A gate uses the reference set issue's newest frozen set.
 A dry run also accepts the newest frozen set on a scratch issue.
 Its `issue` defaults to `record_issue` if it runs alone, or the change's issue if it shares a gate run's Job.
 When both comparisons share a Job, the gate records its verdict before the dry run starts scoring.
+A scorer that exits successfully without the matching terminal verdict fails the comparison.
 
 After the Job, the command rebuilds both saved runs for each build under `TMPDIR`.
 It refuses a run that is missing a query or a mode.
@@ -636,7 +637,8 @@ On a seeded run it passes the framed item text to `score_set.py` in a temporary 
 Without either comparison, it prints the scores, including nDCG@10, for both modes of each build.
 A gate or dry run on set version 3 or later prints a `Tuning judgment: ` JSON line for each refused or unjudged tuning pair with valid identifiers.
 Each line carries `result`, `judge`, `query_id`, and `item_key`.
-Saved answers go to the set's issue. They carry identifiers and ranks, not item or query text.
+Saved answers go to the set's issue and carry checked item identifiers and ranks.
+In protected comparisons, `block_sha256` preserves block identity for matching without retaining the user-supplied block ID.
 
 The command prints the name of the JSON run record on `record_issue`.
 The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.
@@ -661,7 +663,10 @@ The command compares the two top-10 item sets for each query, without regard to 
 It excludes hits for rows the restore deleted or items Dispatch says were created or changed after the cutoff.
 The cutoff is the earlier of the export night at 02:00 UTC and the production run's start.
 It reports removed hits, queries without two successful answers, and items for which it could not read a time.
-Projected v3 comparison receipts give only aggregate keyword counts and do not contain the evidence `keyword-agreement` needs. The command refuses those receipts.
+For a projected v3 comparison receipt, keep the worker log under `TMPDIR` until this check runs.
+Pass `--copy-log "$TMPDIR/<raw-log-name>"` using the filename printed by that copy run.
+The command reads the complete, owner-only log locally and verifies that its run ID, baseline, export night, rankings and restore deletions match the receipt.
+The command prints aggregate results. With `--copy-log`, it exits 1 if fewer than 90% of the queries agree.
 
 ## A run, end to end
 

@@ -244,9 +244,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path.endswith("/results"):
             note("keywords" if "keywords_only=true" in self.path else "full")
             score = json.loads(os.environ.get("STUB_SEARCH_SCORE", "1.0"))
+            block_id = os.environ.get("STUB_SEARCH_BLOCK_ID")
             reply = {"took_ms": 7, "degraded": "meaning_timeout",
                      "results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
-                                  "snippet": "private snippet", "rank": score}]}
+                                  "snippet": "private snippet", "rank": score, "block_id": block_id}]}
         elif path.endswith("/comments/pooled"):
             note("pooled")
             reply = {"comment": {"issue_key": "ACME-1", "author": {"kind": "person"},
@@ -670,6 +671,24 @@ class GuardedWorkerTest(JobFixture):
         self.assertNotIn(payload, json.dumps(records))
         self.assertNotIn("saved_run", [row["kind"] for row in records])
         self.assertEqual((records[-1]["build"], records[-1]["step"]), ("build 1", "search"))
+
+
+    def test_direct_v3_worker_frames_only_a_digest_of_an_author_controlled_block_reference(self):
+        build = self.build("syntheticCallerBuildName")
+        wording = "synthetic query"
+        build["rows"]["STUB_SEARCH_BLOCK_ID"] = wording
+
+        status, records, _ = self.invoke(build, status=200)
+
+        self.assert_server_event(build, "full")
+        self.assertEqual(status, 0, records)
+        self.assertNotIn(wording, json.dumps(records))
+        saved = [row for row in records if row["kind"] == "saved_run"]
+        self.assertEqual({row["mode"] for row in saved}, {"full", "keywords_only"})
+        for row in saved:
+            hit = row["lines"][1]["results"][0]
+            self.assertIsNone(hit["block_id"])
+            self.assertEqual(hit["block_sha256"], hashlib.sha256(wording.encode()).hexdigest())
 
 
     def test_direct_v3_worker_does_not_echo_a_raw_job_error(self):
