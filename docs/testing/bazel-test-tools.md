@@ -152,6 +152,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `bazel/deb/tmux.lock.json` pins these packages, and `host-runtime.json` identifies the host libraries tmux loads.
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH` and in `LEGION_TEST_TMUX`, the variable pi-envoy's tmux place test reads its tmux from; tmux publishes no binary of its own.
 
+- `unzip` declares `bazel/tools/unzip`, which runs the `unzip` applet of the pinned static Alpine BusyBox from `@prepush_strace_source//:busybox`.
+  The wrapper sets `LEGION_UNZIP_BUSYBOX` to that binary's runfile path.
+
 - `model_tools` sets `QUINT_HOME` to the runfiles directory containing the pinned Quint evaluator and Apalache.
   The `model_quint_home` target exposes `apalache/lib/apalache.jar` under Apalache's versioned directory as a Bazel symlink to the declared archive member, so the model checker reads it without a second copy.
 
