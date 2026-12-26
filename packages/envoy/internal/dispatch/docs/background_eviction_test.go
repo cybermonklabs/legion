@@ -341,3 +341,100 @@ func TestAColdSocketReconnectsWhileItsOldRoomFinalizes(t *testing.T) {
 		t.Fatalf("the old room's finalization changed the replacement document: got %p, want %p", current.Doc(), replacementDoc)
 	}
 }
+
+func TestAnEarlierEvictionLeavesTheReplacementFailureForItsOwnClose(t *testing.T) {
+	t.Parallel()
+	service, room := newTestService(t)
+	service.settle = time.Hour
+	unloading, finishUnload := make(chan struct{}), make(chan struct{})
+	letUnload := sync.OnceFunc(func() { close(finishUnload) })
+	defer letUnload()
+	var firstUnload sync.Once
+	service.beforeUnloadEndsLoad = func(current string) {
+		if current == room {
+			firstUnload.Do(func() {
+				close(unloading)
+				<-finishUnload
+			})
+		}
+	}
+	failing, finishFailure := make(chan struct{}), make(chan struct{})
+	letFailure := sync.OnceFunc(func() { close(finishFailure) })
+	defer letFailure()
+	service.beforeFailedEviction = func(current string) {
+		if current == room {
+			close(failing)
+			<-finishFailure
+		}
+	}
+
+	seedServiceText(t, service, room, "before")
+	waitForLandedAppends(t, service, room)
+	server := newTestServer(t, service)
+	first := connectWithScope(t, server.URL, room, "alice", "read-write", "before\n")
+	head := storedHead(t, service.store, room)
+	typeOver(t, first, "before", "unsettled edit")
+	waitFor(t, roomWait(t), "the original room to store its edit", func() bool {
+		return storedHead(t, service.store, room) > head
+	})
+	waitForLandedAppends(t, service, room)
+	old := service.srv.LookupRoom(room)
+	oldState := service.lockExistingState(room)
+	if oldState == nil {
+		t.Fatal("the old room has no service state")
+	}
+	unsettled := oldState.unsettled
+	service.unlockState(room, oldState)
+	if !unsettled || old.Doc() == nil {
+		t.Fatal("the fixture must keep the old room's unsettled state across removal")
+	}
+
+	oldClosed := make(chan struct{})
+	ctx := testwait.Context(t)
+	go func() {
+		defer close(oldClosed)
+		service.evictRefusedInstance(ctx, room, old)
+	}()
+	defer func() {
+		letUnload()
+		testwait.Receive(t, "the original room's eviction to finish during cleanup", oldClosed)
+	}()
+	testwait.Receive(t, "the original room's provider unload to start", unloading)
+	requireEnds(t, first, "the original room's eviction did not disconnect the first socket")
+	connectWithScope(t, server.URL, room, "alice", "read-write", "unsettled edit\n")
+	replacement := service.srv.LookupRoom(room)
+	if replacement == old || replacement.Doc() == nil {
+		t.Fatal("the second socket did not load a replacement")
+	}
+	state := service.lockExistingState(room)
+	if state == nil {
+		t.Fatal("the replacement has no service state")
+	}
+	service.unlockState(room, state)
+	if state != oldState {
+		t.Fatal("the replacement did not reuse the original room's unsettled state")
+	}
+
+	cause := errors.New("test: the replacement room cannot store an update")
+	service.failInstance(room, service.instanceOf(replacement.Doc()), cause)
+	testwait.Receive(t, "the replacement's own eviction to start", failing)
+	state.mu.Lock()
+	failure, failedDone := state.failed, state.failedDone
+	state.mu.Unlock()
+	if !errors.Is(failure, cause) || failedDone == nil {
+		t.Fatalf("the shared record does not hold the replacement's failure: %v", failure)
+	}
+	select {
+	case <-oldClosed:
+		t.Fatal("the original eviction had already returned before the replacement failed")
+	default:
+	}
+
+	letUnload()
+	testwait.Receive(t, "the original room's eviction to finish before its replacement's", oldClosed)
+	letFailure()
+	testwait.Receive(t, "the replacement's own failed-room eviction to finish", failedDone)
+	if service.srv.LookupRoom(room) == replacement {
+		t.Fatal("the original eviction cleared the replacement's failure without evicting its room")
+	}
+}
