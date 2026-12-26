@@ -126,9 +126,9 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 					}
 					keyedReplayVisibleAnswer(t, tour, route, request, first, recoveredHidden)
 				}
-				if hidden.Code == http.StatusNotFound {
-					if recoveredHidden.Code != http.StatusNotFound {
-						t.Fatalf("lost-answer recovery disclosed a revoked write: %d %s", recoveredHidden.Code, recoveredHidden.Body)
+				if hidden.Code >= http.StatusBadRequest {
+					if recoveredHidden.Code != hidden.Code {
+						t.Fatalf("lost-answer recovery changed a revoked write's refusal: %d %s, want %d %s", recoveredHidden.Code, recoveredHidden.Body, hidden.Code, hidden.Body)
 					}
 					keyedReplayNoPrivateAnswer(t, first, recoveredHidden, keyedReplayMissingTwin(t, tour, route, request, key, missingPlan, recoveredHidden))
 				}
@@ -225,7 +225,7 @@ func keyedReplayCurrentAnswer(t *testing.T, tour *routeTour, route apiRoute, fir
 
 func keyedReplayMissingTwin(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, key string, prepared, refused *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
-	if refused.Code != http.StatusNotFound {
+	if refused.Code != http.StatusNotFound && !(refused.Code == http.StatusForbidden && route.Scope == scopeProject && request.As.Broker != nil) {
 		return nil
 	}
 	if prepared != nil {

@@ -50,7 +50,12 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 			result = append(result, key)
 			continue
 		}
-		if table == "repo_projects" || slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
+		if key.Name == "delivery_pull_requests_deploy_id_fkey" {
+			key.Reason = "unvalidated deploy attribution is an optional association, not the pull request's repository protection parent"
+			result = append(result, key)
+			continue
+		}
+		if slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
 			key.Reason = "repository ownership authority is unresolved; legacy routing is not ownership evidence"
 			result = append(result, key)
 			continue
@@ -66,7 +71,7 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 			"going_events_request_id_fkey", "going_plan_landings_run_id_plan_row_fkey", "going_plan_rows_run_id_plan_fkey", "going_plans_run_id_fkey", "going_request_posts_request_id_fkey", "going_request_sources_request_id_fkey", "going_run_events_run_id_fkey", "going_run_steps_run_id_fkey",
 			"handoffs_issue_key_fkey", "issue_component_members_issue_key_fkey", "issue_components_issue_key_fkey", "issue_external_links_issue_key_fkey", "issue_resolved_issue_key_fkey", "issue_role_holders_issue_key_fkey", "issue_role_session_holders_issue_key_fkey",
 			"item_person_mentions_ask_id_fkey", "item_person_mentions_comment_id_fkey", "item_person_mentions_message_id_fkey", "message_blocks_message_id_fkey", "message_block_state_message_id_fkey", "messages_issue_key_fkey", "push_waits_ask_id_fkey", "user_ask_snooze_ask_id_fkey", "user_issue_state_issue_key_fkey", "write_suggestions_source_issue_key_fkey",
-			"ask_block_refs_ask_id_fkey", "comment_block_refs_comment_id_fkey", "message_block_refs_message_id_fkey", "block_refs_artifact_id_fkey", "issue_links_issue_key_fkey", "components_snapshot_id_fkey", "artifacts_issue_key_fkey", "artifacts_project_key_fkey", "project_access_changes_event_id_fkey", "related_checks_source_issue_key_fkey", "event_write_ids_event_id_fkey", "write_suggestions_source_artifact_id_fkey":
+			"ask_block_refs_ask_id_fkey", "comment_block_refs_comment_id_fkey", "message_block_refs_message_id_fkey", "block_refs_artifact_id_fkey", "issue_links_issue_key_fkey", "components_snapshot_id_fkey", "artifacts_issue_key_fkey", "project_access_changes_event_id_fkey", "related_checks_source_issue_key_fkey", "event_write_ids_event_id_fkey", "write_suggestions_source_artifact_id_fkey":
 			parent, ok := classes[key.Parent]
 			if !ok {
 				return nil, fmt.Errorf("row security: %s references unclassified %s", key.Name, key.Parent)
@@ -85,11 +90,13 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 			key.Reason = "original foreign key already includes the shared project identity"
 		case "check_results_check_artifact_id_fkey", "check_results_check_issue_key_fkey", "issue_links_target_key_fkey":
 			key.Reason = "referenced protection is a separate target, not the row's home"
+		case "artifacts_project_key_fkey":
+			key.Reason = "original project column records explicit document placement; resolved home can instead follow the newest conversation-file version or writer"
 		case "request_key_steps_login_idempotency_key_fkey":
 			key.Reason = "replay dependency identity is independent of copied answer protection"
 		case "search_opened_hits_search_id_fkey":
 			key.Reason = "search filters and maker identity use specialized multi-column equality"
-		case "architecture_snapshots_project_key_fkey", "architecture_sources_project_key_fkey", "component_facts_project_key_fkey", "components_project_key_fkey", "issue_filings_project_key_fkey", "issues_project_key_fkey", "legion_current_project_fkey", "legion_event_cursors_project_fkey", "legion_observations_project_fkey", "legion_reads_project_fkey", "legion_settings_project_fkey", "near_copy_checks_project_key_fkey", "project_access_project_key_fkey", "project_controllers_project_key_fkey", "project_privacy_preparations_project_key_fkey", "project_role_holder_marks_project_key_fkey", "related_checks_project_key_fkey", "search_term_stats_project_key_fkey", "search_term_totals_project_key_fkey", "spec_sources_project_key_fkey":
+		case "architecture_snapshots_project_key_fkey", "architecture_sources_project_key_fkey", "component_facts_project_key_fkey", "components_project_key_fkey", "issue_filings_project_key_fkey", "issues_project_key_fkey", "legion_current_project_fkey", "legion_event_cursors_project_fkey", "legion_observations_project_fkey", "legion_reads_project_fkey", "legion_settings_project_fkey", "near_copy_checks_project_key_fkey", "project_access_project_key_fkey", "project_controllers_project_key_fkey", "project_privacy_preparations_project_key_fkey", "project_role_holder_marks_project_key_fkey", "related_checks_project_key_fkey", "repo_projects_project_fkey", "search_term_stats_project_key_fkey", "search_term_totals_project_key_fkey", "spec_sources_project_key_fkey":
 			key.Reason = "original foreign key already references the row's stored project column directly"
 		case "ask_followers_node", "asks_node", "comments_node", "document_blocks_node", "block_refs_node":
 			key.Reason = "graph node is a representation of this source, not its protection parent"
@@ -192,6 +199,7 @@ var rowSecurityOriginalForeignKeys = []RowSecurityForeignKey{
 	rowSecurityOriginalFK("decision_keeps", "decision_keeps_artifact_id_fkey", []string{"artifact_id"}, "artifacts", []string{"id"}, "a", "c", true),
 	rowSecurityOriginalFK("definitions", "definitions_artifact_id_fkey", []string{"artifact_id"}, "artifacts", []string{"id"}, "a", "c", true),
 	rowSecurityOriginalFK("definitions", "definitions_ask_id_fkey", []string{"ask_id"}, "asks", []string{"id"}, "a", "c", true),
+	rowSecurityOriginalFK("delivery_pull_requests", "delivery_pull_requests_deploy_id_fkey", []string{"deploy_id"}, "deploys", []string{"id"}, "a", "a", false),
 	rowSecurityOriginalFK("delivery_pull_requests", "delivery_pull_requests_issue_key_fkey", []string{"issue_key"}, "issues", []string{"key"}, "a", "n", true),
 	rowSecurityOriginalFK("delivery_run_jobs", "delivery_run_jobs_repo_run_id_fkey", []string{"repo", "run_id"}, "delivery_runs", []string{"repo", "run_id"}, "a", "c", true),
 	rowSecurityOriginalFK("delivery_session_group_members", "delivery_session_group_members_group_id_fkey", []string{"group_id"}, "delivery_session_groups", []string{"id"}, "a", "c", true),

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -344,6 +345,14 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 	}
 	if visible {
 		return true
+	}
+	if route, mounted := mountedRoute(r.Context()); mounted && route.Scope == scopeProject {
+		if covers, scoped := s.callerProject(r); scoped {
+			w.Header().Del(contracts.IdempotencyKeyHeader)
+			w.Header().Del(contracts.IdempotencyReplayedHeader)
+			s.writeHandlerError(w, r, projectScopeRefusal(r, *route, covers))
+			return false
+		}
 	}
 	relation, source := keyedRecoverySource(held)
 	if relation == "going_runs" {

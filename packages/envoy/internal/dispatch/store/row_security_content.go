@@ -286,7 +286,6 @@ func contentSQLRegistry() RowSecurityList {
 	for name, table := range classes {
 		surface := RowSecurityClasses[name].Surface
 		if surface != "" && surface != "content" {
-			table.Surface = surface
 			table.Activated = false
 			if initial, ok := rowSecurityInitialActivation[name]; ok {
 				table.Unkeyed = initial

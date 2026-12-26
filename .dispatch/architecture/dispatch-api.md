@@ -10,3 +10,4 @@ That bookkeeping never changes the session-owner ties used to address deliveries
 
 Signed-in callers of bearer-only routes still pass path visibility checks before decoding; the route retains its existing authentication refusal when sign-in fails.
 Ownerless plan and step events remain observable, but their issue references and daemon identities are projected for each reader without changing stored history.
+An admitted listed-project outage write uses its write transaction for prerequisite metadata without widening ordinary reads or cached-answer authorization.

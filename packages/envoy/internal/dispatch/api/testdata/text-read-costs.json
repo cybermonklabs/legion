@@ -1465,7 +1465,7 @@
       "round_trips": 17
     }
   },
-  "GET /api/v1/issues/{key}/references [incoming disclosure]": {
+  "GET /api/v1/issues/{key}/references [paged incoming links]": {
     "cold": {
       "statements": 18,
       "round_trips": 25
@@ -1479,7 +1479,7 @@
       "round_trips": 16
     }
   },
-  "GET /api/v1/issues/{key}/references [incoming disclosure] trees": {
+  "GET /api/v1/issues/{key}/references [paged incoming links] trees": {
     "cold": {
       "statements": 18,
       "round_trips": 25

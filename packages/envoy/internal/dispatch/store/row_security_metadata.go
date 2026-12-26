@@ -44,7 +44,10 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if !found {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: unknown table %q", table)
 	}
-	if table == "repo_projects" || slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
+	if table == "issues" {
+		return issueRowSecurityMetadata(classes)
+	}
+	if slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s has unresolved repository ownership authority; legacy routing is not ownership evidence", table)
 	}
 	if table == "search_records" || table == "search_opened_hits" {

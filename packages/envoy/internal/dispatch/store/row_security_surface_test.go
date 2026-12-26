@@ -113,18 +113,9 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 
 func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowSecurityKeyCase)) {
 	t.Helper()
-	allocated := map[string][]string{"content": nil}
-	active := map[string]bool{"content": true}
-	for surface := range rowSecurityKeyCaseProviders {
-		active[surface] = true
-	}
-	for _, entry := range RowSecurityClasses {
-		if entry.Surface != "" && RowSecuritySurfaceActive(entry.Surface) {
-			active[entry.Surface] = true
-		}
-	}
+	allocated := map[string][]string{}
 	for name, entry := range RowSecurityClasses {
-		if !active[entry.Surface] || !entry.Keyed() || entry.View {
+		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
 			continue
 		}
 		if entry.Unkeyed {
@@ -136,6 +127,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 		t.Fatal("no surface owns a keyed relation")
 	}
 	catalog := openTestStore(t)
+	requireInstalledRowSecurity(t, catalog)
 	for _, surface := range slices.Sorted(maps.Keys(allocated)) {
 		provider := rowSecurityKeyCaseProviders[surface]
 		if provider == nil {
@@ -332,7 +324,12 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 	ctx := context.Background()
 	stripped := map[string][]string{}
 	wantIncomplete := map[string]int{}
+	storedRows := map[string]int{}
 	for _, table := range tables {
+		storedRows[table] = countRowSecurityRows(t, database, table, "true")
+		if storedRows[table] == 0 {
+			t.Fatalf("%s holds no stored row to strip", table)
+		}
 		_, added := rowSecurityStoredProtection(t, database, table)
 		if RowSecurityClasses[table].PartitionOf != "" {
 			t.Logf("%s inherits its stored rows and protection from %s", table, RowSecurityClasses[table].PartitionOf)
@@ -379,6 +376,11 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, table := range tables {
+		if rows := countRowSecurityRows(t, database, table, "true"); rows != storedRows[table] {
+			t.Errorf("%s holds %d rows after stripping, want its %d stored rows", table, rows, storedRows[table])
+		}
 	}
 	for _, table := range slices.Sorted(maps.Keys(stripped)) {
 		incomplete := countRowSecurityRows(t, database, table, "("+rowSecurityMetadataOf(t, table).Complete+") is not true")

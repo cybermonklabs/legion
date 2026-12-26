@@ -6,20 +6,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-func (h *harness) podRoleSuspendedBy(role claim.Role, by SuspendSource) *podRole {
+func (h *harness) podRoleReleaseStopped(role claim.Role) *podRole {
 	h.t.Helper()
-	return h.podRoleOf(h.ctx, role, StateSuspended, by)
+	return h.podRoleOf(h.ctx, role, StateQueued, true, true)
 }
 
 func TestTheBootsStartsOfTheClaimsAProjectReleaseStoppedGoAsNoRequestRaisedThem(t *testing.T) {
 	h := podHarness(t, claim.RoleImplementer)
-	holder := h.podRole(claim.RolePlanner, StateSuspended)
-	reviewer := h.podRoleSuspendedBy(claim.RoleReviewer, SuspendedByProjectRelease)
-	tester := h.podRoleSuspendedBy(claim.RoleTester, SuspendedByProjectRelease)
-	implementer := h.podRoleSuspendedBy(claim.RoleImplementer, SuspendedByProjectRelease)
-	h.mustPostTo(holder.m, RequestResume{Claim: holder.token, By: SuspendedByOperator})
+	holder := h.endedPodRole(claim.RolePlanner)
+	reviewer := h.podRoleReleaseStopped(claim.RoleReviewer)
+	tester := h.podRoleReleaseStopped(claim.RoleTester)
+	implementer := h.podRoleReleaseStopped(claim.RoleImplementer)
+	h.mustPostTo(holder.m, RequestSpawn{Claim: holder.token, Exempt: true})
 	bootStart := func(r *podRole) <-chan error {
-		return h.postAsync(r.m, RequestRuleResume{Claim: r.token, Reason: "the boot starts a claim the project release stopped"})
+		return h.postAsync(r.m, RequestSpawn{Claim: r.token})
 	}
 
 	reviewerStarted := bootStart(reviewer)

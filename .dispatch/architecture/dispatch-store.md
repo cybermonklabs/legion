@@ -16,3 +16,4 @@ Deletion maintenance bumps an issue only while that issue survives; direct write
 Transient refresh rows are created from present owners after their serialization boundary, so deferred deletion does not require a missing-parent exception.
 Installed-surface registration controls which fills and child updates can run, independently of the complete catalog checks required before privacy activation.
 Request policies compare stored keys with transaction-local viewer settings; server caches require narrow operations rather than a table-wide request grant.
+Deferred derived writes retain their declared owner operation and restore the request role after execution.
