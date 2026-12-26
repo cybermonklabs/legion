@@ -321,19 +321,21 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // bucket's leader. No test here reads a lagging copy: that takes a cluster, and these tests run
 // one server.
 //
-// A read the stream's leader answers exists, and Get makes none outside an edge listener:
-// js.GetLastMsg(stream, subject) without nats.DirectGet is a STREAM.MSG.GET, which the leader
-// answers, and the listener's grant holds $JS.API.STREAM.MSG.GET.KV_<bucket> for every bucket it
-// opens (infra/core's bucketPermissions), so it is this build's choice and not its permissions.
-// What that read answers is a raw stream message rather than a KV entry, so each caller would decode
-// the KV operation markers nats.go's KV decodes for it today -- the KV-Operation header's DEL and
-// PURGE, which the legacy kvs.get and the jetstream package's own kvs.get both answer
-// ErrKeyDeleted for -- to tell a deleted record from a live one, in each of the two reads the
-// repair makes (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the direct
-// get leaves is one write wide and is closed without that decoding: a delete and a registration
-// each repair the session's consumer from the bucket's newest record and row (cmd/listener's
-// registeredTarget, which states what a copy behind costs that repair), and the session's next
-// heartbeat registers again.
+// Get makes no read the stream's leader answers outside an edge listener, whose every read is one
+// (WithStreamMessageReads). Reads the stream's leader answers stand beside it, each for a caller
+// that decides a delete, a release or a write on what it reads. Each is js.GetLastMsg(stream,
+// subject), or a get by sequence, without
+// nats.DirectGet: a STREAM.MSG.GET, which the leader answers and the listener's grant holds for
+// every bucket it opens ($JS.API.STREAM.MSG.GET.KV_<bucket>, infra/core's bucketPermissions). What
+// that read answers is a raw stream message rather than a KV entry, so a read of a key's newest
+// message reads the KV-Operation header's DEL and PURGE itself (NewestFromLeader, kvOperation), and
+// GetFromLeader answers a key whose newest message is a delete or a purge marker as
+// nats.ErrKeyNotFound, as Get answers it. The two reads the repair of a session's consumer makes
+// are direct gets (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the
+// direct get leaves is one write wide and is closed without a leader read: a delete and a
+// registration each repair the session's consumer from the bucket's newest record and row
+// (cmd/listener's registeredTarget, which states what a copy behind costs that repair), and the
+// session's next heartbeat registers again.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
 		return nil, err

@@ -326,10 +326,13 @@ listener refuses the same `%` and length at start. The refusal names the field i
 (`a b` and `a-b` collide), or one giving the hub's own listener's (the `hostname`'s), would put
 two listeners on one durable and queue group, so the later one is refused, as
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
-`… as the hub's own listener`. Every `dispatchMachineId` user also binds Dispatch's fixed durables
-`delivery-events`, `delivery-jobs`, `legion-state-events` and `dispatch-ci`, so a second one is refused the same
+`… as the hub's own listener`.
+Every `dispatchMachineId` user also reserves Dispatch's fixed durables
+(`core.DispatchReservedDurables()`): `delivery-events`, `delivery-jobs`, `legion-state-events`,
+`dispatch-ci`, `dispatch-ci-notifications` and `merge-bot-runner-events`, so a second one is refused the same
 way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
-Dispatch creates `dispatch-ci` itself and its grant does not permit deleting it.
+Dispatch creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` itself and binds the
+`dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant permits deleting neither.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
 a new secret, empty (see [Making a seed](../README.md#making-a-seed)); `envoy-infra seed generate`
 writes the new seed into it (it refuses a secret that does not exist or already holds a version);
@@ -1129,7 +1132,7 @@ no write.
 Whether a NATS release carries the fix is decided by the test that each service's go-live read
 applies to NATS's published releases, the go-live read's test: "NATS says so of that release or
 of an earlier published release of its line, where its notes name the closing or a backport pull
-request, or its tag holds the closing pull request's merge commit". The merge group's judge reads
+request, or its tag holds the closing pull request's merge commit". The fault cases' judge reads
 no release notes and checks the records below only against each other, so each statement that
 this test decides is checked by a reviewer.
 
@@ -1153,11 +1156,12 @@ this test decides is checked by a reviewer.
   service on a list of patched builds that names only the patched build, a rollback to a stock
   release fails closed for that service, which refuses the hub until a release it passes runs
   again.
-- The regression run: the module pull request's merge-group run of the `lastseqfault_*` and
-  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`). The reviewer reads
-  their reports. Approve the pin pull request only after the module pull request merges with a
-  clean regression run. Where the run's linked nats-server is at or above the rule's minimum, or,
-  with no minimum set, at or above a release that a shipped-fix record in
+- The regression run: the module pull request's `ci` run of the `lastseqfault_*` and
+  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), which its change
+  of nats-server reaches through the build graph. The reviewer reads their reports. Approve the pin
+  pull request only after the module pull request merges with a clean regression run. Where the
+  run's linked nats-server is at or above the rule's minimum, or, with no minimum set, at or above
+  a release that a shipped-fix record in
   `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one and
   a varying trial's included, since a fixed release has none to declare. On harm there, the pin
   does not move: the release goes on the rule's refused list instead, and that refused version
@@ -1195,7 +1199,7 @@ this test decides is checked by a reviewer.
 - Build (2), from each pull request that makes `go.mod` name a release that carries the fix, a cut
   carrying the fix's member or a NATS release at or above the first fixed release that the
   shipped-fix record of that release's line names in its `FirstFixed`, until `General` or the
-  minimum is set. In that window the merge group runs the fault cases on two hooked builds: the
+  minimum is set. In that window `ci` runs the fault cases on two hooked builds: the
   linked release, where no trial of Envoy's own code may show harm, and build (2), the build without
   the fix, where the declarations apply. Each such pull request makes its release's build (2): for a
   cut on a release without the fix, the cut with the fix's member reverted by the fix's own diff,

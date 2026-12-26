@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -20,7 +22,11 @@ import (
 )
 
 func prepareStartup(build buildOptions) *startupState {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	logs := os.Stderr
+	if build.holdLines {
+		logs = os.Stdout
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
 	if err != nil {
@@ -120,6 +126,27 @@ func (state *startupState) holdStopForSignal() {
 		slog.Info(stopHeldLine)
 		<-state.signals.Done()
 	}
+}
+
+const heldStandardErrorFD = 3
+
+const stopEndedLine = "dispatch: the ordered stop and its deferred cleanup ended"
+
+func holdStandardError() {
+	var stat unix.Stat_t
+	if err := unix.Fstat(heldStandardErrorFD, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFIFO {
+		slog.Error("dispatch: the held-lines build needs its full standard-error pipe", "fd", heldStandardErrorFD, "error", err)
+		os.Exit(2)
+	}
+	if err := unix.Dup2(heldStandardErrorFD, syscall.Stderr); err != nil {
+		slog.Error("dispatch: install the held standard-error pipe", "error", err)
+		os.Exit(2)
+	}
+	if err := unix.SetNonblock(syscall.Stderr, false); err != nil {
+		slog.Error("dispatch: make the held standard-error pipe blocking", "error", err)
+		os.Exit(2)
+	}
+	_ = unix.Close(heldStandardErrorFD)
 }
 
 func defaultDataDir() (string, error) {
