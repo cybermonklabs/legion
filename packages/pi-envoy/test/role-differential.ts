@@ -486,7 +486,7 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
       );
       leftOpen.delete(to);
       if (holderRead === "known") roleClosed[to]?.clear();
-      children[from]?.clear();
+      if (event.kind === "switch") children[from]?.clear();
       returned = left.has(to);
       left.add(from);
       active = to;

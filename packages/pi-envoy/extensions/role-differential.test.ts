@@ -1646,11 +1646,12 @@ describe("the comparison judges a build that differs from main's as f09d4197's c
     })());
 
   test.each([
-    { label: "initial registration and answer", step: 3 },
-    { label: "later heartbeat", step: 4 },
+    { label: "initial registration and answer", step: 3, silentMoves: false },
+    { label: "later heartbeat", step: 4, silentMoves: false },
+    { label: "heartbeat after silent C/B moves", step: 6, silentMoves: true },
   ] as const)(
     "another session's tool ownership cannot excuse a child's registered topic loss: %p",
-    ({ step: corruptAt }) =>
+    ({ step: corruptAt, silentMoves }) =>
       inRow(async () => {
         const scenario: Scenario = {
           start: "plain",
@@ -1659,28 +1660,153 @@ describe("the comparison judges a build that differs from main's as f09d4197's c
             { kind: "subscribe", topic: "T" },
             { kind: "switch", reason: "new", to: "B" },
             { kind: "child", topic: "T" },
+            ...(silentMoves
+              ? ([
+                  { kind: "move", to: "C" },
+                  { kind: "move", to: "B" },
+                ] as const)
+              : []),
             { kind: "heartbeat" },
           ],
         };
         const main = await seen("main", scenario);
-        const child = main[3]?.answered.find(({ tool }) => tool === "child");
-        expect(child?.session).toBe("B");
-        expect(child?.error).toBeUndefined();
-        expect(child?.details).toEqual({ added: ["T"], already: [], refused: [] });
-        expect(main[3]?.listener).toContain("register B: T agent(B)");
-        expect(main[3]?.listener).toContain("answer B: T agent(B) = 200");
-        expect(main[4]?.listener).toContain("register B: T agent(B)");
+        expect(main[1]?.listener).toContain("register A: T agent(A)");
+        expect(main[1]?.listener).toContain("answer A: T agent(A) = 200");
+        expect(main[1]?.answered.find(({ tool }) => tool === "subscribe")).toMatchObject({
+          session: "A",
+          call: 1,
+          details: { added: ["T"] },
+        });
+        expect(main[2]?.bound).toBe("B");
+        expect(main[3]?.answered.find(({ tool }) => tool === "child")).toEqual({
+          tool: "child",
+          call: 3,
+          session: "B",
+          text: "refused []",
+          details: { added: ["T"], already: [], refused: [] },
+        });
+        expect(main[3]?.listener).toEqual(["register B: T agent(B)", "answer B: T agent(B) = 200"]);
+        expect(main[3]).toMatchObject({
+          active: "B",
+          bound: "B",
+          granted: [],
+          holders: [],
+          held: [],
+          settled: true,
+        });
+        expect(main[3]?.recorded.B).toBeUndefined();
+        if (silentMoves) {
+          for (const [at, active] of [
+            [4, "C"],
+            [5, "B"],
+          ] as const) {
+            expect(main[at]).toMatchObject({
+              event: `move(${active})`,
+              active,
+              bound: "B",
+              listener: [],
+              answered: [],
+              follows: main[3]?.follows,
+              held: [],
+              settled: true,
+            });
+          }
+        }
+        const heartbeat = main[silentMoves ? 6 : 4];
+        expect(heartbeat).toMatchObject({
+          event: "heartbeat",
+          active: "B",
+          bound: "B",
+          follows: main[3]?.follows,
+          granted: [],
+          holders: [],
+          held: [],
+          settled: true,
+        });
+        expect(heartbeat?.recorded.B).toBeUndefined();
+        expect(heartbeat?.listener).toEqual([
+          "register B: T agent(B)",
+          "answer B: T agent(B) = 200",
+        ]);
+        expect(main.at(-1)?.settled).toBe(true);
+        expect(compare(scenario, main, main)).toEqual({ unexplained: [], named: [], refused: [] });
         const lost = changed(main, (steps) => {
           const step = steps[corruptAt];
-          if (step !== undefined) step.listener = step.listener.map(without("T"));
+          if (step !== undefined) {
+            step.listener.splice(0, Infinity, ...step.listener.map(without("T")));
+          }
         });
-        expect(
-          compare(scenario, lost, main).unexplained.some(
-            ({ at, field }) => at === corruptAt && field === "requests"
-          )
-        ).toBe(true);
+        expect(lost[corruptAt]?.listener).toEqual([
+          "register B: agent(B)",
+          "answer B: agent(B) = 200",
+        ]);
+        expect({ ...lost[corruptAt], listener: main[corruptAt]?.listener }).toEqual(
+          main[corruptAt]
+        );
+        expect(lost.slice(0, corruptAt)).toEqual(main.slice(0, corruptAt));
+        expect(lost.slice(corruptAt + 1)).toEqual(main.slice(corruptAt + 1));
+        const verdict = compare(scenario, lost, main);
+        expect(verdict.named).toEqual([]);
+        expect(verdict.refused).toEqual([]);
+        expect(verdict.unexplained).toContainEqual({
+          at: corruptAt,
+          event: corruptAt === 3 ? "child(T)" : "heartbeat",
+          field: "requests",
+          head: ["register B: agent(B)", "answer B: agent(B) = 200"],
+          main: ["register B: T agent(B)", "answer B: T agent(B) = 200"],
+        });
       })()
   );
+
+  test("the child cleanup control: actual C/B switches clear B's child T before its heartbeat", () =>
+    inRow(async () => {
+      const scenario: Scenario = {
+        start: "plain",
+        bRole: false,
+        events: [
+          { kind: "switch", reason: "new", to: "B" },
+          { kind: "child", topic: "T" },
+          { kind: "switch", reason: "new", to: "C" },
+          { kind: "switch", reason: "resume", to: "B" },
+          { kind: "heartbeat" },
+        ],
+      };
+      const main = await seen("main", scenario);
+      expect(main[2]?.answered.find(({ tool }) => tool === "child")).toEqual({
+        tool: "child",
+        call: 2,
+        session: "B",
+        text: "refused []",
+        details: { added: ["T"], already: [], refused: [] },
+      });
+      expect(main[2]?.listener).toEqual(["register B: T agent(B)", "answer B: T agent(B) = 200"]);
+      expect(main[2]).toMatchObject({
+        active: "B",
+        bound: "B",
+        granted: [],
+        holders: [],
+        held: [],
+        settled: true,
+      });
+      expect(main[2]?.recorded.B).toBeUndefined();
+      expect(main[2]?.follows).not.toContain("T");
+      expect(main[3]).toMatchObject({ active: "C", bound: "C" });
+      expect(main[4]).toMatchObject({ active: "B", bound: "B" });
+      expect(main[5]).toMatchObject({
+        event: "heartbeat",
+        active: "B",
+        bound: "B",
+        listener: ["register B: agent(B)", "answer B: agent(B) = 200"],
+        granted: [],
+        holders: [],
+        held: [],
+        settled: true,
+      });
+      expect(main[5]?.recorded.B).toBeUndefined();
+      expect(main[5]?.follows).not.toContain("T");
+      expect(main.at(-1)?.settled).toBe(true);
+      expect(compare(scenario, main, main)).toEqual({ unexplained: [], named: [], refused: [] });
+    })());
 
   test("a formerly foreign topic's frame is compared after the session acquires it", () =>
     inRow(async () => {
