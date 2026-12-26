@@ -1349,7 +1349,12 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 	if !plan.ReviewWorker(m.claim.Role, commits) {
 		return false, nil
 	}
-	held, err := m.taskProcessHeld(ctx)
+	c := m.claim
+	if m.deps.TaskProcessHeld == nil || c.Locator == nil ||
+		(c.Pending != nil && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch()) {
+		return true, nil
+	}
+	held, err := m.deps.TaskProcessHeld(ctx, c)
 	return !held && err == nil, err
 }
 

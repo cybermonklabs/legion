@@ -104,25 +104,44 @@ func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
 func TestANativeReviewProcessKeepsItsPlacedHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		native bool
-	}{{"legacy review", false}, {"bound native review", true}} {
+		name    string
+		native  bool
+		recover bool
+	}{
+		{name: "legacy review"},
+		{name: "bound native review", native: true},
+		{name: "bound replacement with standalone notice", native: true, recover: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
 			recorded := &recordedHead{head: "other-pull-head"}
 			h.deps.ReviewHead = recorded.answer
-			h.deps.TaskProcessHeld = func(_ context.Context, c Claim) (bool, error) {
-				return tc.native && c.Token == h.token && c.Generation == 1 && c.Locator != nil, nil
-			}
-			h.specs.setReviewHead("assigned-task-head")
 			c := queuedClaim()
 			c.Token, c.Role = "legion-LEGION-209-reviewer", claim.RoleReviewer
+			if tc.recover {
+				c.Generation = 1
+				c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: c.Generation, Turn: true, TaskTurn: true}
+			}
+			generation := c.Generation + 1
+			h.deps.TaskProcessHeld = func(_ context.Context, c Claim) (bool, error) {
+				return tc.native && c.Token == h.token && c.Generation == generation && c.Locator != nil, nil
+			}
+			h.specs.setReviewHead("assigned-task-head")
 			h.token = c.Token
 			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
-			h.reach(StateReady)
+			h.reach(StateRegistered)
+			h.ready()
+			if tc.recover {
+				testwait.Returns(t, "the recovery delivery to settle", h.m.Wait)
+				sent := h.wantPrompts(1)[0]
+				if !relaunchTask(sent.DeliveryID) || !strings.Contains(sent.Message, RelaunchSentence(c.EndedWork)) {
+					t.Fatalf("the replacement received %q, want its standalone recovery notice", sent.Message)
+				}
+				h.wantCalls("Resume", 0)
+			}
 
 			holds, err := h.m.ReviewHeadHolds(h.ctx)
 			testwait.Returns(t, "the head comparison to settle", h.m.Wait)
