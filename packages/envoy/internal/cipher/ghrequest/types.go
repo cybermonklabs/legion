@@ -36,21 +36,3 @@ type Outcome struct {
 	Revision    int64
 	Refusal     *Refusal
 }
-
-// Record is a request decision and the context needed to replay it.
-type Record struct {
-	Revision           int64
-	Route              string // "proxy" or "app-operation".
-	Principal          string
-	Profile            string
-	Kind               string
-	Lifetime           policy.Lifetime
-	Project, Issue     string
-	Repositories       []string
-	RequestType        []string
-	Host, Method, Path string
-	GraphQL            *GraphQLOperation
-	Allowed            bool
-	Reason             string
-	Policies           []string
-}

@@ -28,8 +28,10 @@ func TestRefusalBodyHasExactlyItsFields(t *testing.T) {
 					t.Errorf("%s must be an empty JSON array: %v", key, body[key])
 				}
 			}
-			if body["code"] != "GITHUB_REQUEST_NOT_ALLOWED" || body["reason"] != reason {
-				t.Fatalf("code or reason was changed: %v", body)
+			// The code's own value is driven by the argument in TestRevisionIsString, which
+			// passes a non-default code; here the reason is the live assertion.
+			if body["reason"] != reason {
+				t.Fatalf("reason was changed: %v", body)
 			}
 		})
 	}

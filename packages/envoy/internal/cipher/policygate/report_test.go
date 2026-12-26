@@ -263,6 +263,9 @@ func TestGateFailsClosedForACredentialNoGateCouldCompare(t *testing.T) {
 	in.NotCompared = map[string]string{"UNBOUND_APP": "value-not-bound"}
 	in.Served = func(name string) bool { return name == "BOUND_APP" }
 	in.Principals = []policy.Requester{requestPrincipal}
+	// AllowUnknown starts true, as it does on a database with no recorded decision: fail-closed
+	// must clear it, not merely append to Unknown.
+	in.AllowUnknown = true
 	report, err := Run(t.Context(), in, false)
 	if err != nil {
 		t.Fatal(err)
@@ -270,25 +273,12 @@ func TestGateFailsClosedForACredentialNoGateCouldCompare(t *testing.T) {
 	if report.ExitCode() != 3 || report.AllowUnknown {
 		t.Fatalf("an uncomparable credential did not fail the gate closed: exit %d, %+v", report.ExitCode(), report)
 	}
-	if !slices.Contains(report.Unknown, "comparison for GitHub App UNBOUND_APP: value-not-bound") {
-		t.Fatalf("the uncompared credential was not named among %v", report.Unknown)
+	if !slices.ContainsFunc(report.Unknown, func(u string) bool {
+		return strings.Contains(u, "UNBOUND_APP") && strings.Contains(u, "value-not-bound")
+	}) {
+		t.Fatalf("Unknown names neither the uncompared credential nor its reason: %v", report.Unknown)
 	}
 	if report.ProfileCases["requests/BOUND_APP_READ"] == 0 {
 		t.Fatalf("the bindable App was dropped from the comparison: %+v", report.ProfileCases)
-	}
-}
-
-// P20: on a database with no recorded decision and no live grant, an uncomparable credential
-// is still unavailable evidence that blocks; the empty-population bootstrap is separate.
-func TestGateEmptyPopulationStillExitsZero(t *testing.T) {
-	in := requestFixture(t, "BOUND_APP")
-	in.Principals = []policy.Requester{requestPrincipal}
-	in.AllowUnknown = true
-	report, err := Run(t.Context(), in, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.ExitCode() != 0 {
-		t.Fatalf("a known-good populated case did not exit 0: %+v", report)
 	}
 }

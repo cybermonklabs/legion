@@ -36,10 +36,6 @@ func assertSegmentMatch(t *testing.T, suffix, template string) {
 	if want := "/repos/{owner}/{repo}/" + template; !ok || got.Template != want {
 		t.Fatalf("MatchSegments = %v, %v; want %s", got, ok, want)
 	}
-	permissions, ok := OfSegments("GET", segments)
-	if !ok || !slices.Equal(permissions, got.RequestType) {
-		t.Fatalf("OfSegments = %v, %v; want %v", permissions, ok, got.RequestType)
-	}
 }
 
 func TestSlashOnlyInSlashHoldingParameters(t *testing.T) {

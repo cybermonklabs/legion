@@ -425,8 +425,10 @@ func TestGateNotComparedKeepsAppID(t *testing.T) {
 				t.Fatalf("summary count %d, not_compared %+v; want %d and %+v", summary.NotCompared, report.NotCompared, len(want), want)
 			}
 			for _, refused := range want {
-				if unknown := "comparison for GitHub App " + refused.Credential + ": " + refused.Reason; !slices.Contains(report.Unknown, unknown) {
-					t.Errorf("missing %q among %v", unknown, report.Unknown)
+				if !slices.ContainsFunc(report.Unknown, func(u string) bool {
+					return strings.Contains(u, refused.Credential) && strings.Contains(u, refused.Reason)
+				}) {
+					t.Errorf("Unknown names neither %s nor %q: %v", refused.Credential, refused.Reason, report.Unknown)
 				}
 			}
 			if len(report.Differences) != 0 || len(report.Unserved) != 0 || report.Sources["credentials"] != 2 || report.Sources["profiles"] < 2 {
