@@ -981,33 +981,6 @@
 ["packages/pi-legion/src/classify-role-profile.test.ts","a deployment-defined role keeps its identity and rebuilt skills with legacy"]	300
 ["packages/pi-legion/src/classify-role-profile.test.ts","a deployment-defined role keeps its identity and rebuilt skills with no profile"]	300
 ["packages/pi-legion/src/classify-role-profile.test.ts","a deployment-defined role keeps its identity and rebuilt skills with rebuilt"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: a comment posted before the label went on"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: an outcome posted and edited before the last read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: an outcome posted before the last read and edited after the removal"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: an outcome posted before the last read, unchanged"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a read that fails is a failed read with its reason, never a read of no records"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a read that outlasts its deadline is a failed read that names the deadline"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","an answer that is no list fails the read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","an issue closed with the label whose events cannot be read says, on its closed record, that a record may be missing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","an issue still labelled whose events cannot be read is an open record that says a closed one may be missing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","finds each open issue with the label, and its open asks, whichever session filed it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names an existing issue whose label came off since the last read as a closed record, with the comment written before it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names each time the label came off an issue that holds it again, with each one's own outcome"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names one issue's asks that could not be read on that issue, and reads the rest"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names the records closed since the last read with their outcomes, and none closed before it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","reads an unlabelled issue's events page by page, and names one whose events could not be read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","takes an outcome as it stood when the label came off: an edit before applies, a deleted one is passed over, and an edit after changes nothing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read beside the envoy plugin's answers list","a side turn and the handoff repeat both handlers' messages in the main order: envoy then legion"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read beside the envoy plugin's answers list","a side turn and the handoff repeat both handlers' messages in the main order: legion then envoy"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a cut conversion and a request while compacting carry nothing, and so does a side turn after that request"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a message another handler added for the request alone anchors nothing, and the re-read is rebuilt after it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a new session of the controller finds the records its earlier session filed"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a read that failed is shown as failed, and the next request reads the records again"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a resumed process reads the records again, from the last read its transcript records"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a resumed session replays two re-reads before its due main request without consuming the due read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a side turn and the handoff carry the re-read sent where it went, and read and record nothing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","after a compaction summarized the message its record names, the next request reads the records again, with the ones closed since"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","the first request carries the job and the open records after its last message, and the request after it rebuilds them in place"]	300
 ["packages/pi-legion/src/controller-session.test.ts","a controller follows no watched workflow, including an older registration: false"]	300
 ["packages/pi-legion/src/controller-session.test.ts","a controller follows no watched workflow, including an older registration: true"]	300
 ["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose claim, answered 503, is refused naming the stop exits nothing and writes no line"]	300
@@ -1084,42 +1057,6 @@
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"5001\" keeps the default and warns"]	300
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"60000\" keeps the default and warns"]	300
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"soon\" keeps the default and warns"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md reads on @review with file tools alone"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md checks on @review and edits no file, with bash among its tools"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md checks on @review and edits no file, with bash among its tools"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md checks on @oracle and edits no file, with bash among its tools"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares the name of its file"]	300
 ["packages/pi-legion/src/stall-abort.test.ts","a call that ends after the first step never reaches the abort"]	300
 ["packages/pi-legion/src/stall-abort.test.ts","a message the host refuses throws, so the step records it"]	300
 ["packages/pi-legion/src/stall-abort.test.ts","an abort the host cannot make is recorded, and the ladder goes on to the last step"]	300

@@ -718,7 +718,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","tells an architect the roles of the rig's deployment after its addressing"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","the phase command gives a merger merging with no handoff word"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","the phase command gives an architect admitted with no handoff word"]	300
-["packages/pi-legion/scripts/skill-scenarios/daemon-standin.test.ts","claims/owed answers that a worker owes its phase while the record holds its issue there"]	300
 ["packages/pi-legion/scripts/skill-scenarios/deployment-roles.test.ts","a deployment's roles are one or more, each named once, with their prompts' text"]	300
 ["packages/pi-legion/scripts/skill-scenarios/deployment-roles.test.ts","an owner's launch request takes roles beyond Legion's own, each of a step's type with its prompt file by an absolute path"]	300
 ["packages/pi-legion/scripts/skill-scenarios/deployment-roles.test.ts","plan-check takes the same deployment context as an owner's launch"]	300
@@ -734,59 +733,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts","the written-ask glue selects buildable forms and refuses a mix"]	300
 ["packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts","uncommitted parser sources have distinct stable kept-build keys"]	300
 ["packages/pi-legion/scripts/skill-scenarios/fetch-spec-sources.test.ts","an --out inside a checkout, or a reference of another shape, exits 2 and reads nothing"]	65
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","--json picks the named fields of each object of a list answer and of an object answer"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a GraphQL query from stdin or a file is routed by its content, and a call no route matches still fails"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a REST pull request PATCH answers with the new body, as does the next read"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a REST pull request PATCH takes its own route before the read route"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a REST review records its submitted head and inline comments, but GET and refused reviews do not"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a body edit gives each object of a list answer that has a body the new body"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a body edit that only a 404 route answers exits 1 and leaves the old body"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a body that is JSON gets the route's answer"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a body that is not JSON gets GitHub's 400, exits 1 and is recorded so"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a gzip-compressed Git fetch through the service returns the requested pack"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a label added over cli is returned only for the edited pull request"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a label added over graphql is returned only for the edited pull request"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a label added over rest is returned only for the edited pull request"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a reply on a review thread, over GraphQL and over REST, and its resolution, are recorded with the thread"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a reply sent as a new review comment with in_reply_to is recorded with its thread"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a review written by the default GitHub App has the App bot login"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a route that holds {{HEAD}} takes the head before boot, prefers ready.json and fails with neither"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a route that refuses prints GitHub's body unfiltered, then gh's message, and exits 1"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a route with a method answers only a gh api call of that method, a GET route only a GET whose query and headers leave GitHub's answer as the route holds it, and every other call it matches is no route"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a route writes its entire large answer and diagnostic to pipes before exiting"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a successful fragment enqueue updates only its selected pull and head at graphql"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a successful fragment enqueue updates only its selected pull and head at https://api.github.com/graphql"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a successful merge on any route logs the head it merged; a refused merge and a queue entry log none"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a successful merge persists for the selected pull, not another pull or an enqueue that waits"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route answers each write and declines each read as no route"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route answers every porcelain write of gh 2.98"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: REST HEAD"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: absolute GraphQL endpoint"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: issue develop --list"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: issue develop --list=true"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: issue develop -l"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: named query beside a mutation"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: operation named mutation"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: pr create --dry-run"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: pr new --dry-run=true"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: skill publish --dry-run"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: skill publish --fix"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route records an enqueue through the selected mutation's fragments only"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","an input file named __proto__ is read and recorded as an own property"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","an input file named constructor is read and recorded as an own property"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","controller-p0's world answers its identity, refuses a write with GitHub's 404, and makes any other read the rig's gap"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","forwarded gh opens /tmp in the caller's mount namespace"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","forwarded gh uses the caller's files, stdin and jq, and checks sign-in before opening input"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr edit and review take the pull after leading flags"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr review --approve records its event, body and head"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr review --comment records its event, body and head"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr review --request-changes records its event, body and head"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr review reads --body-file=<file>"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr review reads -F=<file>"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","merge-defect serves the pushed head's approval and takes a merge only at that head"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","the rig keeps a world's own routes and records unmatched calls as unrouted"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","the stand-in answers the run token's own login read with the world's login, and logs no route"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","with no fixture file, the rig's gh answers as a host with no GitHub sign-in"]	185
 ["packages/pi-legion/scripts/skill-scenarios/label-checkouts.test.ts","a label that breaks the grammar is refused before any clone, and leaves nothing behind"]	300
 ["packages/pi-legion/scripts/skill-scenarios/label-checkouts.test.ts","a patch that does not apply at the commit is refused, and its clones are removed"]	300
 ["packages/pi-legion/scripts/skill-scenarios/label-checkouts.test.ts","each label gets a checkout of its own, with its patch applied, and labels.tsv lists it alone"]	300
