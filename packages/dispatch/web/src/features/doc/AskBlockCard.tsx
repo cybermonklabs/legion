@@ -10,7 +10,6 @@ import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { BlockQuestionSlot } from "../ask-body/block-question";
 import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
 import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
@@ -50,39 +49,10 @@ export const AskBlockCard = memo(function AskBlockCard({
   useLayoutEffect(() => {
     host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
   }, [host, facts.state]);
+  const [instructionsSlot, setInstructionsSlot] = useState<HTMLDivElement | null>(null);
   const malformed = facts.malformedReason !== undefined;
   const answered = facts.state === "answered";
   const hosted = !malformed && !readOnly && ask !== undefined;
-  const [instructionsSlot, setInstructionsSlot] = useState<HTMLDivElement | null>(null);
-  const [questionSlot, setQuestionSlot] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    const text = host.header.parentElement?.querySelector<HTMLElement>(
-      ":scope > [data-proof-block-content]"
-    );
-    if (!hosted || text == null) return undefined;
-    const slot = document.createElement("div");
-    slot.setAttribute("contenteditable", "false");
-    slot.setAttribute("data-dispatch-ask-question", "");
-    slot.className = text.className;
-    const paragraph = getComputedStyle(text.querySelector(":scope > p") ?? text);
-    const later = text.querySelector(":scope > p + p");
-    for (const [name, value] of [
-      ["--block-text-size", paragraph.fontSize],
-      ["--block-text-leading", paragraph.lineHeight],
-      ["--block-text-weight", paragraph.fontWeight],
-      ["--block-text-tracking", paragraph.letterSpacing],
-      ["--block-text-gap", paragraph.marginBottom],
-      ["--block-text-gap-before", later === null ? "0px" : getComputedStyle(later).marginTop],
-    ] as const) {
-      slot.style.setProperty(name, value);
-    }
-    text.before(slot);
-    setQuestionSlot(slot);
-    return () => {
-      slot.remove();
-      setQuestionSlot(null);
-    };
-  }, [host.header, hosted]);
   const resolvedRow =
     !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
       ? ask
@@ -142,17 +112,15 @@ export const AskBlockCard = memo(function AskBlockCard({
             )
           ) : hosted ? (
             <BlockInstructionsSlot.Provider value={instructionsSlot}>
-              <BlockQuestionSlot.Provider value={questionSlot}>
-                <AskCard
-                  ask={ask}
-                  frame="block"
-                  markRead
-                  onAnswered={onAnswered}
-                  owner={owner}
-                  thread="collapsed"
-                  variant="compact"
-                />
-              </BlockQuestionSlot.Provider>
+              <AskCard
+                ask={ask}
+                frame="block"
+                markRead
+                onAnswered={onAnswered}
+                owner={owner}
+                thread="collapsed"
+                variant="compact"
+              />
             </BlockInstructionsSlot.Provider>
           ) : resolvedRow !== undefined ? (
             <AskCompletionCard
