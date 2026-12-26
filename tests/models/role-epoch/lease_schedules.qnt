@@ -1,0 +1,670 @@
+// The six retention schedules and the input-claim schedules ICV1 to ICV8, each a run of the
+// composed model that reaches it, with the migration from today's claims, the generation's moves
+// and recoveries, and the recovery of a pending recipient refusal.
+module lease_schedules {
+  import lease_log.* from "./lease_log"
+  import lease_replica.* from "./lease_replica"
+  import lease_activation.* from "./lease_activation"
+  import lease_claims.* from "./lease_claims"
+  import lease_generation.* from "./lease_generation"
+  import lease_receipts.* from "./lease_receipts"
+  import lease_expiry.* from "./lease_expiry"
+  import lease_refusal.* from "./lease_refusal"
+  import lease_retention.* from "./lease_retention"
+  import lease_delivery.* from "./lease_delivery"
+  import lease_recovery.* from "./lease_recovery"
+  import lease_inputs.* from "./lease_inputs"
+  import lease_scan.* from "./lease_scan"
+  import role_epoch_lease_steps.* from "./role_epoch_lease"
+  import role_epoch as R from "./role_epoch"
+
+  // A schedule starts from today's claims and the lease state start. It assigns no focus: its
+  // steps are named, so no focus chooses among them.
+  action startAt(start: Now): bool = all { R::init, apply(start) }
+
+  def stateA: Project = lease.projects.get("a")
+  def stateB: Project = lease.projects.get("b")
+
+  // Schedule 1: the later copy is stored, the earlier copy passes its deadline and its expiry
+  // pauses; the later receipt retries with no credit; a file-store restart keeps the protected
+  // earlier copy; the expiry, its marker and notice complete; the host gets the gap before the
+  // later mail; the expiry raised no handled position.
+  run schedule1LaterCopyBeforeEarlierDeadlineTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(publish("a"))
+      .then(ageCopy(1))
+      .then(expiryPause("a"))
+      .then(receipt(2))
+      .expect(outcome.result == "retry" and stateA.handled == 0)
+      .then(fileStoreRestart)
+      .expect(mailbox.entries.get(1).present)
+      .then(expiryResume)
+      .expect(outcome.result == "expired" and stateA.floor == 1 and stateA.handled == 0)
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .then(deliver("a"))
+      .expect(world.host.log == [{ pub: 1, project: "a", kind: "gap" }])
+      .then(deliver("a"))
+      .expect(world.host.log[1] == { pub: 2, project: "a", kind: "data" })
+      .then(receipt(2))
+      .expect(outcome.result == "success" and stateA.handled == 2 and mailbox.notices.size() == 1)
+
+  // Schedule 2: the earlier copy passes its deadline before the later store and keeps TTL never;
+  // the later receipt inspects the leader's prefix and retries until the earlier expiry, its
+  // notice and its gap come first.
+  run schedule2EarlierDeadlineBeforeLaterStoreTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(ageCopy(1))
+      .expect(mailbox.entries.get(1).ttl == "never")
+      .then(publish("a"))
+      .then(receipt(2))
+      .expect(outcome.result == "retry")
+      .then(expire("a"))
+      .expect(stateA.handled == 0 and stateA.floor == 1)
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .then(deliver("a"))
+      .expect(world.host.log[0] == { pub: 1, project: "a", kind: "gap" })
+      .then(receipt(2))
+      .expect(outcome.result == "success" and stateA.handled == 2 and mailbox.notices.size() == 1)
+
+  // Schedule 3: the earlier copy is stored and its index key is not yet written; the later
+  // receipt still finds the stored copy and retries until the earlier one is decided.
+  run schedule3EarlierCopyWithoutIndexTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(publish("a"))
+      .then(writeIndex(2))
+      .then(receipt(2))
+      .expect(outcome.result == "retry" and stateA.handled == 0)
+      .then(writeIndex(1))
+      .then(receipt(1))
+      .expect(outcome.result == "success" and stateA.handled == 1)
+      .then(receipt(2))
+      .expect(outcome.result == "success" and stateA.handled == 2)
+
+  // Schedule 4: the settled expiry's replay admission is purged before the later store; the
+  // protected original and its marker stay above handled progress, the host gets the gap of its
+  // identity before the later mail, and no second notice follows.
+  run schedule4ReplayPurgeKeepsEvidenceTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(ageCopy(1))
+      .then(expire("a"))
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .then(purgeAdmission(1))
+      .expect(mailbox.entries.get(1).present and mailbox.entries.get(2).kind == "marker" and mailbox.entries.get(2).present)
+      .expect(not(bucket.records.keys().contains(1)))
+      .then(publish("a"))
+      .then(deliver("a"))
+      .then(deliver("a"))
+      .then(deliver("a"))
+      .expect(world.host.log == [{ pub: 1, project: "a", kind: "gap" }, { pub: 1, project: "a", kind: "gap" }, { pub: 2, project: "a", kind: "data" }])
+      .expect(mailbox.notices.size() == 1)
+
+  // Schedule 5: the stream comes back below project b's three copies; before the role serves,
+  // each unsettled record gets its current-history loss marker at its own sequence and is ended
+  // lost, so the markers come before new mail; once it serves, each lost notice is installed in
+  // turn, with unknown read state.
+  run schedule5RestoreBelowOldMessagesTest =
+    startAt(RECOVER_NOW)
+      .then(restoreStream(2))
+      .expect(replicas.recovering and mailbox.history == 2 and mailbox.tail == 2)
+      .then(reconcileRecord(3))
+      .expect(mailbox.entries.get(3) == markerEntry("b", 3, "loss", 3) and bucket.records.get(3).state == "lost" and stateB.slot == EMPTY_SLOT)
+      .then(reconcileRecord(4))
+      .then(reconcileRecord(5))
+      .then(recoveryDone)
+      .then(publish("b"))
+      .expect(outcome.seq == 6)
+      .then(lossNotice(3))
+      .expect(stateB.slot.kind == "lost" and stateB.slot.readState == "unknown" and stateB.slot.marker)
+      .then(storeNotice("b"))
+      .then(clearSlot("b"))
+      .then(lossNotice(4))
+      .then(storeNotice("b"))
+      .then(clearSlot("b"))
+      .then(lossNotice(5))
+      .then(storeNotice("b"))
+      .then(clearSlot("b"))
+      .expect(mailbox.notices.filter(n => n.reason == "lost" and n.readState == "unknown").size() == 3)
+
+  // Schedule 5: the lease bucket is made again empty while the stream stays; every orphan copy
+  // gets its record back with unknown read state, the vacant lease of the next generation invents
+  // no handled progress, and a copy whose deadline passes expires with unknown read state.
+  run schedule5RecreatedBucketTest =
+    startAt(RECOVER_NOW)
+      .then(recreateLeaseBucket)
+      .then(reconcileOrphan(1))
+      .then(reconcileOrphan(2))
+      .then(reconcileOrphan(3))
+      .then(reconcileOrphan(4))
+      .then(reconcileOrphan(5))
+      .then(recoveryDone)
+      .expect(bucket.records.keys().forall(pub => bucket.records.get(pub).uncertain))
+      .expect(bucket.records.keys().forall(pub => not(bucket.records.get(pub).answered)))
+      .expect(lease.holder == "" and lease.pair == { generation: 2, count: 0 } and stateA.handled == 0)
+      .then(ageCopy(1))
+      .then(expire("a"))
+      .expect(stateA.slot.readState == "unknown")
+
+  // Schedule 5: the stream comes back below a committed expiry whose marker was never stored;
+  // before the role serves, the expiry keeps its reason and notice id and gains one
+  // current-history loss marker, which its slot and its record name; its notice follows serving,
+  // no second sender decision is made, and a retry answers stored from the record, while a retry
+  // of a record that recovery ended lost answers lost.
+  run schedule5PendingWinnerTest =
+    startAt(RECOVER_NOW)
+      .then(restoreStream(1))
+      .then(pendingEvidence("a"))
+      .expect(mailbox.entries.get(2) == markerEntry("a", 2, "loss", 2) and stateA.slot.seq == 2 and stateA.slot.marker and stateA.floor == 2)
+      .then(reconcileRecord(3))
+      .then(reconcileRecord(4))
+      .then(reconcileRecord(5))
+      .then(recoveryDone)
+      .then(storeNotice("a"))
+      .expect(mailbox.notices == Set({ pub: 2, nonce: 1, reason: "expired", readState: "unread" }))
+      .expect(ledger.decisions.filter(d => d.pub == 2).size() == 1)
+      .then(retrySend(2))
+      .expect(outcome.result == "stored" and outcome.seq == 2)
+      .then(retrySend(3))
+      .expect(outcome.result == "lost")
+      .expect(bucket.records.get(3).answered)
+
+  // Schedule 5: the bucket's copy predates the last admission and the stream comes back below
+  // its copy; a retry of that publication is decided fresh under the new generation.
+  run schedule5FreshRetryTest =
+    startAt(RECOVER_NOW)
+      .then(restoreBoth(4))
+      .then(recoveryDone)
+      .then(retrySend(5))
+      .expect(outcome.result == "stored" and outcome.generation == 2 and mailbox.entries.get(outcome.seq).pub == 5)
+
+  // Schedule 5: the lease bucket and the stream come back together; the host's positions are
+  // clamped to the recovered tail, so it receives the new history's markers.
+  run schedule5RestoreBothClampsHostTest =
+    startAt(RECOVER_NOW)
+      .then(restoreBoth(2))
+      .expect(world.host.position == Map("a" -> 1, "b" -> 2))
+
+  // Schedule 5: after one recovery ended project b's records lost, the bucket comes back from its
+  // older copy while the stream keeps their lost markers; deciding a record lost again takes its
+  // marker's nonce and stores no second marker.
+  run schedule5LostMarkerFoundAgainTest =
+    startAt(RECOVER_NOW)
+      .then(restoreStream(2))
+      .then(reconcileRecord(3))
+      .then(reconcileRecord(4))
+      .then(reconcileRecord(5))
+      .then(recoveryDone)
+      .then(restoreBoth(4))
+      .then(reconcileRecord(3))
+      .expect(mailbox.tail == 4 and liveDecisions(ledger).filter(d => d.pub == 3) == Set({ pub: 3, project: "b", kind: "lost", readState: "unknown", nonce: 2 }))
+      .then(reconcileRecord(4))
+      .then(recoveryDone)
+      .expect(mailbox.entries.keys().filter(s => mailbox.entries.get(s).kind == "loss").size() == 2)
+
+  // Schedule 6: several copies of one project expire one at a time, each with its own notice,
+  // with a crash between the notices; the project never holds two pending slots.
+  run schedule6FirstExpiry =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(publish("a"))
+      .then(publish("a"))
+      .then(ageCopy(1))
+      .then(ageCopy(2))
+      .then(expire("a"))
+      .expect(stateA.slot.pub == 1)
+
+  run schedule6OneSlotPerProjectTest = schedule6FirstExpiry.then(expire("a").fail())
+
+  run schedule6SerialNoticesTest =
+    schedule6FirstExpiry
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .then(expiryPause("a"))
+      .then(crash)
+      .then(expire("a"))
+      .expect(stateA.slot.pub == 2)
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .then(receipt(3))
+      .expect(stateA.handled == 3 and mailbox.notices.map(n => n.pub) == Set(1, 2))
+
+  // Schedule 6: a receipt's prefix spans more than one page; another project's receipt changes
+  // the whole lease revision, and the continuation still completes within the pages it spans.
+  run schedule6BoundedContinuationTest =
+    startAt(SCAN_NOW)
+      .then(scanStart(3))
+      .then(scanPage)
+      .then(receipt(1))
+      .then(scanPage)
+      .then(scanPage)
+      .expect(stateA.handled == 3 and ledger.pages <= ledger.span and replicas.scan.target == 0)
+
+  // ICV1: a claim authorized while expiry is due but uncommitted makes the paused expiry give up;
+  // the expiry then commits with unknown read state, a new claim against it answers expired, and
+  // the call authorized before it completes with no credit.
+  run icv1ExpiryOrderingTest =
+    startAt(INPUTS_NOW)
+      .then(ageCopy(1))
+      .then(expiryPause("a"))
+      .then(inputClaim(1))
+      .expect(outcome.result == "authorized")
+      .then(expiryResume)
+      .expect(outcome.result == "retry")
+      .then(expire("a"))
+      .expect(stateA.slot.readState == "unknown")
+      .then(inputClaim(1))
+      .expect(outcome.result == "expired")
+      .then(nativeAdmit("x1"))
+      .then(completeAttempt("x1"))
+      .expect(outcome.result == "success" and stateA.handled == 0)
+
+  // ICV1: with the expiry first, the claim answers expired and authorizes nothing.
+  run icv1ExpiryFirstTest =
+    startAt(INPUTS_NOW)
+      .then(ageCopy(1))
+      .then(expire("a"))
+      .then(inputClaim(1))
+      .expect(outcome.result == "expired" and world.attempts.keys() == Set())
+
+  // ICV2: the native host admits, the service crashes before any receipt, and the replayed binding
+  // keeps the expiry's read state unknown.
+  run icv2NativePersistenceCrashTest =
+    startAt(INPUTS_NOW)
+      .then(inputClaim(1))
+      .then(nativeAdmit("x1"))
+      .then(ageCopy(1))
+      .then(expiryPause("a"))
+      .then(crash)
+      .then(replayClaim("x1"))
+      .expect(outcome.result == "authorized")
+      .then(expire("a"))
+      .expect(stateA.slot.readState == "unknown")
+
+  // ICV3: replacing O leaves a valid receipt of the earlier attempt valid; after a holder move the
+  // old owner's claim, clear and receipt refuse and write nothing.
+  run icv3ReplacementAndFailedClearTest =
+    startAt(INPUTS_NOW)
+      .then(inputClaim(1))
+      .then(inputClaim(2))
+      .then(nativeAdmit("x1"))
+      .then(completeAttempt("x1"))
+      .expect(outcome.result == "success" and stateA.handled == 1)
+      .then(leaseClaim("s2"))
+      .expect(stateA.uncertain == 2 and stateA.owner == NO_OWNER)
+      .then(replayClaim("x2"))
+      .expect(outcome.result == "refused")
+      .then(clearOwner("x2"))
+      .expect(outcome.result == "refused" and stateA.uncertain == 2)
+      .then(nativeAdmit("x2"))
+      .then(completeAttempt("x2"))
+      .expect(outcome.result == "refused" and stateA.handled == 1)
+
+  // ICV4: an exact-owner clear whose answer is lost, replayed after a different attempt claimed,
+  // changes neither the new O nor its exposure; an older id then claims anew, keeping K.
+  run icv4LostClearAnswerTest =
+    startAt(INPUTS_NOW)
+      .then(inputClaim(1))
+      .then(nativeEnd("x1"))
+      .then(clearOwner("x1"))
+      .expect(outcome.result == "cleared")
+      .then(inputClaim(2))
+      .then(clearOwner("x1"))
+      .expect(outcome.result == "refused" and stateA.owner.attempt == "x2" and stateA.exposed == 2)
+      .then(claimInput("replayClaim", "s1", FIRST_PAIR, "x1", 1))
+      .expect(outcome.result == "authorized" and stateA.owner.attempt == "x1" and stateA.uncertain == 2)
+
+  // ICV5: a read-ahead claim does not wait for the paused earlier call and keeps its exposure in
+  // K; after a local stop and a lost pair race, no cancellation commits and the successor claims
+  // the unread original under its own attempt; the expiry stays unknown.
+  run icv5CancellationAndReadAheadTest =
+    startAt(INPUTS_NOW)
+      .then(inputClaim(1))
+      .then(inputClaim(2))
+      .expect(outcome.result == "authorized" and stateA.uncertain == 1)
+      .then(nativeEnd("x2"))
+      .then(clearOwner("x2"))
+      .expect(stateA.exposed == 1)
+      .then(localStop("s1"))
+      .then(leaseClaim("s2"))
+      .then(staleReceipt("s1", FIRST_PAIR, 1))
+      .expect(outcome.result == "refused")
+      .then(cancelReceipt(1, "stop"))
+      .expect(outcome.result == "refused")
+      .then(inputClaim(1))
+      .expect(outcome.result == "authorized" and outcome.who == "s2")
+      .then(ageCopy(1))
+      .then(expire("a"))
+      .expect(stateA.slot.readState == "unknown")
+
+  // ICV5: with proof that every attempt on the input cannot commit, the cancellation commits.
+  run icv5ProvedCancellationTest =
+    startAt(INPUTS_NOW)
+      .then(inputClaim(1))
+      .then(nativeEnd("x1"))
+      .then(cancelReceipt(1, "all"))
+      .expect(outcome.result == "success" and stateA.handled == 1 and ledger.decisions.exists(d => d.kind == "cancelled"))
+
+  // ICV6: conservatism ends only after the exposure gate closes and L is captured, and a copy a
+  // legacy path showed expires with unknown read state.
+  run icv6Exposed = startAt(EXPOSURE_NOW).then(legacyExpose(1))
+
+  run icv6ConservatismWaitsForTheGateTest = icv6Exposed.then(endConservatism.fail())
+
+  run icv6GateClosed = icv6Exposed.then(closeGate)
+
+  run icv6ClosedGateStopsLegacyExposureTest = icv6GateClosed.then(legacyExpose(2).fail())
+
+  run icv6LegacyStallAndCutTest =
+    icv6GateClosed
+      .then(captureBoundary)
+      .expect(lease.boundary == 3)
+      .then(endConservatism)
+      .expect(not(lease.conservative) and stateA.exposed == 3)
+      .then(ageCopy(1))
+      .then(expire("a"))
+      .expect(stateA.slot.readState == "unknown")
+
+  // ICV7: a valid clear and a later receipt before publication change nothing of the frozen notice.
+  run icv7FrozenNoticeReplayTest =
+    startAt(INPUTS_NOW)
+      .then(inputClaim(1))
+      .then(ageCopy(1))
+      .then(expire("a"))
+      .expect(stateA.slot.readState == "unknown")
+      .then(nativeEnd("x1"))
+      .then(clearOwner("x1"))
+      .then(receipt(2))
+      .expect(stateA.handled == 2)
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .expect(mailbox.notices == Set({ pub: 1, nonce: 2, reason: "expired", readState: "unknown" }))
+
+  // ICV8: a rollback to a pre-claim lease leaves the record's read state unknown, so its expiry
+  // does not claim known unread.
+  run icv8PreClaimRestoreTest =
+    startAt(INPUTS_NOW)
+      .then(inputClaim(1))
+      .then(restorePreClaim)
+      .expect(bucket.records.get(1).uncertain and stateA.exposed == 0)
+      .then(ageCopy(1))
+      .then(expire("a"))
+      .expect(stateA.slot.readState == "unknown")
+
+  // ICV8: compaction does not cover a copy whose notice is pending; once the notice is stored it
+  // compacts, and the notice stays.
+  run icv8PendingNoticeBlocksCompactionTest = startAt(RETAIN_NOW).then(compact("b").fail())
+
+  run icv8CompactionKeepsPendingNoticeTest =
+    startAt(RETAIN_NOW)
+      .then(storeMarker("b"))
+      .then(storeNotice("b"))
+      .then(clearSlot("b"))
+      .then(compact("b"))
+      .expect(stateB.range.through == 5 and mailbox.notices.exists(n => n.pub == 3))
+
+  // The legacy holder's role moves to the lease at a first pair above its legacy epoch; after
+  // quiescence no legacy write of the role happens.
+  run migrationQuiesced =
+    startAt(MIGRATE_NOW)
+      .then(legacyClaim("s1", LEASE_PROCESS))
+      .then(prepare)
+      .then(legacyRelease)
+      .then(legacyClaim("s2", LEASE_PROCESS))
+      .then(quiesce)
+
+  run migrationQuiescedStopsLegacyWritesTest = migrationQuiesced.then(legacyClaim("s1", LEASE_PROCESS).fail())
+
+  // The commit takes the legacy holder at count 0 of the generation, on the listener side, with
+  // legacy conservatism still in force.
+  run migrationFromTodaysClaimsTest =
+    migrationQuiesced
+      .then(commitActivation)
+      .expect(lease.state == "active" and lease.holder == "s2" and lease.pair == { generation: 1, count: 0 } and world.listener == "closed")
+      .expect(lease.side == "listener" and lease.conservative)
+
+  // A restore of the lease bucket advances the object, and the move serves a higher generation
+  // than any pair the lease granted.
+  run generationRestoreTest =
+    startAt(GENERATION_SERVING_NOW)
+      .then(leaseClaim("s2"))
+      .then(restoreBucket)
+      .then(moveBegin)
+      .then(moveCopy)
+      .then(moveServe(1))
+      .expect(replicas.serving and lease.pair == { generation: 3, count: 1 } and ledger.pairs == [{ generation: 1, count: 1 }, { generation: 2, count: 1 }, { generation: 2, count: 2 }, { generation: 3, count: 1 }])
+
+  // A recipient refusal installs its slot, stores its dead-letter record, moves the position, then
+  // stores its notice and clears. A handled receipt for the copy answers retry while the slot
+  // names it, after the move too, and canonical success with no write once the slot clears.
+  run refusalRecorded =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(refuse(1))
+      .expect(stateA.slot.kind == "refused" and stateA.slot.seq == 1)
+      .then(storeMarker("a"))
+      .expect(mailbox.deadLetters.contains(1))
+
+  run refusalNoticeWaitsForTheMoveTest = refusalRecorded.then(storeNotice("a").fail())
+
+  run refusalOrderTest =
+    refusalRecorded
+      .then(receipt(1))
+      .expect(outcome.result == "retry" and stateA.handled == 0)
+      .then(refusalMove("a"))
+      .expect(stateA.handled == 1)
+      .then(receipt(1))
+      .expect(outcome.result == "retry")
+      .then(storeNotice("a"))
+      .expect(mailbox.notices.exists(n => n.pub == 1 and n.reason == "refused"))
+      .then(clearSlot("a"))
+      .then(receipt(1))
+      .expect(outcome.result == "success" and stateA.handled == 1 and not(ledger.decisions.exists(d => d.pub == 1 and d.kind == "handled")))
+
+  // A descriptor covers the trailing marker of the last eligible copy, and that marker is deleted
+  // under it.
+  run retentionCoversTrailingMarkerTest =
+    startAt(RETAIN_NOW)
+      .then(compact("a"))
+      .expect(stateA.range.through == 4 and stateA.handled == 0)
+      .then(compactDelete(4))
+      .expect(not(mailbox.entries.get(4).present))
+
+  // The end of legacy conservatism raises E and K of each project to at least L.
+  run conservatismEndRaisesExposureAndKTest =
+    icv6GateClosed
+      .then(captureBoundary)
+      .then(endConservatism)
+      .expect(PROJECTS.forall(p => lease.projects.get(p).exposed >= 3 and lease.projects.get(p).uncertain >= 3))
+
+  // An object rolled back to generation 1 while the stamp says moving:2 moves to 3: the move
+  // counts the stamp's generation, and the copy of no key before it added no generation.
+  run rollbackBelowMovingStampTest =
+    startAt(GENERATION_ADVANCED_NOW)
+      .then(moveBegin)
+      .expect(bucket.stamp == { kind: "moving", gen: 2, nonce: 0 })
+      .then(moveCopyPartial)
+      .expect(not(bucket.generations.keys().contains(2)))
+      .then(rollbackObject(O1_MOVING))
+      .then(moveBegin)
+      .expect(world.object.generation == 3 and world.object.from == 1)
+
+  // Helper 1 of the move to generation 2 serves under its own attempt's nonce; helper 2 holds
+  // another.
+  run generationServedByHelperOne =
+    startAt(GENERATION_ADVANCED_NOW)
+      .then(moveBegin)
+      .then(moveCopy)
+      .expect(replicas.helpers.get(1).stamp == servingStamp(2, 2) and replicas.helpers.get(2).stamp == servingStamp(2, 3))
+      .then(moveServe(1))
+      .expect(replicas.serving and world.object.stamp == servingStamp(2, 2) and bucket.stamp == servingStamp(2, 2))
+
+  // A later move to the same generation draws new nonces, so its helpers never put an earlier
+  // attempt's stamp back.
+  run generationLaterMoveDrawsNewNonces =
+    generationServedByHelperOne
+      .then(rollbackObject(O2_MOVING))
+      .then(moveBegin)
+      .then(moveResume)
+      .expect(replicas.helpers.get(1).stamp == servingStamp(2, 4) and replicas.helpers.get(2).stamp == servingStamp(2, 5))
+      .then(moveServe(1))
+      .expect(replicas.serving and bucket.stamp == servingStamp(2, 4))
+      .then(rollbackObject({ ...O2_MOVING, state: "serving", stamp: servingStamp(2, 2) }))
+
+  // A start that reads the object's old stamp beside the bucket's newer one does not serve.
+  run generationOldStampDoesNotServeTest = generationLaterMoveDrawsNewNonces.then(startServe.fail())
+
+  // An attempt compares with the stamp that won the object's compare-and-set, so a late helper's
+  // stamp ends it.
+  run generationLateStampEndsAttemptTest =
+    generationServedByHelperOne
+      .then(attemptStart)
+      .expect(replicas.attempt.stamp == world.object.stamp)
+      .then(attemptWrite)
+      .expect(outcome.result == "current")
+      .then(rollbackObject(O2_MOVING))
+      .then(moveBegin)
+      .then(rollbackObject({ ...O2_MOVING, state: "serving", stamp: servingStamp(2, 2) }))
+      .then(lateStamp(2))
+      .expect(outcome.result == "stamped" and bucket.stamp == servingStamp(2, 3))
+      .then(attemptAnswer)
+      .expect(outcome.result == "retry" and ledger.answered == Set())
+
+  // A helper whose object an outside writer rolled back puts its stamp, and its Replace
+  // conflicts; the move starts again and serves a higher generation.
+  run generationRollbackConflictsTest =
+    startAt(GENERATION_ADVANCED_NOW)
+      .then(moveBegin)
+      .then(moveCopy)
+      .then(rollbackObject(O1_MOVING))
+      .then(moveServe(1))
+      .expect(outcome.result == "object_conflict" and bucket.stamp == servingStamp(2, 2) and world.object == O1_MOVING and not(replicas.serving))
+      .then(moveBegin)
+      .expect(world.object.generation == 3 and world.object.from == 2)
+      .then(moveCopy)
+      .then(moveServe(1))
+      .expect(replicas.serving and world.object.generation == 3 and bucket.stamp == world.object.stamp)
+
+  // After the bucket is recreated, a late helper's compare-and-set on its moving stamp is refused.
+  run generationLateStampAfterRecreation =
+    generationServedByHelperOne
+      .then(recreateBucket)
+      .then(lateStamp(2))
+      .expect(outcome.result == "refused" and bucket.stamp == NO_STAMP)
+
+  run generationLateStampRefusedAfterRecreationTest = generationLateStampAfterRecreation.then(startServe.fail())
+
+  // After a recreation, a move with no complete source is a recovery: with no retained copy it
+  // writes no lease, and the role reads absent.
+  run generationRecoveryWithoutCopyTest =
+    startAt(GENERATION_SERVING_NOW)
+      .then(recreateBucket)
+      .then(startRaise)
+      .expect(world.object == { generation: 3, state: "moving", from: 0, stamp: NO_STAMP })
+      .then(moveBegin)
+      .expect(world.object.generation == 3 and world.object.from == 0)
+      .then(moveCopy)
+      .expect(outcome.result == "empty" and lease == ABSENT_LEASE and bucket.generations.get(3) == { lease: false, complete: true, writes: Set(), rev: 0 })
+      .then(moveServe(1))
+      .expect(replicas.serving and lease.state == "absent")
+
+  // With a retained copy, the recovery rebuilds the vacant lease (g, 0) on the listener side,
+  // legacy conservative.
+  run generationRecoveryWithCopyTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(recreateBucket)
+      .then(startRaise)
+      .then(moveBegin)
+      .then(moveCopy)
+      .expect(outcome.result == "copied" and lease == recoveredLease(2) and ledger.pairs == [FIRST_PAIR, { generation: 2, count: 0 }])
+      .then(moveServe(1))
+      .expect(replicas.serving and lease.pair == { generation: 2, count: 0 } and lease.side == "listener" and lease.conservative)
+
+  // After an outside writer rolls the object back to generation 1's serving value, the start
+  // raises the object it read by one, to 2; the move's first step finds no key above generation 2
+  // apart from its own, so it resumes generation 2, whose complete key the bucket holds.
+  run generationRollbackStartRaisesByOneTest =
+    startAt(GENERATION_SERVING_NOW)
+      .then(rollbackObject(FIRST_OBJECT))
+      .then(startRaise)
+      .expect(world.object == { generation: 2, state: "moving", from: 0, stamp: NO_STAMP })
+      .then(moveBegin)
+      .expect(world.object == { generation: 2, state: "moving", from: 1, stamp: NO_STAMP } and bucket.stamp == movingStamp(2))
+      .then(moveResume)
+      .then(moveServe(1))
+      .expect(replicas.serving and world.object.generation == 2 and lease.pair == { generation: 2, count: 1 })
+
+  // An expiry decided again after a rollback to a pre-claim lease finds its publication's stored
+  // marker under its stable id and writes no second one.
+  run expiryRedecidedFindsItsMarkerTest =
+    startAt(INPUTS_NOW)
+      .then(ageCopy(1))
+      .then(expire("a"))
+      .then(storeMarker("a"))
+      .expect(mailbox.entries.get(4) == markerEntry("a", 1, "marker", 4))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .then(restorePreClaim)
+      .then(expire("a"))
+      .expect(stateA.slot.pub == 1 and not(stateA.slot.marker))
+      .then(storeMarker("a"))
+      .expect(stateA.slot.marker and mailbox.tail == 4 and mailbox.entries.keys() == Set(1, 2, 3, 4))
+
+  // Compaction keeps the last stored record of each role mailbox subject: project a's trailing
+  // marker stays, though project b's copy comes after it.
+  run retentionWidenedOverTrailingMarker =
+    startAt(RETAIN_NOW)
+      .then(ageCopy(6))
+      .then(compact("a"))
+      .expect(stateA.range.through == 7)
+      .then(compactDelete(6))
+      .expect(not(mailbox.entries.get(6).present))
+
+  run retentionKeepsEachSubjectsAnchorTest = retentionWidenedOverTrailingMarker.then(compactDelete(7).fail())
+
+  // Project b's first copy is refused and settled; its second copy's refusal is pending with its
+  // dead-letter record when the stream comes back below both. The pending refusal keeps its
+  // reason, nonce and dead-letter record.
+  run refusalAboveTail =
+    startAt(RECOVER_NOW)
+      .then(refuse(3))
+      .then(storeMarker("b"))
+      .then(refusalMove("b"))
+      .then(storeNotice("b"))
+      .then(clearSlot("b"))
+      .then(refuse(4))
+      .expect(stateB.slot.kind == "refused" and stateB.slot.seq == 4 and stateB.slot.nonce == 3)
+      .then(storeMarker("b"))
+      .then(restoreStream(2))
+      .expect(replicas.recovering and stateB.handled == 2 and stateB.slot.seq == 4 and mailbox.deadLetters == Set(3, 4))
+
+  // Recovery takes the evidence of pending slots before it decides any loss.
+  run refusalAboveTailEvidenceFirstTest = refusalAboveTail.then(reconcileRecord(5).fail())
+
+  // Recovery stores one current-history lost marker, which the slot records; once the role
+  // serves, the move passes that marker's sequence, never the old one, the notice keeps the
+  // committed nonce, and no second decision is made.
+  run refusalAboveTailMovesPastLostMarkerTest =
+    refusalAboveTail
+      .then(pendingEvidence("b"))
+      .expect(mailbox.entries.get(3) == markerEntry("b", 4, "loss", 3) and stateB.slot.seq == 3 and stateB.slot.nonce == 3 and stateB.slot.marker)
+      .then(reconcileRecord(5))
+      .then(recoveryDone)
+      .then(refusalMove("b"))
+      .expect(stateB.handled == 3)
+      .then(storeNotice("b"))
+      .expect(mailbox.notices.exists(n => n.pub == 4 and n.nonce == 3 and n.reason == "refused"))
+      .then(clearSlot("b"))
+      .expect(ledger.decisions.filter(d => d.pub == 4) == Set({ pub: 4, project: "b", kind: "refused", readState: "", nonce: 3 }) and mailbox.deadLetters == Set(3, 4))
+}

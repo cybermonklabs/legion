@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
@@ -785,6 +786,100 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 	if copies := keptCopies(t, rig.client, role); len(copies) != 2 || copies[0].EventID != firstKey || copies[1].EventID != secondKey {
 		t.Fatalf("role %s's kept lane holds %v, want %s before %s: the order the role's own drain hands the issue's events to the holder that claimed it last",
 			role, eventIDs(copies), firstKey, secondKey)
+	}
+}
+
+type keptLaneStub struct {
+	cursor bus.StoredKeptRoleCursor
+	copies []bus.StoredMessage
+}
+
+func (s keptLaneStub) ReadKeptRoleCursor(context.Context, string) (bus.StoredKeptRoleCursor, error) {
+	return s.cursor, nil
+}
+
+func (s keptLaneStub) NextStoredMessage(_ context.Context, _ string, seq uint64) (bus.StoredMessage, error) {
+	for _, stored := range s.copies {
+		if stored.Sequence >= seq {
+			return stored, nil
+		}
+	}
+	return bus.StoredMessage{}, natsgo.ErrMsgNotFound
+}
+
+func (keptLaneStub) StreamID(context.Context) (string, error) { return "", bus.ErrNoStreamID }
+
+// A copy the role's drain cursor names as ended for a loss or a recipient's refusal, with or
+// without the qualifier of a forward that may have reached the holder, is one the listener's next
+// walk ends for that reason and never forwards (cmd/listener's keptCopyClaimOf), so it leads no
+// handover behind a keep either. The cursor names it so with a release the bus refused the end of
+// unsent, which holds no lock, or with a claim, which holds the lane only within
+// bus.KeptRoleClaimWindow. A copy so named before the one asked about holds nothing back, and a
+// claim past the window for its expiry is one the next walk judges by the copy again, which the
+// handover may overtake as before.
+func TestAKeptCopyTheCursorEndsForALossOrARefusalDoesNotLeadItsLane(t *testing.T) {
+	t.Parallel()
+	const role, asked = "kept-terminal-claim", "dispatch-asked"
+	copyOf := func(seq uint64, key string) bus.StoredMessage {
+		data, err := json.Marshal(contracts.Envelope{EventID: key, Topic: contracts.RoleTopicPrefix + role, DedupeKey: key})
+		if err != nil {
+			t.Fatalf("encode the copy %s: %v", key, err)
+		}
+		return bus.StoredMessage{Sequence: seq, Subject: bus.KeptRoleSubject(role), Data: data}
+	}
+	now, pastTheWindow := time.Now(), time.Now().Add(-bus.KeptRoleClaimWindow-time.Minute)
+	lost := string(rolenotice.Lost)
+	for _, row := range []struct {
+		name   string
+		cursor bus.StoredKeptRoleCursor
+		copies []bus.StoredMessage
+		handed uint64
+		leads  bool
+		seq    uint64
+	}{
+		{
+			name:   "released for a loss",
+			cursor: bus.StoredKeptRoleCursor{Cursor: bus.KeptRoleCursor{Kept: 4, Released: 5, DeadLetter: lost}, Written: now},
+			copies: []bus.StoredMessage{copyOf(5, asked)},
+		},
+		{
+			name: "released for a refusal whose forward may have reached the holder",
+			cursor: bus.StoredKeptRoleCursor{
+				Cursor:  bus.KeptRoleCursor{Kept: 4, Released: 5, DeadLetter: string(rolenotice.RecipientRefused) + "_unconfirmed"},
+				Written: now,
+			},
+			copies: []bus.StoredMessage{copyOf(5, asked)},
+		},
+		{
+			name:   "claimed for a loss past the claim window",
+			cursor: bus.StoredKeptRoleCursor{Cursor: bus.KeptRoleCursor{Kept: 4, Claiming: 5, DeadLetter: lost}, Written: pastTheWindow},
+			copies: []bus.StoredMessage{copyOf(5, asked)},
+		},
+		{
+			name:   "released for a loss before the copy asked about",
+			cursor: bus.StoredKeptRoleCursor{Cursor: bus.KeptRoleCursor{Kept: 4, Released: 5, DeadLetter: lost}, Written: now},
+			copies: []bus.StoredMessage{copyOf(5, "dispatch-handed"), copyOf(6, asked)},
+			handed: 5, leads: true, seq: 6,
+		},
+		{
+			name: "claimed for its expiry past the claim window",
+			cursor: bus.StoredKeptRoleCursor{
+				Cursor:  bus.KeptRoleCursor{Kept: 4, Claiming: 5, DeadLetter: string(rolenotice.Expired)},
+				Written: pastTheWindow,
+			},
+			copies: []bus.StoredMessage{copyOf(5, asked)},
+			leads:  true, seq: 5,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			lane := keptLaneStub{cursor: row.cursor, copies: row.copies}
+			leads, seq, err := keptCopyLeadsTheLane(context.Background(), lane, role, contracts.Envelope{DedupeKey: asked}, row.handed)
+			if err != nil || leads != row.leads || seq != row.seq {
+				t.Fatalf("the copy %s under the cursor %+v, handed past %d, leads %t at %d with error %v; want leads %t at %d",
+					asked, row.cursor.Cursor, row.handed, leads, seq, err, row.leads, row.seq)
+			}
+		})
 	}
 }
 

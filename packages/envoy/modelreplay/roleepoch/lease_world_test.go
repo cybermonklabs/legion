@@ -1,0 +1,896 @@
+package roleepoch_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
+)
+
+const (
+	lrRole        = "ALPHA.reviewer"
+	lrRoleName    = "reviewer"
+	lrOrigin      = "envoy.roles.v1.send.session.ses_02sender"
+	lrSender      = "ses_02sender"
+	lrEnvelope    = `{"event_id":"e-1","source":"agent","source_event_id":"se-1","topic":"roles.ALPHA.reviewer","dedupe_key":"dk-1","issued_at":1766597581,"payload_summary":"a summary","payload":"hello","trace_id":"t-1","sender":{"session_id":"ses_02sender"}}`
+	lrNoticeTopic = "notifications.envoy.kept.session.ALPHA.ses_02sender"
+	lrWakeTopic   = "notifications.legion.wake"
+	lrNotesStream = "99999999999999999999999999999999"
+	lrRecoveryID  = rolelease.BootstrapRecoveryID
+	lrPage        = 1
+	lrMaxCopies   = 1 << 10
+)
+
+var lrProjects = map[string]string{"a": "ALPHA", "b": "BRAVO"}
+
+func lrProject(p string) string { return lrProjects[p] }
+
+func lrModelProject(code string) string {
+	for model, project := range lrProjects {
+		if project == code {
+			return model
+		}
+	}
+	return ""
+}
+
+func lrSession(s string) string {
+	if s == "" {
+		return ""
+	}
+	return "ses_lease_" + s
+}
+
+func lrProcess(p string) string {
+	if p == "" {
+		return ""
+	}
+	return "proc-" + strings.TrimPrefix(p, "p")
+}
+
+func lrContext(s string) string {
+	return fmt.Sprintf("%064x", len(s)*1000+int(s[len(s)-1]))
+}
+
+var lrPubs = func() []string {
+	ids := make([]string, 64)
+	for n := range ids {
+		for salt := 0; ids[n] == ""; salt++ {
+			id := fmt.Sprintf("pub-%d-%d", n, salt)
+			first, err := strconv.ParseUint(rolelease.SendKeyHash(lrCaller(), id)[:2], 16, 8)
+			if err != nil {
+				panic(err)
+			}
+			if int(first)*len(ids)/256 == n {
+				ids[n] = id
+			}
+		}
+	}
+	return ids
+}()
+
+func lrPub(n int64) string {
+	if n < 0 || n >= int64(len(lrPubs)) {
+		panic(fmt.Sprintf("the replay names publications 0 to %d, not %d", len(lrPubs)-1, n))
+	}
+	return lrPubs[n]
+}
+
+func lrRefusalReason(pub int64) string {
+	if pub%2 != 0 {
+		return native.AgentInputRefused
+	}
+	return "unsupported_input"
+}
+
+func lrStream(history int64) string { return fmt.Sprintf("%032x", 0x5eed0000+history) }
+
+func lrActivationID(id int64) string { return fmt.Sprintf("%032x", id) }
+
+func lrSubject(project string) string {
+	subject, err := native.RoleMailboxSubject(project, lrRoleName)
+	if err != nil {
+		panic(err)
+	}
+	return subject
+}
+
+func lrDeadLetterSubject(project string) string {
+	subject, err := native.RoleDeadLetterSubject(project, lrRoleName)
+	if err != nil {
+		panic(err)
+	}
+	return subject
+}
+
+func lrScope(who string) rolelease.ReadScope {
+	var projects []string
+	for _, p := range sees[who] {
+		projects = append(projects, lrProject(p))
+	}
+	scope, err := rolelease.ReadCaller{Projects: projects}.Scope()
+	if err != nil {
+		panic(err)
+	}
+	return scope
+}
+
+func lrCaller() rolelease.SendingCaller {
+	return rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: "agent-1", Session: lrSender}
+}
+
+func lrIDHash(pub int64) string { return rolelease.SendKeyHash(lrCaller(), lrPub(pub)) }
+
+func lrAdmissionKey(generation uint64, pub int64) string {
+	key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: generation, IDHash: lrIDHash(pub)})
+	if err != nil {
+		panic(err)
+	}
+	return key
+}
+
+type lrBijection[M comparable] struct {
+	to   map[M]string
+	from map[string]M
+}
+
+func newLRBijection[M comparable]() lrBijection[M] {
+	return lrBijection[M]{to: map[M]string{}, from: map[string]M{}}
+}
+
+func (b lrBijection[M]) match(m M, code string) bool {
+	if got, ok := b.to[m]; ok {
+		return got == code
+	}
+	if _, ok := b.from[code]; ok {
+		return false
+	}
+	b.to[m], b.from[code] = code, m
+	return true
+}
+
+type lrImpl struct {
+	expire func(w *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
+	skip   string
+}
+
+func lrReal() lrImpl {
+	return lrImpl{expire: func(_ *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		return rolelease.DecideExpiry(read, c, record, now)
+	}}
+}
+
+type lrPaused struct {
+	write   *rolelease.Batch
+	project string
+	seq     uint64
+}
+
+type lrWorld struct {
+	impl        lrImpl
+	ctx         context.Context
+	states      []decodedState
+	times       lrSchedule
+	k           int
+	leases      *leasetest.Bucket
+	mailbox     *leasetest.Mailbox
+	notes       *leasetest.Mailbox
+	object      *leasetest.GenerationObject
+	presence    *leasetest.Presence
+	gen         uint64
+	nonces      lrBijection[int64]
+	ranges      lrBijection[retentionRange]
+	stamps      map[string]stamp
+	bodies      map[genObject]rolelease.GenerationBody
+	records     map[int64]string
+	snapshot    leasetest.BucketCut
+	legacyRev   uint64
+	paused      *lrPaused
+	scan        *rolelease.PrefixScan
+	host        map[string]int64
+	boundaries  int
+	faulty      map[*rolelease.Batch]bool
+	faultLanded int
+	snapshotGen uint64
+	helpers     map[int64]lrHelper
+	attempt     *lrAttempt
+	recovery    *lrRecovery
+	lossy       bool
+	started     rolelease.GenerationBody
+	cuts        map[uint64]leasetest.MailboxCut
+	indexWrites map[int64]rolelease.Batch
+}
+
+func (w *lrWorld) now() time.Time { return w.times.at[w.k] }
+
+func (w *lrWorld) state() decodedState { return w.states[w.k] }
+
+func (w *lrWorld) before() decodedState { return w.states[w.k-1] }
+
+func (w *lrWorld) streamID() string { return lrStream(w.state().Mailbox.History) }
+
+func newLRWorld(states []decodedState, impl lrImpl) (*lrWorld, error) {
+	times, err := lrTimes(states)
+	if err != nil {
+		return nil, err
+	}
+	journal := leasetest.NewJournal()
+	w := &lrWorld{
+		impl: impl, ctx: context.Background(), states: states, times: times,
+		leases:   leasetest.NewBucket(rolelease.LeaseBucket, journal),
+		mailbox:  leasetest.NewMailbox("ENVOY_MAILBOXES", lrStream(states[0].Mailbox.History), journal),
+		notes:    leasetest.NewMailbox("ENVOY_NOTIFICATIONS", lrNotesStream, journal),
+		object:   leasetest.NewGenerationObject(),
+		presence: leasetest.NewPresence(),
+		nonces:   newLRBijection[int64](), ranges: newLRBijection[retentionRange](), stamps: map[string]stamp{},
+		bodies: map[genObject]rolelease.GenerationBody{}, records: map[int64]string{}, host: map[string]int64{},
+		faulty: map[*rolelease.Batch]bool{}, cuts: map[uint64]leasetest.MailboxCut{}, indexWrites: map[int64]rolelease.Batch{},
+	}
+	return w, w.materialize()
+}
+
+func (w *lrWorld) materialize() error {
+	s := w.state()
+	moved, err := rolelease.EncodeAccountsMoved(rolelease.AccountsMovedKey, rolelease.AccountsMoved{MovedAt: lrBase.Add(-time.Hour)})
+	if err != nil {
+		return err
+	}
+	w.leases.Put(rolelease.AccountsMovedKey, moved)
+	w.gen = uint64(s.World.Object.Generation)
+	if s.Lease.State == "active" {
+		w.gen = uint64(s.Lease.Pair.Generation)
+	}
+	for _, o := range s.World.Objects {
+		w.bodies[o] = w.fixtureBody(o)
+	}
+	if _, err := w.object.Create(w.fixtureBody(s.World.Object)); err != nil {
+		return err
+	}
+	if s.Bucket.Stamp.Kind != "none" {
+		value, err := rolelease.EncodeStamp(w.fixtureStamp(s.Bucket.Stamp))
+		if err != nil {
+			return err
+		}
+		w.leases.Put(rolelease.StampKey, value)
+	}
+	for _, g := range slices.Sorted(maps.Keys(s.Bucket.Generations)) {
+		keys := s.Bucket.Generations[g]
+		if keys.Complete {
+			var from int64
+			for _, h := range slices.Sorted(maps.Keys(s.Bucket.Generations)) {
+				if h < g && s.Bucket.Generations[h].Complete {
+					from = h
+				}
+			}
+			value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: uint64(g), From: uint64(from)})
+			if err != nil {
+				return err
+			}
+			key, err := rolelease.CompleteKey(uint64(g))
+			if err != nil {
+				return err
+			}
+			w.leases.Put(key, value)
+		}
+		if keys.Lease && uint64(g) != w.gen {
+			l := s.Lease
+			for _, p := range s.Ledger.Pairs {
+				if p.Generation == g {
+					l.Pair = p
+				}
+			}
+			if err := w.putLease(uint64(g), l); err != nil {
+				return err
+			}
+		}
+	}
+	for _, seq := range slices.Sorted(maps.Keys(s.Mailbox.Entries)) {
+		if err := w.fixtureEntry(seq, s.Mailbox.Entries[seq]); err != nil {
+			return fmt.Errorf("fixture message %d: %w", seq, err)
+		}
+	}
+	for _, n := range s.Mailbox.Notices {
+		slot := rolelease.PendingSlot{Notice: &rolelease.PendingNotice{
+			PublicationID: lrPub(n.Pub), Sequence: uint64(seqOf(s.modelState, n.Pub)), Reason: rolelease.NoticeReason(n.Reason),
+			ReadState: rolelease.ReadState(n.ReadState), Nonce: w.fixtureNonce(n.Nonce), EvidenceStreamID: w.streamID(),
+		}}
+		if err := w.publishNotice(slot); err != nil {
+			return err
+		}
+	}
+	if s.Lease.State != "absent" {
+		if err := w.putLease(w.gen, s.Lease); err != nil {
+			return err
+		}
+	}
+	for p, position := range s.World.Host.Position {
+		w.host[p] = position
+	}
+	for _, o := range append([]genObject{s.World.Object}, s.World.Objects...) {
+		if o.State == "serving" && o.Stamp == s.Bucket.Stamp {
+			w.started = w.bodies[o]
+			break
+		}
+	}
+	return w.materializeSnapshot(s.World.Snapshot)
+}
+
+func (w *lrWorld) materializeSnapshot(back snapshot) error {
+	whole := w.leases.Cut()
+	w.snapshotGen = w.gen
+	if back.Lease.State == "active" {
+		w.snapshotGen = uint64(back.Lease.Pair.Generation)
+	}
+	if back.Lease.State != "absent" {
+		if err := w.putLease(w.snapshotGen, back.Lease); err != nil {
+			return err
+		}
+	}
+	for pub := range w.records {
+		if _, kept := back.Bucket.Records[pub]; !kept {
+			if err := w.removeFixtureRecord(pub); err != nil {
+				return err
+			}
+		}
+	}
+	w.snapshot = w.leases.Cut()
+	w.leases.Restore(whole)
+	return nil
+}
+
+func (w *lrWorld) fixtureNonce(n int64) string {
+	code := fmt.Sprintf("%032x", n)
+	w.nonces.match(n, code)
+	return code
+}
+
+func (w *lrWorld) fixtureStamp(s stamp) rolelease.Stamp {
+	if s.Kind == "moving" {
+		return rolelease.MovingStamp(uint64(s.Gen), "fixture")
+	}
+	stamped := rolelease.ServingStamp(uint64(s.Gen), "fixture", fmt.Sprintf("%032x", s.Nonce))
+	w.stamps[stamped.String()] = s
+	return stamped
+}
+
+func (w *lrWorld) fixtureBody(o genObject) rolelease.GenerationBody {
+	body := rolelease.GenerationBody{Generation: uint64(o.Generation), RecoveryID: lrRecoveryID, State: rolelease.GenerationState(o.State)}
+	if o.State == "serving" || o.From > 0 {
+		from := uint64(o.From)
+		body.From = &from
+	}
+	if o.Stamp.Kind != "none" {
+		text := w.fixtureStamp(o.Stamp).String()
+		body.Stamp = &text
+	}
+	return body
+}
+
+func (w *lrWorld) fixtureEntry(seq int64, e entry) error {
+	s := w.state()
+	at := w.times.storedAt(0, lrCopyKey{seq, e.Pub})
+	if e.Kind == "data" {
+		c, err := w.store(e.Pub, lrProject(e.Project), at)
+		if err != nil {
+			return err
+		}
+		if c.Sequence != uint64(seq) {
+			return fmt.Errorf("the copy of publication %d is stored at %d", e.Pub, c.Sequence)
+		}
+		if _, recorded := s.Bucket.Records[e.Pub]; !recorded {
+			return w.removeFixtureRecord(e.Pub)
+		}
+		if s.Bucket.Records[e.Pub].Answered {
+			_, err = w.answerSend(lrAdmissionKey(w.gen, e.Pub), lrProject(e.Project))
+		}
+		return err
+	}
+	reason := rolelease.NoticeExpired
+	if e.Kind == "loss" {
+		reason = rolelease.NoticeLost
+	}
+	var nonce int64
+	for _, d := range s.Ledger.Decisions {
+		if d.Pub == e.Pub {
+			nonce = d.Nonce
+		}
+	}
+	notice := rolelease.PendingNotice{
+		PublicationID: lrPub(e.Pub), Sequence: uint64(seqOf(s.modelState, e.Pub)), Reason: reason, ReadState: rolelease.ReadUnknown,
+		Nonce: w.fixtureNonce(nonce), EvidenceStreamID: w.streamID(),
+	}
+	if reason == rolelease.NoticeLost {
+		notice.Sequence = 0
+	}
+	digest, err := w.digestOf(notice)
+	if err != nil {
+		return err
+	}
+	p, err := rolelease.GapMarker(lrRole, lrProject(e.Project), notice, digest)
+	if err != nil {
+		return err
+	}
+	p, err = rolelease.BindRoleGapPredecessor(p, w.lastOn(w.mailbox, p.Subject))
+	if err != nil {
+		return err
+	}
+	w.mailbox.NextStoredAt(w.times.at[0])
+	published, err := w.mailbox.Publish(w.ctx, p)
+	w.cut()
+	if err == nil && published.Sequence != uint64(seq) {
+		err = fmt.Errorf("the marker of publication %d is stored at %d", e.Pub, published.Sequence)
+	}
+	return err
+}
+
+func (w *lrWorld) putLease(generation uint64, l lease) error {
+	code, err := w.codeLease(generation, l)
+	if err != nil {
+		return err
+	}
+	value, err := rolelease.EncodeLease(code)
+	if err != nil {
+		return err
+	}
+	key, err := code.Key()
+	if err != nil {
+		return err
+	}
+	w.leases.Put(key, value)
+	return nil
+}
+
+func (w *lrWorld) codeLease(generation uint64, l lease) (rolelease.Lease, error) {
+	code := rolelease.Lease{Generation: generation, Role: lrRole}
+	if l.State == "activating" {
+		code.Activating = &rolelease.Activating{
+			ActivationID: lrActivationID(l.Activation.ID), Deadline: rolelease.RecordTime(w.times.at[0].Add(rolelease.ActivationWindow)),
+			Mover: rolelease.MoverOperator, Phase: rolelease.ActivationPhase(l.Activation.Phase),
+		}
+		return code, nil
+	}
+	pair := rolelease.Pair{Generation: uint64(l.Pair.Generation), Count: uint64(l.Pair.Count)}
+	a := &rolelease.Active{Pair: pair, Side: lrSide(l.Side), SideSeq: uint64(l.SideSeq), LegacyConservative: l.Conservative, Projects: map[string]rolelease.ProjectState{}}
+	if l.Holder != "" {
+		a.Holder = &rolelease.Holder{
+			Session: lrSession(l.Holder), ClientInstanceID: lrProcess(l.Process), LivePushContext: lrContext(l.Holder),
+			ClaimedAt: rolelease.RecordTime(w.times.claimed),
+		}
+		if l.Marked {
+			a.Holder.HandBack = &rolelease.HandBack{AgeBase: a.Holder.ClaimedAt}
+		}
+	}
+	if a.SideSeq > 0 {
+		a.AdapterCut = &rolelease.AdapterCut{Barrier: rolelease.StreamPosition{StreamID: w.streamID()}}
+	}
+	for _, p := range slices.Sorted(maps.Keys(l.Projects)) {
+		pr := l.Projects[p]
+		if pr == (project{}) {
+			continue
+		}
+		state := rolelease.ProjectState{
+			Handled: uint64(pr.Handled), Floor: uint64(pr.Floor), StreamID: w.streamID(),
+			ExposedThrough: uint64(pr.Exposed), UncertainThrough: uint64(pr.Uncertain),
+		}
+		if o := pr.Owner; o.Attempt != "" {
+			state.Owner = &rolelease.InputOwner{
+				Session: lrSession(o.Session), ClientInstanceID: lrProcess(l.Process), Pair: pair, AttemptID: o.Attempt,
+				PublicationID: lrPub(w.state().Mailbox.Entries[o.Seq].Pub), Role: lrRole, Project: lrProject(p), StreamID: w.streamID(), Sequence: uint64(o.Seq),
+			}
+		}
+		switch sl := pr.Slot; sl.Kind {
+		case "expired", "lost":
+			state.Pending = &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{
+				PublicationID: lrPub(sl.Pub), Sequence: uint64(sl.Seq), Reason: rolelease.NoticeReason(sl.Kind), ReadState: rolelease.ReadState(sl.ReadState),
+				Nonce: w.fixtureNonce(sl.Nonce), EvidenceStreamID: w.streamID(),
+			}}
+		case "refused":
+			state.Pending = &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
+				PublicationID: lrPub(sl.Pub), Sequence: uint64(sl.Seq), Reason: lrRefusalReason(sl.Pub), Nonce: w.fixtureNonce(sl.Nonce),
+				Holder: lrSession(l.Holder), Pair: pair, StreamID: w.streamID(), Subject: lrSubject(lrProject(p)),
+			}}
+		}
+		if d := pr.Range; d.Through > 0 {
+			subject := lrSubject(lrProject(p))
+			rangeID, err := native.GapRangeDigest(subject, lrStream(d.Identity.History), uint64(d.From), uint64(d.Through))
+			if err != nil {
+				return rolelease.Lease{}, err
+			}
+			w.ranges.match(d.Identity, rangeID)
+			state.Retention = &rolelease.RetentionDescriptor{From: uint64(d.From), Through: uint64(d.Through), StreamID: lrStream(d.Identity.History), RangeID: rangeID}
+		}
+		a.Projects[lrProject(p)] = state
+	}
+	if l.Boundary > 0 {
+		a.PendingBoundary = &rolelease.PendingBoundary{
+			ID: lrActivationID(int64(l.Boundary)), Phase: rolelease.BoundaryCaptured,
+			Captured: &rolelease.StreamPosition{StreamID: w.streamID(), Sequence: uint64(l.Boundary)},
+		}
+	}
+	code.Active = a
+	return code, nil
+}
+
+func lrSide(side string) rolelease.Side {
+	if side == "listener" {
+		return rolelease.SideListener
+	}
+	return rolelease.SideRoleService
+}
+
+func (w *lrWorld) leaseKey() string {
+	key, err := rolelease.LeaseKey(w.gen, lrRole)
+	if err != nil {
+		panic(err)
+	}
+	return key
+}
+
+func (w *lrWorld) read() rolelease.LeaseRead {
+	read := rolelease.LeaseRead{Key: w.leaseKey()}
+	entry, err := w.leases.Get(w.ctx, read.Key)
+	switch {
+	case err == nil:
+		read.Found, read.Entry = true, entry
+	case errors.Is(err, rolelease.ErrUnreadableSubject):
+		read.Unreadable = true
+	default:
+		absent, err := w.leases.Absent(w.ctx, read.Key)
+		read.Absent, read.Unreadable = absent, err != nil
+	}
+	return read
+}
+
+func (w *lrWorld) record() (rolelease.RoleRecord, error) { return w.read().Record() }
+
+func (w *lrWorld) current() (rolelease.Lease, bool, error) {
+	entry, ok := w.leases.Peek(w.leaseKey())
+	if !ok || entry.Deleted {
+		return rolelease.Lease{}, false, nil
+	}
+	l, err := rolelease.DecodeLease(entry.Key, entry.Value)
+	return l, true, err
+}
+
+func (w *lrWorld) active() (*rolelease.Active, error) {
+	l, ok, err := w.current()
+	switch {
+	case err != nil:
+		return nil, err
+	case !ok || l.Active == nil:
+		return nil, fmt.Errorf("the code holds no Active lease at %s", w.leaseKey())
+	}
+	return l.Active, nil
+}
+
+func (w *lrWorld) projectState(project string) rolelease.ProjectState {
+	a, err := w.active()
+	if err != nil {
+		return rolelease.ProjectState{}
+	}
+	return a.Projects[project]
+}
+
+func (w *lrWorld) apply(batch *rolelease.Batch) error {
+	if batch == nil {
+		return nil
+	}
+	_, err := w.leases.Apply(w.ctx, *batch)
+	if err == nil && w.faulty[batch] && w.faultLanded == 0 {
+		w.faultLanded = w.k
+	}
+	return err
+}
+
+func (w *lrWorld) publish(m *leasetest.Mailbox, p rolelease.Publish) (rolelease.MailboxCopy, error) {
+	if p.Kind == rolelease.WriteExpiryMarker || p.Kind == rolelease.WriteLossMarker {
+		bound, err := rolelease.BindRoleGapPredecessor(p, w.lastOn(m, p.Subject))
+		if err != nil {
+			return rolelease.MailboxCopy{}, err
+		}
+		p = bound
+	}
+	m.NextStoredAt(w.now())
+	published, err := m.Publish(w.ctx, p)
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	if m == w.mailbox {
+		w.cut()
+	}
+	return m.Get(w.ctx, published.Sequence)
+}
+
+func (w *lrWorld) cut() {
+	info, _ := w.mailbox.Info(w.ctx)
+	w.cuts[info.LastSequence] = w.mailbox.Cut()
+}
+
+func (w *lrWorld) lastOn(m *leasetest.Mailbox, subject string) uint64 {
+	copies, _ := m.Copies(w.ctx, subject, 0, lrMaxCopies)
+	if len(copies) == 0 {
+		return 0
+	}
+	return copies[len(copies)-1].Sequence
+}
+
+func (w *lrWorld) subjectCopies(project string) []rolelease.MailboxCopy {
+	copies, _ := w.mailbox.Copies(w.ctx, lrSubject(project), 0, lrMaxCopies)
+	return copies
+}
+
+func (w *lrWorld) send(pub int64, project string, at time.Time) (rolelease.SendRecord, string, error) {
+	key := lrAdmissionKey(w.gen, pub)
+	caller := lrCaller()
+	send := rolelease.CanonicalSend{
+		PublicationID: lrPub(pub), OriginSubject: lrOrigin, StatedSender: lrSender, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect,
+		Caller: &caller, Role: lrRole, Project: project, Envelope: []byte(lrEnvelope), CreatedAt: at,
+	}
+	record, batch, err := rolelease.AdmitSend(key, send)
+	if err != nil {
+		return rolelease.SendRecord{}, "", err
+	}
+	if err := w.apply(&batch); err != nil {
+		return rolelease.SendRecord{}, "", err
+	}
+	w.records[pub] = key
+	return record, key, nil
+}
+
+func (w *lrWorld) store(pub int64, project string, at time.Time) (rolelease.MailboxCopy, error) {
+	record, key, err := w.send(pub, project, at)
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	p, err := rolelease.SendCopy(record, w.streamID(), w.lastOn(w.mailbox, lrSubject(project)))
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	w.mailbox.NextStoredAt(at)
+	published, err := w.mailbox.Publish(w.ctx, p)
+	w.cut()
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	stored, err := w.mailbox.Get(w.ctx, published.Sequence)
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	copy, err := rolelease.VerifyRoleCopy(record, published, stored)
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	return stored, w.complete(key, copy, at)
+}
+
+func (w *lrWorld) complete(key string, copy rolelease.StoredCopy, at time.Time) error {
+	record, read, err := w.admission(key)
+	if err != nil {
+		return err
+	}
+	index, err := rolelease.IndexWrite(key, record, copy)
+	if err != nil {
+		return err
+	}
+	if err := w.apply(&index); err != nil {
+		return err
+	}
+	w.indexWrites[w.modelPub(record.PublicationID)] = index
+	landed, _ := w.leases.Peek(index.Ops[0].Key)
+	_, mark, err := rolelease.MarkStored(key, read, copy, landed, fmt.Sprintf("%032x", copy.Sequence+0x7000))
+	if err != nil {
+		return err
+	}
+	if err := w.apply(&mark); err != nil {
+		return err
+	}
+	record, read, err = w.admission(key)
+	if err != nil {
+		return err
+	}
+	wake, err := rolelease.RoleWake(record, lrWakeTopic, nil)
+	if err != nil {
+		return err
+	}
+	w.notes.NextStoredAt(at)
+	if _, err := w.notes.Publish(w.ctx, wake); err != nil {
+		return err
+	}
+	_, clear, err := rolelease.ClearWake(key, read)
+	if err != nil {
+		return err
+	}
+	return w.apply(&clear)
+}
+
+func (w *lrWorld) admission(key string) (rolelease.SendRecord, rolelease.Entry, error) {
+	entry, ok := w.leases.Peek(key)
+	if !ok || entry.Deleted {
+		return rolelease.SendRecord{}, rolelease.Entry{}, fmt.Errorf("%w: %s holds no record", rolelease.ErrNotFound, key)
+	}
+	record, err := rolelease.DecodeAdmissionRecord(key, entry.Value)
+	if err != nil || record.Send == nil {
+		return rolelease.SendRecord{}, entry, fmt.Errorf("%s holds no SEND record: %v", key, err)
+	}
+	return *record.Send, entry, nil
+}
+
+func (w *lrWorld) recordOf(pub int64) *rolelease.SendRecord {
+	record, err := w.findRecord(pub)
+	if err != nil {
+		return nil
+	}
+	return &record
+}
+
+func (w *lrWorld) findRecord(pub int64) (rolelease.SendRecord, error) {
+	if key, ok := w.records[pub]; ok {
+		if record, _, err := w.admission(key); err == nil {
+			return record, nil
+		}
+	}
+	key, _, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(pub))
+	switch {
+	case err != nil:
+		return rolelease.SendRecord{}, err
+	case !found:
+		return rolelease.SendRecord{}, fmt.Errorf("%w: no generation holds a record of %s", rolelease.ErrNotFound, lrPub(pub))
+	}
+	record, _, err := w.admission(key)
+	return record, err
+}
+
+func (w *lrWorld) removeFixtureRecord(pub int64) error {
+	key, ok := w.records[pub]
+	if !ok {
+		return nil
+	}
+	entry, found := w.leases.Peek(key)
+	if !found || entry.Deleted {
+		return nil
+	}
+	batch := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteAdmissionTransition}, rolelease.DeleteOp(key, entry.Revision))
+	return w.apply(&batch)
+}
+
+func (w *lrWorld) modelPub(publication string) int64 {
+	return max(int64(slices.Index(lrPubs, publication)), 0)
+}
+
+func (w *lrWorld) digestOf(n rolelease.PendingNotice) (native.PublicationDigest, error) {
+	if n.Sequence > 0 {
+		c, err := w.mailbox.Get(w.ctx, n.Sequence)
+		if err == nil {
+			return c.Digest, nil
+		}
+	}
+	record := w.recordOf(w.modelPub(n.PublicationID))
+	if record == nil {
+		return native.PublicationDigest{}, fmt.Errorf("no copy and no record of %s", n.PublicationID)
+	}
+	return rolelease.RecordDigest(*record)
+}
+
+func (w *lrWorld) noticeBody(slot rolelease.PendingSlot) []byte {
+	body := map[string]string{"reason": "recipient_refused"}
+	if n := slot.Notice; n != nil {
+		body = map[string]string{"reason": string(n.Reason), "read_state": string(n.ReadState)}
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
+func (w *lrWorld) noticePublish(slot rolelease.PendingSlot) (rolelease.Publish, error) {
+	return rolelease.SenderNotice(slot, lrNoticeTopic, nil, w.noticeBody(slot))
+}
+
+func (w *lrWorld) publishNotice(slot rolelease.PendingSlot) error {
+	p, err := w.noticePublish(slot)
+	if err != nil {
+		return err
+	}
+	_, err = w.publish(w.notes, p)
+	return err
+}
+
+func (w *lrWorld) findNotice(slot rolelease.PendingSlot) *rolelease.MailboxCopy {
+	want, err := w.noticePublish(slot)
+	if err != nil {
+		return nil
+	}
+	for _, c := range w.notes.Stored() {
+		if rolelease.StoredAs(want, c) {
+			return &c
+		}
+	}
+	return nil
+}
+
+func (w *lrWorld) findMarker(project string, n rolelease.PendingNotice) *rolelease.MailboxCopy {
+	digest, err := w.digestOf(n)
+	if err != nil {
+		return nil
+	}
+	want, err := rolelease.GapMarker(lrRole, project, n, digest)
+	if err != nil {
+		return nil
+	}
+	for _, c := range w.subjectCopies(project) {
+		if rolelease.StoredAs(want, c) {
+			return &c
+		}
+	}
+	return nil
+}
+
+func (w *lrWorld) start(publication string) rolelease.NoticeStart {
+	record, err := w.findRecord(w.modelPub(publication))
+	return rolelease.NoticeStartOf(record, err)
+}
+
+func (w *lrWorld) deadLetterInput(project string, refusal rolelease.PendingRefusal) rolelease.DeadLetterInput {
+	return rolelease.DeadLetterInput{
+		Role: lrRole, Project: project, Refusal: refusal,
+		Routing: native.DeadLetterSenderRouting{SessionID: lrSender, Subject: lrOrigin},
+	}
+}
+
+func (w *lrWorld) deadLetter(project string, refusal rolelease.PendingRefusal) (*rolelease.MailboxCopy, error) {
+	found, _ := w.notes.Copies(w.ctx, lrDeadLetterSubject(project), 0, lrMaxCopies)
+	return rolelease.FindDeadLetter(w.deadLetterInput(project, refusal), found)
+}
+
+func (w *lrWorld) evidence(seq uint64) rolelease.CopyEvidence {
+	var e rolelease.CopyEvidence
+	if c, err := w.mailbox.Get(w.ctx, seq); err == nil {
+		e.Stored = &c
+		e.Record = w.recordOf(w.modelPub(c.PublicationID))
+		return e
+	}
+	listing, err := w.leases.List(w.ctx, "seq.>")
+	if err != nil {
+		return e
+	}
+	for _, entry := range listing.Entries {
+		info, err := rolelease.ParseKey(entry.Key)
+		if err != nil || entry.Deleted || info.Generation != w.gen || info.Role != lrRole || info.Sequence != seq {
+			continue
+		}
+		if index, err := rolelease.DecodeIndexEntry(entry.Key, entry.Value); err == nil {
+			if record, _, err := w.admission(index.Admission); err == nil {
+				e.Record = &record
+			}
+		}
+	}
+	return e
+}
+
+func (w *lrWorld) copyFacts(seq int64) (project string, pub int64) {
+	if c, err := w.mailbox.Get(w.ctx, uint64(seq)); err == nil {
+		project, _ := rolelease.CopyProject(c)
+		return project, w.modelPub(c.PublicationID)
+	}
+	keys := slices.Collect(maps.Keys(w.records))
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	for _, pub := range keys {
+		record, _, err := w.admission(w.records[pub])
+		if err == nil && record.Copy != nil && record.Copy.Sequence == uint64(seq) {
+			return record.Project, pub
+		}
+	}
+	e := w.before().Mailbox.Entries[seq]
+	return lrProject(e.Project), e.Pub
+}

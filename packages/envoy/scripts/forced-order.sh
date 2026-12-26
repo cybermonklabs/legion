@@ -3,8 +3,8 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
-hooked="$envoy/internal/testnats/testdata/hooked"
-nats_server='github.com/nats-io/nats-server/v2'
+# shellcheck source-path=SCRIPTDIR source=forced-order-prepare.sh
+. "$here/forced-order-prepare.sh"
 
 die() {
   echo "forced-order.sh: $*" >&2
@@ -152,7 +152,6 @@ if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   timeout_seconds="$(go_seconds "$timeout")" ||
     die "-timeout $timeout is not whole hours, minutes and seconds (12m, 1h30m), so it cannot be held within the deadline"
 fi
-[ -n "$binaries" ] || command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
@@ -338,62 +337,10 @@ if [ -n "$binaries" ]; then
   exit
 fi
 
-workspace="$(go env GOWORK)"
-uses=()
-in_workspace=""
-if [ -n "$workspace" ] && [ "$workspace" != off ]; then
-  workspace_dir="$(dirname "$workspace")"
-  go work edit -json "$workspace" >"$work/workspace.json" || die "go work edit -json could not read $workspace"
-  jq -j '.Use[].DiskPath + "\u0000"' "$work/workspace.json" >"$work/uses" ||
-    die "jq could not read the use paths of $workspace"
-  while IFS= read -r -d '' use; do
-    uses+=("$use")
-    [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module" ] || in_workspace=1
-  done <"$work/uses"
-  [ -n "$in_workspace" ] || die "$workspace names no use path that is $module"
-  path_replaces="$(jq '[(.Replace // [])[] | select(.New.Version == null)] | length' "$work/workspace.json")" ||
-    die "jq could not read the replaces of $workspace"
-  [ "$path_replaces" = 0 ] ||
-    die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
-fi
+prepare_resolve "$work"
+export ENVOY_FORCED_ORDER_NATS_VERSION="v$server"
 [ -z "$preparing" ] || [ -n "$in_workspace" ] ||
   die "-prepare prints a workspace file, and $module builds with no workspace"
-
-if [ -n "$in_workspace" ]; then
-  if [ -n "$output" ]; then
-    workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
-  else
-    workfile="$work/go.work"
-  fi
-  cp "$workspace" "$workfile"
-  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
-  if [ -z "$output" ]; then
-    for use in "${uses[@]}"; do
-      go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
-    done
-  fi
-  go_cmd=(env "GOWORK=$workfile" go)
-  modflags=()
-  build="a copy of $workspace"
-else
-  cp go.mod "$work/go.mod"
-  [ ! -f go.sum ] || cp go.sum "$work/go.sum"
-  go_cmd=(env GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod" go)
-  modflags=(-modfile="$work/go.mod")
-  build="a copy of $module/go.mod, with no workspace"
-fi
-flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -trimpath ${race:+"$race"})
-listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
-  -f '{{.Version}}{{with .Replace}} {{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}' "$nats_server")" ||
-  die "go list could not read the nats-server version $build links"
-linked="${listed%% *}"
-[ "$listed" = "$linked" ] ||
-  die "$module's build replaces $nats_server with ${listed#* }: the hooks patch an upstream release, and the hooked copy would replace the replacement, so a replaced nats-server is refused"
-[ -n "$server" ] || server="${linked#v}"
-export ENVOY_FORCED_ORDER_NATS_VERSION="v$server"
-patch_dir="$hooked/v$server"
-[ -f "$patch_dir/server.patch" ] && [ -f "$patch_dir/zz_measure_write.go" ] ||
-  die "no hooks for nats-server $server: $patch_dir holds no server.patch and zz_measure_write.go"
 
 points="$({
   sed -n 's/^+\([^+].*\)$/\1/p' "$patch_dir/server.patch"
@@ -405,23 +352,7 @@ for point in ${drops[@]+"${drops[@]}"}; do
     die "-drop $point: no hook of nats-server $server reports \"$point\"; its points are $(paste -sd ' ' <<<"$points")"
 done
 
-source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
-  source_dir=""
-if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
-  (cd "$work" && GOWORK=off go mod download -json "$nats_server@v$server") >"$work/download.json" ||
-    die "go mod download could not fetch $nats_server@v$server"
-  source_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
-fi
-[ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $nats_server@v$server"
-copy="$work/nats-server"
-cp -R "$source_dir" "$copy"
-chmod -R u+w "$copy"
-grep -qF "VERSION = \"$server\"" "$copy/server/const.go" ||
-  die "$source_dir is not nats-server $server: its server/const.go declares another VERSION"
-patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$patch_dir/server.patch" ||
-  die "$patch_dir/server.patch does not apply to nats-server v$server's own files"
-cp "$hooked/zz_measure.go" "$copy/server/zz_measure.go"
-cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
+prepare_tree "$work"
 
 hooked_files=()
 while IFS= read -r file; do
@@ -441,16 +372,13 @@ for point in ${drops[@]+"${drops[@]}"}; do
   echo "forced-order.sh: dropped $removed hook line(s) naming \"$point\"" >&2
 done
 
-if [ -n "$in_workspace" ]; then
-  go work edit -replace="$nats_server=$copy" "$workfile"
-else
-  go mod edit -replace="$nats_server=$copy" "$work/go.mod"
-fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
 if [ -n "$preparing" ]; then
   echo "GOWORK=$workfile"
   exit 0
 fi
+go_cmd=(env "${go_env[@]}" go)
+flags=(${go_flags[@]+"${go_flags[@]}"} -tags odatrace -trimpath ${race:+"$race"})
 
 if [ -n "$output" ]; then
   mkdir -p "$output"

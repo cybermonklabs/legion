@@ -12,8 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -267,6 +270,41 @@ func roleOfProject(role, project string) (string, bool) {
 	}
 	named, name, legacy := subjectforms.CanonicalRole(role)
 	return name, (legacy || named == project) && strings.HasPrefix(name, "legion-"+token+"-")
+}
+
+const keptNoticePrefix = "notifications.envoy.kept.daemon."
+
+func keptNoticeFilter(project string) string {
+	return keptNoticePrefix + project + ".>"
+}
+
+// KeptNoticeSource is the processed-event source a stored notice applies under (KeptNotice), its
+// event id the notice's complete id.
+const KeptNoticeSource = "envoy-kept-notice"
+
+func decodeDelivery(message jetstream.Msg, project string, repositories []ghrepo.Repository, links *linkIndex, rankWatch func(string, []string) bool) (decodedMessage, error) {
+	subject := message.Subject()
+	if strings.HasPrefix(subject, keptNoticePrefix) {
+		return decodeKeptNotice(subject, project, message.Headers().Get(jetstream.MsgIDHeader), message.Data())
+	}
+	return decodeMessage(subject, project, repositories, links, message.Data(), rankWatch)
+}
+
+func decodeKeptNotice(subject, project, id string, data []byte) (decodedMessage, error) {
+	if !strings.HasPrefix(subject, keptNoticePrefix+project+".") {
+		return decodedMessage{}, nil
+	}
+	if id == "" {
+		return decodedMessage{}, fmt.Errorf("the stored notice on %s has no %s header", subject, jetstream.MsgIDHeader)
+	}
+	var exception *listenerwire.RoleLaneException
+	if err := json.Unmarshal(data, &exception); err != nil {
+		return decodedMessage{}, fmt.Errorf("decode the stored notice %s: %w", id, err)
+	}
+	if exception == nil {
+		return decodedMessage{}, fmt.Errorf("the stored notice %s has a null body", id)
+	}
+	return decodedMessage{Source: KeptNoticeSource, EventID: id, EnvelopeID: id, Fact: KeptNotice{ID: id, Exception: *exception, readState: exception.ReadState}}, nil
 }
 
 const projectTopicPrefix = "notifications.dispatch.project."

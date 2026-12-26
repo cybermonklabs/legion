@@ -1,0 +1,140 @@
+{
+  "kind": "markers",
+  "valid": [
+    {
+      "name": "lease-bucket",
+      "key": "markers.7",
+      "value": "{\"kind\":\"marker_collection_checkpoint\",\"version\":1,\"bucket\":\"envoy_role_leases\",\"generation\":7,\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"frontier\":1042}"
+    },
+    {
+      "name": "succession-bucket",
+      "key": "markers",
+      "value": "{\"kind\":\"marker_collection_checkpoint\",\"version\":1,\"bucket\":\"envoy_role_succession\",\"generation\":7,\"stream_id\":\"fedcba9876543210fedcba9876543210\",\"stream_created\":\"2026-12-20T17:33:01.762298000Z\",\"frontier\":1}"
+    },
+    {
+      "name": "largest",
+      "key": "markers.9007199254740991",
+      "value": "{\"kind\":\"marker_collection_checkpoint\",\"version\":1,\"bucket\":\"envoy_role_leases\",\"generation\":9007199254740991,\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"stream_created\":\"2026-12-24T17:33:01.762298000Z\",\"frontier\":9007199254740991}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "no-kind",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":1042,\"generation\":7,\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "no-version",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":1042,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "no-bucket",
+      "key": "markers.7",
+      "value": "{\"frontier\":1042,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "no-generation",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":1042,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "no-stream-identity",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":1042,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"version\":1}"
+    },
+    {
+      "name": "no-created-time",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":1042,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "no-frontier",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "frontier-zero",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":0,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "frontier-above-2^53-1",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":9007199254740992,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "frontier-negative",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":-1,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "frontier-fraction",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":1.5,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "unknown-kind",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":1042,\"generation\":7,\"kind\":\"succession_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "unknown-version",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":1042,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":2}"
+    },
+    {
+      "name": "unknown-member",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":1042,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"skip_to\":5000,\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"version\":1}"
+    },
+    {
+      "name": "malformed-stream-identity",
+      "key": "markers.7",
+      "value": "{\"bucket\":\"envoy_role_leases\",\"frontier\":1042,\"generation\":7,\"kind\":\"marker_collection_checkpoint\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"stream_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"version\":1}"
+    },
+    {
+      "name": "key-body-generation-mismatch",
+      "key": "markers.8",
+      "value": "{\"kind\":\"marker_collection_checkpoint\",\"version\":1,\"bucket\":\"envoy_role_leases\",\"generation\":7,\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"frontier\":1042}"
+    },
+    {
+      "name": "lease-body-at-succession-key",
+      "key": "markers",
+      "value": "{\"kind\":\"marker_collection_checkpoint\",\"version\":1,\"bucket\":\"envoy_role_leases\",\"generation\":7,\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"stream_created\":\"2026-12-22T17:33:01.762298000Z\",\"frontier\":1042}"
+    },
+    {
+      "name": "succession-body-at-lease-key",
+      "key": "markers.7",
+      "value": "{\"kind\":\"marker_collection_checkpoint\",\"version\":1,\"bucket\":\"envoy_role_succession\",\"generation\":7,\"stream_id\":\"fedcba9876543210fedcba9876543210\",\"stream_created\":\"2026-12-20T17:33:01.762298000Z\",\"frontier\":1}"
+    },
+    {
+      "name": "succession-sweep-checkpoint",
+      "key": "markers",
+      "value": "{\"kind\":\"succession_checkpoint\",\"version\":1,\"covered_through\":\"2026-12-24T17:33:01.762298000Z\",\"completed_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "sweep-checkpoint-key",
+      "key": "checkpoint",
+      "value": "{\"kind\":\"marker_collection_checkpoint\",\"version\":1,\"bucket\":\"envoy_role_succession\",\"generation\":7,\"stream_id\":\"fedcba9876543210fedcba9876543210\",\"stream_created\":\"2026-12-20T17:33:01.762298000Z\",\"frontier\":1}"
+    },
+    {
+      "name": "empty",
+      "key": "markers.7",
+      "value": ""
+    },
+    {
+      "name": "null",
+      "key": "markers.7",
+      "value": "null"
+    }
+  ],
+  "largest_value": {
+    "name": "largest",
+    "bytes": 235
+  },
+  "longest_key": {
+    "name": "largest",
+    "bytes": 24
+  }
+}

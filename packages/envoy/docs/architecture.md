@@ -428,11 +428,42 @@ optional `holder_epoch` and `claimed_at` to `RoleHolder` and `RoleRefusal`, `hol
 (`RoleRefusals []RoleEffectRefusal`, with `RoleEffectSuperseded = "superseded"`) to
 `SubscribeResponse` and `UnsubscribeResponse`. `modelreplay/roleepoch` checks the Quint
 one-holder model of `tests/models/role-epoch/`, its properties, step rule, read rule and witnesses,
-and that each of its three planted faults (`destination-skips-check.patch`,
-`destination-keeps-stale-epoch.patch`, `restore-without-raise.patch`) breaks it
-(`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`), and replays its traces against
-`internal/store` on an in-process NATS server (`TestTheRoleEpochCodeFollowsTheOneHolderModel`), the
-Go comparison `tests/models/manifest.json`'s `role-epoch` entry names.
+and that each planted fault that `tests/models/manifest.json`'s `role-epoch` entry lists breaks it
+(the tests whose names begin with `TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`), and
+replays its traces against `internal/store` on an in-process NATS server and against the role-lease
+core `rolelease` on its fakes (the tests whose names begin with
+`TestTheRoleEpochCodeFollowsTheOneHolderModel`), the Go comparison that entry names.
+
+Beside `holder_epoch`, the envelope, `RoleHolder` and `RoleRefusal` carry an optional
+`holder_generation` (`listenerwire.Envelope.HolderGeneration`, `RoleHolder.HolderGeneration`,
+`RoleRefusal.HolderGeneration`): a lease's epoch is the pair (`holder_generation`,
+`holder_epoch`), compared in that order, and only a recovery that can lose a lease's writes raises
+the generation. A claim is no lease, so the listener writes none: a role frame it stamps gets the
+claim's epoch and no generation (`stampClaimEpoch`, `cmd/listener/role_lane.go`), and a copy on a
+kept lane and an answer that names no holder leave both out (`dropEpoch`), so no envelope carries
+a generation another writer gave it beside an epoch of the listener's. A reader that passes an
+envelope or an answer on keeps the field as it came, and a reader that interprets an epoch reads
+an absent generation as 0, below the generation of every lease. The envelope declares the field
+in `packages/contracts/schemas/envelope.schema.json` and `src/envelope.ts` (`EnvelopeSchema`) as
+an optional whole number from 0 (`HolderGeneration *int64` in `listenerwire/envelope_generated.go`).
+
+A role claim's request and the answer to a granted claim are declared once, in
+`packages/contracts/src/role-claim.ts` (`RoleClaimRequestSchema`, `RoleClaimAnswerSchema`), which
+`scripts/gen-go.ts` renders as `schemas/role-claim.schema.json` and as the Go types
+`listenerwire.RoleClaimRequest` and `listenerwire.RoleClaimAnswer`
+(`listenerwire/role_claim_generated.go`). Each carries `protocol: 1`. The request names the role,
+`client_instance_id` (the empty string for the session's connections that name no process),
+`soft` and an optional `previous_session_id`, and no session: the claimant is the session its
+authenticated subject names. The answer names the holder's `session` and `client_instance_id`,
+`holder_generation`, `holder_epoch` and, under `projects`, each project of the claimant's scope by
+its token with its `handled_position` and `expiry_floor`, every value from the revision the claim
+committed. `listenerwire.DecodeRoleClaimRequest` and `DecodeRoleClaimAnswer` refuse at every depth
+what the zod schemas refuse: an absent required key, a null, a key the shape does not name and a
+value out of its bounds, so a missing `client_instance_id` is never read as the empty string, nor
+a missing `handled_position` as position 0. `packages/contracts/fixtures/role-claim.json` holds the
+two readers to one verdict per body (`TestRoleClaimVectorsDecodeAsInTypeScript`,
+`src/role-claim.test.ts`). No route sends or reads either yet: `POST /v1/roles/set` keeps its own
+body.
 
 ## Send and publish answers
 
@@ -1720,8 +1751,12 @@ of a copy from source `dispatch` is the head of a Dispatch comment's or message'
 author can edit or delete before the copy's hour ends, so that copy's dead letter quotes none of
 it: it names the post by its id and its `dispatch://` reference, read from the Dispatch event the
 copy's payload holds, or by the copy's event id alone where that event names no post
-(`keptCopyNamed`). The stream
-holds one dead letter for each copy, however many walks send it. A dead letter the bus refuses
+(`internal/rolenotice`, which builds every dead letter).
+A successful dead-letter publish acknowledges storage, not delivery to the sender.
+Repeated walks use the same `Nats-Msg-Id` for that copy, so the stream suppresses duplicate publishes only within its duplicate window (`keptRoleDeadLetter`).
+An invalid sender or dead-letter envelope, or a permanent publish refusal, can end the copy without storing a dead letter.
+The listener logs the refusal at ERROR and counts it with `result="refused"` on `envoy_role_dead_letters_total`.
+A dead letter the bus refuses
 before it sends anything, because the deployed stream does not capture the sender's agent
 subject, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`,
 from `bus.Client.PublishStoredAs`), is a publish that failed for a reason that can pass: the walk ends
@@ -1752,6 +1787,69 @@ sender that keeps a queue of its own and redelivers from it asks not to be kept 
 the publish body) and gets the 404. The Legion daemon's notice queue does. The opt-out is the
 route's alone: a message published straight onto a role lane is always kept. Dispatch's
 role-routed events do not cross the lane: the outbox keeps its own copies on the kept lane (below).
+
+`internal/rolenotice` is the one renderer of the dead letter above. Its summary and its text say why
+Envoy dropped the message (`rolenotice.Drop`) by a reason of an open set (`rolenotice.Reason`:
+`expired`, `delivery_mode`, `key_conflict`, `lost`, `recipient_refused`), and tell a reason this
+build does not know as `expired`, without the forwarded qualifier. Its caller hands in what only
+the caller can read, such as the key the sender gave the message (`rolenotice.Notice.Key`). A
+letter has one of two identities. The listener's (`rolenotice.ListenerDeadLetter`, through
+`keptRoleDeadLetter`) keeps the one it had: message id `envoy.dead-letter.<role>.<sequence>` of
+the whole role, an event id of the first 32 hexadecimal characters of that key's SHA-256
+(`rolenotice.KeyedEventID`), and the same key as its dedupe key, with the role rendered at its cap,
+so the stream suppresses duplicate letters for that copy across listeners of two versions within its duplicate window.
+A role service's
+(`rolenotice.ServiceDeadLetter`) takes the complete id of its notice,
+`role-expired:<publication id>:<nonce>`, and writes it as both `event_id` and `dedupe_key`, whole
+within its cap, so a session's client applies the letter once by its event id and the notices of
+one publication under two nonces are two letters; it reads none of the id's parts, and the
+`Nats-Msg-Id`, which keeps the id whole, is its caller's to set. Either letter is from source
+`envoy` with the sender's whole agent subject as its `topic`, and the trace id is `KeyedEventID` of
+its event id, so one notice builds the same bytes every time. A drop's read state
+(`rolenotice.Drop.ReadState`, an open string or none) is carried as the letter's optional
+`read_state` (`listenerwire.Envelope.ReadState`): verbatim within 32 escaped bytes, the empty string
+as a present value, and as `unknown` past them. A present one adds to every reason's text but a
+refusal's that
+Envoy cannot tell whether a session read or handled the message, and the text of an expired
+message that Envoy did not start to forward then says only that its hour ended, with the session
+that holds the role now where a walk found one, never that no session held the role or that the
+holder did not take it. A lost message's text says that Envoy lost it and will not deliver it. The
+listener writes no read state, and no claim of `lost` or `recipient_refused` either: a walk that
+takes such a claim over from the drain cursor (`keptCopyClaimOf`) ends the copy for that reason
+whatever its age, keeping an `_unconfirmed` qualifier, and a cursor reason this build does not know
+falls back to expiry without the qualifier.
+
+The builder refuses no field for its length, and every body it builds stays within
+`rolenotice.MaxBody(sender)` as `json.Marshal` writes it: 4,096 bytes plus the sender's escaped
+bytes past 128. Each field it copies renders unchanged within
+its cap, measured on its escaped JSON bytes: 128 bytes for the role, the holder and the source event
+id, 256 for the key in the text and 128 for it in `source_dedupe_key`, 64 for the delivery mode and
+192 for a service notice id. Past its cap a field
+renders as its longest rune-whole prefix that leaves room, then `…~sha256:` and the first 32
+hexadecimal digits of the SHA-256 of the whole value. The line that names the message keeps the
+first line's cut at 160 runes, and names a Dispatch post only while its post id, counted at each
+place the line copies it, and the reference's owner come to at most 160 runes and 960 escaped
+bytes; past that it names the message by its event id alone, since a cut reference would point
+nowhere. A letter about a message a Legion daemon published under its own session with receipts
+asked (`rolenotice.Notice.ReportTo`, the listener's `daemonReports`) goes to that daemon's report
+subject in place of the sender's agent subject, with the sender's key in `source_dedupe_key`; the
+builder takes a report subject only where it is no wider than the agent subject, so the bound holds
+whatever the caller names. The sender is never cut: a letter whose `topic` is not the subject it
+is stored on is a
+stored forward to the listener (`storedForwardDelivery`), and the edge, `envoy-client` and the
+handover read the session from `topic` too. `rolenotice.DecodeSenderNotice` is the one decoder of a
+sender notice stored on a kept session subject: it refuses as malformed a body past `MaxBody` of the
+sender the subject names, before it reads anything else. `bus.KeptSessionSubject` refuses a session
+id that `native.ValidNativeSessionID` refuses, since no session could receive a notice stored under it.
+
+`cmd/role-notice-probe` serves the role proof's notice-meaning capture alone
+(`scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning`): no image, release or
+installation carries it, it formats nothing itself and it serves no route. It reads controlled
+facts as JSON, builds each case's letter with `rolenotice.ServiceDeadLetter` under the case's
+complete notice id, stores it on the sender's agent subject through the stored publish the
+listener sends its own dead letters through (`bus.Client.PublishStoredAck`) with that id as its
+`Nats-Msg-Id`, reads it back from the stream at the acknowledged sequence, and prints one JSON line
+for each case.
 
 Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) and a Legion daemon's own broker token
 (`daemonCaller`) may ask for a keep time of their own: `keep_for`, a Go duration of a whole number
@@ -2262,8 +2360,9 @@ event id, the role, the attempt the copy was kept for, its dedupe key, its strea
 was kept and dropped, and `forward_unconfirmed`, set when a walk claimed the copy to forward it and
 no walk confirmed that forward, so the copy may have reached the session that held the role), one
 per copy under the message id `envoy.kept-expired.<role>.<sequence>`, counted on
-`envoy_role_kept_expiry_notices_total`. Dispatch's outbox reads either end alike, since the notice
-names no reason: it keeps the event again, or records it undelivered at its third keep. The walk
+`envoy_role_kept_expiry_notices_total`. Dispatch's outbox reads either end alike, since the listener
+names no reason for either and the outbox reads no `final_reason` (below): it keeps the event
+again, or records it undelivered at its third keep. The walk
 stores the same notice for a copy of a role publish that names a Dispatch post (`dispatch_post`,
 above) and that the publish route kept, at the same two ends. Its source
 event id is `dispatch-post:<kind>:<id>`, which names the post and not an outbox event. The walk
@@ -2288,6 +2387,11 @@ and where it had taken over another walk's forward claim or its own forward may 
 stored, the cursor it writes names the copy as one whose forward may have reached the holder
 (`forward_unconfirmed` on the drain cursor, `bus.KeptRoleCursor`), which the next walk reads as
 a forward's claim, so the notice still says so.
+A walk that took over a loss's or a refusal's claim and whose notice or dead letter the bus
+refuses unsent gives the claim up the same way, and the cursor it writes names the copy with that
+claim (`released` beside `dead_letter`), which the next walk reads as the claim again: no walk can
+work a loss or a refusal out from the copy, so without it the copy would end as an expiry or be
+forwarded. `released` holds no lock, so the lane is not held for the claim window.
 The subject lies under the listener's own kept
 lane. So only a NATS user whose grant publishes every notification topic writes it: `Listener`,
 `Dispatch` (its envoy-listener runs beside envoy-dispatch), and the legacy `ListenerHost` and
@@ -2503,6 +2607,55 @@ publishes its exception, where it would otherwise be skipped as already attempte
 exceptions use core NATS with the role lane. A team topic's exception keeps JetStream, since the
 stream captures its lane. Exception topics do not produce further exception events.
 
+### Stored notices of an undelivered role message
+
+The body of the listener's exception for a role lane's forward or a followed topic's fan-out
+(`deliveryExceptionEnvelope`) is `listenerwire.RoleLaneException`, one declaration that the
+listener writes and the Legion daemon reads
+(`packages/daemon/internal/daemon/notice_exceptions.go`), so a tag that drifts on one side cannot
+decode as a zero value on the other. It names the original message (its topic, event id, summary,
+whole payload, dedupe key, source and source session), the session the forward went to, and why
+the message was not delivered, an open string: one of the listener's reasons (`delivery_failed`,
+`no_holder`, `unclaimed`, `holder_lapsed`) or a stored notice's (`expired`, `lost`,
+`recipient_refused`). Beside the reason, never inside the payload, it takes an optional
+open-string `read_state`, which the listener does not write.
+
+Two notice families lie under the listener's reserved kept prefix (`bus.KeptTopicPrefix`):
+`notifications.envoy.kept.daemon.<PROJECT>.<role>` (`bus.KeptDaemonSubject`, under
+`bus.KeptDaemonSubjectPrefix`), a notice to that project's daemon about a message to the role,
+whose body is `bus.KeptDaemonNotice`, an alias of `listenerwire.RoleLaneException`; and
+`notifications.envoy.kept.session.<project>.<sid>` (`bus.KeptSessionSubject`, under
+`bus.KeptSessionSubjectPrefix`), a notice to a session. The stream carries both, as it carries the
+whole prefix (`listenerOwnStreamLanes`), and they are the listener's own lanes: no consumer filter
+this module computes takes them, no session may register an interest reaching them, the publish
+route refuses a topic under them, and the kept-copy sweep walks neither, since it reads
+`bus.KeptRoleSubject(">")` and `bus.KeptRoleForSubjects(">")` alone (`walkKeptCopies`).
+`contracts.SubjectProject`, in Go and in `packages/contracts/src/subject-project.ts`, takes each
+family's project from the token after its kind alone, never from the role or the session, and a
+subject without both tokens names no project. No code of this module publishes on either family,
+and nothing reads the session family; the daemon of project `<P>` reads its own family through a
+durable consumer it creates on the stream itself, `legion-go-<P>-kept`, filtered on
+`notifications.envoy.kept.daemon.<P>.>`.
+
+Such a notice's id is `role-expired:<publication id>:<nonce>`, in the stored message's
+`Nats-Msg-Id` header. It is opaque: a reader applies it whole, never parsing it or dropping the
+nonce, as the daemon applies each id once (`KeptNotice`, `packages/daemon/internal/intake`), and
+the body's `dedupe_key` stays the original message's key. That holds for the daemon's
+family and for a notice to Dispatch on a role's expiry subject (`bus.KeptCopyExpiry`), whose
+listener-written notices keep their `envoy.kept-expired.<role>.<sequence>` id. A notice to a session
+is the dead letter a role service builds with `rolenotice.ServiceDeadLetter` (above), which carries
+the id as its `event_id` and its `dedupe_key`. `bus.KeptCopyExpiry` takes two optional fields:
+`final_reason` (`bus.KeptExpiryFinalReasonExpired`, `KeptExpiryFinalReasonLost`,
+`KeptExpiryFinalReasonRecipientRefused`, an open string, left out when empty), which the listener
+names only for a walk that took over another writer's claim of a loss or a refusal
+(`keptCopyFinalReason`), and `read_state` (`bus.KeptExpiryReadStateUnknown` where its writer cannot
+tell whether the message was read, as for a message it imported or recovered), which the listener
+does not write. Every reader keeps a present `read_state` verbatim, the empty string apart from an
+absent field, and no value of it shows that nobody read the message or decides an outcome.
+`packages/contracts/fixtures/role-notices/` holds the producer-written subjects, ids and bodies of
+the three (`TestWriteTheKeptDaemonNoticeFixture`, `TestWriteTheRoleExpiryNoticeFixtures`,
+`TestWriteTheRoleDeadLetterFixture`).
+
 ### Wake subjects
 
 The listener reports each wake of a released Legion pod on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
@@ -2539,7 +2692,7 @@ The send route and every listener's durable therefore store one wake of each mes
 The route derives the base from the request envelope at each answer that reports a wake: a stored send, a repeat, `404`, the delivery-mode `403`, connected-only `409` and a failed publish.
 A repeat reads no stored copy for its wake key; `requestRecord.held` identifies only the copy returned in its answer.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
-The event id of every report is made of its key (`keyedEventID`).
+The event id of every report is made of its key (`rolenotice.KeyedEventID`).
 
 Every wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
 A daemon that reads `notifications.legion.wake` alone, as every daemon does today, gets every wake.

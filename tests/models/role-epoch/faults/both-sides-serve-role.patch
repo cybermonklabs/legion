@@ -1,0 +1,11 @@
+# both-sides-serve-role: an activation commit that does not require quiescence, while the listener still serves the role, violates oneServingSide.
+--- a/tests/models/role-epoch/lease_activation.qnt
++++ b/tests/models/role-epoch/lease_activation.qnt
+@@ -62,7 +62,6 @@
+     all {
+       lease.state == "activating",
+       not(lease.activation.expired),
+-      quiet(lease),
+       grant({
+         ...now,
+         lease: { ...activeLease(holder, first), process: if (holder == "") "" else legacy.process, side: "listener", conservative: true, rev: lease.rev + 1 },

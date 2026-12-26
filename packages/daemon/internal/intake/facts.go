@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -1599,6 +1601,16 @@ const (
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
 )
+
+type KeptNotice struct {
+	ID        string
+	Exception listenerwire.RoleLaneException
+	readState *string
+}
+
+func (KeptNotice) namedIssue() (string, bool) { return "", false }
+
+func (n KeptNotice) ReadState() *string { return n.readState }
 
 type OlderPluginTask struct {
 	Issue string

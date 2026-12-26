@@ -255,21 +255,30 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
 go_source_tree(
     name = "forced_order_intake_tree",
     testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_INTAKE_SOURCES,
+    srcs = [
+        "forced-order.sh",
+        "forced-order-prepare.sh",
+    ] + _FORCED_ORDER_INTAKE_SOURCES,
 )
 
 # keep
 go_source_tree(
     name = "forced_order_linked_tree",
     testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_LINKED_SOURCES,
+    srcs = [
+        "forced-order.sh",
+        "forced-order-prepare.sh",
+    ] + _FORCED_ORDER_LINKED_SOURCES,
 )
 
 # keep
 go_source_tree(
     name = "forced_order_v2_10_29_tree",
     testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
+    srcs = [
+        "forced-order.sh",
+        "forced-order-prepare.sh",
+    ] + _FORCED_ORDER_V2_10_29_SOURCES,
 )
 
 # keep
@@ -416,6 +425,7 @@ hooked_test_binaries(
     testonly = True,
     srcs = [
         "forced-order.sh",
+        "forced-order-prepare.sh",
         ":lastseqfault_go_srcs",
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
@@ -429,6 +439,7 @@ hooked_test_binaries(
     testonly = True,
     srcs = [
         "forced-order.sh",
+        "forced-order-prepare.sh",
         ":lastseqfault_listener_go_srcs",
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",

@@ -1,5 +1,7 @@
 package intake
 
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheConsumersRunUnderTheAuthServicesDaemonGrant publishes one of the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases)
+
 import (
 	"context"
 	"encoding/base64"
@@ -18,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
@@ -104,8 +107,8 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 	return strings.Join(lines, "\n")
 }
 
-//nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
+	t.Parallel()
 	grant := natsgrant.Daemon()
 	for _, entry := range []struct {
 		direction string
@@ -140,6 +143,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	file := daemonGrantTokenFile(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	spec.Clock = clocktest.New(time.Now())
 	pool := migratedPool(t)
 	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
 	connect := func(which string) jetstream.JetStream {
@@ -156,7 +160,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 		return js
 	}
-	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
+	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project), keptConsumerName(spec.Project)}
 
 	first := connect("first")
 	if _, err := OpenConsumers(ctx, first, testpg.ForProject(pool), spec); err != nil {
@@ -176,6 +180,8 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	githubSent := publish(t, admin, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
+	notice := keptNoticeNamed(t, "expired")
+	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
 		fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
 	for _, name := range names {
@@ -209,10 +215,11 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		return Result{}, nil
 	}))
 	defer stop()
-	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 4 })
+	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 5 })
 	assertAcknowledgedThrough(t, stream, names[0], dispatchSent)
 	assertAcknowledgedThrough(t, stream, names[1], githubSent)
 	assertAcknowledgedThrough(t, stream, names[2], wakeSent)
+	assertAcknowledgedThrough(t, stream, names[3], keptSent)
 
 	caught, err := consumers.DispatchPosition(ctx)
 	if err != nil || !caught.Idle || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {

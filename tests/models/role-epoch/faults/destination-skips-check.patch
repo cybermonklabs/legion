@@ -1,11 +1,11 @@
-# destination-skips-check: a destination that commits an effect without comparing its epoch violates noFormerHolderAfterTheNewHoldersFirstCommit.
+# destination-skips-check: a destination that commits an effect without comparing epoch pairs violates noFormerHolderAfterTheNewHoldersFirstCommit.
 --- a/tests/models/role-epoch/role_epoch.qnt
 +++ b/tests/models/role-epoch/role_epoch.qnt
-@@ -339,7 +339,7 @@ module role_epoch {
-   // than the epoch it stored or than the epoch the request read, and raises the stored epoch.
+@@ -350,7 +350,7 @@
+   // epoch pair is below the pair it stored or the pair the request read, and raises the stored pair.
    action destinationCommit(d: str, r: str, q: Request): bool = {
      val prior = maxTenure(committed.get(d).get(r))
--    val accepted = q.holder.epoch >= stored.get(d).get(r) and q.holder.epoch >= q.read
+-    val accepted = pairAtLeast(holderPair(q.holder), stored.get(d).get(r)) and pairAtLeast(holderPair(q.holder), q.read)
 +    val accepted = true
      all {
        inflight.get(d).get(r).contains(q),

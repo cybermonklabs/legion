@@ -1,0 +1,12 @@
+# input-expiry-unread-over-exposure: an expiry that freezes unread for a copy at or below E violates knownUnreadIsTrue.
+--- a/tests/models/role-epoch/lease_expiry.qnt
++++ b/tests/models/role-epoch/lease_expiry.qnt
+@@ -27,7 +27,7 @@
+   // The read state an expiry or loss decision freezes: unknown when s is at or below E, legacy
+   // conservatism applies, or a lossy recovery left the publication's read state unknown.
+   pure def readStateOf(l: Lease, b: Bucket, p: str, s: int, pub: int): str =
+-    if (s <= l.projects.get(p).exposed or l.conservative or recordUncertain(b, pub)) "unknown"
++    if (l.conservative or recordUncertain(b, pub)) "unknown"
+     else "unread"
+ 
+   pure def expiredAt(l: Lease, b: Bucket, m: Mailbox, p: str, s: int, nonce: int): Lease = {

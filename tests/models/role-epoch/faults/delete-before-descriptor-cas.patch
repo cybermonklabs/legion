@@ -1,0 +1,12 @@
+# delete-before-descriptor-cas: a deletion of a compactable copy before its descriptor compare-and-set violates gapsKeepDurableEvidence.
+--- a/tests/models/role-epoch/lease_retention.qnt
++++ b/tests/models/role-epoch/lease_retention.qnt
+@@ -85,7 +85,7 @@
+     all {
+       e.present,
+       s != anchor(mailbox, e.project),
+-      covers(pr.range, s),
++      covers(pr.range, s) or s <= compactablePrefix(lease, mailbox, e.project),
+       commit({
+         ...now,
+         mailbox: { ...mailbox, entries: mailbox.entries.setBy(s, x => { ...x, present: false }) },

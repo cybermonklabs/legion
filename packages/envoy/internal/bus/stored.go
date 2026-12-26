@@ -146,11 +146,57 @@ type KeptRoleCursor struct {
 	Claiming           uint64 `json:"claiming"`
 	DeadLetter         string `json:"dead_letter,omitempty"`
 	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
+	Released           uint64 `json:"released,omitempty"`
 	EndID              string `json:"end_id,omitempty"`
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {
 	return c.Claiming != 0 && now().Sub(written) < KeptRoleClaimWindow
+}
+
+const keptRoleClaimUnconfirmed = "_unconfirmed"
+
+// KeptRoleDeadLetterClaim is the DeadLetter of a cursor that claims a copy to end it for reason:
+// the reason, qualified when the copy's forward may have reached the holder (unconfirmed), as
+// KeptRoleCursor.DeadLetterReason reads it back.
+func KeptRoleDeadLetterClaim(reason string, unconfirmed bool) string {
+	if unconfirmed {
+		return reason + keptRoleClaimUnconfirmed
+	}
+	return reason
+}
+
+// ClaimedCopy is the sequence of the copy the cursor claims: Claiming, or, on a cursor that holds
+// no claim, Released, the copy whose claim a walk gave up when the bus refused its end unsent.
+func (c KeptRoleCursor) ClaimedCopy() uint64 {
+	if c.Claiming != 0 {
+		return c.Claiming
+	}
+	return c.Released
+}
+
+// DeadLetterReason is the reason DeadLetter names, less the qualifier KeptRoleDeadLetterClaim
+// writes for a copy whose forward may have reached the holder, and whether it carries that
+// qualifier.
+func (c KeptRoleCursor) DeadLetterReason() (reason string, unconfirmed bool) {
+	return strings.CutSuffix(c.DeadLetter, keptRoleClaimUnconfirmed)
+}
+
+// KeptCopyEndsOnClaim reports whether a kept copy whose dead letter gives reason ends on the
+// cursor's claim alone, which no walk forwards: a loss or a refusal (KeptExpiryFinalReasonLost,
+// KeptExpiryFinalReasonRecipientRefused).
+func KeptCopyEndsOnClaim(reason string) bool {
+	return reason == KeptExpiryFinalReasonLost || reason == KeptExpiryFinalReasonRecipientRefused
+}
+
+// TerminalClaim is the copy the cursor claims (ClaimedCopy) to end on its claim alone
+// (KeptCopyEndsOnClaim), with or without the qualifier; it is 0 when the cursor claims no such
+// copy.
+func (c KeptRoleCursor) TerminalClaim() uint64 {
+	if reason, _ := c.DeadLetterReason(); KeptCopyEndsOnClaim(reason) {
+		return c.ClaimedCopy()
+	}
+	return 0
 }
 
 type StoredKeptRoleCursor struct {

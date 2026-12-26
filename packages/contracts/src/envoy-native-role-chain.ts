@@ -1,12 +1,23 @@
 import { formatNatsTimeStamp, JSON_SEQUENCE_MAX, parseNatsTimeStamp } from "./envoy-native-frames";
 import { RecordReader } from "./envoy-native-record-reader";
-import { isNativeSessionId } from "./envoy-native-subjects";
-import { pageTake, wholeNumberText } from "./envoy-native-text";
+import {
+  ENVOY_ROLE_MAILBOX_PREFIX,
+  isNativeSessionId,
+  isSubjectToken,
+  roleMailboxSubject,
+} from "./envoy-native-subjects";
+import { isRandomId, pageTake, wholeNumberText } from "./envoy-native-text";
 
 export const ROLE_CHAIN_PROTOCOL = 1;
-export const ROLE_CHAIN_KINDS = ["chain"] as const;
+export const ROLE_CHAIN_KINDS = ["chain", "sweep_watermark"] as const;
 export type RoleChainKind = (typeof ROLE_CHAIN_KINDS)[number];
-export const ROLE_CHAIN_OUTCOMES = ["page", "restart", "unavailable", "refused"] as const;
+export const ROLE_CHAIN_OUTCOMES = [
+  "page",
+  "restart",
+  "watermark",
+  "unavailable",
+  "refused",
+] as const;
 export type RoleChainOutcome = (typeof ROLE_CHAIN_OUTCOMES)[number];
 export const ROLE_CHAIN_REFUSAL_REASONS = [
   "malformed",
@@ -30,11 +41,13 @@ const PAGE_TAIL = `],"continuation":`;
 export const ROLE_CHAIN_PAGE_METADATA_MAX_BYTES =
   PAGE_HEAD.length + PAGE_TAIL.length + ROLE_CHAIN_CONTINUATION_MAX_BYTES + '""}'.length;
 
-export interface RoleChainRequest {
-  readonly kind: RoleChainKind;
-  readonly session: string;
-  readonly continuation: string | null;
-}
+export type RoleChainRequest =
+  | {
+      readonly kind: "chain";
+      readonly session: string;
+      readonly continuation: string | null;
+    }
+  | { readonly kind: "sweep_watermark"; readonly role: string; readonly subject: string };
 
 export interface RoleChainRow {
   readonly successor: string;
@@ -50,6 +63,7 @@ export type RoleChainAnswer =
       readonly continuation: string | null;
     }
   | { readonly outcome: "restart" }
+  | { readonly outcome: "watermark"; readonly stream_id: string; readonly sequence: number }
   | { readonly outcome: "unavailable"; readonly retry_after_ms: number }
   | { readonly outcome: "refused"; readonly reason: string };
 
@@ -66,6 +80,7 @@ export class RoleChainRequestError extends Error {
 const REQUEST = "role chain request";
 const ANSWER = "role chain answer";
 const CHAIN_FIELDS = ["protocol", "kind", "session", "continuation"] as const;
+const SWEEP_WATERMARK_FIELDS = ["protocol", "kind", "role", "subject"] as const;
 
 function readContinuation(reader: RecordReader): string | null {
   return reader.isNull("continuation")
@@ -85,6 +100,15 @@ function stage<T>(reason: RoleChainRefusalReason, read: () => T): T {
   }
 }
 
+function isRoleMailboxOf(subject: string, role: string): boolean {
+  const project = subject.slice(ENVOY_ROLE_MAILBOX_PREFIX.length).split(".", 1)[0] ?? "";
+  try {
+    return roleMailboxSubject(project, role) === subject;
+  } catch {
+    return false;
+  }
+}
+
 export function decodeRoleChainRequest(body: string | Uint8Array): RoleChainRequest {
   const reader = stage("malformed", () =>
     RecordReader.parse(REQUEST, body, ROLE_CHAIN_REQUEST_MAX_BYTES)
@@ -98,9 +122,22 @@ export function decodeRoleChainRequest(body: string | Uint8Array): RoleChainRequ
     throw new RoleChainRequestError("unknown_kind", `${REQUEST}: kind ${JSON.stringify(kind)}`);
   }
   return stage("malformed", () => {
+    if (kind === "sweep_watermark") {
+      reader.keys(SWEEP_WATERMARK_FIELDS);
+      const role = reader.matching("role", isSubjectToken, "one subject token");
+      return {
+        kind,
+        role,
+        subject: reader.matching(
+          "subject",
+          (subject) => isRoleMailboxOf(subject, role),
+          "a role mailbox subject of its role"
+        ),
+      };
+    }
     reader.keys(CHAIN_FIELDS);
     return {
-      kind: kind as RoleChainKind,
+      kind: "chain",
       session: reader.session("session"),
       continuation: readContinuation(reader),
     };
@@ -108,12 +145,21 @@ export function decodeRoleChainRequest(body: string | Uint8Array): RoleChainRequ
 }
 
 export function encodeRoleChainRequest(request: RoleChainRequest): string {
-  if (!(ROLE_CHAIN_KINDS as readonly string[]).includes(request.kind)) {
-    throw new TypeError(`${REQUEST}: kind ${JSON.stringify(request.kind)}`);
+  const head = `{"protocol":${ROLE_CHAIN_PROTOCOL},"kind":${JSON.stringify(request.kind)}`;
+  let text: string;
+  switch (request.kind) {
+    case "chain": {
+      const continuation =
+        request.continuation === null ? "null" : JSON.stringify(request.continuation);
+      text = `${head},"session":${JSON.stringify(request.session)},"continuation":${continuation}}`;
+      break;
+    }
+    case "sweep_watermark":
+      text = `${head},"role":${JSON.stringify(request.role)},"subject":${JSON.stringify(request.subject)}}`;
+      break;
+    default:
+      throw new TypeError(`${REQUEST}: unknown kind in ${head}`);
   }
-  const continuation =
-    request.continuation === null ? "null" : JSON.stringify(request.continuation);
-  const text = `{"protocol":${ROLE_CHAIN_PROTOCOL},"kind":${JSON.stringify(request.kind)},"session":${JSON.stringify(request.session)},"continuation":${continuation}}`;
   decodeRoleChainRequest(text);
   return text;
 }
@@ -137,7 +183,7 @@ function checkPage(
   continuation: string | null,
   request: RoleChainRequest | null
 ): void {
-  if (request === null) reader.fail("a page answers no request");
+  if (request?.kind !== "chain") reader.fail("a page answers no chain request");
   if (continuation !== null && rows.length === 0) reader.fail("a continuation beside no row");
   const named = new Set<string>();
   rows.forEach((row, i) => {
@@ -181,10 +227,19 @@ export function decodeRoleChainAnswer(
       return { outcome, rows, continuation };
     }
     case "restart":
-      if (request === null || request.continuation === null) {
+      if (request?.kind !== "chain" || request.continuation === null) {
         reader.fail("a restart answers no continued request");
       }
       return { outcome };
+    case "watermark":
+      if (request?.kind !== "sweep_watermark") {
+        reader.fail("a watermark answers no sweep_watermark request");
+      }
+      return {
+        outcome,
+        stream_id: reader.matching("stream_id", isRandomId, "32 lowercase hexadecimal characters"),
+        sequence: reader.integer("sequence"),
+      };
     case "unavailable":
       return { outcome, retry_after_ms: reader.integer("retry_after_ms", JSON_SEQUENCE_MAX, 1) };
     case "refused":
@@ -217,6 +272,9 @@ export function encodeRoleChainAnswer(
     }
     case "restart":
       text = `${head}}`;
+      break;
+    case "watermark":
+      text = `${head},"stream_id":${JSON.stringify(answer.stream_id)},"sequence":${wholeNumberText(answer.sequence, JSON_SEQUENCE_MAX)}}`;
       break;
     case "unavailable":
       text = `${head},"retry_after_ms":${wholeNumberText(answer.retry_after_ms, JSON_SEQUENCE_MAX)}}`;

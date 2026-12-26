@@ -1,0 +1,12 @@
+# pending-expiry-redecided-lost: a recovery that decides a loss for a publication whose expiry is pending violates oneDecisionPerMessage.
+--- a/tests/models/role-epoch/lease_recovery.qnt
++++ b/tests/models/role-epoch/lease_recovery.qnt
+@@ -43,7 +43,7 @@
+ 
+   // An unsettled record whose copy is gone, and that no committed decision names yet, needs a
+   // loss decision.
+-  pure def needsLoss(r: Record, pub: int, pr: Project): bool = r.state == "open"
++  pure def needsLoss(r: Record, pub: int, pr: Project): bool = r.state == "open" or pr.slot.pub == pub
+ 
+   // A publication whose record holds an expiry or a loss lacks its stored marker, though its gap
+   // is above its project's handled position and no pending decision or descriptor holds it.

@@ -1250,6 +1250,9 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 	if err != nil {
 		return false, 0, fmt.Errorf("read role %s's kept lane after %d: %w", role, after, err)
 	}
+	if next.Sequence == cursor.Cursor.TerminalClaim() {
+		return false, 0, nil
+	}
 	var head contracts.Envelope
 	if err := json.Unmarshal(next.Data, &head); err != nil {
 		return false, 0, nil

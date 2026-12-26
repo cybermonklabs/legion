@@ -1,0 +1,11 @@
+# receipt-passes-undecided-copy: a receipt that skips the stored-prefix check violates noCreditPastUndecidedCopy.
+--- a/tests/models/role-epoch/lease_receipts.qnt
++++ b/tests/models/role-epoch/lease_receipts.qnt
+@@ -104,7 +104,6 @@
+     else if (pr.slot.kind == "refused" and pr.slot.seq == s) answerOf("retry", "refusal_pending", l)
+     else if (s <= pr.handled) answerOf("success", "current", l)
+     else if (expiryCovers(pr, s)) answerOf("success", "covered", l)
+-    else if (prefixBlocked(m, pr, p, s)) answerOf("retry", "prefix", l)
+     else answerOf("success", "moved", setProject(l, p, progressed(pr, s)))
+   }
+ 

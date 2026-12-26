@@ -491,15 +491,20 @@ It discards the observations and deletes the migration record in the same transa
 
 ### The `merge-window` check run
 
-The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that may land on the default branch and that is queued, or is not a draft and is approved at any commit or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit; in a repository in check mode, a run of the approval check read at its head, or that check not read, takes the place of an approval and of reviews not read.
+The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that may land on the default branch and that is queued, or is not a draft and is approved at any commit or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit;
+in a repository in check mode, a run of the approval check read at its head, or that check not read, takes the place of an approval and of reviews not read.
 A pull request may land on the default branch where its trunk is the default branch or was not read, or where the default branch was not read (`mergewindow.window.subject`, `mayLandOnDefault`).
 In a repository whose `DISPATCH_MERGE_BOT_MODES` entry is not `off`, it posts one to the head of each open pull request that may land on the default branch and is queued or not a draft, approved or not.
-It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and five minutes after a pass at most (`mergewindow.PassInterval`); a pass is also due at the moment a repository turns unread and the window gives way on it (below).
+It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and five minutes after a pass at most (`mergewindow.PassInterval`);
+a pass is also due at the moment a repository turns unread and the window gives way on it (below).
 Each statement that inserts rows into the decision journal (`merge_window_events`, below) notifies `dispatch_merge_window`, so the start or end of a merge-bot group, which writes its journal rows directly, wakes it too.
-A change of an issue's results, plan, acceptance runs or design gates wakes it through `merge_window_dispatch_changes`: the change's own trigger writes a record there where the window has read a repository, that insert notifies `dispatch_merge_window`, and the evaluator's next pass takes every record and turns it into a journal row for each open pull request it touches (`merge_window_journal_claimed_dispatch_changes`, which takes the pull requests of a repository whose merge bot reads claims by those claims), so a record that touches none leaves no row.
-A pass reads every repository's snapshot, one after another, before it judges any repository: [`Evaluator.pass`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/evaluator.go) calls `Evaluator.classify` for each repository, which reads its snapshot, and only then `Evaluator.judge` for each repository that is due, which judges from that snapshot.
+A change of an issue's results, plan, acceptance runs or design gates wakes it through `merge_window_dispatch_changes`:
+the change's own trigger writes a record there where the window has read a repository, that insert notifies `dispatch_merge_window`, and the evaluator's next pass takes every record and turns it into a journal row for each open pull request it touches (`merge_window_journal_claimed_dispatch_changes`, which takes the pull requests of a repository whose merge bot reads claims by those claims), so a record that touches none leaves no row.
+A pass reads every repository's snapshot, one after another, before it judges any repository:
+[`Evaluator.pass`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/evaluator.go) calls `Evaluator.classify` for each repository, which reads its snapshot, and only then `Evaluator.judge` for each repository that is due, which judges from that snapshot.
 Each read (`delivery.Attributor.LoadWindowSnapshot`) is one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database.
-For a repository whose merge bot mode is not `off`, that read takes every open pull request that is not a draft (`delivery.Attributor.LoadEveryWindowSnapshot`), and the pass adds the merge bot's facts of the repository (`mergebot.View`): the members of its groups in flight, the heads it excluded and each pull request's revision of its issue's results, plan, acceptance runs and design gates, and of the open pull requests the gate places for that issue by explicit claims, all part of the completed input.
+For a repository whose merge bot mode is not `off`, that read takes every open pull request that is not a draft (`delivery.Attributor.LoadEveryWindowSnapshot`), and the pass adds the merge bot's facts of the repository (`mergebot.View`):
+the members of its groups in flight, the heads it excluded and each pull request's revision of its issue's results, plan, acceptance runs and design gates, and of the open pull requests the gate places for that issue by explicit claims, all part of the completed input.
 The bot and the window use the issue whose external link is the pull request's own URL.
 If no issue links the pull request, they use the issue named on a standalone `Dispatch: KEY` line in its body.
 That line names an issue only where the issue belongs to the pull request's repository.
@@ -507,26 +512,35 @@ An issue mentioned elsewhere does not count.
 If neither source names an issue, the pull request has no issue rank and the bot reads no issue checks or acceptance for it.
 If a declaration names no issue of the pull request's repository, because no issue has that key or the issue belongs to another repository, the bot leaves that pull request out without holding any other pull request, and the check gives the same answer for both keys.
 A failed issue read leaves the rank unread.
-Each read of a declaration records whether the head branch is in the pull request's own repository; a pull request event that names no head repository leaves the declaration unread until the window reads the pull request.
+Each read of a declaration records whether the head branch is in the pull request's own repository;
+a pull request event that names no head repository leaves the declaration unread until the window reads the pull request.
 An event of an issue's conversation, delivery or people's state (an ask, a comment, a message, a thread, a claim, among others) moves no revision.
-A change of the open pull requests the gate places for the issue moves it, though such a change writes no event: another pull request's `Dispatch:` line that names or stops naming the issue, a declaration that goes unread or is read again, or an owed link read.
-There a pull request holds others by its rank only while the bot would take it at its current head, and a member of a group in flight holds a conflicting pull request at any rank; the view keeps each such answer that read every fact while the pull request's facts, its base, its repository's rules and its issue's revision stay as they were (`mergebot.TakeCache`).
+A change of the open pull requests the gate places for the issue moves it, though such a change writes no event:
+another pull request's `Dispatch:` line that names or stops naming the issue, a declaration that goes unread or is read again, or an owed link read.
+There a pull request holds others by its rank only while the bot would take it at its current head, and a member of a group in flight holds a conflicting pull request at any rank;
+the view keeps each such answer that read every fact while the pull request's facts, its base, its repository's rules and its issue's revision stay as they were (`mergebot.TakeCache`).
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 It sends them subject by subject, each with every question its verdict reads, in two tiers.
 First it serves members of a group in flight, the top-ranked subjects at those members' heads, and ready pull requests the merge bot would take, in the order it may admit them.
 It takes each subject whole when it fits the remaining budget.
 It uses the budget left for the other subjects, least recently served first.
-The budget is the worker's measured pace, the answers it gave the last pass the deadline stopped (64 before any pace is known), and a first-tier subject larger than it goes to the second tier; only a second-tier subject larger than the budget left is split, taking it whole on its turn from where its last turn stopped, and a subject's turn ends with its attempt, its unanswered questions resent on its next turn.
+The budget is the worker's measured pace, the answers it gave the last pass the deadline stopped (64 before any pace is known), and a first-tier subject larger than it goes to the second tier;
+only a second-tier subject larger than the budget left is split, taking it whole on its turn from where its last turn stopped, and a subject's turn ends with its attempt, its unanswered questions resent on its next turn.
 The pass sends no request once less than the worker's five-second margin remains before its deadline.
 The evaluator also hands a judged snapshot and its evaluation to the configured [print-only merge bot](/legion/dispatch/merge-bot/).
 The hook keeps them without I/O; the bot's separate loop reads GitHub and records proposals and outcomes outside the evaluator's lease.
-Worker reads share a five-minute deadline, which each conflicts request carries: the worker answers by it every question it finished and an error for each other one, the pass keeps every answer it got, and an unanswered question leaves its subject not judged, never held by fewer holders and never given another subject's verdict at its head.
-Where the repository has a queue cap, the window gives its places once for each way the missing answers may come, each head waiting on answers taking no place or the places of any set of its subjects that may turn out free, and frees a candidate, or makes it wait, only where every way does so alike; else the candidate is not judged, as is every subject at such a head.
+Worker reads share a five-minute deadline, which each conflicts request carries:
+the worker answers by it every question it finished and an error for each other one, the pass keeps every answer it got, and an unanswered question leaves its subject not judged, never held by fewer holders and never given another subject's verdict at its head.
+Where the repository has a queue cap, the window gives its places once for each way the missing answers may come, each head waiting on answers taking no place or the places of any set of its subjects that may turn out free, and frees a candidate, or makes it wait, only where every way does so alike;
+else the candidate is not judged, as is every subject at such a head.
 With more than four subjects waiting on answers, every candidate under the cap is not judged unless the queue has a place for all of them at once.
-Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
-Outside a confirmed queue place, readiness in review mode needs a standing approval: one at the head, or one of an earlier head of the pull request, whatever commits follow it.
-The window counts an approval as GitHub counts it under rules that neither dismiss an approval on a push nor require an approval of the last push: an approving review GitHub has not dismissed counts at every later head, after an ordinary commit, a merge of the base or of another branch, a merge of three or more parents, and a rebase or force push alike.
+Answered questions are reused while their commits remain relevant;
+transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
+Outside a confirmed queue place, readiness in review mode needs a standing approval:
+one at the head, or one of an earlier head of the pull request, whatever commits follow it.
+The window counts an approval as GitHub counts it under rules that neither dismiss an approval on a push nor require an approval of the last push:
+an approving review GitHub has not dismissed counts at every later head, after an ordinary commit, a merge of the base or of another branch, a merge of three or more parents, and a rebase or force push alike.
 A review GitHub dismissed counts for nothing, and a writer's request for changes stands at every head until that writer approves or GitHub dismisses it.
 A code owner's approval counts for that owner's paths, those of the files the current head changes, so a path of another owner that a later commit adds needs that owner's approval.
 The pull request's own standing review does not depend on the conflict worker.

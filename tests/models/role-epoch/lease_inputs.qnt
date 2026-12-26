@@ -1,0 +1,254 @@
+// Native input claims with E, K and O: authority first, then handled, committed expiry and a
+// pending refusal, then one compare-and-set that keeps K at least the replaced owner's E. Native
+// attempts admit, end, or stop locally; an owner clear needs the exact current O and proof that
+// its attempt cannot commit; an authorized-cancellation receipt needs that proof for every prior
+// attempt. Legacy conservatism ends only after the exposure gate closes and boundary L is
+// captured, and a lossy rollback to a pre-claim lease leaves every unsettled record's read state
+// unknown.
+module lease_inputs {
+  import role_epoch.* from "./role_epoch"
+  import lease_log.* from "./lease_log"
+  import lease_replica.* from "./lease_replica"
+  import lease_receipts.* from "./lease_receipts"
+
+  type ClaimAnswer = { result: str, lease: Lease }
+
+  // In one claim compare-and-set: replacing a different O first keeps K at least E, then E rises
+  // to s and the new O is installed.
+  pure def claimed(pr: Project, attempt: str, who: str, s: int): Project = {
+    ...pr,
+    uncertain: if (pr.owner.attempt != "" and pr.owner.attempt != attempt) max2(pr.uncertain, pr.exposed) else pr.uncertain,
+    exposed: max2(pr.exposed, s),
+    owner: { attempt: attempt, session: who, seq: s },
+  }
+
+  pure def authorized(l: Lease, who: str, pair: Pair, p: str): bool =
+    l.state == "active" and who == l.holder and pair == l.pair and SEES.get(who).contains(p)
+
+  // The input-claim decision of attempt, bound to session who, its pair and sequence s.
+  pure def claimAnswer(l: Lease, m: Mailbox, w: World, who: str, pair: Pair, attempt: str, s: int): ClaimAnswer = {
+    val p = m.entries.get(s).project
+    val pr = l.projects.get(p)
+    val o = pr.owner
+    if (not(authorized(l, who, pair, p))) { result: "refused", lease: l }
+    else if (s <= pr.handled) { result: "handled", lease: l }
+    else if (expiryCovers(pr, s)) { result: "expired", lease: l }
+    else if (pr.slot.kind == "refused" and pr.slot.seq == s) { result: "refused", lease: l }
+    else if (o.attempt == attempt and (o.session != who or o.seq != s)) { result: "conflict", lease: l }
+    else if (o.attempt == attempt) { result: "authorized", lease: l }
+    else { result: "authorized", lease: setProject(l, p, claimed(pr, attempt, who, s)) }
+  }
+
+  // An otherwise-valid claim: authority, an unhandled and uncovered sequence, no pending refusal
+  // and no conflicting binding of the current O.
+  pure def validClaim(l: Lease, m: Mailbox, who: str, pair: Pair, attempt: str, s: int): bool = {
+    val p = m.entries.get(s).project
+    val pr = l.projects.get(p)
+    all {
+      authorized(l, who, pair, p),
+      s > pr.handled,
+      not(expiryCovers(pr, s)),
+      not(pr.slot.kind == "refused" and pr.slot.seq == s),
+      not(pr.owner.attempt == attempt and (pr.owner.session != who or pr.owner.seq != s)),
+    }
+  }
+
+  action claimInput(name: str, who: str, pair: Pair, attempt: str, s: int): bool = {
+    val a = claimAnswer(lease, mailbox, world, who, pair, attempt, s)
+    val e = mailbox.entries.get(s)
+    val bound = { session: who, pair: pair, pub: e.pub, seq: s, project: e.project, state: "authorized" }
+    commit({
+      ...now,
+      lease: a.lease,
+      world: if (a.result == "authorized" and not(world.attempts.keys().contains(attempt))) { ...world, attempts: world.attempts.put(attempt, bound) } else world,
+      outcome: {
+        ...outcomeOf(name, a.result, lease),
+        who: who, pair: pair, project: e.project, seq: s, pub: e.pub,
+        covered: expiryCovers(lease.projects.get(e.project), s),
+        valid: validClaim(lease, mailbox, who, pair, attempt, s),
+      },
+    })
+  }
+
+  // The holder's host claims the copy at s under its next attempt id.
+  action inputClaim(s: int): bool = {
+    val fresh = ATTEMPTS.select(x => not(world.attempts.keys().contains(x)))
+    all {
+      isData(mailbox, s),
+      mailbox.entries.get(s).present,
+      fresh.length() > 0,
+      claimInput("inputClaim", lease.holder, lease.pair, fresh[0], s),
+    }
+  }
+
+  // An attempt that the host still runs or admitted asks again with its immutable binding: after
+  // a lost answer, after a restart, or after O moved on.
+  action replayClaim(attempt: str): bool = {
+    val a = world.attempts.get(attempt)
+    all {
+      a.state == "authorized" or a.state == "admitted",
+      claimInput("replayClaim", a.session, a.pair, attempt, a.seq),
+    }
+  }
+
+  action attemptTo(name: str, attempt: str, before: str, after: str): bool = all {
+    world.attempts.get(attempt).state == before,
+    commit({
+      ...now,
+      world: { ...world, attempts: world.attempts.setBy(attempt, x => { ...x, state: after }) },
+      outcome: { ...outcomeOf(name, after, lease), who: world.attempts.get(attempt).session, seq: world.attempts.get(attempt).seq, pub: world.attempts.get(attempt).pub },
+    }),
+  }
+
+  // The native host durably accepts the attempt's input.
+  action nativeAdmit(attempt: str): bool = attemptTo("nativeAdmit", attempt, "authorized", "admitted")
+
+  // The attempt joined without admission, or is otherwise proved unable to commit.
+  action nativeEnd(attempt: str): bool = attemptTo("nativeEnd", attempt, "authorized", "ended")
+
+  // A targeted local stop of session who: its role outcome is unknown.
+  action localStop(who: str): bool = {
+    val running = world.attempts.keys().filter(x => world.attempts.get(x).session == who and world.attempts.get(x).state == "authorized")
+    all {
+      running != Set(),
+      commit({
+        ...now,
+        world: { ...world, attempts: world.attempts.keys().mapBy(x => if (running.contains(x)) { ...world.attempts.get(x), state: "stopped" } else world.attempts.get(x)) },
+        outcome: { ...outcomeOf("localStop", "stopped", lease), who: who },
+      }),
+    }
+  }
+
+  // The proof an owner clear carries for its attempt: "join" once it cannot commit, "timeout" while
+  // it may still commit, "admitted" once it committed.
+  pure def proofOf(x: Attempt): str = if (x.state == "ended") "join" else if (x.state == "admitted") "admitted" else "timeout"
+
+  // An owner clear of attempt: the exact current O and a join proof, then E falls to the greater
+  // of the handled position, the floor and K, and O is removed.
+  action clearOwner(attempt: str): bool = {
+    val x = world.attempts.get(attempt)
+    val pr = lease.projects.get(x.project)
+    val proof = proofOf(x)
+    val cleared = all {
+      authorized(lease, x.session, x.pair, x.project),
+      pr.owner.attempt == attempt,
+      proof == "join",
+    }
+    commit({
+      ...now,
+      lease: if (cleared) setProject(lease, x.project, { ...pr, exposed: max2(max2(pr.handled, pr.floor), pr.uncertain), owner: NO_OWNER }) else lease,
+      outcome: { ...outcomeOf("clearOwner", if (cleared) "cleared" else "refused", lease), who: x.session, pair: x.pair, project: x.project, seq: x.seq, pub: x.pub },
+    })
+  }
+
+  // The proofs an authorized-cancellation receipt for s can carry: "all" when every attempt on s
+  // cannot commit, "current" when the current O's attempt on s cannot, "stop" after a local stop.
+  pure def proofsFor(w: World, pr: Project, s: int): Set[str] = {
+    val on = w.attempts.keys().filter(x => w.attempts.get(x).seq == s)
+    Set(
+      if (on.forall(x => w.attempts.get(x).state == "ended")) "all" else "",
+      if (pr.owner.seq == s and pr.owner.attempt != "" and w.attempts.get(pr.owner.attempt).state == "ended") "current" else "",
+      if (on.exists(x => w.attempts.get(x).state == "stopped")) "stop" else "",
+    ).exclude(Set(""))
+  }
+
+  // The cancellation proof the receipt accepts: every prior possible attempt cannot commit.
+  pure def cancellationProved(proof: str): bool = proof == "all"
+
+  // The holder's authorized-cancellation receipt for the input at s.
+  action cancelReceipt(s: int, proof: str): bool = {
+    val p = mailbox.entries.get(s).project
+    all {
+      isData(mailbox, s),
+      proofsFor(world, lease.projects.get(p), s).contains(proof),
+      if (cancellationProved(proof)) receiptOf("cancelReceipt", lease.holder, lease.pair, s, "cancelled")
+      else commit({ ...now, outcome: { ...outcomeOf("cancelReceipt", "refused", lease), who: lease.holder, pair: lease.pair, project: p, seq: s } }),
+    }
+  }
+
+  // The admitted attempt's session sends its handled receipt with the pair it claimed under.
+  action completeAttempt(attempt: str): bool = {
+    val x = world.attempts.get(attempt)
+    all {
+      x.state == "admitted",
+      receiptOf("completeAttempt", x.session, x.pair, x.seq, "handled"),
+    }
+  }
+
+  // A legacy path shows the copy at s while the role's old exposure gate is open.
+  action legacyExpose(s: int): bool = all {
+    lease.conservative,
+    world.gate == "open",
+    isData(mailbox, s),
+    commit({ ...now, world: { ...world, exposed: world.exposed.union(Set(s)) }, outcome: { ...outcomeOf("legacyExpose", "shown", lease), seq: s } }),
+  }
+
+  // The old exposure gate closes and every registered issuer drains.
+  action closeGate: bool = all {
+    world.gate == "open",
+    commit({ ...now, world: { ...world, gate: "closed" }, outcome: outcomeOf("closeGate", "closed", lease) }),
+  }
+
+  // The leader's boundary L is captured after the gate closed.
+  action captureBoundary: bool = all {
+    lease.conservative,
+    world.gate == "closed",
+    lease.boundary == 0,
+    commit({ ...now, lease: { ...lease, boundary: mailbox.tail, rev: lease.rev + 1 }, outcome: { ...outcomeOf("captureBoundary", "captured", lease), seq: mailbox.tail } }),
+  }
+
+  // Legacy conservatism ends: each project's E and K keep at least the captured L first.
+  action endConservatism: bool = all {
+    lease.conservative,
+    lease.boundary > 0,
+    commit({
+      ...now,
+      lease: { ...lease, conservative: false, projects: lease.projects.keys().mapBy(p => {
+        val pr = lease.projects.get(p)
+        { ...pr, exposed: max2(pr.exposed, lease.boundary), uncertain: max2(pr.uncertain, lease.boundary) }
+      }), rev: lease.rev + 1 },
+      outcome: { ...outcomeOf("endConservatism", "ended", lease), seq: lease.boundary },
+    }),
+  }
+
+  // A lossy rollback puts back the lease from before its input claims, under the next generation.
+  // The decisions that the newer lease state held are lost with it, so every record the restored
+  // lease does not settle is open again, with unknown read state.
+  action restorePreClaim: bool = {
+    val back = world.snapshot.lease
+    all {
+      lease.state == "active",
+      grant({
+        ...now,
+        lease: { ...back, pair: { generation: lease.pair.generation + 1, count: back.pair.count }, rev: lease.rev + 1 },
+        bucket: { ...bucket, records: bucket.records.keys().mapBy(pub => {
+          val r = bucket.records.get(pub)
+          val pr = back.projects.get(r.project)
+          if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open", uncertain: true }
+        }) },
+        ledger: { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(world.snapshot.decisions) },
+        outcome: outcomeOf("restorePreClaim", "restored", lease),
+      }),
+    }
+  }
+
+  action inputStep = any {
+    nondet seq = mailbox.entries.keys().oneOf()
+    inputClaim(seq),
+    nondet attempt = world.attempts.keys().oneOf()
+    any { replayClaim(attempt), nativeAdmit(attempt), nativeEnd(attempt), clearOwner(attempt), completeAttempt(attempt) },
+    nondet who = LEASE_SESSIONS.oneOf()
+    localStop(who),
+    nondet seq = mailbox.entries.keys().oneOf()
+    nondet proof = Set("all", "current", "stop").oneOf()
+    cancelReceipt(seq, proof),
+  }
+
+  action exposureStep = any {
+    nondet seq = mailbox.entries.keys().oneOf()
+    any { legacyExpose(seq), inputClaim(seq) },
+    any { closeGate, captureBoundary, endConservatism, restorePreClaim },
+    nondet attempt = world.attempts.keys().oneOf()
+    nativeAdmit(attempt),
+  }
+}

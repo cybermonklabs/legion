@@ -1,8 +1,11 @@
 package intake
 
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable publishes one of the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeNamed)
+
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -170,6 +174,56 @@ func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 	defer runConsumers(t, consumers, alwaysFails)()
 	if given := waitGivenUp(t, pool, dispatch, sent.Sequence); given.GiveUpReason != record.GiveUpConsumerMovedPast || given.Deliveries != 1 {
 		t.Fatalf("the record = %+v, want it given up at its one delivery because its consumer moved past it", given)
+	}
+}
+
+func TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
+	stop := startConsume(t, js, spec, pool, alwaysFails)
+	notice := keptNoticeNamed(t, "expired")
+	ready := envelopeJSON(t, "listener-ready-sweep", "envoy", fmt.Sprintf(`{"kind":%q,"session":"session-sweep","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli()))
+	failing := map[string]uint64{
+		dispatchConsumerName(spec.Project): publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence,
+		githubConsumerName(spec.Project):   publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1)).Sequence,
+		WakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
+		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body)).Sequence,
+	}
+	for logical, seq := range failing {
+		waitOpenFailures(t, pool, logical, seq)
+	}
+	stop()
+
+	for logical, seq := range failing {
+		current := currentName(t, pool, logical)
+		config := consumerInfo(t, stream, current).Config
+		if err := stream.DeleteConsumer(ctx, current); err != nil {
+			t.Fatalf("delete %s, the current of %s: %v", current, logical, err)
+		}
+		config.DeliverPolicy = jetstream.DeliverNewPolicy
+		if _, err := stream.CreateConsumer(ctx, config); err != nil {
+			t.Fatalf("make %s again at the next message: %v", current, err)
+		}
+		waitAckFloor(t, stream, current, seq)
+		if heldInfo(t, stream, logical) != nil {
+			t.Fatalf("the stream holds a consumer named %s, the fixed name, after the cutover", logical)
+		}
+	}
+
+	consumers := openIntake(t, js, pool, spec)
+	consumers.sweepEvery = 100 * time.Millisecond
+	defer runConsumers(t, consumers, alwaysFails)()
+	for _, logical := range fixedNames(spec.Project) {
+		t.Run(logical, func(t *testing.T) {
+			if given := waitGivenUp(t, pool, logical, failing[logical]); given.GiveUpReason != record.GiveUpConsumerMovedPast {
+				t.Fatalf("the record of %s's message %d = %+v, want it given up by Run's sweep because its current moved past it", logical, failing[logical], given)
+			}
+		})
 	}
 }
 

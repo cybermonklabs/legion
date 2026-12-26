@@ -1,0 +1,12 @@
+# recovery-serves-before-loss-marker: a recovery that serves before the lost marker of a pending expiry whose copy is gone is stored, because it counts no evidence due for an expiry, violates gapBeforeLaterMail.
+--- a/tests/models/role-epoch/lease_recovery.qnt
++++ b/tests/models/role-epoch/lease_recovery.qnt
+@@ -36,7 +36,7 @@
+   // A pending expiry or recipient refusal whose copy the current history lacks, and whose sequence
+   // names no current-history lost marker of its publication.
+   pure def slotNeedsEvidence(m: Mailbox, sl: Slot): bool = all {
+-    sl.kind == "expired" or sl.kind == "refused",
++    sl.kind == "refused",
+     seqOf(m, sl.pub) == 0,
+     not(hasEntry(m, sl.seq) and m.entries.get(sl.seq).kind == "loss" and m.entries.get(sl.seq).pub == sl.pub),
+   }

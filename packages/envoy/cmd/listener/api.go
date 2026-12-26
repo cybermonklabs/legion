@@ -86,8 +86,9 @@ func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry 
 
 type roleSetResponse struct {
 	store.Interest
-	HolderEpoch uint64   `json:"holder_epoch,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
+	HolderEpoch      uint64   `json:"holder_epoch,omitempty"`
+	HolderGeneration *uint64  `json:"holder_generation,omitempty"`
+	Warnings         []string `json:"warnings,omitempty"`
 }
 
 const unwiredRepositoryWarningTimeout = 750 * time.Millisecond
@@ -675,7 +676,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
 				return
 			}
-			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
+			stampClaimEpoch(&item, holderEpoch)
 		}
 		target, recipientState, err := liveSessionEntry(ctx, d.clk(), d.sessions, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone, d.sessions.Refresh)
 		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, target, err); confErr != nil {

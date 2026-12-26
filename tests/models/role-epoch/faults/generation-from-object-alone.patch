@@ -1,0 +1,12 @@
+# generation-from-object-alone: a move whose first step takes its generation from the object alone, without the bucket's keys or stamp, serves a rolled-back generation and violates leaseEpochNeverRepeatsOrFalls.
+--- a/tests/models/role-epoch/lease_generation.qnt
++++ b/tests/models/role-epoch/lease_generation.qnt
+@@ -63,7 +63,7 @@
+   // stamp.
+   action moveBegin: bool = {
+     val o = world.object
+-    val highest = maxOf(namedGenerations(bucket).exclude(Set(o.generation)))
++    val highest = 0
+     val raise = highest >= o.generation or o.from == 0
+     val g = if (raise) max2(o.generation, highest + 1) else o.generation
+     val o2 = if (raise) { ...o, generation: g, from: moveSource(bucket, g) } else o

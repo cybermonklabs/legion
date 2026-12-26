@@ -3005,7 +3005,7 @@ func deliveryExceptionsFor(t *testing.T, client *bus.Client, exceptions <-chan *
 	t.Helper()
 	var reasons []string
 	for _, envelope := range exceptionFramesThroughMarker(t, client, exceptions, topic) {
-		var payload deliveryExceptionPayload
+		var payload listenerwire.RoleLaneException
 		if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
 			t.Fatalf("decode the exception payload on %s: %v", envelope.Topic, err)
 		}

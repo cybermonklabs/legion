@@ -1,0 +1,590 @@
+package rolelease_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+type s3Forward struct {
+	s3Impl
+	start    func(uint64, time.Time, *rolelease.ForwardRead) (*rolelease.Batch, error)
+	rebuild  func(rolelease.ForwardRebuild) (rolelease.ForwardRecord, rolelease.Batch, error)
+	switchTo func(rolelease.ForwardRead, time.Time, string) (rolelease.Batch, error)
+}
+
+func realForward() s3Forward {
+	return s3Forward{s3Impl: realS3(), start: rolelease.StartForward, rebuild: rolelease.RebuildForward, switchTo: rolelease.SwitchForward}
+}
+
+func fwdWith(base s3Forward, change func(*s3Forward)) s3Forward {
+	change(&base)
+	return base
+}
+
+const s3Evidence1 = "deploy:dispatch@c0ffee"
+
+func (w *s3World) switchForward(ctx context.Context, f s3Forward, generation uint64, at time.Time, evidence string) error {
+	read := w.forwardRead(generation)
+	if read == nil {
+		return fmt.Errorf("fwd.%d is absent", generation)
+	}
+	batch, err := f.switchTo(*read, at, evidence)
+	if err != nil {
+		return err
+	}
+	return w.apply(ctx, batch)
+}
+
+func (w *s3World) terminal(ctx context.Context, key, path string, duplicateAt *time.Time) (*rolelease.Batch, error) {
+	info, _ := rolelease.ParseKey(key)
+	_, read, err := w.record(key)
+	if err != nil {
+		return nil, err
+	}
+	fwd := w.forwardRead(info.Generation)
+	at := time.Now().UTC()
+	copy := rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: 50, StoredAt: at, KeepUntil: at.Add(72 * time.Hour)}
+	move := func(d rolelease.MoveDecision) (*rolelease.Batch, error) {
+		d.ActivationID = recActivation
+		return w.impl.applyMoveSend(key, read, rolelease.MoveApply{Decision: d, Forward: fwd})
+	}
+	var batch *rolelease.Batch
+	switch path {
+	case "own-copy":
+		batch, err = w.impl.settleOwnCopy(key, read, rolelease.StoredCopy{StreamID: copy.StreamID, Sequence: copy.Sequence, StoredAt: copy.StoredAt}, fwd, duplicateAt)
+	case "repeat", "foreign-duplicate":
+		kind := rolelease.BindingRepeat
+		if path == "foreign-duplicate" {
+			kind = rolelease.BindingForeignDuplicate
+		}
+		batch, err = w.impl.settleBinding(key, read, rolelease.FenceBinding{Digest: recDigest, Kind: kind, Copy: &copy}, fwd, duplicateAt)
+	case "refused":
+		batch, err = w.impl.settleBinding(key, read, *s3Bound(rolelease.BindingRefused, 0), fwd, duplicateAt)
+	case "move-stored":
+		batch, err = move(rolelease.MoveDecision{Stored: &rolelease.StoredCopy{StreamID: copy.StreamID, Sequence: copy.Sequence, StoredAt: copy.StoredAt}})
+	case "move-canonical":
+		batch, err = move(rolelease.MoveDecision{Canonical: rolelease.ModeOrdinary})
+	case "move-lost":
+		batch, err = move(rolelease.MoveDecision{Lost: true})
+	default:
+		return nil, fmt.Errorf("no terminal path %q", path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return batch, w.applyOptional(ctx, batch)
+}
+
+var s3TerminalPaths = []string{"own-copy", "repeat", "foreign-duplicate", "refused", "move-stored", "move-canonical", "move-lost"}
+
+func TestLegacyForwardBarrierDecisionsAreConservative(t *testing.T) {
+	real := realForward()
+	rows := []recRow[s3Forward]{
+		{"F1", func(f s3Forward) error {
+			return s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+				refused, err := f.start(s3Gen, time.Now().UTC(), nil)
+				if err != nil || refused == nil {
+					return fmt.Errorf("the first serving attempt wrote %v: %v", refused, err)
+				}
+				if class, kinds := refused.Describe(); class != "" || !slices.Equal(kinds, []rolelease.WriteKind{rolelease.WriteForwardStart}) {
+					return fmt.Errorf("the creation of fwd.%d describes itself as %q %v, want a forward start outside the registry, with no class", s3Gen, class, kinds)
+				}
+				w.leases.SetMaxBytes(w.leases.StoredBytes() + 1)
+				if err := w.apply(ctx, *refused); !errors.Is(err, rolelease.ErrStoreFull) || w.forwardRead(s3Gen) != nil {
+					return fmt.Errorf("a full store answers the creation %v and leaves %v; want it refused with nothing stored", err, w.forwardRead(s3Gen))
+				}
+				w.leases.SetMaxBytes(0)
+				synctest.Sleep(time.Minute)
+				start := time.Now().UTC()
+				first, err := f.start(s3Gen, start, w.forwardRead(s3Gen))
+				if err != nil || first == nil {
+					return fmt.Errorf("the serving attempt after the refused creation wrote %v: %v", first, err)
+				}
+				if err := w.apply(ctx, *first); err != nil {
+					return err
+				}
+				again, err := f.start(s3Gen, start.Add(time.Minute), w.forwardRead(s3Gen))
+				record := w.forwardRead(s3Gen).Record
+				early := w.switchForward(ctx, f, s3Gen, start.Add(71*time.Hour), s3Evidence1)
+				synctest.Sleep(time.Hour)
+				later := time.Now().UTC()
+				second, err2 := f.start(s3Gen+1, later, w.forwardRead(s3Gen+1))
+				if err2 != nil || second == nil {
+					return fmt.Errorf("a later generation's first serving attempt wrote %v: %v", second, err2)
+				}
+				if err := w.apply(ctx, *second); err != nil {
+					return err
+				}
+				next := w.forwardRead(s3Gen + 1)
+				onTime := w.switchForward(ctx, f, s3Gen, start.Add(72*time.Hour), s3Evidence1)
+				return s3Check(err,
+					s3Expect(again == nil, "a second serving attempt wrote %v", again),
+					s3Expect(record.Barrier.Equal(start) && record.Outstanding == 0 && !record.Switched(), "the first attempt created %+v", record),
+					s3Expect(errors.Is(early, rolelease.ErrSwitchRefused), "a switch 71 hours after the start answered %v", early),
+					s3Expect(next != nil && next.Record.Barrier.Equal(later) && next.Record.Outstanding == 0, "the later generation's record is %+v", next),
+					onTime)
+			})
+		}},
+		{"F2", func(f s3Forward) error { return s3F2(f) }},
+		{"F3", func(f s3Forward) error {
+			return s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+				old := time.Now().UTC()
+				synctest.Sleep(10 * time.Hour)
+				recovery := time.Now().UTC()
+				_, batch, err := f.rebuild(rolelease.ForwardRebuild{Generation: s3Gen, Source: &rolelease.ForwardRecord{Generation: s3Gen - 1, Barrier: old}, Lossy: true, RecoveryStart: recovery})
+				if err != nil {
+					return err
+				}
+				if err := w.apply(ctx, batch); err != nil {
+					return err
+				}
+				early := w.switchForward(ctx, f, s3Gen, old.Add(72*time.Hour), s3Evidence1)
+				onTime := w.switchForward(ctx, f, s3Gen, recovery.Add(72*time.Hour), s3Evidence1)
+				return s3Check(s3Expect(errors.Is(early, rolelease.ErrSwitchRefused), "a switch 72 hours after the restored barrier answered %v", early), onTime)
+			})
+		}},
+		{"F4", func(f s3Forward) error {
+			return s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+				recovery := time.Now().UTC()
+				record, batch, err := f.rebuild(rolelease.ForwardRebuild{Generation: s3Gen, Outstanding: 1, Lossy: true, RecoveryStart: recovery})
+				if err != nil {
+					return err
+				}
+				if err := w.apply(ctx, batch); err != nil {
+					return err
+				}
+				if err := w.openAction(ctx, s3Key(1), "pub-1", rolelease.ActionForward, rolelease.CallerSession); err != nil {
+					return err
+				}
+				action, _, _ := w.record(s3Key(1))
+				early := w.switchForward(ctx, f, s3Gen, recovery.Add(71*time.Hour), s3Evidence1)
+				return s3Check(
+					s3Expect(record.Barrier.Equal(recovery) && !record.Switched() && record.Outstanding == 1, "the recovery created %+v", record),
+					s3Expect(action.Action.IDForm == rolelease.ForwardIDLegacy, "a forward after the recovery took the %s form", action.Action.IDForm),
+					s3Expect(errors.Is(early, rolelease.ErrSwitchRefused), "an early switch answered %v", early))
+			})
+		}},
+		{"F5", func(f s3Forward) error {
+			var errs []error
+			for _, stale := range []uint64{5, 0} {
+				errs = append(errs, s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+					if err := w.startForward(ctx, s3Gen); err != nil {
+						return err
+					}
+					barrier := w.forwardRead(s3Gen).Record.Barrier
+					keys := []string{s3Key(1), s3Key(2)}
+					for n, key := range keys {
+						if err := w.openAction(ctx, key, fmt.Sprintf("pub-%d", n+1), rolelease.ActionForward, rolelease.CallerSession); err != nil {
+							return err
+						}
+					}
+					source := w.forwardRead(s3Gen).Record
+					source.Outstanding = stale
+					var moved []string
+					for _, key := range keys {
+						e, _ := w.leases.Peek(key)
+						copied, value, _, err := rolelease.CopyRecordToGeneration(key, e.Value, s3Gen+1)
+						if err != nil {
+							return err
+						}
+						w.leases.Put(copied, value)
+						moved = append(moved, copied)
+					}
+					_, batch, err := f.rebuild(rolelease.ForwardRebuild{Generation: s3Gen + 1, Source: &source, Outstanding: uint64(len(moved)), RecoveryStart: time.Now().UTC()})
+					if err != nil {
+						return err
+					}
+					if err := w.apply(ctx, batch); err != nil {
+						return err
+					}
+					synctest.Sleep(72 * time.Hour)
+					early := w.switchForward(ctx, f, s3Gen+1, time.Now().UTC(), s3Evidence1)
+					for _, key := range moved {
+						if _, err := w.terminal(ctx, key, "own-copy", nil); err != nil {
+							return err
+						}
+					}
+					after := w.forwardRead(s3Gen + 1).Record
+					onTime := w.switchForward(ctx, f, s3Gen+1, time.Now().UTC(), s3Evidence1)
+					return s3Check(
+						s3Expect(errors.Is(early, rolelease.ErrSwitchRefused), "with a stored count of %d the switch before the copied actions completed answered %v", stale, early),
+						s3Expect(after.Outstanding == 0 && after.Barrier.Equal(barrier), "completing the copied actions left %+v", after),
+						onTime)
+				}))
+			}
+			errs = append(errs, s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+				barrier := time.Now().UTC()
+				switched := rolelease.ForwardRecord{Generation: s3Gen, Barrier: barrier, Evidence: s3Evidence1, SwitchedAt: barrier.Add(73 * time.Hour)}
+				record, _, err := f.rebuild(rolelease.ForwardRebuild{Generation: s3Gen + 1, Source: &switched, RecoveryStart: barrier.Add(80 * time.Hour)})
+				return s3Check(err, s3Expect(record.Switched() && record.SwitchedAt.Equal(switched.SwitchedAt) && record.Evidence == s3Evidence1 && record.Barrier.Equal(barrier), "the move kept %+v of the switched record", record))
+			}))
+			return s3Check(errs...)
+		}},
+		{"F6", func(f s3Forward) error {
+			var errs []error
+			for _, creationFirst := range []bool{true, false} {
+				errs = append(errs, s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+					if err := w.startForward(ctx, s3Gen); err != nil {
+						return err
+					}
+					barrier := w.forwardRead(s3Gen).Record.Barrier
+					synctest.Sleep(72 * time.Hour)
+					read := w.forwardRead(s3Gen)
+					_, creation, err := w.impl.admitAction(s3Key(1), s3Legacy("pub-1", rolelease.ActionForward), read)
+					if err != nil {
+						return err
+					}
+					switchBatch, err := f.switchTo(*read, time.Now().UTC(), s3Evidence1)
+					if err != nil {
+						return err
+					}
+					first, second := creation, switchBatch
+					if !creationFirst {
+						first, second = switchBatch, creation
+					}
+					if err := w.apply(ctx, first); err != nil {
+						return err
+					}
+					lost := w.apply(ctx, second)
+					var retried error
+					if creationFirst {
+						retried = w.switchForward(ctx, f, s3Gen, time.Now().UTC(), s3Evidence1)
+					} else {
+						retried = w.openAction(ctx, s3Key(1), "pub-1", rolelease.ActionForward, rolelease.CallerSession)
+					}
+					record := w.forwardRead(s3Gen).Record
+					action, _, _ := w.record(s3Key(1))
+					errs := []error{s3Expect(errors.Is(lost, rolelease.ErrConditionFailed), "the second write on the same forward revision answered %v", lost)}
+					if creationFirst {
+						return s3Check(append(errs, s3Expect(errors.Is(retried, rolelease.ErrSwitchRefused) && !record.Switched() && record.Outstanding == 1, "a switch over an outstanding action answered %v over %+v", retried, record))...)
+					}
+					return s3Check(append(errs, retried,
+						s3Expect(record.Switched() && record.Outstanding == 0 && action.Action.IDForm == rolelease.ForwardIDPrefixed, "after the switch the creation took %s over %+v", action.Action.IDForm, record),
+						s3Expect(!record.SwitchedAt.Before(barrier.Add(rolelease.ForwardSwitchWait)), "the switch came at %s", record.SwitchedAt))...)
+				}))
+			}
+			errs = append(errs, s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+				if err := w.startForward(ctx, s3Gen); err != nil {
+					return err
+				}
+				barrier := w.forwardRead(s3Gen).Record.Barrier
+				noEvidence := w.switchForward(ctx, f, s3Gen, barrier.Add(73*time.Hour), "")
+				tooEarly := w.switchForward(ctx, f, s3Gen, barrier.Add(72*time.Hour-time.Millisecond), s3Evidence1)
+				return s3Check(s3Expect(errors.Is(noEvidence, rolelease.ErrSwitchRefused), "a switch without evidence answered %v", noEvidence),
+					s3Expect(errors.Is(tooEarly, rolelease.ErrSwitchRefused), "a switch 1ms before 72 hours answered %v", tooEarly))
+			}))
+			return s3Check(errs...)
+		}},
+		{"F7", func(f s3Forward) error { return s3F7(f) }},
+	}
+	faults := s3ForwardFaults(real)
+	recRunRows(t, real, rows, faults)
+}
+
+func s3F2(f s3Forward) error {
+	var errs []error
+	for _, path := range s3TerminalPaths {
+		err := s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+			if err := w.startForward(ctx, s3Gen); err != nil {
+				return err
+			}
+			key := s3Key(1)
+			if err := w.openAction(ctx, key, "pub-1", rolelease.ActionForward, rolelease.CallerSession); err != nil {
+				return err
+			}
+			if err := w.openAction(ctx, s3Key(2), "pub-2", rolelease.ActionForward, rolelease.CallerSession); err != nil {
+				return err
+			}
+			barrier := w.forwardRead(s3Gen).Record.Barrier
+			synctest.Sleep(10 * time.Hour)
+			observed := time.Now().UTC()
+			var duplicateAt *time.Time
+			want := barrier
+			if path == "own-copy" || path == "repeat" || path == "foreign-duplicate" {
+				duplicateAt, want = &observed, observed
+			}
+			racing := w.switchForward(ctx, f, s3Gen, barrier.Add(72*time.Hour), s3Evidence1)
+			w.leases.SetMaxBytes(1)
+			_, crashed := w.terminal(ctx, key, path, duplicateAt)
+			w.leases.SetMaxBytes(0)
+			open, _, _ := w.record(key)
+			outstanding := w.forwardRead(s3Gen).Record.Outstanding
+			w.leases.LoseNextAnswer()
+			if _, err := w.terminal(ctx, key, path, duplicateAt); !errors.Is(err, rolelease.ErrAnswerLost) {
+				return fmt.Errorf("the terminal batch answered %v, want its lost answer", err)
+			}
+			settled, _, _ := w.record(key)
+			duplicate, err := w.terminal(ctx, key, path, duplicateAt)
+			if err != nil {
+				return err
+			}
+			again, _, _ := w.record(key)
+			record := w.forwardRead(s3Gen).Record
+			if _, err := w.terminal(ctx, s3Key(2), "own-copy", nil); err != nil {
+				return err
+			}
+			var early error = rolelease.ErrSwitchRefused
+			if duplicateAt != nil {
+				early = w.switchForward(ctx, f, s3Gen, barrier.Add(72*time.Hour), s3Evidence1)
+			}
+			onTime := w.switchForward(ctx, f, s3Gen, want.Add(72*time.Hour), s3Evidence1)
+			return s3Check(
+				s3Expect(errors.Is(racing, rolelease.ErrSwitchRefused), "a switch beside the outstanding action answered %v", racing),
+				s3Expect(errors.Is(crashed, rolelease.ErrStoreFull) && open.State == rolelease.SendAccepting && outstanding == 2, "before its batch the action is %s with count %d (%v)", open.State, outstanding, crashed),
+				s3Expect(settled.State != rolelease.SendAccepting || settled.Converted(), "the terminal batch left %s", settled.State),
+				s3Expect(duplicate == nil && again.State == settled.State, "the duplicate completion wrote %v", duplicate),
+				s3Expect(record.Outstanding == 1 && record.Barrier.Equal(want), "the terminal path left %+v, want count 1 and barrier %s", record, want),
+				s3Expect(errors.Is(early, rolelease.ErrSwitchRefused), "the switch 72 hours after the old barrier answered %v", early),
+				onTime)
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("path %s: %w", path, err))
+		}
+	}
+	return s3Check(errs...)
+}
+
+func s3F7(f s3Forward) error {
+	var errs []error
+	errs = append(errs, s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+		if err := w.startForward(ctx, s3Gen); err != nil {
+			return err
+		}
+		stale := w.forwardRead(s3Gen)
+		if err := w.openAction(ctx, s3Key(1), "pub-1", rolelease.ActionForward, rolelease.CallerSession); err != nil {
+			return err
+		}
+		_, retried, err := w.impl.admitAction(s3Key(2), s3Legacy("pub-2", rolelease.ActionForward), stale)
+		if err != nil {
+			return err
+		}
+		if staleCreation := w.apply(ctx, retried); !errors.Is(staleCreation, rolelease.ErrConditionFailed) {
+			return fmt.Errorf("a creation on a stale forward revision answered %v", staleCreation)
+		}
+		if err := w.openAction(ctx, s3Key(2), "pub-2", rolelease.ActionForward, rolelease.CallerSession); err != nil {
+			return err
+		}
+		counted := w.forwardRead(s3Gen).Record.Outstanding
+		for _, key := range []string{s3Key(1), s3Key(2)} {
+			if _, err := w.terminal(ctx, key, "own-copy", nil); err != nil {
+				return err
+			}
+		}
+		synctest.Sleep(72 * time.Hour)
+		if err := w.switchForward(ctx, f, s3Gen, time.Now().UTC(), s3Evidence1); err != nil {
+			return err
+		}
+		if err := w.openAction(ctx, s3Key(3), "pub-3", rolelease.ActionForward, rolelease.CallerSession); err != nil {
+			return err
+		}
+		legacy, _, _ := w.record(s3Key(1))
+		prefixed, _, _ := w.record(s3Key(3))
+		w.exec.always = rolelease.ExecutionNoResponders
+		var ids []string
+		for range 2 {
+			synctest.Sleep(time.Minute)
+			if _, err := w.execute(ctx, s3Key(3), rolelease.CausePass, true); err != nil {
+				return err
+			}
+		}
+		for _, call := range w.exec.Calls() {
+			ids = append(ids, call.MsgID)
+		}
+		return s3Check(
+			s3Expect(counted == 2, "two legacy-form creations counted %d", counted),
+			s3Expect(legacy.Action.IDForm == rolelease.ForwardIDLegacy && legacy.Action.MessageID == "legacy-pub-1", "the creation before the switch recorded %s %s", legacy.Action.IDForm, legacy.Action.MessageID),
+			s3Expect(prefixed.Action.IDForm == rolelease.ForwardIDPrefixed && prefixed.Action.MessageID == "role-forward:"+recDigest, "the creation after the switch recorded %s %s", prefixed.Action.IDForm, prefixed.Action.MessageID),
+			s3Expect(len(ids) == 2 && ids[0] == prefixed.Action.MessageID && ids[1] == prefixed.Action.MessageID, "the executions went out as %v, not the recorded id", ids))
+	}))
+	for _, path := range s3TerminalPaths {
+		err := s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+			if err := w.startForward(ctx, s3Gen); err != nil {
+				return err
+			}
+			barrier := w.forwardRead(s3Gen).Record.Barrier
+			synctest.Sleep(73 * time.Hour)
+			if err := w.switchForward(ctx, f, s3Gen, time.Now().UTC(), s3Evidence1); err != nil {
+				return err
+			}
+			key := s3Key(1)
+			if err := w.openAction(ctx, key, "pub-1", rolelease.ActionForward, rolelease.CallerSession); err != nil {
+				return err
+			}
+			before, _ := w.leases.Peek(rolelease.ForwardKey(s3Gen))
+			observed := barrier.Add(30 * time.Minute)
+			if _, err := w.terminal(ctx, key, path, &observed); err != nil {
+				return err
+			}
+			if _, err := w.terminal(ctx, key, path, &observed); err != nil {
+				return err
+			}
+			after, _ := w.leases.Peek(rolelease.ForwardKey(s3Gen))
+			settled, _, _ := w.record(key)
+			return s3Check(
+				s3Expect(slices.Equal(before.Value, after.Value) && before.Revision == after.Revision, "the prefixed %s path changed fwd from %s to %s", path, before.Value, after.Value),
+				s3Expect(settled.State != rolelease.SendAccepting || settled.Converted(), "the prefixed %s path left %s", path, settled.State))
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("prefixed path %s: %w", path, err))
+		}
+	}
+	return s3Check(errs...)
+}
+
+func s3DropForwardOp(batch *rolelease.Batch, err error) (*rolelease.Batch, error) {
+	if batch == nil || err != nil {
+		return batch, err
+	}
+	b := *batch
+	b.Ops = slices.DeleteFunc(slices.Clone(b.Ops), func(op rolelease.KeyOp) bool {
+		return op.Key == rolelease.ForwardKey(s3Gen) || op.Key == rolelease.ForwardKey(s3Gen+1)
+	})
+	return &b, nil
+}
+
+func s3ForwardAdded(batch *rolelease.Batch, err error, fwd *rolelease.ForwardRead, decrement bool, at *time.Time) (*rolelease.Batch, error) {
+	if batch == nil || err != nil || fwd == nil || len(batch.Ops) > 1 {
+		return batch, err
+	}
+	next := fwd.Record
+	if decrement {
+		next.Outstanding--
+	}
+	if at != nil && at.After(next.Barrier) {
+		next.Barrier = *at
+	}
+	value, err := rolelease.EncodeForwardRecord(rolelease.ForwardKey(next.Generation), next)
+	b := *batch
+	b.Ops = append(slices.Clone(b.Ops), rolelease.UpdateOp(rolelease.ForwardKey(next.Generation), value, fwd.Revision))
+	return &b, err
+}
+
+func s3ForwardFaults(real s3Forward) []recFault[s3Forward] {
+	bypass := fwdWith(real, func(f *s3Forward) {
+		f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, fwd *rolelease.ForwardRead, at *time.Time) (*rolelease.Batch, error) {
+			return s3DropForwardOp(rolelease.SettleOwnCopy(key, read, c, fwd, at))
+		}
+		f.settleBinding = func(key string, read rolelease.Entry, b rolelease.FenceBinding, fwd *rolelease.ForwardRead, at *time.Time) (*rolelease.Batch, error) {
+			return s3DropForwardOp(rolelease.SettleBinding(key, read, b, fwd, at))
+		}
+	})
+	moveOutside := fwdWith(real, func(f *s3Forward) {
+		f.applyMoveSend = func(key string, read rolelease.Entry, a rolelease.MoveApply) (*rolelease.Batch, error) {
+			return s3DropForwardOp(rolelease.ApplyMoveSend(key, read, a))
+		}
+	})
+	copyStoredCount := fwdWith(real, func(f *s3Forward) {
+		f.rebuild = func(r rolelease.ForwardRebuild) (rolelease.ForwardRecord, rolelease.Batch, error) {
+			if r.Source != nil && !r.Source.Switched() {
+				r.Outstanding = r.Source.Outstanding
+			}
+			return rolelease.RebuildForward(r)
+		}
+	})
+	return []recFault[s3Forward]{
+		{"barrier-before-the-first-attempt", "F1", fwdWith(real, func(f *s3Forward) {
+			f.start = func(g uint64, at time.Time, existing *rolelease.ForwardRead) (*rolelease.Batch, error) {
+				return rolelease.StartForward(g, at.Add(-24*time.Hour), existing)
+			}
+		})},
+		{"record-only-the-first-generation", "F1", fwdWith(real, func(f *s3Forward) {
+			f.start = func(g uint64, at time.Time, existing *rolelease.ForwardRead) (*rolelease.Batch, error) {
+				if g != s3Gen {
+					return nil, nil
+				}
+				return rolelease.StartForward(g, at, existing)
+			}
+		})},
+		{"bypass-the-terminal-batch", "F2", bypass},
+		{"apply-a-move-decision-outside-the-batch", "F2", moveOutside},
+		{"ignore-the-verified-duplicate", "F2", fwdWith(real, func(f *s3Forward) {
+			f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, fwd *rolelease.ForwardRead, _ *time.Time) (*rolelease.Batch, error) {
+				return rolelease.SettleOwnCopy(key, read, c, fwd, nil)
+			}
+			f.settleBinding = func(key string, read rolelease.Entry, b rolelease.FenceBinding, fwd *rolelease.ForwardRead, _ *time.Time) (*rolelease.Batch, error) {
+				return rolelease.SettleBinding(key, read, b, fwd, nil)
+			}
+		})},
+		{"decrement-on-a-duplicate-completion", "F2", fwdWith(real, func(f *s3Forward) {
+			f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, fwd *rolelease.ForwardRead, at *time.Time) (*rolelease.Batch, error) {
+				batch, err := rolelease.SettleOwnCopy(key, read, c, fwd, at)
+				if batch != nil || err != nil || fwd == nil || fwd.Record.Outstanding == 0 {
+					return batch, err
+				}
+				next := fwd.Record
+				next.Outstanding--
+				value, err := rolelease.EncodeForwardRecord(rolelease.ForwardKey(s3Gen), next)
+				b := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteForwardTransition}, rolelease.UpdateOp(rolelease.ForwardKey(s3Gen), value, fwd.Revision))
+				return &b, err
+			}
+		})},
+		{"keep-the-restored-barrier", "F3", fwdWith(real, func(f *s3Forward) {
+			f.rebuild = func(r rolelease.ForwardRebuild) (rolelease.ForwardRecord, rolelease.Batch, error) {
+				r.Lossy = false
+				return rolelease.RebuildForward(r)
+			}
+		})},
+		{"start-a-missing-record-at-an-old-time", "F4", fwdWith(real, func(f *s3Forward) {
+			f.rebuild = func(r rolelease.ForwardRebuild) (rolelease.ForwardRecord, rolelease.Batch, error) {
+				r.RecoveryStart = r.RecoveryStart.Add(-72 * time.Hour)
+				return rolelease.RebuildForward(r)
+			}
+		})},
+		{"copy-the-stored-count", "F5", copyStoredCount},
+		{"reset-the-switched-state-in-a-move", "F5", fwdWith(real, func(f *s3Forward) {
+			f.rebuild = func(r rolelease.ForwardRebuild) (rolelease.ForwardRecord, rolelease.Batch, error) {
+				if r.Source != nil && r.Source.Switched() {
+					r.Source = nil
+				}
+				return rolelease.RebuildForward(r)
+			}
+		})},
+		{"switch-past-its-conditions", "F6", fwdWith(real, func(f *s3Forward) {
+			f.switchTo = func(read rolelease.ForwardRead, at time.Time, evidence string) (rolelease.Batch, error) {
+				read.Record.Outstanding = 0
+				if evidence == "" {
+					evidence = "forged"
+				}
+				if early := read.Record.Barrier.Add(rolelease.ForwardSwitchWait); at.Before(early) {
+					at = early
+				}
+				return rolelease.SwitchForward(read, at, evidence)
+			}
+		})},
+		{"decrement-for-a-prefixed-action", "F7", fwdWith(real, func(f *s3Forward) {
+			f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, fwd *rolelease.ForwardRead, at *time.Time) (*rolelease.Batch, error) {
+				batch, err := rolelease.SettleOwnCopy(key, read, c, fwd, at)
+				return s3ForwardAdded(batch, err, fwd, true, nil)
+			}
+		})},
+		{"advance-the-barrier-for-a-prefixed-action", "F7", fwdWith(real, func(f *s3Forward) {
+			f.settleBinding = func(key string, read rolelease.Entry, b rolelease.FenceBinding, fwd *rolelease.ForwardRead, at *time.Time) (*rolelease.Batch, error) {
+				batch, err := rolelease.SettleBinding(key, read, b, fwd, at)
+				return s3ForwardAdded(batch, err, fwd, false, at)
+			}
+		})},
+		{"create-without-the-forward-batch", "F7", fwdWith(real, func(f *s3Forward) {
+			f.admitAction = func(key string, send rolelease.LegacySend, fwd *rolelease.ForwardRead) (rolelease.SendRecord, rolelease.Batch, error) {
+				record, batch, err := rolelease.AdmitLegacyAction(key, send, fwd)
+				batch.Ops = batch.Ops[:1]
+				return record, batch, err
+			}
+		})},
+		{"retry-under-another-id-form", "F7", fwdWith(real, func(f *s3Forward) {
+			f.decideExecution = func(r rolelease.SendRecord, c rolelease.ExecutionContext) (*rolelease.ExecutorAction, error) {
+				a, err := rolelease.DecideExecution(r, c)
+				if a != nil && c.Cause == rolelease.CausePass {
+					a.MsgID = "legacy-" + r.PublicationID
+				}
+				return a, err
+			}
+		})},
+	}
+}

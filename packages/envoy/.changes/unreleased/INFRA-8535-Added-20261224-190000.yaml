@@ -1,0 +1,29 @@
+kind: Added
+body: |-
+  The role-lease core, `rolelease`, with its fakes `rolelease/leasetest`: the strict codec of every
+  key kind of the role lease buckets and the pure claim, receipt, expiry, admission, activation,
+  generation, recovery and succession decisions that the role service runs. It makes no NATS call
+  and no serving binary links it yet. The one-holder model in `tests/models/role-epoch/` covers the
+  lease, and its Go replay drives these decisions from the model's traces. `listenerwire/native`
+  (`role_chain.go`) decodes and encodes the role chain declaration's new `sweep_watermark` kind:
+  its request names a `role`, one subject token, and a `subject`, that role's mailbox subject, and
+  its answer `watermark` holds the mailbox stream's `stream_id` and the watermark's `sequence`.
+  SEND admissions keep replay answers for 72 hours from the first committed conditional decision
+  to return the outcome to an authorized caller, and until settlement. Retries preserve that
+  horizon, and missing answer evidence prevents purge.
+  Marker collection starts each pass with a conditional checkpoint write, validates the observed
+  stream history and sequence bounds, and resets unusable frontiers without rewriting malformed
+  checkpoints. Only acknowledged writes supply age samples.
+  Expiry and recovery gap markers carry `Nats-TTL: never`, so their evidence remains until safe
+  cleanup rather than inheriting a message-expiry policy.
+  A pure gap-marker binding operation couples the store condition and predecessor headers to the
+  runtime's fresh subject observation, preserving templates and stored-marker identity on retry.
+  Recipient-refusal position moves require the stored dead letter's publication subject and full
+  original copy identity, so another mailbox or stream cannot supply its evidence.
+  Agent-input recipient refusals derive the shared role-mailbox classification without changing
+  stored leases or receipt requests, and position moves require the complete dead-letter reason.
+  Model holding cases run one focus each, and independent legacy replay traces use isolated
+  accounts in parallel without changing their model bounds or test deadlines.
+time: 2026-12-24T19:00:00Z
+custom:
+  Issue: INFRA-8535

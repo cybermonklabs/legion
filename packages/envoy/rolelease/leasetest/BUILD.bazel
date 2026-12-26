@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "leasetest",
+    srcs = [
+        "bucket.go",
+        "executor.go",
+        "journal.go",
+        "mailbox.go",
+        "object.go",
+        "presence.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/rolelease/leasetest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+    ],
+)
+
+go_test(
+    name = "leasetest_test",
+    srcs = [
+        "bucket_test.go",
+        "mailbox_test.go",
+        "others_test.go",
+    ],
+    deps = [
+        ":leasetest",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+    ],
+)

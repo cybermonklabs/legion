@@ -8,6 +8,9 @@ go_library(
         "legion_project_token_generated.go",
         "listenerwire.go",
         "moveback_sender.go",
+        "role_claim.go",
+        "role_claim_generated.go",
+        "role_lane_exception.go",
         "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
@@ -25,12 +28,22 @@ go_test(
         "legion_handoff_test.go",
         "moveback_sender_test.go",
         "moveback_sender_vectors_test.go",
+        "notice_bodies_test.go",
         "outage_test.go",
+        "role_claim_test.go",
+        "role_read_wire_test.go",
         "stored_header_block_test.go",
     ],
-    data = glob(["testdata/headerblocks/*.json"]) + ["//packages/envoy/internal/dispatch/envoy:reads_listenerwire"],  # keep
+    data = glob(["testdata/headerblocks/*.json"]) + [
+        "//packages/contracts:files_fixtures_role_notices_any",  # keep
+        "//packages/contracts:fixtures/role-claim.json",  # keep
+        "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
+    ],
     embed = [":listenerwire"],
-    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+    deps = [
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )
 
 # keep
@@ -39,6 +52,7 @@ filegroup(
     srcs = [
         "envelope_generated.go",
         "legion_project_token_generated.go",
+        "role_claim_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )

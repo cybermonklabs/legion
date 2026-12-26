@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 type sentStatements struct {
@@ -140,6 +142,10 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.ProjectReleaseStopSet(ctx, "legion")
 			return err
 		}},
+		{name: "PublishedNoticeKeyKept", run: func(ctx context.Context, s *Store) error {
+			_, err := PublishedNoticeKeyKept(ctx, s.pool, "legion-outbox:7:1797000000000000")
+			return err
+		}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -166,4 +172,78 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A read the store opens a transaction of its own for joins the transaction its caller has open
+// instead, whatever that transaction's options, rather than being refused for asking for read-only
+// ones (pg.ErrJoinOfOtherOptions): inside a write it reads the rows that write has made, and inside
+// a repeatable-read snapshot it reads that snapshot. A stored notice's fact transaction reads so
+// the claim of an architect no machine holds and the key the outbox published its notice under.
+func TestAStandaloneReadJoinsTheTransactionItsCallerHasOpen(t *testing.T) {
+	t.Parallel()
+	s := migratedStore(t)
+	ctx := pg.Track(context.Background(), pg.ClassUnmarked)
+	committed := tmuxClaim("legion-LEGION-209-implementer")
+	if err := s.PutClaim(ctx, committed); err != nil {
+		t.Fatalf("put the committed claim: %v", err)
+	}
+	const committedKey = "legion-outbox:7:1797000000000000"
+	if err := KeepPublishedNoticeKey(ctx, s.pool, committedKey); err != nil {
+		t.Fatalf("keep the committed key: %v", err)
+	}
+
+	t.Run("a write", func(t *testing.T) {
+		written := tmuxClaim("legion-LEGION-209-tester")
+		const writtenKey = "legion-outbox:8:1797000000000000"
+		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := s.PutClaimTx(ctx, tx, written); err != nil {
+				return err
+			}
+			if err := KeepPublishedNoticeKey(ctx, s.pool, writtenKey); err != nil {
+				return err
+			}
+			read, found, err := s.ClaimOfProject(ctx, "legion", written.Token)
+			if err != nil {
+				return err
+			}
+			if !found || read.Token != written.Token {
+				t.Errorf("ClaimOfProject inside the write that put %s = %+v, found %t; want the claim the write put", written.Token, read, found)
+			}
+			kept, err := PublishedNoticeKeyKept(ctx, s.pool, writtenKey)
+			if err != nil {
+				return err
+			}
+			if !kept {
+				t.Errorf("PublishedNoticeKeyKept inside the write that kept %s = false, want the key the write kept", writtenKey)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("the reads inside an open write: %v", err)
+		}
+	})
+
+	t.Run("a repeatable-read snapshot", func(t *testing.T) {
+		snapshot := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+		err := TransactWith(ctx, s.pool, snapshot, func(ctx context.Context, tx pgx.Tx) error {
+			read, found, err := s.ClaimOfProject(ctx, "legion", committed.Token)
+			if err != nil {
+				return err
+			}
+			if !found || read.Token != committed.Token {
+				t.Errorf("ClaimOfProject inside the snapshot = %+v, found %t; want the committed claim %s", read, found, committed.Token)
+			}
+			kept, err := PublishedNoticeKeyKept(ctx, s.pool, committedKey)
+			if err != nil {
+				return err
+			}
+			if !kept {
+				t.Errorf("PublishedNoticeKeyKept inside the snapshot = false, want the committed key %s", committedKey)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("the reads inside an open snapshot: %v", err)
+		}
+	})
 }

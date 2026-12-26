@@ -24,6 +24,17 @@ The three share one module, which pins their dependency versions, and one image;
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict, review-fix and approval facts that only git answers.
   After a repository's first run, it reads pull request facts from the event store alone.
 
+- The role-lease core (`rolelease`, with its fakes `rolelease/leasetest`) holds the strict codec of every key kind of the role lease buckets and the pure decisions over them: claims, receipts and expiry, admissions, activation, the generation move, recovery and succession.
+  It imports no NATS client and makes no NATS call: the role service runs its decisions on real storage, and Dispatch and the daemon read leases through `rolelease.Reader` over a transport each of them supplies.
+  Every decision runs on the package's fakes, which serve stale reads, lose answers and refuse writes at a full store, and the one-holder model's traces (`tests/models/role-epoch/`) drive the same decisions in its Go replay.
+  A SEND admission's replay-retention horizon starts when its first conditional decision to return the stored outcome to an authorized caller commits, not at completion, settlement or physical reply.
+  Retries preserve that horizon, and purge waits for both the horizon and settlement; missing answer-time evidence prevents purge, including for never-answered background-completed records.
+  Each marker-collection pass obtains its age sample from an acknowledged conditional checkpoint write against fresh leader-observed stream history and bounds.
+  The core selects the starting frontier; the runtime owns age samples, cancellation and purging.
+  Role-gap constructors return templates; the runtime supplies a fresh leader-observed subject predecessor immediately before storage.
+  The core binds the store condition and both predecessor headers together without changing the template or stable identity.
+  A duplicate acknowledgement still requires authoritative readback of the stored marker, whose original predecessor remains unchanged.
+
 ### The Dispatch server
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
@@ -193,7 +204,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
+- A role dead letter is built only by `internal/rolenotice`, which imports `internal/contracts` alone, so it links no NATS.
+  It bounds every letter's encoded body (`MaxBody`) and is the one decoder of a sender notice, so a reader takes the bound from it and keeps no copy of the rule.
+  Every producer of a role dead letter imports it and renders no letter of its own.
+
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role lease read, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
@@ -232,6 +247,7 @@ The three share one module, which pins their dependency versions, and one image;
 ## Build and deploy
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+  `cmd/role-notice-probe` stores the dead letters `internal/rolenotice` builds from controlled facts, for the role proof's notice-meaning capture alone (`scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning`): no image, release or installation carries it.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

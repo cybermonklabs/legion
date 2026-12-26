@@ -1,0 +1,11 @@
+# receipt-moves-unseen-project: a receipt that skips the check of the holder token's project violates progressOnlyForSeenProjects.
+--- a/tests/models/role-epoch/lease_receipts.qnt
++++ b/tests/models/role-epoch/lease_receipts.qnt
+@@ -100,7 +100,6 @@
+     if (l.state != "active" or l.holder == "") answerOf("refused", "no_lease", l)
+     else if (who != l.holder or pair != l.pair) answerOf("refused", "other_pair", l)
+     else if (p == "") answerOf("refused", "other_holder", l)
+-    else if (not(SEES.get(who).contains(p))) answerOf("refused", "other_holder", l)
+     else if (pr.slot.kind == "refused" and pr.slot.seq == s) answerOf("retry", "refusal_pending", l)
+     else if (s <= pr.handled) answerOf("success", "current", l)
+     else if (expiryCovers(pr, s)) answerOf("success", "covered", l)

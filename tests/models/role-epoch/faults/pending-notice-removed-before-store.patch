@@ -1,0 +1,11 @@
+# pending-notice-removed-before-store: a slot that clears before its sender notice is stored violates everyDecisionReachesSender.
+--- a/tests/models/role-epoch/lease_expiry.qnt
++++ b/tests/models/role-epoch/lease_expiry.qnt
+@@ -141,7 +141,6 @@
+       sl.kind != "",
+       not(replicas.recovering),
+       sl.marker,
+-      sl.notice,
+       sl.kind != "refused" or pr.handled >= sl.seq,
+       commit({
+         ...now,

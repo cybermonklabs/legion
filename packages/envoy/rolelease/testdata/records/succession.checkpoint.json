@@ -1,0 +1,65 @@
+{
+  "kind": "succession.checkpoint",
+  "valid": [
+    {
+      "name": "fresh",
+      "key": "checkpoint",
+      "value": "{\"kind\":\"succession_checkpoint\",\"version\":1,\"covered_through\":\"2026-12-24T17:23:01.762298000Z\",\"completed_at\":\"2026-12-24T17:31:01.762298000Z\"}"
+    },
+    {
+      "name": "old",
+      "key": "checkpoint",
+      "value": "{\"kind\":\"succession_checkpoint\",\"version\":1,\"covered_through\":\"2026-12-21T16:33:01.762298000Z\",\"completed_at\":\"2026-12-21T17:33:01.762298000Z\"}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "coverage-not-rfc3339-nanoseconds",
+      "key": "checkpoint",
+      "value": "{\"completed_at\":\"2026-12-24T17:31:01.762298000Z\",\"covered_through\":\"2026-12-24T17:33:01Z\",\"kind\":\"succession_checkpoint\",\"version\":1}"
+    },
+    {
+      "name": "coverage-after-completion",
+      "key": "checkpoint",
+      "value": "{\"completed_at\":\"2026-12-24T17:31:01.762298000Z\",\"covered_through\":\"2026-12-24T17:33:01.762298000Z\",\"kind\":\"succession_checkpoint\",\"version\":1}"
+    },
+    {
+      "name": "no-completion",
+      "key": "checkpoint",
+      "value": "{\"covered_through\":\"2026-12-24T17:23:01.762298000Z\",\"kind\":\"succession_checkpoint\",\"version\":1}"
+    },
+    {
+      "name": "other-kind",
+      "key": "checkpoint",
+      "value": "{\"completed_at\":\"2026-12-24T17:31:01.762298000Z\",\"covered_through\":\"2026-12-24T17:23:01.762298000Z\",\"kind\":\"marker_collection_checkpoint\",\"version\":1}"
+    },
+    {
+      "name": "other-version",
+      "key": "checkpoint",
+      "value": "{\"completed_at\":\"2026-12-24T17:31:01.762298000Z\",\"covered_through\":\"2026-12-24T17:23:01.762298000Z\",\"kind\":\"succession_checkpoint\",\"version\":2}"
+    },
+    {
+      "name": "link-value",
+      "key": "checkpoint",
+      "value": "{\"successor\":\"ses_successor\",\"predecessor\":\"ses_predecessor\",\"created_at\":\"2026-12-24T17:33:01.762298000Z\",\"end\":\"2026-12-27T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "collection-checkpoint-key",
+      "key": "markers",
+      "value": "{\"kind\":\"succession_checkpoint\",\"version\":1,\"covered_through\":\"2026-12-24T17:23:01.762298000Z\",\"completed_at\":\"2026-12-24T17:31:01.762298000Z\"}"
+    },
+    {
+      "name": "empty",
+      "key": "checkpoint",
+      "value": ""
+    }
+  ],
+  "largest_value": {
+    "name": "fresh",
+    "bytes": 143
+  },
+  "longest_key": {
+    "name": "fresh",
+    "bytes": 10
+  }
+}

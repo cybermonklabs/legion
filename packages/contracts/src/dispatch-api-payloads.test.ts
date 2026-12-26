@@ -8,11 +8,13 @@ import {
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  AskSchema,
   CheckStateChangedEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
+  WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
@@ -111,6 +113,30 @@ describe("an ask event reads the same with and without the document of its quest
     session_id: "session-follower",
     by: { kind: "user", id: "alice" },
   };
+
+  test("an ask read preserves a question document, null, or its absence", () => {
+    const { thread_logins: _, ...ask } = opened;
+    for (const named of [{}, { question_document: null }, { question_document: scope }]) {
+      const row = { ...ask, ...named };
+      const parsed: unknown = AskSchema.parse(row);
+      expect(parsed).toEqual(row);
+    }
+    for (const question_document of [false, 1, []]) {
+      expect(AskSchema.safeParse({ ...ask, question_document }).success).toBe(false);
+    }
+  });
+
+  test("written ask events refuse reader-specific question documents", () => {
+    for (const { schema, payload } of [
+      { schema: WrittenAskEventPayloadSchema, payload: opened },
+      { schema: AskAnsweredEventPayloadSchema, payload: answered },
+      { schema: WrittenAskEditEventPayloadSchema, payload: edited },
+    ]) {
+      expect(schema.safeParse(payload).success).toBe(true);
+      expect(schema.safeParse({ ...payload, question_document: scope }).success).toBe(false);
+    }
+  });
+
   const readers = [
     { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
     {

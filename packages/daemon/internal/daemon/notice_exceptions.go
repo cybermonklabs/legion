@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/subjectforms"
@@ -41,16 +43,6 @@ var noticeReholdDelays = [...]time.Duration{30 * time.Second, pluginHeartbeat, m
 
 var errNoticeException = errors.New("malformed role-lane exception")
 
-type roleLaneException struct {
-	OriginalTopic    string `json:"original_topic"`
-	EventID          string `json:"event_id"`
-	Reason           string `json:"reason"`
-	RecipientSession string `json:"recipient_session"`
-	PayloadSummary   string `json:"payload_summary"`
-	Payload          string `json:"payload"`
-	DedupeKey        string `json:"dedupe_key"`
-}
-
 func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats.Subscription, error) {
 	sub, err := conn.Subscribe(noticeExceptionSubjects, func(msg *nats.Msg) { rehold(msg.Data) })
 	if err != nil {
@@ -74,7 +66,7 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 	if envelope.Source != "envoy" || strings.TrimSpace(envelope.EventID) == "" {
 		return fmt.Errorf("%w: envelope %q from source %q", errNoticeException, envelope.EventID, envelope.Source)
 	}
-	var exception roleLaneException
+	var exception listenerwire.RoleLaneException
 	if err := json.Unmarshal([]byte(envelope.Payload), &exception); err != nil {
 		return fmt.Errorf("%w: decode exception %s: %w", errNoticeException, envelope.EventID, err)
 	}
@@ -94,7 +86,8 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 	switch exception.Reason {
 	case "delivery_failed", "no_holder", "receipt_timeout":
 	default:
-		return fmt.Errorf("%w: exception %s names reason %q", errNoticeException, envelope.EventID, exception.Reason)
+		r.unfamiliarReason(ctx, exception, "event_id", envelope.EventID)
+		return nil
 	}
 	if err := r.reholdNotice(ctx, reported, exception.Reason, exception.RecipientSession); err != nil {
 		return fmt.Errorf("re-hold the notice of exception %s: %w", envelope.EventID, err)
@@ -361,18 +354,19 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
-			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
-				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
+			onceCommitted(ctx, func() {
+				r.readStateLog(reported.readState).Info("outbox notice not re-held: its architect stopped with its finished tree",
+					"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
+			})
 			return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark, "not delivered: its architect stopped with its finished tree")
 		}
 	}
-	if notice.Resends >= len(noticeReholdDelays) {
-		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
-			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
-		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
-			return r.spentKept(ctx, issue, reported.claims, key)
-		}
-		return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark,
+	switch {
+	case notice.Resends < 0:
+		return r.endNotice(ctx, reported, reason, "outbox notice not re-held: it names a negative count of copies sent",
+			fmt.Sprintf("not delivered: the listener could not forward it (%s), and it names a negative count of copies sent", reason))
+	case notice.Resends >= len(noticeReholdDelays):
+		return r.endNotice(ctx, reported, reason, "outbox notice not re-held again: it was queued again the most times a notice is",
 			fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason))
 	}
 	due := r.now().Add(noticeReholdDelays[notice.Resends])
@@ -402,7 +396,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			return false, err
 		}
 		pg.OnCommit(ctx, func() {
-			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session",
+			r.readStateLog(reported.readState).Info("outbox notice re-held: the listener could not forward it to its architect's session",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
 		})
 		return true, nil
@@ -456,14 +450,29 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return err
 			}
 		}
-		r.log.Info("outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over",
-			"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch, "reason", reason)
+		onceCommitted(ctx, func() {
+			r.readStateLog(reported.readState).Info("outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over",
+				"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch, "reason", reason)
+		})
 	}
 	return nil
 }
 
+func (r *outbox) endNotice(ctx context.Context, reported reportedNotice, reason, line, outcome string) error {
+	key := record.OutboxKey(reported.row)
+	issue, notice := reported.issue, reported.notice
+	topic := notify.RoleTopicPrefix + string(reported.architect)
+	onceCommitted(ctx, func() {
+		r.readStateLog(reported.readState).Warn(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
+	})
+	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+		return r.spentKept(ctx, issue, reported.claims, key)
+	}
+	return r.noReaderRecordEnded(ctx, issue, cmp.Or(notice.ResendOf, reported.row), notice, store.NoReaderArchitect, reholdMark(key, notice.Resends), outcome)
+}
+
 func (r *outbox) issueTree(ctx context.Context, issue string) (root string, lingers bool, err error) {
-	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	err = store.TransactWith(ctx, r.pool, pg.ReadOptions(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || recorded == nil {
 			return err
@@ -499,9 +508,10 @@ type reportedNotice struct {
 	createdAt time.Time
 	architect claim.Token
 	claims    int64
+	readState *string
 }
 
-func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
+func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.RoleLaneException) (reportedNotice, bool, error) {
 	row, createdAt, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
 		return reportedNotice{}, false, nil
@@ -534,7 +544,29 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 			return reportedNotice{}, false, err
 		}
 	}
-	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect}, true, nil
+	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect, readState: exception.ReadState}, true, nil
+}
+
+func onceCommitted(ctx context.Context, fn func()) {
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, fn)
+		return
+	}
+	fn()
+}
+
+func (r *outbox) readStateLog(readState *string) *slog.Logger {
+	if readState == nil {
+		return r.log
+	}
+	return r.log.With("read_state", *readState)
+}
+
+func (r *outbox) unfamiliarReason(ctx context.Context, exception listenerwire.RoleLaneException, idKey, id string) {
+	onceCommitted(ctx, func() {
+		r.readStateLog(exception.ReadState).Warn("outbox notice report of a reason this daemon does not know: nothing is queued again and nothing ends",
+			"reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic, idKey, id)
+	})
 }
 
 func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) error {

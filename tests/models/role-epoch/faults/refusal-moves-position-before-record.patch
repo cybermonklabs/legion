@@ -1,0 +1,11 @@
+# refusal-moves-position-before-record: a refusal that moves the position before its dead-letter record is stored violates refusalPassesOnlyAfterDeadLetter.
+--- a/tests/models/role-epoch/lease_refusal.qnt
++++ b/tests/models/role-epoch/lease_refusal.qnt
+@@ -48,7 +48,6 @@
+     val sl = pr.slot
+     all {
+       sl.kind == "refused",
+-      sl.marker,
+       not(replicas.recovering),
+       pr.handled < sl.seq,
+       commit({

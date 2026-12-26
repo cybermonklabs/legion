@@ -1,0 +1,11 @@
+# copy-deleted-before-progress: a purge of an admission record that also deletes its retained copy violates protectedOriginalsKept.
+--- a/tests/models/role-epoch/lease_retention.qnt
++++ b/tests/models/role-epoch/lease_retention.qnt
+@@ -121,6 +121,7 @@
+       commit({
+         ...now,
+         bucket: { ...bucket, records: bucket.records.keys().exclude(Set(pub)).mapBy(k => bucket.records.get(k)) },
++        mailbox: { ...mailbox, entries: mailbox.entries.keys().mapBy(s => if (mailbox.entries.get(s).kind == "data" and mailbox.entries.get(s).pub == pub) { ...mailbox.entries.get(s), present: false } else mailbox.entries.get(s)) },
+         outcome: { ...outcomeOf("purgeAdmission", "purged", lease), project: r.project, seq: r.seq, pub: pub },
+       }),
+     }

@@ -37,6 +37,8 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
     "fixtures/references-sections.json",
+    "fixtures/role-claim.json",
+    "fixtures/role-notices/session.json",
 ]
 
 bun_test(
@@ -118,6 +120,7 @@ bun_script_test(
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
+        "schemas/role-claim.schema.json",
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
         ":srcs",
@@ -177,6 +180,7 @@ filegroup(
     srcs = [
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
+        "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
     ],
     visibility = ["//packages/claude-envoy:__pkg__"],
@@ -227,6 +231,7 @@ filegroup(
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
+        "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -240,6 +245,7 @@ filegroup(
         "fixtures/daemon-notice/controller-wake.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
+        "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
         "fixtures/takeover-host-frames.json",
     ],
@@ -469,6 +475,7 @@ exports_files(
         "fixtures/envoy-native/presence.json",
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
+        "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/transfer.json",
@@ -819,6 +826,25 @@ filegroup(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "files_fixtures_role_notices_any",
+    srcs = glob(["fixtures/role-notices/*"]),
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/bus:__pkg__",
+        "//packages/envoy/listenerwire:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["fixtures/role-claim.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # keep

@@ -22,9 +22,32 @@ const (
 	modelID      = "role-epoch"
 )
 
-var modelSeeds = []string{"0x7348", "0x6722", "0x7055"}
+const modelSeed = "0x7348"
 
 const modelTraces, modelSteps = 200, 30
+
+type modelFocus struct {
+	name    string
+	reaches []string
+}
+
+var modelFoci = []modelFocus{
+	{"legacy", []string{"restoredAndRaised", "refusedByTheEpochItRead", "formerHolderCommitsInsideOneRead",
+		stepRuleKey("writePresence"), stepRuleKey("renew"), stepRuleKey("readRole"), stepRuleKey("handBack")}},
+	{"migrate", []string{"leaseMigrated", readRuleKey}},
+	{"generation", []string{"generationMovedTwice"}},
+	{"receipts", []string{"holderChanged"}},
+	{"expiry", nil},
+	{"refusal", nil},
+	{"retain", []string{"descriptorWidened"}},
+	{"recover", []string{"lossMarkerStored", "senderNotified"}},
+	{"inputs", nil},
+	{"owner", []string{"ownerReplaced"}},
+	{"exposure", nil},
+	{"scan", nil},
+}
+
+func focusModule(focus string) string { return "role_epoch_lease_" + focus }
 
 var modelProperties = []struct {
 	name  string
@@ -33,6 +56,38 @@ var modelProperties = []struct {
 	{"noFormerHolderAfterTheNewHoldersFirstCommit", formerHolderAfterTheNewHoldersFirstCommit},
 	{"noFormerHolderAtAnEnvoyRouteAfterTheAnswer", formerHolderAtAnEnvoyRouteAfterTheAnswer},
 	{"epochNeverRepeatsOrFalls", epochRepeatsOrFalls},
+	{"leaseEpochNeverRepeatsOrFalls", leaseEpochRepeatsOrFalls},
+	{"firstLeaseExceedsLegacy", leaseAtOrBelowLegacy},
+	{"oneServingSide", bothSidesServe},
+	{"formerHolderNeverMovesProgress", formerHolderMovesProgress},
+	{"progressOnlyForSeenProjects", progressForUnseenProject},
+	{"oneDecisionPerMessage", secondDecision},
+	{"everyDecisionReachesSender", decisionMissesSender},
+	{"answeredWritesSurvive", answeredWriteLost},
+	{"staleWritesMissCurrentGeneration", staleWriteChangesCurrentGeneration},
+	{"servesOnlyACompleteGeneration", servesIncompleteGeneration},
+	{"noCreditPastUndecidedCopy", creditPastUndecidedCopy},
+	{"handledRisesOnlyByReceipt", handledRaisedWithoutReceipt},
+	{"gapsKeepDurableEvidence", gapWithoutEvidence},
+	{"protectedOriginalsKept", protectedOriginalDropped},
+	{"lossMarkersUseCurrentCoordinates", lossMarkerAtOldCoordinate},
+	{"gapBeforeLaterMail", laterMailBeforeGap},
+	{"decidedCopyNeverData", decidedCopyAsData},
+	{"everyRetainedCopyHasRecord", retainedCopyWithoutRecord},
+	{"hostSeesWidenedCoverage", hostMissesWidenedCoverage},
+	{"retentionStaysBounded", evidenceOutlivesCompactionLag},
+	{"continuationCompletesWithinItsPages", continuationOverrunsItsPages},
+	{"sendAnswerIsStored", answerWithoutStoredCopy},
+	{"refusalPassesOnlyAfterDeadLetter", refusalPassedWithoutDeadLetter},
+	{"refusalEarnsNoCredit", refusalEarnsCredit},
+	{"noAuthorityAfterExpiry", authorityAfterExpiry},
+	{"knownUnreadIsTrue", falseKnownUnread},
+	{"exposureCoversLiveAttempts", liveAttemptUncovered},
+	{"cancellationProvesNoAttempt", cancellationWithoutProof},
+	{"cancelledNeverAdmitted", cancelledInputAdmitted},
+	{"validClaimAuthorized", validClaimRefused},
+	{"noticeKeepsFrozenReadState", noticeChangesReadState},
+	{"activationGrantsNothingUntilCommit", activatingGrantsAuthority},
 }
 
 var modelWitnesses = []struct {
@@ -43,30 +98,188 @@ var modelWitnesses = []struct {
 	{"restoredAndRaised", restoredAndRaised},
 	{"refusedByTheEpochItRead", refusedByTheEpochItRead},
 	{"formerHolderCommitsInsideOneRead", formerHolderCommitsInsideOneRead},
+	{"leaseMigrated", leaseMigrated},
+	{"generationMovedTwice", generationMovedTwice},
+	{"senderNotified", senderNotified},
+	{"descriptorWidened", descriptorWidened},
+	{"lossMarkerStored", lossMarkerStored},
+	{"ownerReplaced", ownerReplaced},
 }
 
 var stepRuleActions = []string{"writePresence", "renew", "readRole", "handBack"}
 
-var wantFaults = map[string]string{
-	"destination-skips-check":       "noFormerHolderAfterTheNewHoldersFirstCommit",
-	"destination-keeps-stale-epoch": "noFormerHolderAfterTheNewHoldersFirstCommit",
-	"restore-without-raise":         "epochNeverRepeatsOrFalls",
+var wantFaults = map[string]struct{ property, focus string }{
+	"destination-skips-check":                   {"noFormerHolderAfterTheNewHoldersFirstCommit", "legacy"},
+	"destination-keeps-stale-epoch":             {"noFormerHolderAfterTheNewHoldersFirstCommit", "legacy"},
+	"recovery-without-new-generation":           {"leaseEpochNeverRepeatsOrFalls", "generation"},
+	"receipt-without-epoch-check":               {"formerHolderNeverMovesProgress", "receipts"},
+	"first-lease-epoch-below-legacy":            {"firstLeaseExceedsLegacy", "migrate"},
+	"both-sides-serve-role":                     {"oneServingSide", "migrate"},
+	"receipt-moves-unseen-project":              {"progressOnlyForSeenProjects", "receipts"},
+	"expiry-outside-lease-cas":                  {"oneDecisionPerMessage", "expiry"},
+	"pending-notice-removed-before-store":       {"everyDecisionReachesSender", "expiry"},
+	"answer-without-stamp-read":                 {"answeredWritesSurvive", "generation"},
+	"copy-before-moving-stamp":                  {"answeredWritesSurvive", "generation"},
+	"key-without-generation":                    {"staleWritesMissCurrentGeneration", "generation"},
+	"shared-serving-stamp":                      {"servesOnlyACompleteGeneration", "generation"},
+	"source-by-key-presence":                    {"servesOnlyACompleteGeneration", "generation"},
+	"generation-from-object-alone":              {"leaseEpochNeverRepeatsOrFalls", "generation"},
+	"receipt-passes-undecided-copy":             {"noCreditPastUndecidedCopy", "receipts"},
+	"expiry-moves-handled-position":             {"handledRisesOnlyByReceipt", "expiry"},
+	"index-as-prefix-authority":                 {"noCreditPastUndecidedCopy", "receipts"},
+	"gap-marker-omitted":                        {"gapsKeepDurableEvidence", "expiry"},
+	"copy-deleted-before-progress":              {"protectedOriginalsKept", "retain"},
+	"pending-notice-overwritten":                {"everyDecisionReachesSender", "expiry"},
+	"recovery-old-coordinate":                   {"lossMarkersUseCurrentCoordinates", "recover"},
+	"recovery-serves-before-loss-marker":        {"gapBeforeLaterMail", "recover"},
+	"decided-copy-as-data":                      {"decidedCopyNeverData", "retain"},
+	"restart-drops-protected-copy":              {"protectedOriginalsKept", "expiry"},
+	"orphan-copy-skipped":                       {"everyRetainedCopyHasRecord", "recover"},
+	"pending-expiry-redecided-lost":             {"oneDecisionPerMessage", "recover"},
+	"delete-before-descriptor-cas":              {"gapsKeepDurableEvidence", "retain"},
+	"widened-descriptor-keeps-identity":         {"hostSeesWidenedCoverage", "retain"},
+	"descriptor-as-handled-progress":            {"handledRisesOnlyByReceipt", "retain"},
+	"lease-removal-drops-descriptor":            {"gapsKeepDurableEvidence", "retain"},
+	"compaction-never-runs":                     {"retentionStaysBounded", "retain"},
+	"compaction-drops-pending-notice":           {"everyDecisionReachesSender", "retain"},
+	"receipt-scan-invalidated-by-other-project": {"continuationCompletesWithinItsPages", "scan"},
+	"recovery-replays-lost-answer":              {"sendAnswerIsStored", "recover"},
+	"atomic-duplicate-as-puback":                {"sendAnswerIsStored", "receipts"},
+	"input-claim-after-expiry":                  {"noAuthorityAfterExpiry", "inputs"},
+	"input-expiry-unread-over-exposure":         {"knownUnreadIsTrue", "inputs"},
+	"input-replacement-loses-uncertainty":       {"exposureCoversLiveAttempts", "owner"},
+	"input-clear-wrong-attempt-a":               {"exposureCoversLiveAttempts", "owner"},
+	"input-clear-wrong-attempt-b":               {"cancellationProvesNoAttempt", "owner"},
+	"input-clear-without-quiescence-a":          {"exposureCoversLiveAttempts", "owner"},
+	"input-clear-without-quiescence-b":          {"cancelledNeverAdmitted", "owner"},
+	"input-exclusive-slot-blocks-cancellation":  {"validClaimAuthorized", "owner"},
+	"input-notice-recomputes-read-state":        {"noticeKeepsFrozenReadState", "inputs"},
+	"input-legacy-exposure-unmarked":            {"knownUnreadIsTrue", "exposure"},
+	"input-recovery-forgets-exposure":           {"knownUnreadIsTrue", "inputs"},
+	"refusal-moves-position-before-record":      {"refusalPassesOnlyAfterDeadLetter", "refusal"},
+	"refusal-overwrites-pending-slot":           {"everyDecisionReachesSender", "refusal"},
+	"expiry-decides-pending-refusal":            {"oneDecisionPerMessage", "refusal"},
+	"refusal-earns-delivery-credit":             {"refusalEarnsNoCredit", "refusal"},
 }
 
-func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
+const holdingGroups, faultGroups = 12, 4
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci1(t *testing.T) {
 	t.Parallel()
+	eachCheckHasAFocus(t)
+	holds(t, 0)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci2(t *testing.T) {
+	t.Parallel()
+	holds(t, 1)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci3(t *testing.T) {
+	t.Parallel()
+	holds(t, 2)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci4(t *testing.T) {
+	t.Parallel()
+	holds(t, 3)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci5(t *testing.T) {
+	t.Parallel()
+	holds(t, 4)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci6(t *testing.T) {
+	t.Parallel()
+	holds(t, 5)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci7(t *testing.T) {
+	t.Parallel()
+	holds(t, 6)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci8(t *testing.T) {
+	t.Parallel()
+	holds(t, 7)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci9(t *testing.T) {
+	t.Parallel()
+	holds(t, 8)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci10(t *testing.T) {
+	t.Parallel()
+	holds(t, 9)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci11(t *testing.T) {
+	t.Parallel()
+	holds(t, 10)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci12(t *testing.T) {
+	t.Parallel()
+	holds(t, 11)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults1(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 0)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults2(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 1)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults3(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 2)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults4(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 3)
+}
+
+func part[T any](items []T, k, n int) []T {
+	return items[k*len(items)/n : (k+1)*len(items)/n]
+}
+
+func eachCheckHasAFocus(t *testing.T) {
+	keys := []string{readRuleKey}
+	for _, witness := range modelWitnesses {
+		keys = append(keys, witness.name)
+	}
+	for _, action := range stepRuleActions {
+		keys = append(keys, stepRuleKey(action))
+	}
+	for _, key := range keys {
+		if !slices.ContainsFunc(modelFoci, func(focus modelFocus) bool { return slices.Contains(focus.reaches, key) }) {
+			t.Errorf("no focus must reach %s, so no test checks that the traces reach it", key)
+		}
+	}
+}
+
+func holds(t *testing.T, group int) {
+	entry := readModelEntry(t, repositoryRoot(t))
+	foci := part(modelFoci, group, holdingGroups)
+	names := make([]string, 0, len(foci))
+	for _, focus := range foci {
+		names = append(names, focus.name)
+	}
+	t.Logf("Quint model %s: foci=%v, seed=%s, traces=samples=%d, steps=%d", entry.Main, names, modelSeed, modelTraces, modelSteps)
+	checkTheModel(t, modelreplay.Quint(t), entry.Main, foci)
+}
+
+func faultsBreak(t *testing.T, group int) {
 	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
 	quint := modelreplay.Quint(t)
-	t.Logf("Quint model %s: seeds=%v, traces=samples=%d, steps=%d", entry.Main, modelSeeds, modelTraces, modelSteps)
-
-	if !t.Run("the model as it stands", func(t *testing.T) {
-		checkTheModel(t, quint, entry.Main)
-	}) {
-		return
-	}
-
-	for _, fault := range entry.Faults {
+	for _, fault := range part(entry.Faults, group, faultGroups) {
 		t.Run(fault.Name, func(t *testing.T) {
 			t.Parallel()
 			copied := copyModel(t, root, entry)
@@ -75,28 +288,28 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
 			if out, err := apply.CombinedOutput(); err != nil {
 				t.Fatalf("git apply -p1 %s: %v\n%s", fault.Patch, err, out)
 			}
-			breaks(t, quint.WithModelRoot(copied), entry.Main, fault.Violates)
+			breaks(t, quint.WithModelRoot(copied), entry.Main, fault)
 		})
 	}
 }
 
-func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string) {
-	type seedCoverage struct {
-		reached        map[string]int
-		traces, states int
-	}
-	results := make([]seedCoverage, len(modelSeeds))
-	if !t.Run("seeds", func(t *testing.T) {
-		for i, seed := range modelSeeds {
-			t.Run(seed, func(t *testing.T) {
+func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string, foci []modelFocus) {
+	type runCoverage struct{ traces, states int }
+	results := make([]runCoverage, len(foci))
+	if !t.Run("foci", func(t *testing.T) {
+		for i, focus := range foci {
+			t.Run(focus.name, func(t *testing.T) {
 				t.Parallel()
-				r := &results[i]
-				r.reached = make(map[string]int)
-				for _, trace := range quint.Run(t, runOptions(main, seed)) {
-					r.traces++
+				c := &results[i]
+				reached := make(map[string]int)
+				for _, trace := range quint.Run(t, runOptions(main, focus.name)) {
+					c.traces++
 					decoded := decodeTrace(t, trace)
-					for i, state := range decoded {
-						r.states++
+					for j, state := range decoded {
+						c.states++
+						if state.Focus != focus.name {
+							t.Errorf("%s, state %d (%s): focus %q, want %q", trace.Name, state.index, state.action, state.Focus, focus.name)
+						}
 						for _, property := range modelProperties {
 							if broken := property.check(state.modelState); broken != "" {
 								t.Errorf("%s, state %d (%s): %s breaks: %s", trace.Name, state.index, state.action, property.name, broken)
@@ -104,78 +317,78 @@ func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string) {
 						}
 						for _, witness := range modelWitnesses {
 							if witness.reached(state.modelState) {
-								r.reached[witness.name]++
+								reached[witness.name]++
 							}
 						}
-						if i > 0 {
-							if err := checkStep(decoded[i-1], state, r.reached); err != nil {
+						if j > 0 {
+							if err := checkStep(decoded[j-1], state, reached); err != nil {
 								t.Errorf("%s, state %d (%s): %v", trace.Name, state.index, state.action, err)
 							}
 						}
 					}
 				}
+				if c.traces == 0 {
+					t.Errorf("focus %s at seed %s produced no trace", focus.name, modelSeed)
+				}
+				for _, key := range focus.reaches {
+					if reached[key] == 0 {
+						t.Error(missed(key, c.traces))
+					}
+				}
+				t.Logf("states reaching each witness and steps under each rule: %v", reached)
 			})
 		}
 	}) {
 		return
 	}
-	reached := map[string]int{}
 	var traces, states int
-	for _, r := range results {
-		traces += r.traces
-		states += r.states
-		for k, n := range r.reached {
-			reached[k] += n
-		}
+	for _, c := range results {
+		traces += c.traces
+		states += c.states
 	}
 	names := make([]string, 0, len(modelProperties))
 	for _, property := range modelProperties {
 		names = append(names, property.name)
 	}
 	t.Logf("the model holds %s on every one of %d states of %d traces", strings.Join(names, ", "), states, traces)
-	for _, witness := range modelWitnesses {
-		if reached[witness.name] == 0 {
-			t.Errorf("no state of the %d traces reaches the witness %s", traces, witness.name)
-		}
-	}
-	for _, action := range stepRuleActions {
-		if reached[stepRuleKey(action)] == 0 {
-			t.Errorf("no trace takes %s on a role that carries an epoch, so the step rule never compared its epoch", action)
-		}
-	}
-	if reached[readRuleKey] == 0 {
-		t.Errorf("no trace tries to commit an effect older than the epoch its request read, so the read rule never applied")
-	}
-	t.Logf("states reaching each witness and steps under each rule: %v", reached)
 }
 
-func breaks(t *testing.T, quint modelreplay.QuintRunner, main, property string) {
+func missed(key string, traces int) string {
+	switch action, step := strings.CutPrefix(key, stepRuleKey("")); {
+	case key == readRuleKey:
+		return "no trace tries to commit an effect older than the epoch its request read, so the read rule never applied"
+	case step:
+		return fmt.Sprintf("no trace takes %s on a role that carries an epoch, so the step rule never compared its epoch", action)
+	default:
+		return fmt.Sprintf("no state of the %d traces reaches the witness %s", traces, key)
+	}
+}
+
+func breaks(t *testing.T, quint modelreplay.QuintRunner, main string, fault modelFault) {
 	var check func(modelState) string
 	for _, p := range modelProperties {
-		if p.name == property {
+		if p.name == fault.Violates {
 			check = p.check
 		}
 	}
 	if check == nil {
-		t.Fatalf("the fault names %s, which is not a property this test evaluates", property)
+		t.Fatalf("the fault names %s, which is not a property this test evaluates", fault.Violates)
 	}
-	var traces int
-	for _, seed := range modelSeeds {
-		for _, trace := range quint.Run(t, runOptions(main, seed)) {
-			traces++
-			for _, state := range decodeTrace(t, trace) {
-				if broken := check(state.modelState); broken != "" {
-					t.Logf("seed %s, %s, state %d (%s) breaks %s: %s", seed, trace.Name, state.index, state.action, property, broken)
-					return
-				}
+	opts := runOptions(main, fault.Focus)
+	opts.Traces, opts.Invariant = 1, fault.Violates
+	for _, trace := range quint.Run(t, opts) {
+		for _, state := range decodeTrace(t, trace) {
+			if broken := check(state.modelState); broken != "" {
+				t.Logf("focus %s, seed %s, %s, state %d (%s) breaks %s: %s", fault.Focus, modelSeed, trace.Name, state.index, state.action, fault.Violates, broken)
+				return
 			}
 		}
 	}
-	t.Fatalf("no state of the fault's %d traces breaks %s", traces, property)
+	t.Fatalf("no state of the trace where Quint stopped searching focus %s at seed %s for a violation of %s, within %d samples, breaks it", fault.Focus, modelSeed, fault.Violates, opts.Samples)
 }
 
-func runOptions(main, seed string) modelreplay.RunOptions {
-	return modelreplay.RunOptions{Main: main, Seed: seed, Traces: modelTraces, Samples: modelTraces, Steps: modelSteps}
+func runOptions(main, focus string) modelreplay.RunOptions {
+	return modelreplay.RunOptions{Main: main, Module: focusModule(focus), Seed: modelSeed, Traces: modelTraces, Samples: modelTraces, Steps: modelSteps}
 }
 
 type modelState struct {
@@ -186,11 +399,19 @@ type modelState struct {
 	Given        map[string][]int64              `json:"given"`
 	Raises       map[string][]epochRaise         `json:"raises"`
 	Answered     map[string][]holder             `json:"answered"`
-	Stored       map[string]map[string]int64     `json:"stored"`
+	Stored       map[string]map[string]pair      `json:"stored"`
 	Inflight     map[string]map[string][]request `json:"inflight"`
 	Committed    map[string]map[string][]commit  `json:"committed"`
 	RouteCommits map[string][]commit             `json:"routeCommits"`
 	LastCommit   commitAttempt                   `json:"lastCommit"`
+	Focus        string                          `json:"focus"`
+	Lease        lease                           `json:"lease"`
+	Bucket       bucket                          `json:"bucket"`
+	Mailbox      mailbox                         `json:"mailbox"`
+	World        world                           `json:"world"`
+	Ledger       ledger                          `json:"ledger"`
+	Outcome      outcome                         `json:"outcome"`
+	Replicas     replicas                        `json:"replicas"`
 }
 
 type roleRecord struct {
@@ -202,16 +423,24 @@ type roleRecord struct {
 	Tenure     int64  `json:"tenure"`
 }
 
-type holder struct {
-	Session string `json:"session"`
-	Process string `json:"process"`
-	Epoch   int64  `json:"epoch"`
-	Tenure  int64  `json:"tenure"`
+type pair struct {
+	Generation int64 `json:"generation"`
+	Count      int64 `json:"count"`
 }
+
+type holder struct {
+	Session    string `json:"session"`
+	Process    string `json:"process"`
+	Generation int64  `json:"generation"`
+	Epoch      int64  `json:"epoch"`
+	Tenure     int64  `json:"tenure"`
+}
+
+func (h holder) pair() pair { return pair{Generation: h.Generation, Count: h.Epoch} }
 
 type request struct {
 	Holder holder `json:"holder"`
-	Read   int64  `json:"read"`
+	Read   pair   `json:"read"`
 }
 
 type commit struct {
@@ -232,9 +461,259 @@ type epochRaise struct {
 	To   int64 `json:"to"`
 }
 
+type owner struct {
+	Attempt string `json:"attempt"`
+	Session string `json:"session"`
+	Seq     int64  `json:"seq"`
+}
+
+type slot struct {
+	Kind      string `json:"kind"`
+	Seq       int64  `json:"seq"`
+	Pub       int64  `json:"pub"`
+	ReadState string `json:"readState"`
+	Nonce     int64  `json:"nonce"`
+	Marker    bool   `json:"marker"`
+	Notice    bool   `json:"notice"`
+}
+
+type retentionRange struct {
+	From    int64 `json:"from"`
+	Through int64 `json:"through"`
+	History int64 `json:"history"`
+}
+
+type descriptor struct {
+	From     int64          `json:"from"`
+	Through  int64          `json:"through"`
+	Identity retentionRange `json:"identity"`
+}
+
+func (d descriptor) covers(s int64) bool { return d.Through > 0 && d.From < s && s <= d.Through }
+
+type project struct {
+	Handled   int64      `json:"handled"`
+	Floor     int64      `json:"floor"`
+	Exposed   int64      `json:"exposed"`
+	Uncertain int64      `json:"uncertain"`
+	Owner     owner      `json:"owner"`
+	Slot      slot       `json:"slot"`
+	Range     descriptor `json:"range"`
+}
+
+type activation struct {
+	ID      int64      `json:"id"`
+	Phase   string     `json:"phase"`
+	Base    roleRecord `json:"base"`
+	Expired bool       `json:"expired"`
+}
+
+type lease struct {
+	State        string             `json:"state"`
+	Holder       string             `json:"holder"`
+	Process      string             `json:"process"`
+	Pair         pair               `json:"pair"`
+	Projects     map[string]project `json:"projects"`
+	Side         string             `json:"side"`
+	SideSeq      int64              `json:"sideSeq"`
+	Marked       bool               `json:"marked"`
+	Conservative bool               `json:"conservative"`
+	Boundary     int64              `json:"boundary"`
+	Activation   activation         `json:"activation"`
+	Rev          int64              `json:"rev"`
+}
+
+type record struct {
+	Project    string `json:"project"`
+	Seq        int64  `json:"seq"`
+	History    int64  `json:"history"`
+	Generation int64  `json:"generation"`
+	State      string `json:"state"`
+	Uncertain  bool   `json:"uncertain"`
+	Answered   bool   `json:"answered"`
+}
+
+type stamp struct {
+	Kind  string `json:"kind"`
+	Gen   int64  `json:"gen"`
+	Nonce int64  `json:"nonce"`
+}
+
+type generationKeys struct {
+	Lease    bool    `json:"lease"`
+	Complete bool    `json:"complete"`
+	Writes   []int64 `json:"writes"`
+	Rev      int64   `json:"rev"`
+}
+
+type bucket struct {
+	Records     map[int64]record         `json:"records"`
+	Generations map[int64]generationKeys `json:"generations"`
+	Stamp       stamp                    `json:"stamp"`
+	Seq         int64                    `json:"seq"`
+	Nonce       int64                    `json:"nonce"`
+	Pubs        int64                    `json:"pubs"`
+}
+
+type entry struct {
+	Kind    string `json:"kind"`
+	Project string `json:"project"`
+	Pub     int64  `json:"pub"`
+	Age     int64  `json:"age"`
+	TTL     string `json:"ttl"`
+	Present bool   `json:"present"`
+	Indexed bool   `json:"indexed"`
+	GapSeq  int64  `json:"gapSeq"`
+}
+
+type notice struct {
+	Pub       int64  `json:"pub"`
+	Nonce     int64  `json:"nonce"`
+	Reason    string `json:"reason"`
+	ReadState string `json:"readState"`
+}
+
+type mailbox struct {
+	History     int64           `json:"history"`
+	Base        int64           `json:"base"`
+	Tail        int64           `json:"tail"`
+	Entries     map[int64]entry `json:"entries"`
+	Notices     []notice        `json:"notices"`
+	DeadLetters []int64         `json:"deadLetters"`
+}
+
+type genObject struct {
+	Generation int64  `json:"generation"`
+	State      string `json:"state"`
+	From       int64  `json:"from"`
+	Stamp      stamp  `json:"stamp"`
+}
+
+type snapshot struct {
+	Lease     lease      `json:"lease"`
+	Bucket    bucket     `json:"bucket"`
+	Decisions []decision `json:"decisions"`
+}
+
+type attempt struct {
+	Session string `json:"session"`
+	Pair    pair   `json:"pair"`
+	Pub     int64  `json:"pub"`
+	Seq     int64  `json:"seq"`
+	Project string `json:"project"`
+	State   string `json:"state"`
+}
+
+type delivery struct {
+	Pub     int64  `json:"pub"`
+	Project string `json:"project"`
+	Kind    string `json:"kind"`
+}
+
+type host struct {
+	Position map[string]int64 `json:"position"`
+	Log      []delivery       `json:"log"`
+	Ranges   []retentionRange `json:"ranges"`
+}
+
+type world struct {
+	Object   genObject          `json:"object"`
+	Token    int64              `json:"token"`
+	Objects  []genObject        `json:"objects"`
+	Snapshot snapshot           `json:"snapshot"`
+	Attempts map[string]attempt `json:"attempts"`
+	Gate     string             `json:"gate"`
+	Exposed  []int64            `json:"exposed"`
+	Listener string             `json:"listener"`
+	Outside  string             `json:"outside"`
+	Host     host               `json:"host"`
+}
+
+type decision struct {
+	Pub       int64  `json:"pub"`
+	Project   string `json:"project"`
+	Kind      string `json:"kind"`
+	ReadState string `json:"readState"`
+	Nonce     int64  `json:"nonce"`
+}
+
+type answer struct {
+	Seq        int64  `json:"seq"`
+	History    int64  `json:"history"`
+	Generation int64  `json:"generation"`
+	Project    string `json:"project"`
+}
+
+type ledger struct {
+	Decisions []decision       `json:"decisions"`
+	Erased    []decision       `json:"erased"`
+	Pairs     []pair           `json:"pairs"`
+	Answers   map[int64]answer `json:"answers"`
+	Answered  []int64          `json:"answered"`
+	Pages     int64            `json:"pages"`
+	Span      int64            `json:"span"`
+}
+
+type outcome struct {
+	Name       string `json:"name"`
+	Result     string `json:"result"`
+	Who        string `json:"who"`
+	Pair       pair   `json:"pair"`
+	Holder     string `json:"holder"`
+	LeasePair  pair   `json:"leasePair"`
+	Project    string `json:"project"`
+	Seq        int64  `json:"seq"`
+	Pub        int64  `json:"pub"`
+	Generation int64  `json:"generation"`
+	Before     int64  `json:"before"`
+	After      int64  `json:"after"`
+	Decided    bool   `json:"decided"`
+	Covered    bool   `json:"covered"`
+	Valid      bool   `json:"valid"`
+}
+
+type paused struct {
+	Project string `json:"project"`
+	Seq     int64  `json:"seq"`
+	Rev     int64  `json:"rev"`
+}
+
+type scan struct {
+	Project  string  `json:"project"`
+	Target   int64   `json:"target"`
+	Start    int64   `json:"start"`
+	Position int64   `json:"position"`
+	Base     project `json:"base"`
+	History  int64   `json:"history"`
+	Rev      int64   `json:"rev"`
+}
+
+type attemptRun struct {
+	State      string `json:"state"`
+	Generation int64  `json:"generation"`
+	Rev        int64  `json:"rev"`
+	Stamp      stamp  `json:"stamp"`
+	Write      int64  `json:"write"`
+	Ack        int64  `json:"ack"`
+}
+
+type helper struct {
+	Stamp stamp `json:"stamp"`
+	Token int64 `json:"token"`
+}
+
+type replicas struct {
+	Serving    bool             `json:"serving"`
+	Recovering bool             `json:"recovering"`
+	Expiry     paused           `json:"expiry"`
+	Scan       scan             `json:"scan"`
+	Attempt    attemptRun       `json:"attempt"`
+	Helpers    map[int64]helper `json:"helpers"`
+}
+
 var stateVariables = []string{
-	"answered", "backup", "clock", "committed", "given", "inflight", "lastCommit", "phase",
-	"raises", "routeCommits", "store", "stored",
+	"answered", "backup", "bucket", "clock", "committed", "focus", "given", "inflight", "lastCommit", "lease", "ledger",
+	"mailbox", "outcome", "phase", "raises", "replicas", "routeCommits", "store", "stored", "world",
 }
 
 func (r roleRecord) servedEpoch() int64 {
@@ -307,9 +786,14 @@ func plain(value modelreplay.Value) (any, error) {
 	case modelreplay.Map:
 		out := make(map[string]any, len(v))
 		for _, entry := range v {
-			key, ok := entry.Key.(string)
-			if !ok {
-				return nil, fmt.Errorf("map key %v is not a string", entry.Key)
+			var key string
+			switch k := entry.Key.(type) {
+			case string:
+				key = k
+			case *big.Int:
+				key = k.String()
+			default:
+				return nil, fmt.Errorf("map key %v is neither a string nor an integer", entry.Key)
 			}
 			p, err := plain(entry.Value)
 			if err != nil {
@@ -355,13 +839,17 @@ func maxTenure[T any](items []T, tenure func(T) int64) int64 {
 func commitTenure(c commit) int64 { return c.Holder.Tenure }
 func holderTenure(h holder) int64 { return h.Tenure }
 
+func pairBelow(a, b pair) bool {
+	return a.Generation < b.Generation || (a.Generation == b.Generation && a.Count < b.Count)
+}
+
 func formerHolderAfterTheNewHoldersFirstCommit(s modelState) string {
 	for _, dest := range slices.Sorted(maps.Keys(s.Committed)) {
 		for _, role := range slices.Sorted(maps.Keys(s.Committed[dest])) {
 			for _, c := range s.Committed[dest][role] {
 				if c.Holder.Tenure < c.Prior {
-					return fmt.Sprintf("at %s, %s's effect of epoch %d (tenure %d) committed after an effect of tenure %d had",
-						dest, role, c.Holder.Epoch, c.Holder.Tenure, c.Prior)
+					return fmt.Sprintf("at %s, %s's effect of epoch %v (tenure %d) committed after an effect of tenure %d had",
+						dest, role, c.Holder.pair(), c.Holder.Tenure, c.Prior)
 				}
 			}
 		}
@@ -396,6 +884,448 @@ func epochRepeatsOrFalls(s modelState) string {
 	return ""
 }
 
+const leaseRole = "r1"
+
+var receiptActions = []string{"receipt", "staleReceipt", "completeAttempt", "cancelReceipt", "scanPage"}
+
+var sees = map[string][]string{"s1": {"a", "b"}, "s2": {"a"}}
+
+func liveDecisions(s modelState) []decision {
+	return slices.DeleteFunc(slices.Clone(s.Ledger.Decisions), func(d decision) bool { return slices.Contains(s.Ledger.Erased, d) })
+}
+
+func decidedPub(s modelState, pub int64) bool {
+	return slices.ContainsFunc(liveDecisions(s), func(d decision) bool { return d.Pub == pub })
+}
+
+func isData(s modelState, seq int64) bool {
+	e, ok := s.Mailbox.Entries[seq]
+	return ok && e.Kind == "data"
+}
+
+func seqOf(s modelState, pub int64) int64 {
+	var found int64
+	for seq, e := range s.Mailbox.Entries {
+		if e.Kind == "data" && e.Pub == pub {
+			found = max(found, seq)
+		}
+	}
+	return found
+}
+
+func dataOf(s modelState, p string) []int64 {
+	var seqs []int64
+	for seq, e := range s.Mailbox.Entries {
+		if e.Kind == "data" && e.Project == p {
+			seqs = append(seqs, seq)
+		}
+	}
+	slices.Sort(seqs)
+	return seqs
+}
+
+func keysOf(s modelState, generation int64) generationKeys {
+	return s.Bucket.Generations[generation]
+}
+
+func attemptsOn(s modelState, pub int64) []attempt {
+	var on []attempt
+	for _, id := range slices.Sorted(maps.Keys(s.World.Attempts)) {
+		if a := s.World.Attempts[id]; a.Pub == pub {
+			on = append(on, a)
+		}
+	}
+	return on
+}
+
+func gapKind(kind string) bool { return kind == "expired" || kind == "lost" }
+
+func leaseEpochRepeatsOrFalls(s modelState) string {
+	ps := s.Ledger.Pairs
+	for i := 1; i < len(ps); i++ {
+		if !pairBelow(ps[i-1], ps[i]) {
+			return fmt.Sprintf("the lease granted %v after %v", ps[i], ps[i-1])
+		}
+	}
+	if s.Replicas.Serving && s.Lease.State == "active" && len(ps) > 0 && s.Lease.Pair != ps[len(ps)-1] {
+		return fmt.Sprintf("a replica serves the lease at %v, and the latest pair granted is %v", s.Lease.Pair, ps[len(ps)-1])
+	}
+	return ""
+}
+
+func leaseAtOrBelowLegacy(s modelState) string {
+	if s.Lease.State != "active" {
+		return ""
+	}
+	var legacy int64
+	if given := s.Given[leaseRole]; len(given) > 0 {
+		legacy = given[len(given)-1]
+	}
+	if !pairBelow(pair{Count: legacy}, s.Lease.Pair) {
+		return fmt.Sprintf("the Active lease's pair %v is not above the legacy epoch %d", s.Lease.Pair, legacy)
+	}
+	return ""
+}
+
+func bothSidesServe(s modelState) string {
+	if s.Lease.State == "active" && s.World.Listener == "open" {
+		return "the lease is Active while the listener's legacy gate for the role is open"
+	}
+	return ""
+}
+
+func formerHolderMovesProgress(s modelState) string {
+	o := s.Outcome
+	if slices.Contains(receiptActions, o.Name) && o.After > o.Before && (o.Who != o.Holder || o.Pair != o.LeasePair) {
+		return fmt.Sprintf("%s of %s at %v moved %s's position from %d to %d while %s held the lease at %v",
+			o.Name, o.Who, o.Pair, o.Project, o.Before, o.After, o.Holder, o.LeasePair)
+	}
+	return ""
+}
+
+func progressForUnseenProject(s modelState) string {
+	o := s.Outcome
+	if slices.Contains(receiptActions, o.Name) && o.After > o.Before && !slices.Contains(sees[o.Who], o.Project) {
+		return fmt.Sprintf("%s of %s moved the position of project %s, which its token does not see", o.Name, o.Who, o.Project)
+	}
+	return ""
+}
+
+func secondDecision(s modelState) string {
+	byPub := map[int64]decision{}
+	for _, d := range liveDecisions(s) {
+		if first, ok := byPub[d.Pub]; ok && first != d {
+			return fmt.Sprintf("publication %d got the decisions %+v and %+v", d.Pub, first, d)
+		}
+		byPub[d.Pub] = d
+	}
+	return ""
+}
+
+func decisionMissesSender(s modelState) string {
+	for _, d := range liveDecisions(s) {
+		if !gapKind(d.Kind) && d.Kind != "refused" {
+			continue
+		}
+		noticed := slices.ContainsFunc(s.Mailbox.Notices, func(n notice) bool { return n.Pub == d.Pub && n.Nonce == d.Nonce })
+		pending := false
+		for _, pr := range s.Lease.Projects {
+			pending = pending || (pr.Slot.Pub == d.Pub && pr.Slot.Nonce == d.Nonce)
+		}
+		recorded := d.Kind == "lost" && s.Bucket.Records[d.Pub].State == "lost"
+		if !noticed && !pending && !recorded {
+			return fmt.Sprintf("the %s decision on publication %d has neither a stored notice, a pending slot nor a lost record awaiting its notice", d.Kind, d.Pub)
+		}
+	}
+	return ""
+}
+
+func answeredWriteLost(s modelState) string {
+	if !s.Replicas.Serving {
+		return ""
+	}
+	writes := keysOf(s, s.Bucket.Stamp.Gen).Writes
+	for _, w := range s.Ledger.Answered {
+		if !slices.Contains(writes, w) {
+			return fmt.Sprintf("a replica serves generation %d, which lacks the answered write %d", s.Bucket.Stamp.Gen, w)
+		}
+	}
+	return ""
+}
+
+func staleWriteChangesCurrentGeneration(s modelState) string {
+	o := s.Outcome
+	if o.Name == "attemptWrite" && o.Result == "current" && o.Generation != s.World.Object.Generation {
+		return fmt.Sprintf("an attempt of generation %d wrote the lease key of generation %d", o.Generation, s.World.Object.Generation)
+	}
+	return ""
+}
+
+func servesIncompleteGeneration(s modelState) string {
+	if !s.Replicas.Serving {
+		return ""
+	}
+	g := s.Bucket.Stamp.Gen
+	k := keysOf(s, g)
+	if s.Bucket.Stamp.Kind != "serving" || !k.Complete {
+		return fmt.Sprintf("a replica serves under the stamp %+v, whose generation's keys are %+v", s.Bucket.Stamp, k)
+	}
+	if k.Lease {
+		return ""
+	}
+	for _, older := range slices.Sorted(maps.Keys(s.Bucket.Generations)) {
+		if older < g && s.Bucket.Generations[older].Lease {
+			return fmt.Sprintf("a replica serves generation %d, which has no lease key, while generation %d holds one", g, older)
+		}
+	}
+	return ""
+}
+
+func creditPastUndecidedCopy(s modelState) string {
+	for _, p := range slices.Sorted(maps.Keys(s.Lease.Projects)) {
+		for _, seq := range dataOf(s, p) {
+			if pub := s.Mailbox.Entries[seq].Pub; seq <= s.Lease.Projects[p].Handled && !decidedPub(s, pub) {
+				return fmt.Sprintf("project %s's handled position %d passes the undecided copy %d (publication %d)", p, s.Lease.Projects[p].Handled, seq, pub)
+			}
+		}
+	}
+	return ""
+}
+
+func handledRaisedWithoutReceipt(s modelState) string {
+	o := s.Outcome
+	if o.After > o.Before && !slices.Contains(receiptActions, o.Name) && o.Name != "refusalMove" {
+		return fmt.Sprintf("%s raised %s's handled position from %d to %d", o.Name, o.Project, o.Before, o.After)
+	}
+	return ""
+}
+
+func gapWithoutEvidence(s modelState) string {
+	if s.Replicas.Recovering {
+		return ""
+	}
+	for _, d := range liveDecisions(s) {
+		if !gapKind(d.Kind) {
+			continue
+		}
+		pr := s.Lease.Projects[d.Project]
+		var held []int64
+		for seq, e := range s.Mailbox.Entries {
+			if e.Pub == d.Pub && e.Project == d.Project {
+				held = append(held, seq)
+			}
+		}
+		needed := pr.Slot.Pub != d.Pub && slices.ContainsFunc(held, func(seq int64) bool { return seq > pr.Handled })
+		evidence := slices.ContainsFunc(held, func(seq int64) bool {
+			e := s.Mailbox.Entries[seq]
+			return (e.Present && e.Kind != "data") || pr.Range.covers(seq)
+		})
+		if needed && !evidence {
+			return fmt.Sprintf("the %s gap of publication %d above %s's handled position %d has no stored marker and no descriptor", d.Kind, d.Pub, d.Project, pr.Handled)
+		}
+	}
+	return ""
+}
+
+func protectedOriginalDropped(s modelState) string {
+	for _, p := range slices.Sorted(maps.Keys(s.Lease.Projects)) {
+		pr := s.Lease.Projects[p]
+		for _, seq := range dataOf(s, p) {
+			if seq > pr.Handled && !pr.Range.covers(seq) && !s.Mailbox.Entries[seq].Present {
+				return fmt.Sprintf("copy %d of project %s is gone above its handled position %d and outside its descriptor", seq, p, pr.Handled)
+			}
+		}
+	}
+	return ""
+}
+
+func lossMarkerAtOldCoordinate(s modelState) string {
+	for seq, e := range s.Mailbox.Entries {
+		if e.Kind == "loss" && e.GapSeq != seq {
+			return fmt.Sprintf("the loss marker at %d of publication %d names sequence %d", seq, e.Pub, e.GapSeq)
+		}
+	}
+	return ""
+}
+
+func laterMailBeforeGap(s modelState) string {
+	for _, d := range liveDecisions(s) {
+		if !gapKind(d.Kind) || seqOf(s, d.Pub) > 0 {
+			continue
+		}
+		for seq, e := range s.Mailbox.Entries {
+			if e.Kind != "data" || e.Project != d.Project || seq <= s.Mailbox.Base {
+				continue
+			}
+			marked := false
+			for t, m := range s.Mailbox.Entries {
+				marked = marked || (t < seq && m.Kind != "data" && m.Pub == d.Pub)
+			}
+			if !marked {
+				return fmt.Sprintf("publication %d of project %s is stored at %d, after the recovered tail %d, before the marker of the %s publication %d",
+					e.Pub, e.Project, seq, s.Mailbox.Base, d.Kind, d.Pub)
+			}
+		}
+	}
+	return ""
+}
+
+func decidedCopyAsData(s modelState) string {
+	if o := s.Outcome; o.Name == "deliver" && o.Result == "data" && o.Decided {
+		return fmt.Sprintf("the decided copy %d (publication %d) reached the holder as data", o.Seq, o.Pub)
+	}
+	return ""
+}
+
+func retainedCopyWithoutRecord(s modelState) string {
+	if s.Replicas.Recovering {
+		return ""
+	}
+	for seq, e := range s.Mailbox.Entries {
+		if e.Kind != "data" || !e.Present {
+			continue
+		}
+		if _, ok := s.Bucket.Records[e.Pub]; !ok && !decidedPub(s, e.Pub) {
+			return fmt.Sprintf("copy %d (publication %d) is retained with no admission record and no decision", seq, e.Pub)
+		}
+	}
+	return ""
+}
+
+func hostMissesWidenedCoverage(s modelState) string {
+	for _, p := range slices.Sorted(maps.Keys(s.Lease.Projects)) {
+		d := s.Lease.Projects[p].Range
+		if d.Through == 0 || !slices.Contains(s.World.Host.Ranges, d.Identity) {
+			continue
+		}
+		for seq := d.From + 1; seq <= d.Through; seq++ {
+			if !slices.ContainsFunc(s.World.Host.Ranges, func(r retentionRange) bool { return r.From < seq && seq <= r.Through }) {
+				return fmt.Sprintf("the host accepted %s's range identity %+v and received no gap for %d of its descriptor (%d, %d]", p, d.Identity, seq, d.From, d.Through)
+			}
+		}
+	}
+	return ""
+}
+
+func evidenceOutlivesCompactionLag(s modelState) string {
+	for seq, e := range s.Mailbox.Entries {
+		if e.Age >= 3 && e.Present && !s.Lease.Projects[e.Project].Range.covers(seq) {
+			return fmt.Sprintf("copy %d of project %s stayed eligible past the compaction lag", seq, e.Project)
+		}
+	}
+	return ""
+}
+
+func continuationOverrunsItsPages(s modelState) string {
+	if s.Ledger.Pages > s.Ledger.Span {
+		return fmt.Sprintf("a prefix continuation scanned %d pages of a prefix that spans %d", s.Ledger.Pages, s.Ledger.Span)
+	}
+	return ""
+}
+
+func answerWithoutStoredCopy(s modelState) string {
+	o := s.Outcome
+	if (o.Name != "publish" && o.Name != "retrySend") || o.Result != "stored" {
+		return ""
+	}
+	e, ok := s.Mailbox.Entries[o.Seq]
+	if !ok || (e.Kind != "data" && e.Kind != "loss") || e.Pub != o.Pub || o.Generation != s.Lease.Pair.Generation {
+		return fmt.Sprintf("%s answered publication %d stored at %d under generation %d; the stream holds %+v and the lease is at generation %d",
+			o.Name, o.Pub, o.Seq, o.Generation, e, s.Lease.Pair.Generation)
+	}
+	return ""
+}
+
+func refusalPassedWithoutDeadLetter(s modelState) string {
+	for _, d := range liveDecisions(s) {
+		if d.Kind != "refused" {
+			continue
+		}
+		if seq := seqOf(s, d.Pub); seq > 0 && seq <= s.Lease.Projects[d.Project].Handled && !slices.Contains(s.Mailbox.DeadLetters, d.Pub) {
+			return fmt.Sprintf("project %s's position passed the refused copy %d with no dead-letter record", d.Project, seq)
+		}
+	}
+	return ""
+}
+
+func refusalEarnsCredit(s modelState) string {
+	live := liveDecisions(s)
+	for _, d := range live {
+		if d.Kind == "refused" && slices.ContainsFunc(live, func(e decision) bool { return e.Pub == d.Pub && e.Kind == "handled" }) {
+			return fmt.Sprintf("the refused publication %d earned handled credit", d.Pub)
+		}
+	}
+	return ""
+}
+
+func authorityAfterExpiry(s modelState) string {
+	o := s.Outcome
+	if (o.Name == "inputClaim" || o.Name == "replayClaim") && o.Result == "authorized" && o.Covered {
+		return fmt.Sprintf("%s authorized sequence %d, which committed expiry covers", o.Name, o.Seq)
+	}
+	return ""
+}
+
+func falseKnownUnread(s modelState) string {
+	for _, d := range liveDecisions(s) {
+		if d.ReadState != "unread" {
+			continue
+		}
+		for _, a := range attemptsOn(s, d.Pub) {
+			if a.State != "ended" {
+				return fmt.Sprintf("publication %d's %s notice claims known unread while a native attempt is %s", d.Pub, d.Kind, a.State)
+			}
+		}
+		if slices.Contains(s.World.Exposed, seqOf(s, d.Pub)) {
+			return fmt.Sprintf("publication %d's %s notice claims known unread though a legacy path showed it", d.Pub, d.Kind)
+		}
+	}
+	return ""
+}
+
+func liveAttemptUncovered(s modelState) string {
+	for _, id := range slices.Sorted(maps.Keys(s.World.Attempts)) {
+		a := s.World.Attempts[id]
+		pr := s.Lease.Projects[a.Project]
+		bound := pr.Uncertain
+		if pr.Owner.Attempt == id {
+			bound = max(pr.Exposed, pr.Uncertain)
+		}
+		r, recorded := s.Bucket.Records[a.Pub]
+		if a.State != "ended" && a.Seq > pr.Handled && a.Seq > bound && !(recorded && r.Uncertain) {
+			return fmt.Sprintf("attempt %s on sequence %d is %s above its bound %d (E=%d, K=%d, O=%q) and handled position %d",
+				id, a.Seq, a.State, bound, pr.Exposed, pr.Uncertain, pr.Owner.Attempt, pr.Handled)
+		}
+	}
+	return ""
+}
+
+func cancellationWithoutProof(s modelState) string {
+	for _, d := range liveDecisions(s) {
+		if d.Kind != "cancelled" {
+			continue
+		}
+		for _, a := range attemptsOn(s, d.Pub) {
+			if a.State != "ended" {
+				return fmt.Sprintf("publication %d was cancelled while a native attempt on it is %s", d.Pub, a.State)
+			}
+		}
+	}
+	return ""
+}
+
+func cancelledInputAdmitted(s modelState) string {
+	for _, d := range liveDecisions(s) {
+		if d.Kind == "cancelled" && slices.ContainsFunc(attemptsOn(s, d.Pub), func(a attempt) bool { return a.State == "admitted" }) {
+			return fmt.Sprintf("publication %d was cancelled and a native attempt admitted it", d.Pub)
+		}
+	}
+	return ""
+}
+
+func validClaimRefused(s modelState) string {
+	if o := s.Outcome; o.Name == "inputClaim" && o.Valid && o.Result != "authorized" {
+		return fmt.Sprintf("an otherwise-valid claim of sequence %d answered %s", o.Seq, o.Result)
+	}
+	return ""
+}
+
+func noticeChangesReadState(s modelState) string {
+	for _, n := range s.Mailbox.Notices {
+		if !slices.ContainsFunc(s.Ledger.Decisions, func(d decision) bool { return d.Pub == n.Pub && d.Nonce == n.Nonce && d.ReadState == n.ReadState }) {
+			return fmt.Sprintf("the notice %+v carries a read state its decision did not freeze", n)
+		}
+	}
+	return ""
+}
+
+func activatingGrantsAuthority(s modelState) string {
+	if s.Lease.State != "active" && (s.Lease.Holder != "" || s.Lease.Pair != pair{}) {
+		return fmt.Sprintf("a %s lease names holder %q at %v", s.Lease.State, s.Lease.Holder, s.Lease.Pair)
+	}
+	return ""
+}
+
 func holderChanged(s modelState) bool {
 	for _, answered := range s.Answered {
 		for _, h := range answered {
@@ -420,16 +1350,55 @@ func restoredAndRaised(s modelState) bool {
 
 func refusedByTheEpochItRead(s modelState) bool {
 	last, q := s.LastCommit, s.LastCommit.Request
-	if last.Result != "refused" || q.Read <= q.Holder.Epoch || s.Stored[last.Dest][last.Role] != q.Holder.Epoch {
+	if last.Result != "refused" || !pairBelow(q.Holder.pair(), q.Read) || s.Stored[last.Dest][last.Role] != q.Holder.pair() {
 		return false
 	}
-	return !slices.ContainsFunc(s.Committed[last.Dest][last.Role], func(c commit) bool { return c.Holder.Epoch >= q.Read })
+	return !slices.ContainsFunc(s.Committed[last.Dest][last.Role], func(c commit) bool { return !pairBelow(c.Holder.pair(), q.Read) })
 }
 
 func formerHolderCommitsInsideOneRead(s modelState) bool {
 	last, q := s.LastCommit, s.LastCommit.Request
 	return last.Result == "committed" && q.Holder.Tenure < maxTenure(s.Answered[last.Role], holderTenure) &&
-		q.Read <= q.Holder.Epoch && last.Prior <= q.Holder.Tenure
+		!pairBelow(q.Holder.pair(), q.Read) && last.Prior <= q.Holder.Tenure
+}
+
+func leaseMigrated(s modelState) bool {
+	return s.Lease.State == "active" && len(s.Given[leaseRole]) > 0
+}
+
+func generationMovedTwice(s modelState) bool {
+	return s.Replicas.Serving && s.World.Object.Generation >= 3
+}
+
+func senderNotified(s modelState) bool {
+	return slices.ContainsFunc(s.Mailbox.Notices, func(n notice) bool { return n.Nonce > 4 })
+}
+
+func descriptorWidened(s modelState) bool {
+	for _, pr := range s.Lease.Projects {
+		if slices.ContainsFunc(s.World.Host.Ranges, func(r retentionRange) bool { return r.From == pr.Range.From && r.Through < pr.Range.Through }) {
+			return true
+		}
+	}
+	return false
+}
+
+func lossMarkerStored(s modelState) bool {
+	for _, e := range s.Mailbox.Entries {
+		if e.Kind == "loss" {
+			return true
+		}
+	}
+	return false
+}
+
+func ownerReplaced(s modelState) bool {
+	for _, pr := range s.Lease.Projects {
+		if pr.Owner.Attempt != "" && pr.Uncertain > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 const readRuleKey = "read rule"
@@ -462,17 +1431,17 @@ func checkStep(before, after decodedState, counts map[string]int) error {
 		if carried {
 			counts[stepRuleKey(after.action)]++
 		}
-	case after.action == "destinationCommit":
+	case after.action == "destinationCommit" || after.action == "leaseDestinationCommit":
 		last, q := after.LastCommit, after.LastCommit.Request
 		if !slices.Contains(before.Inflight[last.Dest][last.Role], q) || slices.Contains(after.Inflight[last.Dest][last.Role], q) {
 			return fmt.Errorf("the commit's request %+v was not in flight at %s for %s, or still is", q, last.Dest, last.Role)
 		}
 		committedBefore, committedAfter := before.Committed[last.Dest][last.Role], after.Committed[last.Dest][last.Role]
-		if q.Holder.Epoch < q.Read {
+		if pairBelow(q.Holder.pair(), q.Read) {
 			counts[readRuleKey]++
 			if last.Result != "refused" || !sameSet(committedBefore, committedAfter) || before.Stored[last.Dest][last.Role] != after.Stored[last.Dest][last.Role] {
-				return fmt.Errorf("an effect of epoch %d whose request read epoch %d from Envoy was not refused at %s for %s: %s, committed %v -> %v, stored %d -> %d",
-					q.Holder.Epoch, q.Read, last.Dest, last.Role, last.Result, committedBefore, committedAfter,
+				return fmt.Errorf("an effect of epoch %v whose request read epoch %v from Envoy was not refused at %s for %s: %s, committed %v -> %v, stored %v -> %v",
+					q.Holder.pair(), q.Read, last.Dest, last.Role, last.Result, committedBefore, committedAfter,
 					before.Stored[last.Dest][last.Role], after.Stored[last.Dest][last.Role])
 			}
 		}
@@ -526,7 +1495,7 @@ type modelEntry struct {
 }
 
 type modelFault struct {
-	Name, Patch, Violates string
+	Name, Patch, Violates, Focus string
 }
 
 func readModelEntry(t *testing.T, root string) modelEntry {
@@ -558,10 +1527,11 @@ func readModelEntry(t *testing.T, root string) modelEntry {
 		}
 		entry := modelEntry{Dir: model.Dir, Main: model.Dir + "/" + model.Quint.Main}
 		for _, fault := range model.Faults {
-			if want, ok := wantFaults[fault.Name]; !ok || want != fault.Violates {
+			want, ok := wantFaults[fault.Name]
+			if !ok || want.property != fault.Violates {
 				t.Fatalf("%s lists the fault %s violating %s, want one of %v", manifestPath, fault.Name, fault.Violates, wantFaults)
 			}
-			entry.Faults = append(entry.Faults, modelFault{Name: fault.Name, Patch: fault.Patch, Violates: fault.Violates})
+			entry.Faults = append(entry.Faults, modelFault{Name: fault.Name, Patch: fault.Patch, Violates: fault.Violates, Focus: want.focus})
 		}
 		if len(entry.Faults) != len(wantFaults) {
 			t.Fatalf("%s lists %d faults for %s, want %v", manifestPath, len(entry.Faults), modelID, wantFaults)

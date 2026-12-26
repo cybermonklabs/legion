@@ -1,0 +1,21 @@
+# shared-serving-stamp: every helper of a move puts the same serving stamp and its late put is not conditioned on the moving stamp, so a late helper restores the trusted stamp in a recreated bucket and a start serves a generation with no complete key, which violates servesOnlyACompleteGeneration. Both edits are needed: the compare-and-set alone refuses every late put after a recreation.
+--- a/tests/models/role-epoch/lease_generation.qnt
++++ b/tests/models/role-epoch/lease_generation.qnt
+@@ -28,7 +28,7 @@
+   pure def servingStamp(g: int, nonce: int): Stamp = { kind: "serving", gen: g, nonce: nonce }
+   // The helpers that acknowledge generation g's complete key after reading the object's token t:
+   // each draws its own attempt's nonce above the bucket's last one.
+-  pure def acknowledged(b: Bucket, g: int, t: int): int -> Helper = HELPERS.mapBy(h => { stamp: servingStamp(g, b.nonce + h), token: t })
++  pure def acknowledged(b: Bucket, g: int, t: int): int -> Helper = HELPERS.mapBy(h => { stamp: servingStamp(g, b.nonce + 1), token: t })
+   pure def drawn(b: Bucket): Bucket = { ...b, nonce: b.nonce + HELPERS.size() }
+   pure def helperOf(r: Replicas, h: int): Helper = if (r.helpers.keys().contains(h)) r.helpers.get(h) else NO_HELPER
+   pure def without(r: Replicas, h: int): int -> Helper = r.helpers.keys().exclude(Set(h)).mapBy(k => r.helpers.get(k))
+@@ -179,7 +179,7 @@
+   // the moving stamp it acknowledged under, which every later write of the stamp refuses.
+   action lateStamp(h: int): bool = {
+     val a = helperOf(replicas, h)
+-    val stamped = bucket.stamp == movingStamp(a.stamp.gen)
++    val stamped = true
+     all {
+       replicas.helpers.keys().contains(h),
+       world.object.state == "serving",

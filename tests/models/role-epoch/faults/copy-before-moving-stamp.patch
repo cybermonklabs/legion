@@ -1,0 +1,11 @@
+# copy-before-moving-stamp: a move that copies before its moving stamp is acknowledged violates answeredWritesSurvive.
+--- a/tests/models/role-epoch/lease_generation.qnt
++++ b/tests/models/role-epoch/lease_generation.qnt
+@@ -125,7 +125,6 @@
+     }
+     all {
+       o.state == "moving",
+-      bucket.stamp == movingStamp(g),
+       o.from > 0 or moveSource(bucket, g) == 0,
+       not(keysOf(bucket, g).complete),
+       if (carried) grant(n) else commit(n),

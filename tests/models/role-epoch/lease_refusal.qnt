@@ -1,0 +1,68 @@
+// A recipient refusal: it takes a handled receipt's checks, installs the refusal as the project's
+// pending decision by a first compare-and-set, and moves the position past the copy by a second
+// one only after its dead-letter record is stored.
+module lease_refusal {
+  import role_epoch.* from "./role_epoch"
+  import lease_log.* from "./lease_log"
+  import lease_replica.* from "./lease_replica"
+  import lease_receipts.* from "./lease_receipts"
+
+  pure def refusalAnswer(l: Lease, m: Mailbox, b: Bucket, s: int, nonce: int): ReceiptAnswer = {
+    val p = copyProject(m, b, s)
+    val pr = if (p == "") FRESH_PROJECT else l.projects.get(p)
+    if (l.state != "active" or l.holder == "") answerOf("refused", "no_lease", l)
+    else if (p == "" or not(SEES.get(l.holder).contains(p))) answerOf("refused", "other_holder", l)
+    else if (s <= pr.handled or expiryCovers(pr, s)) answerOf("success", "current", l)
+    else if (pr.owner.attempt != "" and pr.owner.seq == s) answerOf("refused", "input_claimed", l)
+    else if (pr.slot.kind != "") answerOf("retry", "slot_busy", l)
+    else if (prefixBlocked(m, pr, p, s)) answerOf("retry", "prefix", l)
+    else answerOf("success", "installed", setProject(l, p, {
+      ...pr,
+      slot: { kind: "refused", seq: s, pub: m.entries.get(s).pub, readState: "", nonce: nonce, marker: false, notice: false },
+    }))
+  }
+
+  // The holder refuses the copy at s.
+  action refuse(s: int): bool = {
+    val nonce = bucket.nonce + 1
+    val a = refusalAnswer(lease, mailbox, bucket, s, nonce)
+    val pub = copyPub(mailbox, bucket, s)
+    val installed = a.reason == "installed"
+    all {
+      not(replicas.recovering),
+      isData(mailbox, s),
+      commit({
+        ...now,
+        lease: a.lease,
+        bucket: if (installed) recordDecided({ ...bucket, nonce: nonce }, pub, "refused") else bucket,
+        ledger: if (installed) decide(ledger, pub, copyProject(mailbox, bucket, s), "refused", "", nonce) else ledger,
+        outcome: { ...outcomeOf("refuse", a.result, lease), who: lease.holder, pair: lease.pair, project: copyProject(mailbox, bucket, s), seq: s, pub: pub },
+      }),
+    }
+  }
+
+  // The second compare-and-set moves p's position past its refused copy, or, when the copy left
+  // the current history, past the lost marker that its slot records.
+  action refusalMove(p: str): bool = {
+    val pr = lease.projects.get(p)
+    val sl = pr.slot
+    all {
+      sl.kind == "refused",
+      sl.marker,
+      not(replicas.recovering),
+      pr.handled < sl.seq,
+      commit({
+        ...now,
+        lease: setProject(lease, p, { ...pr, handled: sl.seq }),
+        outcome: { ...outcomeOf("refusalMove", "moved", lease), project: p, seq: sl.seq, pub: sl.pub, before: pr.handled, after: sl.seq },
+      }),
+    }
+  }
+
+  action refusalStep = any {
+    nondet seq = mailbox.entries.keys().oneOf()
+    refuse(seq),
+    nondet project = PROJECTS.oneOf()
+    refusalMove(project),
+  }
+}

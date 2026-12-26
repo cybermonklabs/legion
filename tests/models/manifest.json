@@ -4,7 +4,7 @@
     {
       "id": "role-epoch",
       "kind": "quint",
-      "protocol": "This model covers the holder epoch of Envoy's role claims and how Envoy's routes, Dispatch and the daemon fence a former holder's effects with it.",
+      "protocol": "This model covers the holder epoch of Envoy's role claims, how Envoy's routes, Dispatch and the daemon fence a former holder's effects with it, and the role lease that replaces the claims: activation, holder generations and their recovery, receipts, expiry, recipient refusal, retention, recovery of retained evidence and native input claims.",
       "owner": "INFRA-7348",
       "dir": "tests/models/role-epoch",
       "code": [
@@ -14,17 +14,59 @@
         "packages/envoy/internal/store/role_release.go",
         "packages/envoy/internal/store/reaper.go",
         "packages/envoy/internal/store/role_epoch.go",
-        "packages/envoy/internal/store/role_epoch_raise.go"
+        "packages/envoy/internal/store/role_epoch_raise.go",
+        "packages/envoy/cmd/listener/role_keep.go",
+        "packages/envoy/cmd/listener/role_lane.go",
+        "packages/envoy/rolelease",
+        "packages/envoy/modelreplay/roleepoch"
       ],
-      "quint": { "main": "role_epoch.qnt", "module": "role_epoch", "tests": ["role_epoch.qnt"] },
+      "quint": { "main": "role_epoch_lease.qnt", "module": "role_epoch_lease", "tests": ["role_epoch.qnt", "lease_schedules.qnt"] },
       "properties": [
         { "name": "noFormerHolderAfterTheNewHoldersFirstCommit", "kind": "hold" },
         { "name": "noFormerHolderAtAnEnvoyRouteAfterTheAnswer", "kind": "hold" },
         { "name": "epochNeverRepeatsOrFalls", "kind": "hold" },
+        { "name": "leaseEpochNeverRepeatsOrFalls", "kind": "hold" },
+        { "name": "firstLeaseExceedsLegacy", "kind": "hold" },
+        { "name": "oneServingSide", "kind": "hold" },
+        { "name": "formerHolderNeverMovesProgress", "kind": "hold" },
+        { "name": "progressOnlyForSeenProjects", "kind": "hold" },
+        { "name": "oneDecisionPerMessage", "kind": "hold" },
+        { "name": "everyDecisionReachesSender", "kind": "hold" },
+        { "name": "answeredWritesSurvive", "kind": "hold" },
+        { "name": "staleWritesMissCurrentGeneration", "kind": "hold" },
+        { "name": "servesOnlyACompleteGeneration", "kind": "hold" },
+        { "name": "noCreditPastUndecidedCopy", "kind": "hold" },
+        { "name": "handledRisesOnlyByReceipt", "kind": "hold" },
+        { "name": "gapsKeepDurableEvidence", "kind": "hold" },
+        { "name": "protectedOriginalsKept", "kind": "hold" },
+        { "name": "lossMarkersUseCurrentCoordinates", "kind": "hold" },
+        { "name": "gapBeforeLaterMail", "kind": "hold" },
+        { "name": "decidedCopyNeverData", "kind": "hold" },
+        { "name": "everyRetainedCopyHasRecord", "kind": "hold" },
+        { "name": "hostSeesWidenedCoverage", "kind": "hold" },
+        { "name": "retentionStaysBounded", "kind": "hold" },
+        { "name": "continuationCompletesWithinItsPages", "kind": "hold" },
+        { "name": "sendAnswerIsStored", "kind": "hold" },
+        { "name": "refusalPassesOnlyAfterDeadLetter", "kind": "hold" },
+        { "name": "refusalEarnsNoCredit", "kind": "hold" },
+        { "name": "noAuthorityAfterExpiry", "kind": "hold" },
+        { "name": "knownUnreadIsTrue", "kind": "hold" },
+        { "name": "exposureCoversLiveAttempts", "kind": "hold" },
+        { "name": "cancellationProvesNoAttempt", "kind": "hold" },
+        { "name": "cancelledNeverAdmitted", "kind": "hold" },
+        { "name": "validClaimAuthorized", "kind": "hold" },
+        { "name": "noticeKeepsFrozenReadState", "kind": "hold" },
+        { "name": "activationGrantsNothingUntilCommit", "kind": "hold" },
         { "name": "holderChanged", "kind": "witness" },
         { "name": "restoredAndRaised", "kind": "witness" },
         { "name": "refusedByTheEpochItRead", "kind": "witness" },
         { "name": "formerHolderCommitsInsideOneRead", "kind": "witness" },
+        { "name": "leaseMigrated", "kind": "witness" },
+        { "name": "generationMovedTwice", "kind": "witness" },
+        { "name": "senderNotified", "kind": "witness" },
+        { "name": "descriptorWidened", "kind": "witness" },
+        { "name": "lossMarkerStored", "kind": "witness" },
+        { "name": "ownerReplaced", "kind": "witness" },
         { "name": "epochCodeAgrees", "kind": "hold", "go_test": "replay" },
         { "name": "modelHoldsAndEachFaultBreaksIt", "kind": "hold", "go_test": "model" }
       ],
@@ -33,38 +75,182 @@
           "name": "replay",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel$"
+          "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel",
+          "parallel": 5
         },
         {
           "name": "model",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt$"
+          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt",
+          "parallel": 5
         }
       ],
       "faults": [
-        {
-          "name": "destination-skips-check",
-          "patch": "tests/models/role-epoch/faults/destination-skips-check.patch",
-          "violates": "noFormerHolderAfterTheNewHoldersFirstCommit"
-        },
-        {
-          "name": "destination-keeps-stale-epoch",
-          "patch": "tests/models/role-epoch/faults/destination-keeps-stale-epoch.patch",
-          "violates": "noFormerHolderAfterTheNewHoldersFirstCommit"
-        },
-        {
-          "name": "restore-without-raise",
-          "patch": "tests/models/role-epoch/faults/restore-without-raise.patch",
-          "violates": "epochNeverRepeatsOrFalls"
-        }
+        { "name": "destination-skips-check", "patch": "tests/models/role-epoch/faults/destination-skips-check.patch", "violates": "noFormerHolderAfterTheNewHoldersFirstCommit" },
+        { "name": "destination-keeps-stale-epoch", "patch": "tests/models/role-epoch/faults/destination-keeps-stale-epoch.patch", "violates": "noFormerHolderAfterTheNewHoldersFirstCommit" },
+        { "name": "recovery-without-new-generation", "patch": "tests/models/role-epoch/faults/recovery-without-new-generation.patch", "violates": "leaseEpochNeverRepeatsOrFalls" },
+        { "name": "receipt-without-epoch-check", "patch": "tests/models/role-epoch/faults/receipt-without-epoch-check.patch", "violates": "formerHolderNeverMovesProgress" },
+        { "name": "first-lease-epoch-below-legacy", "patch": "tests/models/role-epoch/faults/first-lease-epoch-below-legacy.patch", "violates": "firstLeaseExceedsLegacy" },
+        { "name": "both-sides-serve-role", "patch": "tests/models/role-epoch/faults/both-sides-serve-role.patch", "violates": "oneServingSide" },
+        { "name": "receipt-moves-unseen-project", "patch": "tests/models/role-epoch/faults/receipt-moves-unseen-project.patch", "violates": "progressOnlyForSeenProjects" },
+        { "name": "expiry-outside-lease-cas", "patch": "tests/models/role-epoch/faults/expiry-outside-lease-cas.patch", "violates": "oneDecisionPerMessage" },
+        { "name": "pending-notice-removed-before-store", "patch": "tests/models/role-epoch/faults/pending-notice-removed-before-store.patch", "violates": "everyDecisionReachesSender" },
+        { "name": "answer-without-stamp-read", "patch": "tests/models/role-epoch/faults/answer-without-stamp-read.patch", "violates": "answeredWritesSurvive" },
+        { "name": "copy-before-moving-stamp", "patch": "tests/models/role-epoch/faults/copy-before-moving-stamp.patch", "violates": "answeredWritesSurvive" },
+        { "name": "key-without-generation", "patch": "tests/models/role-epoch/faults/key-without-generation.patch", "violates": "staleWritesMissCurrentGeneration" },
+        { "name": "shared-serving-stamp", "patch": "tests/models/role-epoch/faults/shared-serving-stamp.patch", "violates": "servesOnlyACompleteGeneration" },
+        { "name": "source-by-key-presence", "patch": "tests/models/role-epoch/faults/source-by-key-presence.patch", "violates": "servesOnlyACompleteGeneration" },
+        { "name": "generation-from-object-alone", "patch": "tests/models/role-epoch/faults/generation-from-object-alone.patch", "violates": "leaseEpochNeverRepeatsOrFalls" },
+        { "name": "receipt-passes-undecided-copy", "patch": "tests/models/role-epoch/faults/receipt-passes-undecided-copy.patch", "violates": "noCreditPastUndecidedCopy" },
+        { "name": "expiry-moves-handled-position", "patch": "tests/models/role-epoch/faults/expiry-moves-handled-position.patch", "violates": "handledRisesOnlyByReceipt" },
+        { "name": "index-as-prefix-authority", "patch": "tests/models/role-epoch/faults/index-as-prefix-authority.patch", "violates": "noCreditPastUndecidedCopy" },
+        { "name": "gap-marker-omitted", "patch": "tests/models/role-epoch/faults/gap-marker-omitted.patch", "violates": "gapsKeepDurableEvidence" },
+        { "name": "copy-deleted-before-progress", "patch": "tests/models/role-epoch/faults/copy-deleted-before-progress.patch", "violates": "protectedOriginalsKept" },
+        { "name": "pending-notice-overwritten", "patch": "tests/models/role-epoch/faults/pending-notice-overwritten.patch", "violates": "everyDecisionReachesSender" },
+        { "name": "recovery-old-coordinate", "patch": "tests/models/role-epoch/faults/recovery-old-coordinate.patch", "violates": "lossMarkersUseCurrentCoordinates" },
+        { "name": "recovery-serves-before-loss-marker", "patch": "tests/models/role-epoch/faults/recovery-serves-before-loss-marker.patch", "violates": "gapBeforeLaterMail" },
+        { "name": "decided-copy-as-data", "patch": "tests/models/role-epoch/faults/decided-copy-as-data.patch", "violates": "decidedCopyNeverData" },
+        { "name": "restart-drops-protected-copy", "patch": "tests/models/role-epoch/faults/restart-drops-protected-copy.patch", "violates": "protectedOriginalsKept" },
+        { "name": "orphan-copy-skipped", "patch": "tests/models/role-epoch/faults/orphan-copy-skipped.patch", "violates": "everyRetainedCopyHasRecord" },
+        { "name": "pending-expiry-redecided-lost", "patch": "tests/models/role-epoch/faults/pending-expiry-redecided-lost.patch", "violates": "oneDecisionPerMessage" },
+        { "name": "delete-before-descriptor-cas", "patch": "tests/models/role-epoch/faults/delete-before-descriptor-cas.patch", "violates": "gapsKeepDurableEvidence" },
+        { "name": "widened-descriptor-keeps-identity", "patch": "tests/models/role-epoch/faults/widened-descriptor-keeps-identity.patch", "violates": "hostSeesWidenedCoverage" },
+        { "name": "descriptor-as-handled-progress", "patch": "tests/models/role-epoch/faults/descriptor-as-handled-progress.patch", "violates": "handledRisesOnlyByReceipt" },
+        { "name": "lease-removal-drops-descriptor", "patch": "tests/models/role-epoch/faults/lease-removal-drops-descriptor.patch", "violates": "gapsKeepDurableEvidence" },
+        { "name": "compaction-never-runs", "patch": "tests/models/role-epoch/faults/compaction-never-runs.patch", "violates": "retentionStaysBounded" },
+        { "name": "compaction-drops-pending-notice", "patch": "tests/models/role-epoch/faults/compaction-drops-pending-notice.patch", "violates": "everyDecisionReachesSender" },
+        { "name": "receipt-scan-invalidated-by-other-project", "patch": "tests/models/role-epoch/faults/receipt-scan-invalidated-by-other-project.patch", "violates": "continuationCompletesWithinItsPages" },
+        { "name": "recovery-replays-lost-answer", "patch": "tests/models/role-epoch/faults/recovery-replays-lost-answer.patch", "violates": "sendAnswerIsStored" },
+        { "name": "atomic-duplicate-as-puback", "patch": "tests/models/role-epoch/faults/atomic-duplicate-as-puback.patch", "violates": "sendAnswerIsStored" },
+        { "name": "input-claim-after-expiry", "patch": "tests/models/role-epoch/faults/input-claim-after-expiry.patch", "violates": "noAuthorityAfterExpiry" },
+        { "name": "input-expiry-unread-over-exposure", "patch": "tests/models/role-epoch/faults/input-expiry-unread-over-exposure.patch", "violates": "knownUnreadIsTrue" },
+        { "name": "input-replacement-loses-uncertainty", "patch": "tests/models/role-epoch/faults/input-replacement-loses-uncertainty.patch", "violates": "exposureCoversLiveAttempts" },
+        { "name": "input-clear-wrong-attempt-a", "patch": "tests/models/role-epoch/faults/input-clear-wrong-attempt-a.patch", "violates": "exposureCoversLiveAttempts" },
+        { "name": "input-clear-wrong-attempt-b", "patch": "tests/models/role-epoch/faults/input-clear-wrong-attempt-b.patch", "violates": "cancellationProvesNoAttempt" },
+        { "name": "input-clear-without-quiescence-a", "patch": "tests/models/role-epoch/faults/input-clear-without-quiescence-a.patch", "violates": "exposureCoversLiveAttempts" },
+        { "name": "input-clear-without-quiescence-b", "patch": "tests/models/role-epoch/faults/input-clear-without-quiescence-b.patch", "violates": "cancelledNeverAdmitted" },
+        { "name": "input-exclusive-slot-blocks-cancellation", "patch": "tests/models/role-epoch/faults/input-exclusive-slot-blocks-cancellation.patch", "violates": "validClaimAuthorized" },
+        { "name": "input-notice-recomputes-read-state", "patch": "tests/models/role-epoch/faults/input-notice-recomputes-read-state.patch", "violates": "noticeKeepsFrozenReadState" },
+        { "name": "input-legacy-exposure-unmarked", "patch": "tests/models/role-epoch/faults/input-legacy-exposure-unmarked.patch", "violates": "knownUnreadIsTrue" },
+        { "name": "input-recovery-forgets-exposure", "patch": "tests/models/role-epoch/faults/input-recovery-forgets-exposure.patch", "violates": "knownUnreadIsTrue" },
+        { "name": "refusal-moves-position-before-record", "patch": "tests/models/role-epoch/faults/refusal-moves-position-before-record.patch", "violates": "refusalPassesOnlyAfterDeadLetter" },
+        { "name": "refusal-overwrites-pending-slot", "patch": "tests/models/role-epoch/faults/refusal-overwrites-pending-slot.patch", "violates": "everyDecisionReachesSender" },
+        { "name": "expiry-decides-pending-refusal", "patch": "tests/models/role-epoch/faults/expiry-decides-pending-refusal.patch", "violates": "oneDecisionPerMessage" },
+        { "name": "refusal-earns-delivery-credit", "patch": "tests/models/role-epoch/faults/refusal-earns-delivery-credit.patch", "violates": "refusalEarnsNoCredit" }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
+          "legs": [
+            { "name": "quint", "stages": ["typecheck", "test", "simulate"] },
+            { "name": "go-tests", "stages": ["go-tests"] }
+          ],
           "simulate": { "seed": "0x7348", "samples": 10000, "steps": 30 }
         },
         "deep": {
+          "legs": [
+            {
+              "name": "legacy-claims",
+              "stages": ["typecheck", "test", "simulate", "exhaustive"],
+              "properties": [
+                "noFormerHolderAfterTheNewHoldersFirstCommit",
+                "noFormerHolderAtAnEnvoyRouteAfterTheAnswer",
+                "epochNeverRepeatsOrFalls",
+                "holderChanged",
+                "restoredAndRaised",
+                "refusedByTheEpochItRead",
+                "formerHolderCommitsInsideOneRead"
+              ]
+            },
+            {
+              "name": "lease-authority",
+              "stages": ["simulate", "exhaustive"],
+              "properties": [
+                "leaseEpochNeverRepeatsOrFalls",
+                "firstLeaseExceedsLegacy",
+                "oneServingSide",
+                "leaseMigrated",
+                "generationMovedTwice"
+              ]
+            },
+            {
+              "name": "holder-progress",
+              "stages": ["simulate", "exhaustive"],
+              "properties": [
+                "formerHolderNeverMovesProgress",
+                "progressOnlyForSeenProjects",
+                "noCreditPastUndecidedCopy"
+              ]
+            },
+            { "name": "decisions", "stages": ["simulate", "exhaustive"], "properties": ["oneDecisionPerMessage"] },
+            {
+              "name": "sender-notices",
+              "stages": ["simulate", "exhaustive"],
+              "properties": ["everyDecisionReachesSender", "senderNotified"]
+            },
+            {
+              "name": "durability",
+              "stages": ["simulate", "exhaustive"],
+              "properties": ["answeredWritesSurvive", "staleWritesMissCurrentGeneration"]
+            },
+            {
+              "name": "serving-and-receipts",
+              "stages": ["simulate", "exhaustive"],
+              "properties": ["servesOnlyACompleteGeneration", "handledRisesOnlyByReceipt"]
+            },
+            {
+              "name": "gap-evidence",
+              "stages": ["simulate", "exhaustive"],
+              "properties": ["gapsKeepDurableEvidence", "lossMarkersUseCurrentCoordinates", "lossMarkerStored"]
+            },
+            {
+              "name": "protected-copies",
+              "stages": ["simulate", "exhaustive"],
+              "properties": ["protectedOriginalsKept", "decidedCopyNeverData", "everyRetainedCopyHasRecord"]
+            },
+            {
+              "name": "recovery-and-compaction",
+              "stages": ["simulate", "exhaustive"],
+              "properties": [
+                "gapBeforeLaterMail",
+                "hostSeesWidenedCoverage",
+                "retentionStaysBounded",
+                "continuationCompletesWithinItsPages",
+                "descriptorWidened"
+              ]
+            },
+            {
+              "name": "stored-answers",
+              "stages": ["simulate", "exhaustive"],
+              "properties": ["sendAnswerIsStored", "refusalPassesOnlyAfterDeadLetter", "refusalEarnsNoCredit"]
+            },
+            {
+              "name": "expiry-and-exposure",
+              "stages": ["simulate", "exhaustive"],
+              "properties": ["noAuthorityAfterExpiry", "knownUnreadIsTrue"]
+            },
+            {
+              "name": "native-attempts",
+              "stages": ["simulate", "exhaustive"],
+              "properties": ["exposureCoversLiveAttempts", "cancellationProvesNoAttempt", "ownerReplaced"]
+            },
+            {
+              "name": "native-cancellation",
+              "stages": ["simulate", "exhaustive"],
+              "properties": [
+                "cancelledNeverAdmitted",
+                "validClaimAuthorized",
+                "noticeKeepsFrozenReadState",
+                "activationGrantsNothingUntilCommit"
+              ]
+            },
+            {
+              "name": "go-tests",
+              "stages": ["go-tests"],
+              "properties": ["epochCodeAgrees", "modelHoldsAndEachFaultBreaksIt"]
+            }
+          ],
           "simulate": { "samples": 200000, "steps": 40 },
           "exhaustive": { "workers": 2, "heap": "4G" }
         }

@@ -1,5 +1,7 @@
 package intake
 
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction publishes notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases)
+
 import (
 	"bytes"
 	"context"
@@ -51,7 +53,7 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 			return
 		}
 		t.Logf("the consumer's log:\n%s", logs.String())
-		for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)} {
+		for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project), keptConsumerName(spec.Project)} {
 			consumer, err := stream.Consumer(context.Background(), name)
 			if err != nil {
 				t.Logf("look up consumer %s: %v", name, err)
@@ -170,9 +172,30 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 		}
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	if len(asked) != 1 || asked[0] != "reviewer" {
 		t.Fatalf("the permission was read for %v, want once, for the recorded pull request's reviewer", asked)
+	}
+	mu.Unlock()
+
+	keptName := keptConsumerName(spec.Project)
+	takenBefore, processedBefore, writesBefore := locks.taken.Load(), processedEvents(t, pool), writeCount(t, pool)
+	own := keptNoticeNamed(t, "expired")
+	for _, other := range keptNoticeCases(t) {
+		if other.NatsMsgID != own.NatsMsgID {
+			publishKeptNotice(t, js, other.Subject, other.NatsMsgID, []byte(other.Body))
+		}
+	}
+	waitAcknowledged(t, stream, keptName, publishKeptNotice(t, js, keptNoticeOn(t, own, spec.Project), own.NatsMsgID, []byte(own.Body)).Sequence)
+	consumer, err := stream.Consumer(context.Background(), keptName)
+	if err != nil {
+		t.Fatalf("read %s: %v", keptName, err)
+	}
+	if delivered := consumer.CachedInfo().Delivered.Consumer; delivered != 1 {
+		t.Fatalf("%s delivered %d notices, want the one stored for its own project", keptName, delivered)
+	}
+	if taken, processed, writes := locks.taken.Load(), processedEvents(t, pool), writeCount(t, pool); taken != takenBefore+1 || processed != processedBefore+1 || writes != writesBefore+1 {
+		t.Fatalf("after the stored notices the fact lock was taken %d times, with %d processed events and %d handler writes; want %d, %d and %d: one more of each, for this project's notice alone",
+			taken, processed, writes, takenBefore+1, processedBefore+1, writesBefore+1)
 	}
 }
 

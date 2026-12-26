@@ -1,0 +1,20 @@
+# compaction-drops-pending-notice: a compaction that covers a copy whose notice is pending and drops its slot violates everyDecisionReachesSender.
+--- a/tests/models/role-epoch/lease_retention.qnt
++++ b/tests/models/role-epoch/lease_retention.qnt
+@@ -14,7 +14,6 @@
+     all {
+       s <= pr.floor,
+       m.entries.get(s).age >= 2,
+-      pr.slot.seq != s,
+     }
+   }
+ 
+@@ -66,7 +65,7 @@
+       ...pr,
+       handled: pr.handled,
+       range: { from: start, through: t, identity: { from: start, through: t, history: mailbox.history } },
+-      slot: pr.slot,
++      slot: EMPTY_SLOT,
+     }
+     all {
+       t > max2(pr.handled, pr.range.through),

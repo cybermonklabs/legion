@@ -1,0 +1,218 @@
+{
+  "valid": [
+    {
+      "name": "a moving stamp",
+      "key": "stamp",
+      "value": "\"moving:7:1735030800123456\""
+    },
+    {
+      "name": "a serving stamp",
+      "key": "stamp",
+      "value": "\"serving:7:1735030800123456:0f1e2d3c4b5a69788796a5b4c3d2e1f0\""
+    },
+    {
+      "name": "the largest stamp",
+      "key": "stamp",
+      "value": "\"serving:9007199254740991:tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt:0f1e2d3c4b5a69788796a5b4c3d2e1f0\""
+    },
+    {
+      "name": "a complete key of a move with no source",
+      "key": "complete.7",
+      "value": "{\"generation\":7,\"from\":0}"
+    },
+    {
+      "name": "a complete key of a move from generation 6",
+      "key": "complete.7",
+      "value": "{\"generation\":7,\"from\":6}"
+    },
+    {
+      "name": "the largest complete value",
+      "key": "complete.9007199254740991",
+      "value": "{\"generation\":9007199254740991,\"from\":9007199254740990}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "an empty stamp value",
+      "key": "stamp",
+      "value": ""
+    },
+    {
+      "name": "a stamp value that is not JSON",
+      "key": "stamp",
+      "value": "moving:7:12"
+    },
+    {
+      "name": "a stamp value that is an object",
+      "key": "stamp",
+      "value": "{\"stamp\":\"moving:7:12\"}"
+    },
+    {
+      "name": "a stamp value with an unknown member",
+      "key": "stamp",
+      "value": "{\"x_unknown\":1}"
+    },
+    {
+      "name": "an empty stamp",
+      "key": "stamp",
+      "value": "\"\""
+    },
+    {
+      "name": "a stamp with text after it",
+      "key": "stamp",
+      "value": "\"moving:7:12\" \"x\""
+    },
+    {
+      "name": "a stamp of no state",
+      "key": "stamp",
+      "value": "\"paused:7:12\""
+    },
+    {
+      "name": "a stamp with no generation",
+      "key": "stamp",
+      "value": "\"moving\""
+    },
+    {
+      "name": "a stamp with no token",
+      "key": "stamp",
+      "value": "\"moving:7\""
+    },
+    {
+      "name": "a stamp with an empty token",
+      "key": "stamp",
+      "value": "\"moving:7:\""
+    },
+    {
+      "name": "a stamp of generation 0",
+      "key": "stamp",
+      "value": "\"moving:0:12\""
+    },
+    {
+      "name": "a stamp whose generation has a leading zero",
+      "key": "stamp",
+      "value": "\"moving:07:12\""
+    },
+    {
+      "name": "a stamp whose generation is above 2^53-1",
+      "key": "stamp",
+      "value": "\"moving:9007199254740992:12\""
+    },
+    {
+      "name": "a moving stamp with a nonce",
+      "key": "stamp",
+      "value": "\"moving:7:12:0f1e2d3c4b5a69788796a5b4c3d2e1f0\""
+    },
+    {
+      "name": "a serving stamp with no nonce",
+      "key": "stamp",
+      "value": "\"serving:7:12\""
+    },
+    {
+      "name": "a serving stamp with a short nonce",
+      "key": "stamp",
+      "value": "\"serving:7:12:0f1e\""
+    },
+    {
+      "name": "a serving stamp with an uppercase nonce",
+      "key": "stamp",
+      "value": "\"serving:7:12:0F1E2D3C4B5A69788796A5B4C3D2E1F0\""
+    },
+    {
+      "name": "a stamp whose token holds a space",
+      "key": "stamp",
+      "value": "\"moving:7:1 2\""
+    },
+    {
+      "name": "a stamp whose token is too long",
+      "key": "stamp",
+      "value": "\"moving:7:ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\""
+    },
+    {
+      "name": "an empty complete value",
+      "key": "complete.7",
+      "value": ""
+    },
+    {
+      "name": "a null complete value",
+      "key": "complete.7",
+      "value": "null"
+    },
+    {
+      "name": "a complete value with a null member",
+      "key": "complete.7",
+      "value": "{\"generation\":7,\"from\":null}"
+    },
+    {
+      "name": "a complete value with no from",
+      "key": "complete.7",
+      "value": "{\"generation\":7}"
+    },
+    {
+      "name": "a complete value with no generation",
+      "key": "complete.7",
+      "value": "{\"from\":3}"
+    },
+    {
+      "name": "a complete value of another generation than its key",
+      "key": "complete.7",
+      "value": "{\"generation\":8,\"from\":3}"
+    },
+    {
+      "name": "a complete value whose from is its generation",
+      "key": "complete.7",
+      "value": "{\"generation\":7,\"from\":7}"
+    },
+    {
+      "name": "a complete value whose from is above its generation",
+      "key": "complete.7",
+      "value": "{\"generation\":7,\"from\":9}"
+    },
+    {
+      "name": "a complete value whose from is above 2^53-1",
+      "key": "complete.7",
+      "value": "{\"generation\":7,\"from\":9007199254740992}"
+    },
+    {
+      "name": "a complete value with a negative from",
+      "key": "complete.7",
+      "value": "{\"generation\":7,\"from\":-1}"
+    },
+    {
+      "name": "a complete value with an unknown member",
+      "key": "complete.7",
+      "value": "{\"generation\":7,\"from\":3,\"x_unknown\":1}"
+    },
+    {
+      "name": "a complete value with a repeated member",
+      "key": "complete.7",
+      "value": "{\"generation\":7,\"from\":3,\"from\":3}"
+    },
+    {
+      "name": "a complete value with text after it",
+      "key": "complete.7",
+      "value": "{\"generation\":7,\"from\":3} {}"
+    }
+  ],
+  "sizes": [
+    {
+      "name": "the largest stamp",
+      "bytes": 124
+    },
+    {
+      "name": "the largest complete value",
+      "bytes": 55
+    }
+  ],
+  "longest_keys": [
+    {
+      "name": "stamp",
+      "key": "stamp",
+      "value": ""
+    },
+    {
+      "name": "longest complete key",
+      "key": "complete.9007199254740991",
+      "value": ""
+    }
+  ]
+}

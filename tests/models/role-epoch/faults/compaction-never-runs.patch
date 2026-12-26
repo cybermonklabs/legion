@@ -1,0 +1,12 @@
+# compaction-never-runs: a compaction decision that needs a holder, so a vacant lease never compacts, violates retentionStaysBounded.
+--- a/tests/models/role-epoch/lease_retention.qnt
++++ b/tests/models/role-epoch/lease_retention.qnt
+@@ -36,7 +36,7 @@
+ 
+   // The compaction decision for p, for a held or a vacant lease.
+   pure def compactionTarget(l: Lease, m: Mailbox, p: str): int =
+-    if (l.state == "active") compactablePrefix(l, m, p) else 0
++    if (l.state == "active" and l.holder != "") compactablePrefix(l, m, p) else 0
+ 
+   // A copy passes its next age. Its deadline comes after every earlier copy's, and eligible
+   // evidence outlives the compaction lag only where the compaction decision leaves it.

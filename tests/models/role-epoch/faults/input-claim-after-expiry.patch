@@ -1,0 +1,11 @@
+# input-claim-after-expiry: an input claim that skips the committed-expiry check violates noAuthorityAfterExpiry.
+--- a/tests/models/role-epoch/lease_inputs.qnt
++++ b/tests/models/role-epoch/lease_inputs.qnt
+@@ -32,7 +32,6 @@
+     val o = pr.owner
+     if (not(authorized(l, who, pair, p))) { result: "refused", lease: l }
+     else if (s <= pr.handled) { result: "handled", lease: l }
+-    else if (expiryCovers(pr, s)) { result: "expired", lease: l }
+     else if (pr.slot.kind == "refused" and pr.slot.seq == s) { result: "refused", lease: l }
+     else if (o.attempt == attempt and (o.session != who or o.seq != s)) { result: "conflict", lease: l }
+     else if (o.attempt == attempt) { result: "authorized", lease: l }

@@ -1,0 +1,12 @@
+# lease-removal-drops-descriptor: a release or reap that drops every retention descriptor violates gapsKeepDurableEvidence.
+--- a/tests/models/role-epoch/lease_claims.qnt
++++ b/tests/models/role-epoch/lease_claims.qnt
+@@ -24,7 +24,7 @@
+   // decisions and descriptors.
+   pure def released(l: Lease): Lease = {
+     val vacated = changedHolder(l, "")
+-    { ...vacated, projects: vacated.projects }
++    { ...vacated, projects: vacated.projects.keys().mapBy(p => { ...vacated.projects.get(p), range: NO_DESCRIPTOR }) }
+   }
+ 
+   // Session who claims the role from another holder or from a vacant lease.

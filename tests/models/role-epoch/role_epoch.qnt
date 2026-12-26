@@ -18,12 +18,17 @@ module role_epoch {
   // "marker" (a delete marker, which keeps the deleted claim's epoch). tenure is the place of a
   // claim's epoch among the epochs given to its role.
   type RoleRecord = { kind: str, session: str, process: str, epoch: int, handedBack: bool, tenure: int }
+  // An epoch as destinations compare it: the holder generation, then the count. A claim of
+  // today's claims has generation 0 and its epoch as the count, so every lease epoch, whose
+  // generation is at least 1, is above it.
+  type Pair = { generation: int, count: int }
   // A claim Envoy answered: the holder, its epoch and that epoch's tenure. Tenures order the
-  // holders of a role by when Envoy gave each its epoch, whatever the epochs say.
-  type Holder = { session: str, process: str, epoch: int, tenure: int }
+  // holders of a role by when Envoy gave each its epoch, whatever the epochs say. A claim of
+  // today's claims has generation 0; a lease holder's epoch is the lease's generation and count.
+  type Holder = { session: str, process: str, generation: int, epoch: int, tenure: int }
   // A request in flight at a destination: the effect's holder and epoch, and the epoch the
-  // destination read from Envoy for it (0 where Envoy answered no claim).
-  type Request = { holder: Holder, read: int }
+  // destination read from Envoy for it (generation 0 and count 0 where Envoy answered no holder).
+  type Request = { holder: Holder, read: Pair }
   // An effect committed, with the highest tenure that place had seen before it: at a destination
   // the highest tenure committed there, at an Envoy route the highest tenure Envoy had answered.
   type Commit = { holder: Holder, prior: int }
@@ -33,8 +38,10 @@ module role_epoch {
   type EpochRaise = { from: int, to: int }
 
   pure val NOTHING: RoleRecord = { kind: "none", session: "", process: "", epoch: 0, handedBack: false, tenure: 0 }
+  pure val NO_PAIR: Pair = { generation: 0, count: 0 }
   pure val NO_ATTEMPT: CommitAttempt = {
-    dest: "", role: "", request: { holder: { session: "", process: "", epoch: 0, tenure: 0 }, read: 0 }, result: "none", prior: 0,
+    dest: "", role: "", request: { holder: { session: "", process: "", generation: 0, epoch: 0, tenure: 0 }, read: NO_PAIR },
+    result: "none", prior: 0,
   }
 
   var store: str -> RoleRecord
@@ -50,7 +57,7 @@ module role_epoch {
   var answered: str -> Set[Holder]
   // For each destination and role: the highest epoch it stored, its requests in flight and the
   // effects it committed.
-  var stored: str -> str -> int
+  var stored: str -> str -> Pair
   var inflight: str -> str -> Set[Request]
   var committed: str -> str -> Set[Commit]
   // The effects each role's Envoy routes committed by a conditional write on the claim.
@@ -60,7 +67,11 @@ module role_epoch {
   pure def maxOf(s: Set[int]): int = s.fold(0, (highest, e) => if (e > highest) e else highest)
   pure def maxTenure(commits: Set[Commit]): int = maxOf(commits.map(c => c.holder.tenure))
   pure def lastGiven(epochs: List[int]): int = if (epochs.length() == 0) 0 else epochs[epochs.length() - 1]
-  pure def holderOf(rec: RoleRecord): Holder = { session: rec.session, process: rec.process, epoch: rec.epoch, tenure: rec.tenure }
+  pure def holderOf(rec: RoleRecord): Holder = { session: rec.session, process: rec.process, generation: 0, epoch: rec.epoch, tenure: rec.tenure }
+  pure def legacyPair(epoch: int): Pair = { generation: 0, count: epoch }
+  pure def holderPair(h: Holder): Pair = { generation: h.generation, count: h.epoch }
+  pure def pairBelow(a: Pair, b: Pair): bool = a.generation < b.generation or (a.generation == b.generation and a.count < b.count)
+  pure def pairAtLeast(a: Pair, b: Pair): bool = not(pairBelow(a, b))
   // The epoch E of the record a write replaces: a claim's or a marker's, else 0.
   pure def replacedEpoch(rec: RoleRecord): int = if (rec.kind == "none") 0 else rec.epoch
   // The epoch a read of the role answers: the standing claim's, else none.
@@ -103,7 +114,7 @@ module role_epoch {
     given' = ROLES.mapBy(_ => List()),
     raises' = ROLES.mapBy(_ => Set()),
     answered' = ROLES.mapBy(_ => Set()),
-    stored' = DESTINATIONS.mapBy(_ => ROLES.mapBy(_ => 0)),
+    stored' = DESTINATIONS.mapBy(_ => ROLES.mapBy(_ => NO_PAIR)),
     inflight' = DESTINATIONS.mapBy(_ => ROLES.mapBy(_ => Set())),
     committed' = DESTINATIONS.mapBy(_ => ROLES.mapBy(_ => Set())),
     routeCommits' = ROLES.mapBy(_ => Set()),
@@ -119,7 +130,7 @@ module role_epoch {
       e <= MAX_CLOCK,
       store' = store.set(r, { kind: "claim", session: s, process: p, epoch: e, handedBack: false, tenure: tenure }),
       given' = given.set(r, given.get(r).append(e)),
-      answered' = answered.set(r, answered.get(r).union(Set({ session: s, process: p, epoch: e, tenure: tenure }))),
+      answered' = answered.set(r, answered.get(r).union(Set({ session: s, process: p, generation: 0, epoch: e, tenure: tenure }))),
       clock' = e,
     }
   }
@@ -327,7 +338,7 @@ module role_epoch {
   action destinationRead(d: str, r: str, h: Holder): bool = all {
     phase == SERVING,
     answered.get(r).contains(h),
-    inflight' = inflight.setBy(d, m => m.setBy(r, requests => requests.union(Set({ holder: h, read: servedEpoch(store.get(r)) })))),
+    inflight' = inflight.setBy(d, m => m.setBy(r, requests => requests.union(Set({ holder: h, read: legacyPair(servedEpoch(store.get(r))) })))),
     stored' = stored,
     committed' = committed,
     routeCommits' = routeCommits,
@@ -335,16 +346,16 @@ module role_epoch {
     keepEnvoy,
   }
 
-  // The destination commits request q's effect in one transaction, which refuses an effect older
-  // than the epoch it stored or than the epoch the request read, and raises the stored epoch.
+  // The destination commits request q's effect in one transaction, which refuses an effect whose
+  // epoch pair is below the pair it stored or the pair the request read, and raises the stored pair.
   action destinationCommit(d: str, r: str, q: Request): bool = {
     val prior = maxTenure(committed.get(d).get(r))
-    val accepted = q.holder.epoch >= stored.get(d).get(r) and q.holder.epoch >= q.read
+    val accepted = pairAtLeast(holderPair(q.holder), stored.get(d).get(r)) and pairAtLeast(holderPair(q.holder), q.read)
     all {
       inflight.get(d).get(r).contains(q),
       inflight' = inflight.setBy(d, m => m.setBy(r, requests => requests.exclude(Set(q)))),
       if (accepted) all {
-        stored' = stored.setBy(d, m => m.set(r, q.holder.epoch)),
+        stored' = stored.setBy(d, m => m.set(r, holderPair(q.holder))),
         committed' = committed.setBy(d, m => m.setBy(r, commits => commits.union(Set({ holder: q.holder, prior: prior })))),
         lastCommit' = { dest: d, role: r, request: q, result: "committed", prior: prior },
       } else all {
@@ -423,9 +434,9 @@ module role_epoch {
     val q = lastCommit.request
     all {
       lastCommit.result == "refused",
-      q.read > q.holder.epoch,
-      stored.get(lastCommit.dest).get(lastCommit.role) == q.holder.epoch,
-      committed.get(lastCommit.dest).get(lastCommit.role).forall(c => c.holder.epoch < q.read),
+      pairBelow(holderPair(q.holder), q.read),
+      stored.get(lastCommit.dest).get(lastCommit.role) == holderPair(q.holder),
+      committed.get(lastCommit.dest).get(lastCommit.role).forall(c => pairBelow(holderPair(c.holder), q.read)),
     }
   }
 
@@ -437,15 +448,15 @@ module role_epoch {
     all {
       lastCommit.result == "committed",
       q.holder.tenure < highestAnswered(lastCommit.role),
-      q.read <= q.holder.epoch,
+      pairAtLeast(holderPair(q.holder), q.read),
       lastCommit.prior <= q.holder.tenure,
     }
   }
 
   def holdsEverywhere: bool = noFormerHolderAfterTheNewHoldersFirstCommit and noFormerHolderAtAnEnvoyRouteAfterTheAnswer and epochNeverRepeatsOrFalls
 
-  pure val S1_EPOCH_1: Holder = { session: "s1", process: "p1", epoch: 1, tenure: 1 }
-  pure val S2_EPOCH_2: Holder = { session: "s2", process: "p1", epoch: 2, tenure: 2 }
+  pure val S1_EPOCH_1: Holder = { session: "s1", process: "p1", generation: 0, epoch: 1, tenure: 1 }
+  pure val S2_EPOCH_2: Holder = { session: "s2", process: "p1", generation: 0, epoch: 2, tenure: 2 }
 
   // A renewal, a presence write, a read and a hand-back mark keep the epoch; an adoption raises it.
   run keepsAndRaisesTest =
@@ -466,10 +477,10 @@ module role_epoch {
     init
       .then(claim("r1", "s1", "p1"))
       .then(destinationRead("dispatch", "r1", S1_EPOCH_1))
-      .then(destinationCommit("dispatch", "r1", { holder: S1_EPOCH_1, read: 1 }))
+      .then(destinationCommit("dispatch", "r1", { holder: S1_EPOCH_1, read: legacyPair(1) }))
       .then(claim("r1", "s2", "p1"))
       .then(destinationRead("dispatch", "r1", S1_EPOCH_1))
-      .then(destinationCommit("dispatch", "r1", { holder: S1_EPOCH_1, read: 2 }))
+      .then(destinationCommit("dispatch", "r1", { holder: S1_EPOCH_1, read: legacyPair(2) }))
       .expect(refusedByTheEpochItRead and holderChanged and holdsEverywhere)
 
   // s1's request reads epoch 1 before s2's claim lands, and its effect commits after Envoy
@@ -479,13 +490,13 @@ module role_epoch {
       .then(claim("r1", "s1", "p1"))
       .then(destinationRead("daemon", "r1", S1_EPOCH_1))
       .then(claim("r1", "s2", "p1"))
-      .then(destinationCommit("daemon", "r1", { holder: S1_EPOCH_1, read: 1 }))
+      .then(destinationCommit("daemon", "r1", { holder: S1_EPOCH_1, read: legacyPair(1) }))
       .expect(formerHolderCommitsInsideOneRead and holdsEverywhere)
       .then(destinationRead("daemon", "r1", S2_EPOCH_2))
-      .then(destinationCommit("daemon", "r1", { holder: S2_EPOCH_2, read: 2 }))
+      .then(destinationCommit("daemon", "r1", { holder: S2_EPOCH_2, read: legacyPair(2) }))
       .then(destinationRead("daemon", "r1", S1_EPOCH_1))
-      .then(destinationCommit("daemon", "r1", { holder: S1_EPOCH_1, read: 2 }))
-      .expect(lastCommit.result == "refused" and stored.get("daemon").get("r1") == 2 and holdsEverywhere)
+      .then(destinationCommit("daemon", "r1", { holder: S1_EPOCH_1, read: legacyPair(2) }))
+      .expect(lastCommit.result == "refused" and stored.get("daemon").get("r1") == legacyPair(2) and holdsEverywhere)
 
   // An Envoy route refuses the former holder's effect and commits the new holder's.
   run envoyRouteTest =
