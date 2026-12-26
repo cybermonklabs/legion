@@ -3,6 +3,7 @@
 
 import argparse
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -188,7 +189,7 @@ class Boundaries(unittest.TestCase):
         runner.write_text(f'#!/usr/bin/env bash\nprintf called > "{marker}"\nexit 37\n')
         payload = self.root / "input.tar.gz"
         payload.write_bytes(b"sealed")
-        binding = {"candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
+        binding = {"purpose": "parity", "candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
                    "base": "4" * 40, "runner_ref": "5" * 40, "runner_sha256": "0" * 64, "payload": str(payload),
                    "input": {"pin": "parity/object#7@" + proof.sha256(payload), "bytes": 6,
                              "readback_sha256": proof.sha256(payload)}}
@@ -219,7 +220,7 @@ class Boundaries(unittest.TestCase):
         log = self.root / "runner-argv.json"
         runner.write_text('#!/usr/bin/env bash\npython3 -c '
                           "'import json,os,sys; json.dump(sys.argv[1:],open(os.environ[\"STUB_ARGS\"],\"w\"))' \"$@\"\nexit 37\n")
-        binding = {"candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
+        binding = {"purpose": "parity", "candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
                    "base": "4" * 40, "runner_ref": "5" * 40, "runner_sha256": proof.sha256(runner),
                    "input": {"pin": "parity/object#7@" + "a" * 64, "bytes": 10, "readback_sha256": "a" * 64}}
         binding["resources"] = resource_fixture()
@@ -258,7 +259,7 @@ class Boundaries(unittest.TestCase):
         runner.write_text(f'#!/usr/bin/env bash\nprintf called > "{marker}"\n')
         payload = self.root / "input.tar.gz"
         payload.write_bytes(b"sealed")
-        binding = {"candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
+        binding = {"purpose": "parity", "candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
                    "base": "4" * 40, "runner_ref": "5" * 40, "runner_sha256": proof.sha256(runner), "payload": str(payload),
                    "input": {"pin": "parity/object#7@" + proof.sha256(payload), "bytes": 6,
                              "readback_sha256": proof.sha256(payload)}}
@@ -299,7 +300,7 @@ class Boundaries(unittest.TestCase):
                           "sys.exit(37)\nPY\n")
         payload = self.root / "input.tar.gz"
         payload.write_bytes(b"sealed")
-        binding = {"candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
+        binding = {"purpose": "parity", "candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
                    "base": "4" * 40, "runner_ref": "5" * 40, "runner_sha256": proof.sha256(runner),
                    "payload": str(payload), "resources": resource_fixture(),
                    "input": {"pin": "parity/object#7@" + proof.sha256(payload), "bytes": 6,
@@ -361,7 +362,7 @@ class Boundaries(unittest.TestCase):
         bazel.write_text("#!/usr/bin/env python3\nimport sys\n"
                          "sys.exit(0 if sys.argv[1] == 'build' else 23 if sys.argv[1] == 'test' else 41)\n")
         bazel.chmod(0o755)
-        seal = {"candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
+        seal = {"purpose": "parity", "candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
                 "base": "4" * 40, "runner_ref": "5" * 40, "base_kind": "pull-request",
                 "registry_mode": "head", "resources": resource_fixture()}
         seal_file, out = self.root / "seal.json", self.root / "proof"
@@ -382,6 +383,212 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(rows["bazel-shutdown"]["raw_exit"], 41)
         self.assertEqual(json.loads((out / "effective-resources.json").read_text()), resource_fixture())
         self.assertEqual(json.loads((out / "result.json").read_text())["first_command_failure"], 23)
+
+    def capture_fixture(self, name, *, purpose="capture", build_exit=0, test_exit=23, analysis_exit=0,
+                        shutdown_exit=0, with_output=True, action_drift=False, input_drift=False,
+                        reference_drift=False):
+        root = self.root / name
+        source, execroot, bin_dir = root / "source", root / "execroot", root / "bin"
+        bin_dir.mkdir(parents=True)
+        (source / "packages/dispatch").mkdir(parents=True)
+        shutil.copyfile(HELPER, source / "packages/dispatch/web-dist.bzl")
+        action = action_fixture()
+        argv = action["actions"][0]["arguments"]
+        source_name = "packages/dispatch/package.json"
+        action["pathFragments"].append({"id": 7, "label": source_name})
+        action["artifacts"].append({"id": 7, "pathFragmentId": 7})
+        action["depSetOfFiles"][0]["directArtifactIds"].append(7)
+        analysis_log = root / "analysis.json"
+        inputs = {
+            argv[0]: b"wrapper\n",
+            argv[2]: b"#!/usr/bin/env bash\nexit 0\n",
+            argv[3]: b"frozen-install\n",
+            argv[8]: (source_name + "\n").encode(),
+            source_name: b'{"name":"fixture"}\n',
+            argv[1]: ("#!/usr/bin/env python3\nimport json,sys\nfrom pathlib import Path\n"
+                      f"Path({str(analysis_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+                      f"sys.exit({analysis_exit})\n").encode(),
+        }
+        for path, data in inputs.items():
+            target = execroot / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            target.chmod(0o755)
+            if path in (argv[0], argv[2], source_name):
+                target = source / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data + (b"changed\n" if input_drift and path == source_name else b""))
+        install = (execroot / argv[3]).parent
+        for sibling in ("members.txt", "workspaces.txt", "install.sha256"):
+            (install / sibling).write_text("fixture\n")
+        blobs = {".vite/manifest.json": b"{}\n", ".hidden": b"hidden\n", "index.html": b"page\n",
+                 "assets/a.js": b"script\n", "assets/a.js.gz": b"gzip\x00",
+                 "source-maps/a.js.map": b"{}\n", "THIRD_PARTY_NOTICES.txt": b"license\n"}
+        if with_output:
+            for path, data in blobs.items():
+                target = execroot / argv[7] / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+        rows = [{"path": path, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                for path, data in sorted(blobs.items())]
+        if reference_drift:
+            rows[0]["sha256"] = "0" * 64
+        seal = {"purpose": purpose, "candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
+                "base": "4" * 40, "runner_ref": "5" * 40, "base_kind": "pull-request",
+                "registry_mode": "head", "resources": resource_fixture()}
+        if purpose == "capture":
+            seal["capture_reference"] = {"candidate": seal["candidate"], "tree": seal["tree"],
+                                         "artifact_sha256": "a" * 64, "inventory_sha256": "b" * 64,
+                                         "files": rows}
+        if action_drift:
+            action["actions"][0]["arguments"].append("--changed-production-command")
+        bazel = bin_dir / "bazel"
+        bazel.write_text(
+            "#!/usr/bin/env python3\nimport json,sys\n"
+            f"action = {action!r}\n"
+            "command = sys.argv[1]\n"
+            f"if command == 'build': sys.exit({build_exit})\n"
+            f"if command == 'test': sys.exit({test_exit})\n"
+            "if command == 'aquery': print(json.dumps(action))\n"
+            f"elif command == 'cquery': print({argv[7]!r})\n"
+            f"elif command == 'info': print({str(execroot)!r})\n"
+            f"elif command == 'shutdown': sys.exit({shutdown_exit})\n"
+            "else: sys.exit(67)\n")
+        bazel.chmod(0o755)
+        git = bin_dir / "git"
+        git.write_text("#!/usr/bin/env python3\nimport sys\n"
+                       f"if 'ls-tree' in sys.argv: sys.stdout.buffer.write({(source_name + chr(0)).encode()!r})\n"
+                       "elif 'diff' not in sys.argv: sys.exit(68)\n")
+        git.chmod(0o755)
+        seal_file, out = root / "seal.json", root / "out"
+        seal_file.write_text(json.dumps(seal))
+        return {"root": root, "source": source, "execroot": execroot, "bin": bin_dir, "seal": seal_file,
+                "out": out, "bun_digest": hashlib.sha256(inputs[argv[1]]).hexdigest(),
+                "blobs": blobs, "rows": rows, "analysis_log": analysis_log}
+
+    def run_capture_fixture(self, fixture, command="capture"):
+        return subprocess.run(
+            ["python3", HERE / "proof.py", command, "--seal", fixture["seal"],
+             "--source", fixture["source"], "--out", fixture["out"], "--bun-digest", fixture["bun_digest"]],
+            env={**os.environ, "PATH": str(fixture["bin"]) + ":" + os.environ["PATH"]},
+            capture_output=True, check=False)
+
+    def assert_retained_output(self, fixture):
+        retained = fixture["out"] / "retained-output"
+        paths = {path.relative_to(retained / "route").as_posix(): path.read_bytes()
+                 for path in (retained / "route").rglob("*") if path.is_file()}
+        self.assertEqual(paths, fixture["blobs"])
+        rows = [json.loads(line) for line in (retained / "route.manifest.jsonl").read_text().splitlines()]
+        expected = [{"path": path, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                    for path, data in sorted(fixture["blobs"].items())]
+        self.assertEqual(rows, expected)
+        self.assertTrue(json.loads((retained / "capture.json").read_text())["complete"])
+
+    def test_capture_builds_only_route_and_retains_hidden_manifest_maps_and_all_bytes(self):
+        fixture = self.capture_fixture("success")
+        result = self.run_capture_fixture(fixture)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_retained_output(fixture)
+        rows = [json.loads(line) for line in (fixture["out"] / "commands.jsonl").read_text().splitlines()]
+        build = next(row for row in rows if row["name"] == "capture-build")
+        self.assertEqual([arg for arg in build["argv"] if arg.startswith("//")], [proof.ROUTE])
+        self.assertFalse(any(row["argv"][0] == "bazel" and row["argv"][1] == "test" for row in rows))
+        self.assertNotIn("independent-production", [row["name"] for row in rows])
+        analysis = json.loads(fixture["analysis_log"].read_text())
+        self.assertEqual(analysis, ["--bun", "web/scripts/page-weight.ts", "static",
+                                    str(fixture["out"] / "retained-output/route")])
+        record = json.loads((fixture["out"] / "capture-result.json").read_text())
+        self.assertTrue(record["reference_match"])
+        self.assertFalse(record["parity"])
+        self.assertFalse(record["route_budget_pass"])
+        self.assertFalse((fixture["out"] / "result.json").exists())
+
+    def test_capture_analysis_failure_keeps_complete_output_and_raw_nonzero(self):
+        fixture = self.capture_fixture("analysis-failed", analysis_exit=19, shutdown_exit=41)
+        result = self.run_capture_fixture(fixture)
+        self.assertEqual(result.returncode, 19, result.stderr)
+        self.assert_retained_output(fixture)
+        record = json.loads((fixture["out"] / "capture-result.json").read_text())
+        self.assertEqual(record["first_command_failure"], 19)
+        self.assertEqual(record["exit"], 19)
+
+    def test_capture_failed_build_keeps_available_output_and_failure_precedence(self):
+        for with_output in (True, False):
+            with self.subTest(with_output=with_output):
+                fixture = self.capture_fixture(f"build-failed-{with_output}", build_exit=23,
+                                               shutdown_exit=41, with_output=with_output)
+                result = self.run_capture_fixture(fixture)
+                self.assertEqual(result.returncode, 23, result.stderr)
+                record = json.loads((fixture["out"] / "capture-result.json").read_text())
+                self.assertEqual(record["first_command_failure"], 23)
+                self.assertFalse(fixture["analysis_log"].exists())
+                if with_output:
+                    self.assert_retained_output(fixture)
+                else:
+                    self.assertFalse((fixture["out"] / "retained-output/capture.json").exists())
+
+    def test_capture_missing_output_is_not_success(self):
+        fixture = self.capture_fixture("missing", with_output=False)
+        result = self.run_capture_fixture(fixture)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(fixture["analysis_log"].exists())
+        self.assertFalse((fixture["out"] / "retained-output/capture.json").exists())
+
+    def test_capture_refuses_command_input_or_reference_drift_before_attribution(self):
+        for drift in ("action_drift", "input_drift", "reference_drift"):
+            with self.subTest(drift=drift):
+                fixture = self.capture_fixture(drift, **{drift: True})
+                result = self.run_capture_fixture(fixture)
+                self.assertNotEqual(result.returncode, 0)
+                self.assert_retained_output(fixture)
+                self.assertFalse(fixture["analysis_log"].exists())
+                if drift == "reference_drift":
+                    comparison = json.loads((fixture["out"] / "reference-comparison.json").read_text())
+                    self.assertFalse(comparison["equal"])
+
+    def test_full_proof_failed_test_retains_output_without_reaching_later_gates(self):
+        fixture = self.capture_fixture("full-failed", purpose="parity", shutdown_exit=41)
+        result = self.run_capture_fixture(fixture, "run")
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assert_retained_output(fixture)
+        rows = [json.loads(line) for line in (fixture["out"] / "commands.jsonl").read_text().splitlines()]
+        self.assertEqual([row["name"] for row in rows[:2]], ["focused-build", "focused-tests"])
+        self.assertNotIn("route-action", [row["name"] for row in rows])
+        record = json.loads((fixture["out"] / "result.json").read_text())
+        self.assertEqual(record["first_command_failure"], 23)
+        self.assertFalse(record["parity"])
+
+    def test_capture_purpose_is_bound_to_the_rendered_command_and_proof_entrypoint(self):
+        binding, _, fixture_path, _, _, _ = self.launcher_packet()
+        binding["purpose"] = "capture"
+        fixture_path.write_text(json.dumps(job_fixture(binding)))
+        launch.check_rendered_job(fixture_path, binding, "example-class")
+        self.assertIn("--purpose capture", launch.command_body(binding))
+        binding["purpose"] = "parity"
+        with self.assertRaisesRegex(ValueError, "binding differs"):
+            launch.check_rendered_job(fixture_path, binding, "example-class")
+        fixture = self.capture_fixture("wrong-entrypoint", purpose="parity")
+        result = self.run_capture_fixture(fixture)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((fixture["out"] / "commands.jsonl").exists())
+
+    def test_capture_reference_rejects_missing_duplicate_or_incomplete_inventory(self):
+        inventory = self.root / "producer-outputs.json"
+        files = [{"path": path, "digest": {"bytes": len(data), "hash": hashlib.sha256(data).hexdigest()}}
+                 for path, data in {".vite/manifest.json": b"{}\n", "assets/a.js": b"script\n",
+                                    "source-maps/a.js.map": b"{}\n"}.items()]
+        document = [{"kind": 4, "path": "bazel-out/bin/packages/dispatch/route_budget_web_dist",
+                     "files": files}]
+        inventory.write_text(json.dumps(document))
+        reference = launch.capture_reference(inventory, "a" * 64, "1" * 40, "2" * 40)
+        self.assertEqual(reference["files"][0], {"path": ".vite/manifest.json", "bytes": 3,
+                                               "sha256": hashlib.sha256(b"{}\n").hexdigest()})
+        for wrong in ([], [{**document[0], "files": files[:-1]}],
+                      [{**document[0], "files": [*files, files[0]]}],
+                      [{**document[0], "files": [{**files[0], "path": "../manifest.json"}, *files[1:]]}]):
+            inventory.write_text(json.dumps(wrong))
+            with self.subTest(inventory=wrong), self.assertRaises(ValueError):
+                launch.capture_reference(inventory, "a" * 64, "1" * 40, "2" * 40)
 
     def test_rendered_job_refuses_resource_runtime_and_proof_binding_drift(self):
         binding, _, fixture, _, _, _ = self.launcher_packet()
@@ -580,7 +787,8 @@ class Boundaries(unittest.TestCase):
         command = ["python3", staged / "launch.py", "materialize", "--input", payload, "--staged", staged,
                    "--root", root, "--out", out, "--candidate", candidate, "--tree", tree,
                    "--measurement", revision, "--runner-ref", base, "--runner-sha256", proof.sha256(runner),
-                   "--input-pin", "example/object#7@" + proof.sha256(payload), "--input-bytes", str(payload.stat().st_size)]
+                   "--purpose", "parity", "--input-pin", "example/object#7@" + proof.sha256(payload),
+                   "--input-bytes", str(payload.stat().st_size)]
         command.extend(("--resources-sha256", launch.resource_sha256(json.loads((staged / "seal.json").read_text()))))
         run(*command, cwd=source)
         self.assertEqual(json.loads((out / "runner-input-binding.json").read_text())["resources"], resource_fixture())
@@ -596,6 +804,14 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(launch.git(root / "source", "rev-parse", "HEAD^{tree}").decode().strip(), tree)
         self.assertEqual(launch.git(root / "source", "cat-file", "-t", base).decode().strip(), "commit")
         self.assertEqual((root / "source/packages/dispatch/web-dist.bzl").read_bytes(), HELPER.read_bytes())
+        wrong_purpose = [str(self.root / "remote-purpose-wrong") if value == root else
+                         str(self.root / "purpose-evidence-wrong") if value == out else os.fspath(value)
+                         for value in command]
+        wrong_purpose[wrong_purpose.index("--purpose") + 1] = "capture"
+        refused = subprocess.run(wrong_purpose, cwd=source, capture_output=True, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"remote source binding differs: purpose", refused.stderr)
+        self.assertFalse((self.root / "remote-purpose-wrong/source").exists())
         self.assertFalse((root / "source" / launch.PREFIX).exists())
         (staged / "candidate.commit").write_bytes(b"tampered\n")
         wrong = [str(self.root / "remote-wrong") if value == root else
@@ -609,9 +825,14 @@ def main():
     global HELPER
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--helper", type=Path, required=True)
+    parser.add_argument("--check", action="append", metavar="TEST_METHOD")
     args = parser.parse_args()
     HELPER = args.helper.resolve(strict=True)
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(Boundaries)
+    if args.check and any(not name.startswith("test_") or not callable(getattr(Boundaries, name, None))
+                          for name in args.check):
+        parser.error("--check must name an existing Boundaries test method")
+    suite = (unittest.TestSuite(Boundaries(name) for name in args.check) if args.check
+             else unittest.defaultTestLoader.loadTestsFromTestCase(Boundaries))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     raise SystemExit(0 if result.wasSuccessful() else 1)
 

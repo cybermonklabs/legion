@@ -30,6 +30,9 @@ The command extracts the pinned input and checks its actual `SHA256SUMS`, then r
 The seal and staged binding require the complete `resources` profile defined in `proof.py`.
 The launcher, materializer, setup preflight and proof use its one validator; missing, malformed, extra or changed settings refuse.
 The command binds the profile's canonical SHA-256, which materialization checks before reconstructing source.
+The sealed `purpose` is either `parity` or `capture`.
+It binds preparation, the rendered command, materialization, setup and the proof entrypoint; changing only the command cannot select another purpose.
+An existing packet without that field remains historical evidence, not an input to the changed harness.
 
 ## Parent-only local checks
 
@@ -57,6 +60,26 @@ BEP fixtures reject missing, duplicate, or failed summaries, preventing a filter
 The command stubs observe actual launcher and proof argv, preserve nonzero exits through collection/shutdown, and call no deployment or Bazel binary.
 
 No fixture run or parser check is claimed by the source-preparation handoff.
+Use `--check TEST_METHOD` repeatedly to select only the affected fixtures.
+The retention/capture preparation needs these cases, not another run of unrelated comparator and helper suites:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 "$P/local_checks.py" \
+  --helper "$C_SOURCE/packages/dispatch/web-dist.bzl" \
+  --check test_capture_builds_only_route_and_retains_hidden_manifest_maps_and_all_bytes \
+  --check test_capture_analysis_failure_keeps_complete_output_and_raw_nonzero \
+  --check test_capture_failed_build_keeps_available_output_and_failure_precedence \
+  --check test_capture_missing_output_is_not_success \
+  --check test_capture_refuses_command_input_or_reference_drift_before_attribution \
+  --check test_full_proof_failed_test_retains_output_without_reaching_later_gates \
+  --check test_capture_purpose_is_bound_to_the_rendered_command_and_proof_entrypoint \
+  --check test_capture_reference_rejects_missing_duplicate_or_incomplete_inventory \
+  --check test_proof_passes_sealed_flags_to_processes_and_keeps_first_raw_exit \
+  --check test_sealed_pack_reconstructs_candidate_without_harness_in_runner_ref
+```
+
+These checks use stub executables and private fixture repositories.
+They do not establish a production build, a route-budget result or parity.
 
 ## Seal, stage, render, and invoke
 
@@ -119,6 +142,77 @@ It does not automatically retry.
 A runner failure, missing artifact, action-shape refusal, or comparison mismatch is not permission to launch another invocation.
 The parent judges the actual remote exit and retained artifacts before any counts push.
 
+## Separate production-output capture diagnostic
+
+This purpose builds only `//packages/dispatch:route_budget_web_dist`.
+It runs no focused tests, derived-image build, notice extraction or independent-wrapper replay, and cannot qualify delivery.
+It leaves the full parity purpose's build, focused-test summaries, action validation, independent replay and complete comparison in their existing order.
+No diagnostic exit can replace the original failed packet's exit.
+
+Before preparing new input, inspect exact-source retained output and existing CI artifacts.
+A recorded output digest is not a retained blob, and helper-fixture manifests are not production manifests.
+If exact production blobs exist, recover them instead of launching this diagnostic.
+
+Capture preparation requires the decoded failed producer's complete output inventory and the original artifact archive's SHA-256.
+The seal records every expected relative path, byte count and SHA-256, together with the inventory file's SHA-256 and candidate/tree identity.
+Use the reviewed pinned candidate/tree and base/runner values, not a newer integrated tree.
+The parent must confirm that the inventory came from that failed packet; supplying a digest does not itself prove provenance.
+
+After the parent commits the changed five harness files at a new `M`, use a fresh `PACK` and input object.
+The old packet seals different harness bytes and no capture purpose, so reusing its input pin or one-shot marker would bypass the seal.
+Existing immutable candidate/base Git objects and the runner source remain reusable through the same validated source export and runner route.
+Do not change production flags, frozen installation, toolchain, budgets, features or side-effects handling.
+
+```bash
+: "${P:?}" "${C_SOURCE:?}" "${M_SOURCE:?}" "${R_SOURCE:?}" "${M:?}"
+: "${RUNNER:?}" "${RUNNER_SHA256:?}" "${PACK:?}" "${CAPTURE_INPUT_URI:?}"
+: "${CAPTURE_INVENTORY:?}" "${FAILED_ARTIFACT_SHA256:?}"
+: "${PARITY_CLASS:?}" "${PARITY_OWNER:?}" "${PARITY_PROJECT:?}" "${EXPECT_SECS:?}"
+C=c19379a3b42859fde53f88f23740b4105778dcc2
+T=72fc3936e5c2ecc23d97a0c3e833b6bf8922dc68
+B=b4eafeaaed5f29b6a2d45ed2f98567e8511fdff6
+R=$B
+PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" prepare --purpose capture \
+  --source "$C_SOURCE" --measurement-repo "$M_SOURCE" --runner-repo "$R_SOURCE" \
+  --candidate "$C" --tree "$T" --base "$B" --measurement "$M" --runner-ref "$R" \
+  --base-kind pull-request --registry-mode head --expected-userns-exit 1 \
+  --runner "$RUNNER" --runner-sha256 "$RUNNER_SHA256" --destination "$PACK" \
+  --capture-inventory "$CAPTURE_INVENTORY" --failed-artifact-sha256 "$FAILED_ARTIFACT_SHA256"
+PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" stage \
+  --prepared "$PACK/prepared.json" --uri "$CAPTURE_INPUT_URI"
+PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" invoke dry-run \
+  --runner "$RUNNER" --binding "$PACK/binding.json" --log "$PACK/dry-run.log" \
+  --runner-class "$PARITY_CLASS" --owner "$PARITY_OWNER" --project "$PARITY_PROJECT" \
+  --expect-secs "$EXPECT_SECS"
+```
+
+The commands above are a parent-owned preparation route, not permission to stage or perform a dry run.
+Use the same optional namespace on dry-run and run.
+Only a separate execution decision, reviewed forecast and newly rendered Job authorize this command:
+
+```bash
+: "${FORECAST_FILE:?}" "${FORECAST_SHA256:?}" "${REVIEWED_JOB_SHA256:?}"
+PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" invoke run \
+  --runner "$RUNNER" --binding "$PACK/binding.json" --log "$PACK/run.log" \
+  --runner-class "$PARITY_CLASS" --owner "$PARITY_OWNER" --project "$PARITY_PROJECT" \
+  --expect-secs "$EXPECT_SECS" --forecast "$FORECAST_FILE" \
+  --forecast-sha256 "$FORECAST_SHA256" --reviewed-job-sha256 "$REVIEWED_JOB_SHA256"
+```
+
+The diagnostic first retains the whole output at `/work/out/retained-output/route`, including `.vite`, JavaScript, maps, compressed files, notices and other hidden paths.
+`retained-output/{produced-route,route}.manifest.jsonl` records paths, bytes and SHA-256 values before and after copying; the collector also compares every copied file's bytes.
+It writes `retained-output/capture.json` only after complete retention.
+It then applies the existing production action parser and source/install/tool validation before comparing the complete inventory with the sealed failed-run inventory.
+Any missing, extra or changed file writes `reference-comparison.json` and stops attribution; rebuilt bytes are not relabelled as the original run.
+The retained blobs remain available if that comparison, validation or later analysis fails.
+
+Only after an exact match does the diagnostic publish the declared frozen install into the clean candidate checkout and run its pinned Bun on `web/scripts/page-weight.ts static`.
+That existing command reuses `readLayout`, `moduleBytes`, `addInto`, `packageOf` and `largest` from `page-weight-readings.ts`; it introduces no alternate bundler, graph plugin or analysis framework.
+`page-weight-static.stdout` and `.stderr` retain its reports.
+The diagnostic does not request `chains`, which requires a module graph absent from the unchanged production build.
+`capture-result.json` always records `parity: false`, `route_budget_pass: false` and `delivery_qualified: false`.
+Its zero exit concerns capture, binding, identity comparison and static reporting only.
+
 ## Command and output contract
 
 `job.sh` uses the candidate's own setup-bazel home configuration, pinned tool-fetch helper, pinned Bazel/Bazelisk rows, host Go setup, and change-base staging.
@@ -162,6 +256,12 @@ Artifacts under `/work/out` include:
 - `result.json`, `command.exit`, and any failure record.
 
 The first real nonzero command exit wins over artifact collection and shutdown failures.
+On a future full-proof failure after Bazel starts, collection queries and copies any existing route output before test-log collection and shutdown.
+It runs no additional build and does not advance the failed proof to action validation, replay or comparison.
+Missing output or failed collection remains evidence collection failure; it cannot replace the earlier raw nonzero exit.
+The diagnostic likewise attempts collection after a failed build without running analysis.
+The runner's existing `/work/out` artifact archive retains `retained-output/route` and its inventories on either route; publication still needs its own generation/hash receipt.
+
 The expected metadata-refusal fixture exits and sealed user-namespace probe exit are separately recorded expected outcomes, not suppressed production failures.
 Artifact upload belongs to the existing runner; it does not change the command's exit, so the parent must also require successful artifact publication and inspect its generation/hash.
 
@@ -174,6 +274,11 @@ The proposed 5-request/7-limit CPU profile retains the 96-GiB memory and 400-GiB
 The one old-tree sample does not establish a new-tree duration, a memory/disk reduction, or a CPU-performance improvement.
 The forecast must state sparse-sample uncertainty and include cold downloads, setup and transfer; the old unmeasured two-hour allowance is not a current measurement.
 No upstream elapsed-time saving transfers to `C`, and this packet establishes no timeout fix.
+For the pinned capture proposal, the retained focused build took 189.177141873 seconds, but built the full focused target set, not just the route producer.
+The retained 286-second whole-command sample used mean 2.01 cores, busiest-minute 3.30 cores and peak 11.58 GiB; none is a target-specific measurement.
+Keep the sealed 5-request/7-limit CPU, 96-GiB memory, 400-GiB disk and 21,600-second deadline ceilings unchanged.
+The smaller target set gives no measured duration or resource reduction.
+The parent's forecast must separately allow cold setup/downloads, full output copying/hashing, frozen-install publication, static attribution and larger artifact upload, with sparse-sample uncertainty.
 
 The direct replay proves outputs on the same source/tools/install/environment, not the deleted target's Bazel sandbox scheduling or action timing.
 Expected missing user namespaces further prevents a CI-sandbox-equivalence claim.

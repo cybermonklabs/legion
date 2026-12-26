@@ -2,8 +2,9 @@
 set -euo pipefail
 export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
 
-input=${1:?usage: job.sh INPUT SOURCE}
-source_root=${2:?usage: job.sh INPUT SOURCE}
+input=${1:?usage: job.sh INPUT SOURCE PURPOSE}
+source_root=${2:?usage: job.sh INPUT SOURCE PURPOSE}
+purpose=${3:?usage: job.sh INPUT SOURCE PURPOSE}
 out=/work/out
 work=/work/tmp/web-parity/setup
 mkdir -p "$out/setup" "$work/bin" "$work/home" "$work/runner-temp"
@@ -52,6 +53,13 @@ apply_env() {
 }
 
 step resource-profile python3 "$input/proof.py" resources --seal "$input/seal.json" --out "$out/setup/resources.json"
+sealed_purpose=$(seal_value purpose)
+[[ $purpose == "$sealed_purpose" ]]
+case $purpose in
+    parity) proof_command=run ;;
+    capture) proof_command=capture ;;
+    *) printf 'Unknown sealed purpose: %s\n' "$purpose" >&2; exit 1 ;;
+esac
 
 cd "$source_root"
 export GITHUB_WORKSPACE=$source_root
@@ -138,4 +146,4 @@ printf '%s\n' 'No action cache or remote executor is configured by this proof.' 
 printf 'CI=%s\nGITHUB_ACTIONS=%s\nLEGION_BASE_SHA=%s\nLEGION_BASE_KIND=%s\nREGISTRY_MODE=%s\nREGISTRY_BASE_SHA=%s\nREGISTRY_HEAD_SHA=%s\nLEGION_BASE_SNAPSHOTS=%s\nGOCACHE=%s\nGOMODCACHE=%s\nGOROOT=%s\nPATH=%s\n' \
     "$CI" "$GITHUB_ACTIONS" "$LEGION_BASE_SHA" "$LEGION_BASE_KIND" "$REGISTRY_MODE" \
     "$REGISTRY_BASE_SHA" "$REGISTRY_HEAD_SHA" "$LEGION_BASE_SNAPSHOTS" "$GOCACHE" "$GOMODCACHE" "$GOROOT" "$PATH" > "$out/setup/environment.txt"
-step proof python3 "$input/proof.py" run --seal "$input/seal.json" --source "$source_root" --out "$out" --bun-digest "$bun_digest"
+step proof python3 "$input/proof.py" "$proof_command" --seal "$input/seal.json" --source "$source_root" --out "$out" --bun-digest "$bun_digest"

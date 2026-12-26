@@ -15,7 +15,7 @@ import sys
 import tarfile
 import time
 
-from proof import CommandFailure, Recorder, RESOURCE_PROFILE, dump, resource_profile, resource_sha256, sha256
+from proof import CommandFailure, Recorder, RESOURCE_PROFILE, dump, purpose, relative_path, resource_profile, resource_sha256, sha256
 
 HERE = Path(__file__).resolve().parent
 PREFIX = "scripts/search-measure/infra7302/web-parity"
@@ -90,6 +90,25 @@ def check_payload(payload, binding):
         raise ValueError("input bytes or read-back digest differ from the sealed binding")
 
 
+def capture_reference(path, artifact_sha256, candidate, tree):
+    document = json.loads(path.read_text())
+    if len(document) != 1 or document[0].get("kind") != 4 or not \
+            document[0].get("path", "").endswith("/packages/dispatch/route_budget_web_dist"):
+        raise ValueError("capture reference must be the retained route output tree inventory")
+    files = []
+    for row in document[0]["files"]:
+        size = row["digest"]["bytes"]
+        if type(size) is not int or size < 0:
+            raise ValueError("capture reference has an invalid byte count")
+        files.append({"path": relative_path(row["path"]), "bytes": size, "sha256": digest(row["digest"]["hash"])})
+    names = {row["path"] for row in files}
+    if len(names) != len(files) or ".vite/manifest.json" not in names or \
+            not any(name.endswith(".js") for name in names) or not any(name.endswith(".map") for name in names):
+        raise ValueError("capture reference lacks unique manifest/JavaScript/map paths")
+    return {"candidate": candidate, "tree": tree, "artifact_sha256": digest(artifact_sha256),
+            "inventory_sha256": sha256(path), "files": sorted(files, key=lambda row: os.fsencode(row["path"]))}
+
+
 def prepare(args):
     source, measurement = args.source.resolve(), args.measurement_repo.resolve()
     runner_repo = args.runner_repo.resolve()
@@ -104,6 +123,13 @@ def prepare(args):
     tree = git(source, "rev-parse", f"{candidate}^{{tree}}").decode().strip()
     if tree != commit_id(args.tree):
         raise ValueError("candidate tree differs from the supplied tree")
+    reference = None
+    if args.purpose == "capture":
+        if not args.capture_inventory or not args.failed_artifact_sha256:
+            raise ValueError("capture preparation requires the retained output inventory and failed artifact SHA-256")
+        reference = capture_reference(args.capture_inventory, args.failed_artifact_sha256, candidate, tree)
+    elif args.capture_inventory or args.failed_artifact_sha256:
+        raise ValueError("capture reference inputs require --purpose capture")
     pins = {path: hashlib.sha256(git(source, "show", f"{candidate}:{path}")).hexdigest() for path in PINS}
     pins.update(bootstrap_pins(source, candidate, runner_repo, runner_ref))
     if pins["packages/dispatch/web-dist.bzl"] != "965733bc81e5de181c246041fbe503e20e13214b1ad39571f847ab9e000d35f3":
@@ -145,7 +171,7 @@ def prepare(args):
                                             "start_ns": start, "end_ns": time.time_ns()})
     if result.returncode:
         raise CommandFailure("source-object-pack", result.returncode)
-    seal = {"schema": 1, "candidate": candidate, "tree": tree, "base": base,
+    seal = {"schema": 1, "purpose": args.purpose, "candidate": candidate, "tree": tree, "base": base,
             "base_tree": git(source, "rev-parse", f"{base}^{{tree}}").decode().strip(),
             "base_kind": args.base_kind, "registry_mode": args.registry_mode, "expected_userns_exit": args.expected_userns_exit,
             "measurement": revision, "runner_ref": runner_ref, "runner_sha256": args.runner_sha256,
@@ -155,6 +181,8 @@ def prepare(args):
             "source_export": {"kind": "git-object-pack", "commits_are_shallow_boundaries": sorted({candidate, base}),
                               "objects": len(object_ids), "pack_argv": argv,
                               "object_list_sha256": sha256(object_list)}}
+    if reference is not None:
+        seal["capture_reference"] = reference
     dump(staged / "seal.json", seal)
     dump(staged / "checksums.json", {path.name: sha256(path) for path in sorted(staged.iterdir())})
     (staged / "SHA256SUMS").write_text("".join(f"{sha256(path)}  {path.name}\n" for path in sorted(staged.iterdir())))
@@ -175,6 +203,7 @@ def prepare(args):
 def stage(args):
     prepared = json.loads(args.prepared.read_text())
     resource_profile(prepared)
+    purpose(prepared)
     payload = Path(prepared["payload"])
     if payload.stat().st_size != prepared["bytes"] or sha256(payload) != prepared["sha256"]:
         raise ValueError("prepared input bytes changed")
@@ -201,17 +230,19 @@ def stage(args):
 
 
 def command_body(binding):
+    selected = purpose(binding)
     bootstrap = "/work/tmp/web-parity-bootstrap"
     command = ["python3", f"{bootstrap}/launch.py", "materialize", "--input", '"$RT_INPUTS/parity"',
                "--staged", bootstrap, "--root", "/work/tmp/web-parity", "--candidate", binding["candidate"],
                "--tree", binding["tree"], "--measurement", binding["measurement"], "--runner-ref", binding["runner_ref"],
                "--runner-sha256", binding["runner_sha256"], "--input-pin", binding["input"]["pin"],
-               "--input-bytes", str(binding["input"]["bytes"]), "--resources-sha256", resource_sha256(binding)]
+               "--input-bytes", str(binding["input"]["bytes"]), "--resources-sha256", resource_sha256(binding),
+               "--purpose", selected]
     materialize_command = " ".join(value if value == '\"$RT_INPUTS/parity\"' else shlex.quote(value) for value in command)
     return (f'mkdir {bootstrap} && tar -xzf "$RT_INPUTS/parity" -C {bootstrap} '
             f'&& (cd {bootstrap} && sha256sum --strict -c SHA256SUMS) '
             f'&& PYTHONDONTWRITEBYTECODE=1 {materialize_command} '
-            f'&& bash {bootstrap}/job.sh {bootstrap} /work/tmp/web-parity/source')
+            f'&& bash {bootstrap}/job.sh {bootstrap} /work/tmp/web-parity/source {selected}')
 
 
 def runner_argv(runner, binding, mode, log, expect_secs, runner_class, owner, project, namespace=None):
@@ -237,7 +268,8 @@ def runner_argv(runner, binding, mode, log, expect_secs, runner_class, owner, pr
             "--mem-request", resources["memory_request"], "--mem", resources["memory_limit"],
             "--work-disk", resources["work_disk"], "--deadline", str(resources["deadline_seconds"]),
             "--expect-secs", str(expect_secs), "--artifacts", "/work/out",
-            "--title", "Bounded production web parity " + binding["candidate"][:12],
+            "--title", ("Production web output capture " if purpose(binding) == "capture" else
+                        "Bounded production web parity ") + binding["candidate"][:12],
             "--out", str(log), "--sh", command_body(binding)]
 
 
@@ -354,7 +386,8 @@ def materialize(args):
     resources = resource_profile(seal)
     if resource_sha256(seal) != digest(args.resources_sha256):
         raise ValueError("remote sealed resource profile differs from launcher binding")
-    for key in ("candidate", "tree", "measurement", "runner_ref", "runner_sha256"):
+    purpose(seal)
+    for key in ("candidate", "tree", "measurement", "runner_ref", "runner_sha256", "purpose"):
         if seal[key] != getattr(args, key):
             raise ValueError(f"remote source binding differs: {key}")
     for name, expected in seal["harness_sha256"].items():
@@ -389,7 +422,7 @@ def materialize(args):
         shutil.copyfile(staged / name, output / name)
     dump(output / "runner-input-binding.json", {"candidate": args.candidate, "tree": args.tree,
                                               "measurement": args.measurement, "runner_ref": args.runner_ref,
-                                              "runner_sha256": args.runner_sha256,
+                                              "runner_sha256": args.runner_sha256, "purpose": args.purpose,
                                               "resources": resources, "resources_sha256": resource_sha256(seal),
                                               "input": {"object": pin_object, "generation": pin_generation,
                                                         "sha256": pin_sha, "actual_bytes": args.input_bytes},
@@ -407,6 +440,9 @@ def main():
         prep.add_argument("--" + name, type=Path, required=True)
     for name in ("candidate", "tree", "base", "measurement", "runner-ref", "runner-sha256"):
         prep.add_argument("--" + name, required=True)
+    prep.add_argument("--purpose", choices=("parity", "capture"), default="parity")
+    prep.add_argument("--capture-inventory", type=Path)
+    prep.add_argument("--failed-artifact-sha256")
     prep.add_argument("--base-kind", choices=("pull-request", "merged-range"), required=True)
     prep.add_argument("--registry-mode", choices=("head", "merged-range"), required=True)
     prep.add_argument("--expected-userns-exit", type=int, choices=(0, 1), required=True)
@@ -429,6 +465,7 @@ def main():
         unpack.add_argument("--" + name, type=Path, required=True)
     for name in ("candidate", "tree", "measurement", "runner-ref", "runner-sha256", "input-pin", "resources-sha256"):
         unpack.add_argument("--" + name, required=True)
+    unpack.add_argument("--purpose", choices=("parity", "capture"), required=True)
     unpack.add_argument("--input-bytes", type=int, required=True)
     unpack.add_argument("--out", type=Path, default=Path("/work/out"))
     args = parser.parse_args()
