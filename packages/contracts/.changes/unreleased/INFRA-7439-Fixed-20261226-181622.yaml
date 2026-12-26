@@ -1,0 +1,5 @@
+kind: Fixed
+body: The check-state event fixture compares decoded payloads without narrowing the expected payload to the spread input type.
+time: 2026-12-26T18:16:22Z
+custom:
+    Issue: INFRA-7439
