@@ -11,6 +11,7 @@ import {
   previousPgKeyVariable,
   previousPgTemplateVariable,
   receivePrivateStack,
+  supervisedStackVariable,
 } from "./cross-build-channel";
 import { githubEventsRun } from "./harness-github-events";
 import type { Stack } from "./harness-pool";
@@ -152,15 +153,18 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   const count = config.workers;
   const bus = busRunOf(config.filteredProjects.map((project) => project.name));
   if (count > 1) refuseStackConflicts(count);
+  const supervised = Boolean(process.env[supervisedStackVariable]);
   const previousDatabase = process.env[previousPgTemplateVariable];
   const previousKey = process.env[previousPgKeyVariable];
   const previousDigest = process.env[previousPgDigestVariable];
   const hasPreviousFixture = previousDatabase || previousKey || previousDigest;
   if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") {
-    if (hasPreviousFixture) throw new Error("A cross-build browser run cannot reuse another stack");
+    if (supervised || hasPreviousFixture) {
+      throw new Error("A cross-build browser run cannot reuse another stack");
+    }
     return;
   }
-  await refuseMissingBrowsers(config.filteredProjects, Boolean(previousDatabase));
+  await refuseMissingBrowsers(config.filteredProjects, supervised);
   const databaseTemplate = prepareLayoutAfterSharding
     ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE
     : undefined;
@@ -169,19 +173,26 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   }
   if (
     hasPreviousFixture &&
-    (!previousDatabase || !previousKey || !previousDigest || databaseTemplate)
+    (!supervised || !previousDatabase || !previousKey || !previousDigest || databaseTemplate)
   ) {
     throw new Error(
       "the previous Dispatch PostgreSQL archive needs its own template, key and digest"
     );
   }
-  if (previousDatabase) {
+  if (supervised) {
     console.error(`startup phase ${Date.now() / 1000} Playwright global setup begin`);
   }
-  if (previousDatabase && (count !== 1 || bus || githubEventsRun || harnessProcessCount !== 2)) {
+  if (
+    supervised &&
+    (prepareLayoutAfterSharding ||
+      count !== 1 ||
+      bus ||
+      githubEventsRun ||
+      harnessProcessCount !== 2)
+  ) {
     throw new Error("The cross-build private stack requires one worker and two Dispatch servers");
   }
-  const stacks = previousDatabase
+  const stacks = supervised
     ? [
         await receivePrivateStack([
           harnessVariables.dispatch,
@@ -203,7 +214,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
-  if (previousDatabase) {
+  if (supervised) {
     console.error(`startup phase ${Date.now() / 1000} Playwright global setup end`);
   }
 }

@@ -5,6 +5,7 @@ export const privateStackAccepted = "dispatch-cross-build-stack-accepted";
 export const previousPgTemplateVariable = "DISPATCH_E2E_PREVIOUS_PG_TEMPLATE";
 export const previousPgKeyVariable = "DISPATCH_E2E_PREVIOUS_PG_KEY";
 export const previousPgDigestVariable = "DISPATCH_E2E_PREVIOUS_PG_DIGEST";
+export const supervisedStackVariable = "DISPATCH_E2E_SUPERVISED_STACK";
 
 export async function receivePrivateStack(ports: readonly string[]): Promise<Stack> {
   const send = process.send?.bind(process);

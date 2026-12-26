@@ -6,9 +6,12 @@ import {
   createReadStream,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  rmSync,
+  statfsSync,
 } from "node:fs";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -16,9 +19,13 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { goOutput } from "@legion/test-fixtures/go-command";
 
-import { previousPgDigestVariable, previousPgKeyVariable } from "./cross-build-channel";
+import {
+  previousPgDigestVariable,
+  previousPgKeyVariable,
+  supervisedStackVariable,
+} from "./cross-build-channel";
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
-import { reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
+import { directoryKey, reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
 import {
   announceWait,
   Interrupted,
@@ -89,6 +96,10 @@ const settings = [
   "checkpoint_timeout=60min",
   "max_wal_size=4GB",
 ];
+const privatePostgresRoot = "/dev/shm";
+const privatePostgresSpace = 1024 ** 3;
+const tmpfsMagic = 0x1021994;
+
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
   return [`max_connections=${await maxConnections}`, ...settings];
@@ -415,17 +426,19 @@ async function startCluster(
   }
 }
 
-async function startRestoredCluster(
+async function startPrivateCluster(
   bin: string,
   data: string,
   dir: string,
   env: NodeJS.ProcessEnv,
   server: NodeJS.ProcessEnv,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  database = databaseName
 ): Promise<StackDatabase> {
-  const url = socketUrl("postgres", databaseName, dir);
+  const url = socketUrl("postgres", database, dir);
+  const what = database === databaseName ? "the restored Postgres" : "the fresh Postgres";
   const settings = await serverSettings(env);
-  if (signal?.aborted) throw new Interrupted("interrupted before starting the restored Postgres");
+  if (signal?.aborted) throw new Interrupted(`interrupted before starting ${what}`);
   // Own the postmaster as a direct child. Cleanup does not depend on pg_ctl or its pid file.
   const supervisor = new Supervisor();
   const argv = [
@@ -451,7 +464,7 @@ async function startRestoredCluster(
     await Promise.race([
       ready(
         url,
-        "the restored Postgres",
+        what,
         () => running.child.exitCode !== null || running.child.signalCode !== null,
         signal
       ),
@@ -460,7 +473,7 @@ async function startRestoredCluster(
     return { socketDirectory: dir, url, stop };
   } catch (error) {
     await stop();
-    throw new Error(`The restored Postgres did not start (${log}): ${error}`, { cause: error });
+    throw new Error(`${what} did not start (${log}): ${error}`, { cause: error });
   }
 }
 
@@ -502,6 +515,7 @@ function binariesProvider(
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
   const previousKey = env[previousPgKeyVariable];
+  const freshWebStack = env[supervisedStackVariable] === "web";
   const previousDigest = env[previousPgDigestVariable];
   let previousArchive: PreviousArchive | undefined;
   if (previousKey || previousDigest) {
@@ -512,6 +526,20 @@ function binariesProvider(
     previousArchive = { path: templateArchive, key: previousKey, digest: previousDigest, commit };
   }
   let template: Promise<string> | undefined;
+  const initializeArgs = (data: string): string[] => [
+    "-D",
+    data,
+    "-U",
+    "postgres",
+    "--auth=trust",
+    "--no-sync",
+    "-E",
+    "UTF8",
+  ];
+  const seed = async (admin: string, url: string, signal?: AbortSignal): Promise<void> => {
+    await sqlAt(admin, [`create database ${databaseName}`], signal);
+    await sqlAt(url, ["create extension vector"], signal);
+  };
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
@@ -521,11 +549,9 @@ function binariesProvider(
       await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
       return data;
     }
-    await execFileAsync(
-      join(bin, "initdb"),
-      ["-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8"],
-      { env: { ...process.env, TZ: "UTC" } }
-    );
+    await execFileAsync(join(bin, "initdb"), initializeArgs(data), {
+      env: { ...process.env, TZ: "UTC" },
+    });
     await stall?.built();
     await startCluster(
       bin,
@@ -543,12 +569,7 @@ function binariesProvider(
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
       await ready(admin, "the stacks' Postgres template", postmasterGone(data), signal);
-      await sqlAt(admin, [`create database ${databaseName}`], signal);
-      await sqlAt(
-        socketUrl("postgres", databaseName, templateDir),
-        ["create extension vector"],
-        signal
-      );
+      await seed(admin, socketUrl("postgres", databaseName, templateDir), signal);
     } catch (error) {
       await stop().catch(() => {});
       throw error;
@@ -569,9 +590,74 @@ function binariesProvider(
         const stackDir = join(dir, `worker-${index}`);
         const data = join(stackDir, "pgdata");
         mkdirSync(stackDir, { recursive: true });
-        if (previousArchive) {
-          await restorePreviousPostgres(bin, data, previousArchive, signal);
-          return startRestoredCluster(bin, data, stackDir, env, server, signal);
+        if (previousArchive || freshWebStack) {
+          const url = socketUrl("postgres", databaseName, stackDir);
+          const { type, bsize, bavail } = statfsSync(privatePostgresRoot);
+          if (type !== tmpfsMagic || bsize * bavail < privatePostgresSpace) {
+            throw new Error(
+              `The release browser test needs a tmpfs at ${privatePostgresRoot} with 1 GiB free for its private PostgreSQL database`
+            );
+          }
+          const scratch = mkdtempSync(join(privatePostgresRoot, "dispatch-e2e-release-pg-"));
+          const key = directoryKey(scratch);
+          reapIfAbandoned(key, { commands: [["rm", "-rf", "--", scratch]] });
+          const removeScratch = (): void => {
+            rmSync(scratch, { force: true, recursive: true });
+            stopReaping(key);
+          };
+          const privateData = join(scratch, "pgdata");
+          const databaseSource = previousArchive ? "restored earlier-B" : "fresh web";
+          console.error(
+            `e2e/harness-postgres.ts: ${databaseSource} PostgreSQL data in ${privateData}`
+          );
+          let db: StackDatabase | undefined;
+          try {
+            if (previousArchive) {
+              await restorePreviousPostgres(bin, privateData, previousArchive, signal);
+              db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
+            } else {
+              const initialize = new Supervisor();
+              const abort = () => initialize.interrupt();
+              signal?.addEventListener("abort", abort, { once: true });
+              if (signal?.aborted) abort();
+              try {
+                await initialize.run(
+                  [join(bin, "initdb"), ...initializeArgs(privateData)],
+                  stackDir,
+                  {
+                    ...server,
+                    TZ: "UTC",
+                  }
+                );
+              } finally {
+                signal?.removeEventListener("abort", abort);
+                await initialize.stop(2_000);
+              }
+              db = await startPrivateCluster(
+                bin,
+                privateData,
+                stackDir,
+                env,
+                server,
+                signal,
+                "postgres"
+              );
+              await seed(db.url, url, signal);
+            }
+          } catch (error) {
+            await db?.stop(true);
+            removeScratch();
+            throw error;
+          }
+          const stopDatabase = db.stop;
+          return {
+            socketDirectory: stackDir,
+            url,
+            async stop(keepLog) {
+              await stopDatabase(keepLog);
+              removeScratch();
+            },
+          };
         }
         template ??= makeTemplate(signal);
         await execFileAsync("cp", ["-a", await template, data]);
