@@ -47,7 +47,7 @@ func TestTheBootRetiresOnlyItsOwnProjectsLeftPodCloseAndHolds(t *testing.T) {
 		}
 	}
 
-	if err := st.RetireAtBoot(t.Context(), "LEGION"); err != nil {
+	if err := st.RetireObsoleteWorkAtBoot(t.Context(), "LEGION"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -65,7 +65,7 @@ func TestTheBootRetiresOnlyItsOwnProjectsLeftPodCloseAndHolds(t *testing.T) {
 		t.Errorf("after LEGION's boot the pod holds are %q, want %q: its own hold gone and OSSV's kept", got, want)
 	}
 
-	if err := st.RetireAtBoot(t.Context(), "OSSV"); err != nil {
+	if err := st.RetireObsoleteWorkAtBoot(t.Context(), "OSSV"); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := rowsAsText(t, st, `select id || ' ' || kind from outbox order by id`),

@@ -1,11 +1,16 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const noSandboxCheckVersion = 20261226031330
@@ -78,6 +83,18 @@ func seedSandboxCheckCutover(t *testing.T) *Store {
 	return st
 }
 
+func retireSandboxChecksFor(t *testing.T, st *Store, project string) {
+	t.Helper()
+	st.Pool().UseProject(project)
+	if err := TransactScoped(t.Context(), st.Pool(), "retire sandbox checks", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		var batch pgx.Batch
+		queueSandboxCheckRetirement(&batch, project)
+		return tx.SendBatch(ctx, &batch).Close()
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func assertSandboxCutoverPayloads(t *testing.T, st *Store, issue, kind string, expected ...string) {
 	t.Helper()
 	got := rowsAsText(t, st, `select payload::text from outbox
@@ -121,6 +138,7 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 	}
 
 	applyVersion(t, st, noSandboxCheckVersion)
+	retireSandboxChecksFor(t, st, "LEGION")
 
 	t.Run("launcher form", func(t *testing.T) {
 		assertSandboxCutoverPayloads(t, st, "LEGION-101", "supervise")
@@ -181,22 +199,16 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 func TestTheSandboxCheckCutoverNeedsBothCloseForms(t *testing.T) {
 	t.Parallel()
 	st := seedSandboxCheckCutover(t)
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == noSandboxCheckVersion })
-	if i < 0 {
-		t.Fatal("the cutover migration is missing")
-	}
-	broken := all[i]
-	const rolesPredicate = "\n      or coalesce(jsonb_array_length(payload->'closeRoles'), 0) > 0"
-	if n := strings.Count(broken.SQL, rolesPredicate); n != 1 {
+	applyVersion(t, st, noSandboxCheckVersion)
+	const rolesPredicate = "\n\t\t\tor coalesce(jsonb_array_length(payload->'closeRoles'), 0) > 0"
+	if n := strings.Count(queueSandboxCheckCloses, rolesPredicate); n != 1 {
 		t.Fatalf("the control found %d close-role predicates to remove, want 1", n)
 	}
-	broken.SQL = strings.Replace(broken.SQL, rolesPredicate, "", 1)
-	if ran, err := st.apply(t.Context(), broken); err != nil || !ran {
-		t.Fatalf("apply the Close-only variant: ran %t, error %v", ran, err)
+	broken := strings.Replace(queueSandboxCheckCloses, rolesPredicate, "", 1)
+	for _, sql := range []string{broken, retireSandboxCheckBundles} {
+		if _, err := st.Pool().Exec(t.Context(), sql, "LEGION"); err != nil {
+			t.Fatalf("apply the Close-only variant: %v", err)
+		}
 	}
 	assertSandboxCutoverPayloads(t, st, "LEGION-101", "issue_suspend",
 		`{"tree":"LEGION-100","generation":3,"treeGeneration":17,"turnStart":"2000-01-01T01:00:00Z","podUid":"pod-launcher"}`)
@@ -210,6 +222,7 @@ func TestTheSandboxCheckCutoverWayBackRestoresTheSchema(t *testing.T) {
 	st := seedSandboxCheckCutover(t)
 	before := schemaShape(t, st)
 	applyVersion(t, st, noSandboxCheckVersion)
+	retireSandboxChecksFor(t, st, "LEGION")
 	after := schemaShape(t, st)
 	back := wayBackOf(t, noSandboxCheckVersion, "the sandbox check cutover")
 	if err := runWayBack(t, st, back); err == nil || !strings.Contains(err.Error(), "Finish pod-fenced end_session rows") {
@@ -321,6 +334,7 @@ func TestTheSandboxCheckCutoverDoesNotClosePodsThatStillHaveWork(t *testing.T) {
 	}
 
 	applyVersion(t, st, noSandboxCheckVersion)
+	retireSandboxChecksFor(t, st, "LEGION")
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -370,6 +384,7 @@ func TestTheSandboxCheckCutoverDoesNotCloseAPodWhoseRoleStillReportsWork(t *test
 		from issues where key between 'LEGION-130' and 'LEGION-133'`)
 
 	applyVersion(t, st, noSandboxCheckVersion)
+	retireSandboxChecksFor(t, st, "LEGION")
 
 	for _, tc := range []struct {
 		name, issue string
@@ -412,9 +427,95 @@ func TestTheSandboxCheckCutoverRetiresQueuedCheckoutWarnings(t *testing.T) {
 	}
 
 	applyVersion(t, st, noSandboxCheckVersion)
+	retireSandboxChecksFor(t, st, "LEGION")
 
 	if got, want := rowsAsText(t, st, queued), []string{before[1], before[4]}; !slices.Equal(got, want) {
 		t.Errorf("queued rows after the cutover = %q, want only the worker's message and the cache notice %q", got, want)
+	}
+}
+
+func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T) {
+	t.Parallel()
+	st := seedSandboxCheckCutover(t)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
+		values ('FOREIGN-900', 'FOREIGN-900', 'FOREIGN', 'Another project', 'done', 3, 1, 'backlog', 'A', 1)`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+			('issue_bundle', 'FOREIGN-900', '{"close":true,"generation":3,"treeGeneration":1}', 0, now(), ''),
+			('notice', 'FOREIGN-900', '{"kind":"workspace-kept"}', 0, now(), ''),
+			('controller_notice', 'FOREIGN-900', '{"kind":"workspace-no-reader"}', 0, now(), ''),
+			('role_message', 'FOREIGN-900', '{"body":"The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds."}', 0, now(), ''),
+			('notice', 'FOREIGN-900', '{"kind":"pod-wait-held","reason":"The last read of its workspace failed"}', 0, now(), ''),
+			('notice', 'FOREIGN-900', '{"kind":"pod-wait-held","reason":"The cache is still starting."}', 0, now(), '')`,
+		`insert into pod_holds (project, issue, reason, first_at, at)
+		values ('foreign', 'FOREIGN-900', 'unpushed_work', now(), now())`,
+		`insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, record)
+		values ('foreign', 'replace-1', 'FOREIGN-900', 'pod-old', 'pod', 'pod-old', '{"round":"round-1","head":"abc123","changed":true}')`)
+	const foreignRows = `select to_jsonb(o)::text from outbox o where o.project = 'FOREIGN'
+		union all select to_jsonb(h)::text from pod_holds h where h.project = 'foreign'
+		union all select to_jsonb(r)::text from pod_replacements r where r.project = 'foreign'
+		order by 1`
+	before := rowsAsText(t, st, foreignRows)
+	if len(before) != 8 {
+		t.Fatalf("setup: the other project has %d rows, want six outbox rows, a hold and a replacement", len(before))
+	}
+	ctx := t.Context()
+	open := func(project string) *Store {
+		t.Helper()
+		gated, err := OpenGated(ctx, st.Pool().Config().ConnString(), pg.Gate{Project: project}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(gated.Close)
+		return gated
+	}
+	own := open("LEGION")
+	if n, err := own.Migrate(ctx); n != 1 || err != nil {
+		t.Fatalf("migrate shared schema: applied %d, error %v", n, err)
+	}
+	if got := rowsAsText(t, st, foreignRows); !slices.Equal(got, before) {
+		t.Fatalf("shared schema migration changed another project's rows: got %q, want %q", got, before)
+	}
+	if err := own.RetireObsoleteWorkAtBoot(ctx, "LEGION"); !errors.Is(err, pg.ErrNoEpoch) {
+		t.Fatalf("retirement before taking the epoch = %v, want ErrNoEpoch", err)
+	}
+	if _, err := own.PG().TakeEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := own.RetireObsoleteWorkAtBoot(ctx, "LEGION"); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowsAsText(t, st, foreignRows); !slices.Equal(got, before) {
+		t.Errorf("another project's outbox, hold and replacement after LEGION's boot = %q, want unchanged %q", got, before)
+	}
+	assertSandboxCutoverPayloads(t, st, "LEGION-101", "issue_bundle")
+	assertSandboxCutoverPayloads(t, st, "LEGION-101", "issue_suspend")
+	assertSandboxCutoverPayloads(t, st, "LEGION-102", "supervise")
+	assertSandboxCutoverPayloads(t, st, "LEGION-102", "issue_suspend")
+	if got := rowsAsText(t, st, `select issue from pod_holds where project = 'legion'`); len(got) != 0 {
+		t.Errorf("LEGION's holds after its boot = %q, want none", got)
+	}
+	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('notice', 'FOREIGN-900', '{"kind":"workspace-taken"}', 0, now(), ''),
+		('notice', 'FOREIGN-900', '{"kind":"pod-wait-held","reason":"A new cache notice."}', 0, now(), '')`)
+	foreign := open("FOREIGN")
+	if n, err := foreign.Migrate(ctx); n != 0 || err != nil {
+		t.Fatalf("the second boot migrated the shared schema again: applied %d, error %v", n, err)
+	}
+	if _, err := foreign.PG().TakeEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := foreign.RetireObsoleteWorkAtBoot(ctx, "FOREIGN"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rowsAsText(t, st, `select payload->>'reason' from outbox where project = 'FOREIGN' order by id`),
+		[]string{"The cache is still starting.", "A new cache notice."}; !slices.Equal(got, want) {
+		t.Errorf("the other project's queue after its own boot = %q, want %q", got, want)
+	}
+	if got := rowsAsText(t, st, `select issue from pod_holds where project = 'foreign'`); len(got) != 0 {
+		t.Errorf("the other project's hold after its own boot = %q, want none", got)
+	}
+	if got := rowsAsText(t, st, `select (record = '{"round":"round-1"}'::jsonb)::text from pod_replacements where project = 'foreign'`); !slices.Equal(got, []string{"true"}) {
+		t.Errorf("the other project's replacement after its own boot = %q, want only its round", got)
 	}
 }
 
@@ -496,12 +597,17 @@ func TestTheSandboxCheckCutoverDoesNotQueueClosesWhilePaused(t *testing.T) {
 	}
 
 	applyVersion(t, st, noSandboxCheckVersion)
+	retireSandboxChecksFor(t, st, "LEGION")
 
 	if got := rowsAsText(t, st, `select issue || ' ' || kind from outbox where project = 'LEGION'
 		and (kind in ('issue_suspend', 'issue_bundle') or (kind = 'supervise' and payload->>'op' = 'end_session'))
 		order by id`); len(got) != 0 {
 		t.Errorf("paused project's queued checks or new close rows = %q, want none", got)
 	}
+	assertSandboxCutoverPayloads(t, st, "OTHER-101", "issue_bundle",
+		`{"tree":"OTHER-100","generation":1,"treeGeneration":1,"role":"","launcher":true,"close":true,"podUid":"pod-other-project"}`)
+	assertSandboxCutoverPayloads(t, st, "OTHER-101", "issue_suspend")
+	retireSandboxChecksFor(t, st, "OTHER")
 	assertSandboxCutoverPayloads(t, st, "OTHER-101", "issue_suspend",
 		`{"tree":"OTHER-100","generation":1,"treeGeneration":1,"turnStart":"0001-01-01T00:00:00Z","podUid":"pod-other-project"}`)
 }
@@ -525,6 +631,7 @@ func TestTheSandboxCheckCutoverDoesNotDuplicateAQueuedSuspensionOfAnEmptyPod(t *
 	}
 
 	applyVersion(t, st, noSandboxCheckVersion)
+	retireSandboxChecksFor(t, st, "LEGION")
 
 	if got := rowsAsText(t, st, `select kind from outbox where issue = 'LEGION-101' order by id`); !slices.Equal(got, []string{"issue_suspend"}) {
 		t.Errorf("launcher pod with a pending suspension has %q, want only the earlier suspension", got)

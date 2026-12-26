@@ -223,25 +223,17 @@ func (r *sandboxCutoverUpgrade) upgrade() {
 		cutoverNewSchema).Scan(&applied); err != nil || !applied {
 		r.t.Fatalf("cutover migration %d is recorded = %t (error: %v)", cutoverNewSchema, applied, err)
 	}
-	for _, tc := range []struct {
-		issue string
-		want  []string
-	}{
-		{cutoverLauncher, []string{"issue_suspend"}},
-		{cutoverRoles, []string{"supervise", "supervise", "issue_suspend"}},
-	} {
+	for _, issue := range []string{cutoverLauncher, cutoverRoles} {
 		rows, err := r.st.Pool().Query(ctx, `select kind from outbox where issue = $1
-			and payload->>'podUid' = $2
-			and (kind = 'issue_suspend' or kind = 'supervise' and payload->>'op' = 'end_session')
-			order by id`, tc.issue, cutoverPod(tc.issue))
+			and payload->>'podUid' = $2 order by id`, issue, cutoverPod(issue))
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		if got, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(got, tc.want) {
-			r.t.Fatalf("before boot, %s has converted close rows %q (read error %v), want %q", tc.issue, got, err, tc.want)
+		if got, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(got, []string{"issue_bundle"}) {
+			r.t.Fatalf("after migration and before boot, %s has rows %q (read error %v), want its queued sandbox check", issue, got, err)
 		}
 	}
-	if err := r.st.RetireAtBoot(ctx, "LEGION"); err != nil {
+	if err := r.st.RetireObsoleteWorkAtBoot(ctx, "LEGION"); err != nil {
 		r.t.Fatalf("retire the project's own obsolete work at its boot: %v", err)
 	}
 	r.checkNoRetiredRows()
