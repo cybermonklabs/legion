@@ -233,12 +233,14 @@ func WithWaitArm(arm WaitArm) LazyOption {
 // WithWaitDeadline bounds issuer reads by the supplied deadline instead of their per-read bounds.
 // Its zero value keeps the per-read bounds.
 func WithWaitDeadline(giveUp clock.Deadline) LazyOption {
-	if giveUp.IsZero() {
-		return WithWaitArm(nil)
+	return func(d *lazyOptions) {
+		d.arm = nil
+		if !giveUp.IsZero() {
+			d.arm = func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+				return giveUp.WithTimeout(clock.Real(), ctx, bound)
+			}
+		}
 	}
-	return WithWaitArm(func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
-		return giveUp.WithTimeout(clock.Real(), ctx, bound)
-	})
 }
 
 func (v *LazyVerifier) Verify(ctx context.Context, raw string) (Claims, error) {

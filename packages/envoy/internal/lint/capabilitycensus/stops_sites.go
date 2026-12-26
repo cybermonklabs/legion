@@ -230,12 +230,18 @@ var siteStops = map[string]map[string]SiteStop{
 		Reason: "the settle's Query callback refuses a send another writer moved while the delete was written, which no read can judge"}},
 	"the function literal #3 in api.server.commentActionAs": {"ALREADY_ACTIONED": {Count: 1, Code: "438fcd34576d9f86", Reason: "the update's Exec callback " +
 		"answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"}},
-	"the function literal #1 in api.server.refreshResultPin": {"UNKNOWN_CHECK": {Count: 1, Code: "1948a56ac462594c", Reason: "the pinned retry reads " +
-		"the check's document again by the id resolveCheck found it under: on this route refreshResultPin runs only where the write found the check's " +
-		"index or newest version moved since that read (errStaleResolution, or CHECK_CONTENDED at every attempt, recordResultWithFreshWords), and the " +
-		"read finds no row only where the document was removed since (removeArtifact's delete from artifacts), so only another writer's change between " +
-		"the write's reads decides it, which no read can judge"}},
-	"the function literal #1 in api.server.recordResultWithFreshWords": {"UNKNOWN_CHECK": {Count: 1, Code: "473acb0f9353ada5", Reason: "the unpinned " +
+	"the function literal #1 in api.server.refreshResultPin": {
+		"UNKNOWN_CHECK": {Count: 1, Code: "620dd1308d141372", Reason: "the pinned retry reads " +
+			"the check's document again by the id resolveCheck found it under: on this route refreshResultPin runs only where the write found the check's " +
+			"index or newest version moved since that read (errStaleResolution, or CHECK_CONTENDED at every attempt, recordResultWithFreshWords), and the " +
+			"read finds no row only where the document was removed since (removeArtifact's delete from artifacts), so only another writer's change between " +
+			"the write's reads decides it, which no read can judge"},
+		"NOT_FOUND": {Count: 1, Code: "620dd1308d141372", Reason: "the read of the same document by the id resolveCheck found, with only left " +
+			"joins beyond the issue and project its foreign keys keep: no row means another writer removed the document between the reads. The " +
+			"literal answers that pgx.ErrNoRows as UNKNOWN_CHECK before returning any read error; its later reuse of err for resolveCheckPin " +
+			"does not let the earlier scan's pgx.ErrNoRows reach a writer"},
+	},
+	"the function literal #1 in api.server.recordResultWithFreshWords": {"UNKNOWN_CHECK": {Count: 1, Code: "6131ea923d430dfa", Reason: "the unpinned " +
 		"retry resolves the check again only on resolveThenLock's later attempts (resolved answers the check resolveCheck found on the first), which " +
 		"run only where the write found under the owner locks that the check's index moved since that read (lockedCheckBasis, errStaleResolution); it " +
 		"refuses where the check's block has left the index (indexedCheckBlock answers version 0) and no approved Verification version holds it, which " +
@@ -310,9 +316,10 @@ var unreadOrigins = map[string]string{
 		"structs (decodeAttributes), none of whose fields has an unmarshal method, which writeHandlerError maps none of",
 	"call github.com/google/go-github/v93/github.Client.Do":         githubappReason,
 	"call github.com/google/go-github/v93/github.Client.NewRequest": githubappReason,
-	"call github.com/jackc/pgx/v5.Rows.Scan": "the Scan of a row of a Query (refs.loadReasoningNodes and api.scanCommentSideTables), which answers " +
-		"pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in types, model fields with no Scan method, and " +
-		"pgtype.Bool, whose Scan returns only its own conversion error: writeHandlerError maps none of them",
+	"call github.com/jackc/pgx/v5.Rows.Scan": "the Scan of a row of a Query (refs.loadReasoningNodes, api.scanCommentSideTables and " +
+		"delivery.MergedHeadCI), which answers pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in types, " +
+		"model fields and cistore.checkRunID with no Scan method, and pgtype.Bool, whose Scan returns only its own conversion error: " +
+		"writeHandlerError maps none of them",
 	"call github.com/jackc/pgx/v5/pgxpool.NewWithConfig": "pgxpool's refusal of its config, puddle's errors.New of a MaxSize below one: it " +
 		"connects nowhere, since its idle connections are made on a goroutine of its own, so it runs no connect hook of the module, and " +
 		"writeHandlerError maps none of it",
@@ -343,6 +350,11 @@ var unreadOrigins = map[string]string{
 		"so the census counts their refusals there, and then pgx's; what is left is pgx's and pgconn's commit errors and the context's end: a COMMIT " +
 		"reads no row, so it never answers pgx.ErrNoRows, and writeHandlerError maps none of them to a refusal, only, through transactionTimeoutError, " +
 		"to 503 TRANSACTION_TIMEOUT or TRANSACTION_OUTCOME_UNKNOWN",
+	"call internal/dispatch/cichecks.Querier.Query": "the error of ReadHeads' one row-set Query, whose production callers hand it the store's " +
+		"pool (readCIRecordAt, checkStatesSettler.compute and resolveResultCommit through requireEventCIAbsence) or the capability judge's " +
+		"read-only transaction (requireStoredCIAbsence): pgx's and pgconn's errors, store.Pool's poolguard refusal and cutTx's asof.Bind error, " +
+		"none of which writeHandlerError maps to a refusal. A Query answers no pgx.ErrNoRows for an empty set. If judgeStep replaces the " +
+		"transaction with unreadTargetQueryer, its errStepTargetUnreadable is answered TARGET_NOT_READABLE by judgeStep, not by a writer",
 	"call internal/dispatch/graphstore.attributeShape.decode": "the error of the one implementation of the unexported interface, " +
 		"attributeShapeOf.decode, decodeAttributes's: its fmt.Errorf text, refuseNullAttributes's (jsontextReason's errors and a fmt.Errorf text) " +
 		"and json/v2.Unmarshal's of a byte slice, none of which writeHandlerError maps",
@@ -714,7 +726,7 @@ var sameReadStops = map[string]map[string]SameReadStop{
 		Reason: "it reads again, by its id, the path's comment, which the judge's correctedComment (loadComment) found, as readStepTargets did before it; " +
 			"the statement filters on nothing beyond the id, no write of this server deletes a comment (a delete marks it), and no foreign key cascades " +
 			"into comments"}},
-	"api.server.putResultStateV2": {"a2042590f00c6fa0": {Earlier: map[string]string{"api.readRetractedResult": ""},
+	"api.server.putResultStateV2": {"48c26184cbb2b1ea": {Earlier: map[string]string{"api.readRetractedResult": ""},
 		Reason: "it reads back, by its id, the result the judge's readRetractedResult found, as readStepTargets did before it; only a concurrent removal " +
 			"of the check's Verification artifact (artifact_removal.go), cascading through check_results.check_artifact_id (on delete cascade), deletes the " +
 			"row between the retraction's commit and this read, a race the check, which reads on one snapshot, cannot see; issue_key and check_issue_key " +

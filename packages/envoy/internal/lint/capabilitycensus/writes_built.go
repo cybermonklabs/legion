@@ -25,7 +25,7 @@ func (w *writesWalk) unread(statement writeStatement, at reading) {
 	built := w.builder(statement, entry.Functions)
 	if !named {
 		advice := "name the statement with a constant"
-		if built.read && len(built.others) == 0 && len(built.writes) == 0 {
+		if built.read && built.hash != "" && len(built.others) == 0 && len(built.writes) == 0 {
 			advice += ", or name it in Census.BuiltReads with why each text it builds only reads, pinning the code that builds it, which hashes to " + built.hash
 		}
 		w.report(at.fn, at.at, unread, advice)
@@ -36,6 +36,9 @@ func (w *writesWalk) unread(statement writeStatement, at reading) {
 	stale := slices.DeleteFunc(slices.Clone(entry.Leaves), func(leaf string) bool { return slices.Contains(built.others, leaf) })
 	called := slices.DeleteFunc(slices.Clone(entry.Uncalled), func(name string) bool { return !w.c.code.called[name] })
 	switch {
+	case built.hash == "" && built.read:
+		w.report(at.fn, at.at, unread+", and its dependency walk exceeds the census's traversal bound, so its entry of Census.BuiltReads cannot pin it"+
+			"; its text takes "+strings.Join(built.others, "; "), "build the statement with fewer text dependencies")
 	case !built.read:
 		w.report(at.fn, at.at, unread+", and the census holds no text of the code that builds it, so its entry of Census.BuiltReads cannot pin it", "name the statement with a constant")
 	case len(built.missing) > 0:
@@ -148,10 +151,21 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 		}
 		lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
 		built := builtText{read: true, others: code.follow(fn, sent.Text, lines), in: fn, text: &sent.Text}
+		if fn.Code == "" {
+			lines[""] = true
+		}
 		for _, name := range functions {
 			if pinned := code.funcs[name]; pinned != nil {
 				lines["func "+pinned.Name+" "+pinned.Code] = true
+				if pinned.Code == "" {
+					lines[""] = true
+				}
 				built.others = append(built.others, code.follow(pinned, program.Text{Kind: program.TextAll, Of: pinned.Returns}, lines)...)
+			} else if hash, found := code.hashes[name]; found {
+				lines["func "+name+" "+hash] = true
+				if hash == "" {
+					lines[""] = true
+				}
 			} else {
 				built.missing = append(built.missing, name)
 			}
@@ -226,7 +240,7 @@ func placedPieces(texts, elsewhere []program.Text) map[string]bool {
 	var visit func(text program.Text, top bool)
 	visit = func(text program.Text, top bool) {
 		switch text.Kind {
-		case program.TextOther, program.TextCycle:
+		case program.TextOther, program.TextCycle, program.TextDeps:
 			readable = false
 		case program.TextConst:
 			if top {

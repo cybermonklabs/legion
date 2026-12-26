@@ -81,15 +81,17 @@ func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string
 }
 
 func (r *ClientReader) BoundedHeadReads() boundedHeadRead {
-	return r.Head
+	return boundedHeadRead{read: r.Head}
 }
 
-type boundedHeadRead func(context.Context, string, string, string, string) (State, bool, error)
+type boundedHeadRead struct {
+	read func(context.Context, string, string, string, string) (State, bool, error)
+}
 
 func (read boundedHeadRead) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	state, present, err := read(ctx, owner, repo, number, sha)
+	state, present, err := read.read(ctx, owner, repo, number, sha)
 	if errors.Is(err, nats.ErrTimeout) {
 		err = headReadTimeout{err}
 	}

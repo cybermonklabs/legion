@@ -7,14 +7,17 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const (
@@ -171,6 +174,148 @@ func TestACloseWhoseCheckCannotBeReadIsAnsweredUnreadableByItsCall(t *testing.T)
 	}
 	if closes != 2 {
 		t.Errorf("%d cases of the issues family close an issue whose check cannot be read, want 2: a status change and an update", closes)
+	}
+}
+
+type capabilityCloseLiveDocument struct {
+	docs.API
+	artifact string
+	reads    atomic.Int64
+}
+
+func (d *capabilityCloseLiveDocument) Text(ctx context.Context, artifact string) (string, error) {
+	if artifact == d.artifact {
+		d.reads.Add(1)
+		return "", docs.ErrServiceUnavailable
+	}
+	return d.API.Text(ctx, artifact)
+}
+
+func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testing.T) {
+	t.Parallel()
+	fixture := capabilityMatrixFixture(t)
+	issue := matrixUnruledIssue(matrixUnruledChecksStatusChange)
+	for _, row := range []struct {
+		name              string
+		approved          bool
+		malformedPlan     bool
+		newerVerification bool
+		want              matrixWant
+		status            int
+		code              string
+		cases             []capabilityMatrixCase
+	}{
+		{name: "missing-selected-version", approved: true, want: wantDenied("NOT_FOUND"), status: http.StatusNotFound, code: "NOT_FOUND",
+			cases: []capabilityMatrixCase{
+				{tool: "dispatch_issue_update", state: "close-with-a-missing-selected-plan-version",
+					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done"}},
+				{tool: "dispatch_issue_update", state: "status-change-with-a-missing-selected-plan-version",
+					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done", "include_children": true}},
+			}},
+		{name: "malformed-selected-version", approved: true, malformedPlan: true,
+			want: wantDenied("INVALID_MARKDOWN"), status: http.StatusBadRequest, code: "INVALID_MARKDOWN",
+			cases: []capabilityMatrixCase{
+				{tool: "dispatch_issue_update", state: "close-with-a-malformed-selected-plan-version",
+					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done"}},
+				{tool: "dispatch_issue_update", state: "status-change-with-a-malformed-selected-plan-version",
+					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done", "include_children": true}},
+			}},
+		{name: "approved-verification-before-selected-plan", approved: true, newerVerification: true,
+			want: wantDenied("DOC_NEWER_CONTENT"), status: http.StatusConflict, code: "DOC_NEWER_CONTENT",
+			cases: []capabilityMatrixCase{
+				{tool: "dispatch_issue_update", state: "close-with-an-unreadable-approved-verification-before-its-selected-plan",
+					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done"}},
+				{tool: "dispatch_issue_update", state: "status-change-with-an-unreadable-approved-verification-before-its-selected-plan",
+					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done", "include_children": true}},
+			}},
+		{name: "live-verification-before-selected-plan", want: wantCloseChecksAtCall(http.StatusServiceUnavailable),
+			status: http.StatusServiceUnavailable, code: "DOC_SERVICE_UNAVAILABLE",
+			cases: []capabilityMatrixCase{
+				{tool: "dispatch_issue_update", state: "close-with-a-live-verification-before-its-selected-plan",
+					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done"}},
+				{tool: "dispatch_issue_update", state: "status-change-with-a-live-verification-before-its-selected-plan",
+					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done", "include_children": true}},
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newCapabilityMatrixRig(t, fixture, capabilityMatrixFamilies["issues"], "browser")
+			var documents []*capabilityCloseLiveDocument
+			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+				var verification, planArtifact string
+				var planVersion int
+				if err := twin.database.Pool.QueryRow(t.Context(), `
+					select id::text from artifacts where issue_key = $1 and slug = 'verification-md'`, issue).Scan(&verification); err != nil {
+					t.Fatalf("read the close's Verification: %v", err)
+				}
+				if row.approved {
+					requireTaken(t, "approve the close's Verification", twin.serve(rig.class.request(t, http.MethodPost,
+						"/api/v1/artifacts/"+verification+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
+				}
+				holdRole(t, twin.handler, issue, "reviewer", brokerTestSession)
+				result := recordResultAsSession(t, twin.handler, issue, brokerTestSession,
+					resultBody("k1", "pass", fmt.Sprintf("%040d", matrixUnruledChecksStatusChange), map[string]any{"role": "reviewer"}))
+				if result.Role != "reviewer" || result.CheckArtifactID != verification {
+					t.Fatalf("the reviewer fixture recorded %+v, want the reviewer's result on Verification %s", result, verification)
+				}
+				seedExec(t, twin.database, "the reviewer's persisted absent-job result", `
+					update check_results set ci_absent = true, commit_repo = $2 where id = $1::uuid`, result.ID, matrixCloseChecksRepo)
+				if absent := countRows(t, twin.database, `select count(*) from check_results
+					where id = $1::uuid and role = 'reviewer' and ci_absent and commit_repo = $2`,
+					result.ID, matrixCloseChecksRepo); absent != 1 {
+					t.Fatalf("the fixture holds %d absent-job reviewer results, want one", absent)
+				}
+				if err := twin.database.Pool.QueryRow(t.Context(), `
+					select a.id::text, v.number from artifacts a join artifact_versions v on v.artifact_id = a.id
+					where a.issue_key = $1 and a.is_primary order by v.number desc limit 1`, issue).Scan(&planArtifact, &planVersion); err != nil {
+					t.Fatalf("read a stored document for the selected plan: %v", err)
+				}
+				if !row.malformedPlan {
+					planVersion++
+				}
+				putPlanRecordOK(t, twin.handler, issue, capabilityMissingID, map[string]any{
+					"actor": daemonSessionOf(matrixIssuesUnruled), "generation": 1, "source": "owner",
+					"artifact_id": planArtifact, "version": planVersion,
+					"tasks": []map[string]any{{"id": "default", "steps": []string{"checker", "reviewer"}}},
+				})
+				if row.malformedPlan {
+					seedExec(t, twin.database, "the selected plan's malformed stored block pointer", `
+						update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`,
+						planArtifact, planVersion, ":::plan_task{#default needs=\"not-a-block-reference\"}\nVerify the change.\n:::\n")
+				}
+				if row.newerVerification {
+					seedExec(t, twin.database, "the approved Verification's unreadable schema", `
+						insert into artifact_version_forms (version_id, schema_version)
+						select id, $2::integer from artifact_versions where artifact_id = $1::uuid and number = 1
+						on conflict (version_id) do update set schema_version = excluded.schema_version`, verification, pmdoc.SchemaVersion()+1)
+				}
+				document := &capabilityCloseLiveDocument{API: twin.served.deps.Docs, artifact: verification}
+				twin.served.deps.Docs = document
+				documents = append(documents, document)
+			}
+			for _, each := range row.cases {
+				t.Run(each.state, func(t *testing.T) {
+					answer := rig.tracedAsk(t, rig.class, each.tool, each.targets, each.policy)
+					step := oneStep(t, each.state, answer)
+					if answer.Command != "dispatch_issue_update" || answer.Decision != row.want.verdict || len(answer.Gaps) != 0 ||
+						step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+issue ||
+						step.Verdict != row.want.verdict || step.Reason != row.want.reason || step.Code != row.want.code || step.Input != "" ||
+						step.Message == "" {
+						t.Errorf("the close capability answered %+v, want %s at PATCH /api/v2/issues/%s", answer, row.want, issue)
+					}
+					if reads := documents[0].reads.Load(); reads != 0 {
+						t.Fatalf("the capability read live Verification %d times, want none", reads)
+					}
+					call := rig.makeCall(t, rig.class, each.tool, callArguments(each.targets, each.policy), nil)
+					if call.status != row.status || call.code != row.code {
+						t.Fatalf("the paired close answered %d %s, want %d %s", call.status, call.body, row.status, row.code)
+					}
+					requireStepAsCall(t, each.state, step, call, row.want)
+					if reads := documents[1].reads.Load(); row.approved && reads != 0 || !row.approved && reads == 0 {
+						t.Errorf("the paired close read live Verification %d times with approval=%t", reads, row.approved)
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -875,6 +1020,12 @@ var _ = capabilityMatrixStates{
 		"transaction opens (requireIssueV2), answering 404 ISSUE_NOT_FOUND where no row holds it, and those a status change found " +
 		"under it, and no statement of this server deletes an issue, so each one it reads exists"},
 	"api.server.startCloseCheckRead": {cases: []string{"dispatch_issue_update/close-whose-repository-moves-the-basis-of-its-checks"}},
+	"PATCH /api/v2/issues/{key} versions.Text": {cases: []string{
+		"dispatch_issue_update/close-with-a-missing-selected-plan-version",
+		"dispatch_issue_update/status-change-with-a-missing-selected-plan-version"}},
+	"PATCH /api/v2/issues/{key} versions.Stored.Tree": {cases: []string{
+		"dispatch_issue_update/close-with-a-malformed-selected-plan-version",
+		"dispatch_issue_update/status-change-with-a-malformed-selected-plan-version"}},
 	"api.readStatusChange": {noFixture: "it reads the path's issue, which the handler reads first, on the pool before it " +
 		"(requireIssueV2), answering 404 ISSUE_NOT_FOUND where no row holds it, and no statement of this server deletes an issue, " +
 		"so the issue it reads exists"},

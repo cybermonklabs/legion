@@ -285,7 +285,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"of WriteSeed); and no statement deletes an issue (Census.Undeleted), so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.writeIssueAttempt":     "50c21e6d4c0df1cc",
+				"api.server.writeIssueAttempt":     "344b047bea8d00d5",
 				"api.server.prepareRestoration":    "761b652900b187d0",
 				"api.server.planReopenAbove":       "66bd6a44d974a6ed",
 				"api.lockPatchOwnersAndParent":     "45fca9dfdd9d3c14",
@@ -296,7 +296,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"api.server.openArtifactWrite":     "e4c6af8ffefa18b9",
 				"api.artifactRemovalClears":        "57b4d8d22edc77c4",
 				"versions.DeleteVersionsOf":        "3003f11fa9f8d0c7",
-				"api.server.createIssueFrom":       "72ecfb6746221b3f",
+				"api.server.createIssueFrom":       "fe3a3d85b78d768e",
 				"docs.CreateDocument":              "2c6aa82d5283a955",
 				"api.server.storeArtifact":         "ffda4d7e17489f95",
 			},
@@ -508,7 +508,9 @@ var versionTextStop = RouteStop{Kind: Holds, Reason: "versions.Text reads one st
 	"document (specFormJudge.read), and blockWordingAt as VERSION_NOT_FOUND; documentVersionAt and readParentApprovalContent with errors of " +
 	"their own. The census's caller items under this stop name the calls these routes make, not where the not-found goes; " +
 	"refs.VersionTexts.BlockText runs on the reference reads and on POST /api/v2/issues/{key}/results alone, whose judge runs the same " +
-	"resolveCheckPin",
+	"resolveCheckPin. ciPlanRoleTypes runs only through annotateCIAttesters in loadCheckResults, whose callers are the result reads and the " +
+	"background check-states settler; the only HTTP writes that read those results are issue closes (readCloseChecks), which none of this " +
+	"stop's routes runs",
 	Facts: Facts{
 		Code: map[string]string{
 			"docs.approvedVersion":       "437b6acf08537ba1",
@@ -520,7 +522,7 @@ var versionTextStop = RouteStop{Kind: Holds, Reason: "versions.Text reads one st
 		Callers: map[string][]string{
 			"versions.Text": {"api.server.documentVersionAt", "api.server.blockWordingAt", "api.readParentApprovalContent",
 				"api.transactionVersionMarkdown", "api.specFormMarkdown", "docs.approvedVersion", "docs.editNoticeVersion",
-				"refs.VersionTexts.BlockText"},
+				"refs.VersionTexts.BlockText", "api.ciPlanRoleTypes"},
 			"docs.approvedVersion": {"docs.carryNewestApproval", "docs.changesAskAttributesAlone", "docs.readSpecRemoval"},
 		},
 	}}

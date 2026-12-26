@@ -51,10 +51,8 @@ func newBuiltCode(prog *program.Program) *builtCode {
 			declared := &pkg.Declarations[index]
 			code.decls[declared.Name] = declared
 		}
-		for _, fn := range pkg.Functions {
-			for _, variable := range fn.Assigns {
-				code.assigned[pkg.Strings[variable]] = true
-			}
+		for _, name := range pkg.AssignedVars {
+			code.assigned[name] = true
 		}
 		for _, each := range pkg.Hashes {
 			code.hashes[each.Name] = each.Code
@@ -124,6 +122,9 @@ func newBuiltCode(prog *program.Program) *builtCode {
 }
 
 func (code *builtCode) withNames(line, own string, names []string) string {
+	if own == "" {
+		return ""
+	}
 	if len(names) == 0 {
 		return own
 	}
@@ -158,7 +159,13 @@ func (code *builtCode) statements(n *node) (hashes []string, others [][]string) 
 
 func (code *builtCode) closure(in *program.TextFunc, text program.Text) (string, []string) {
 	lines := map[string]bool{"func " + in.Name + " " + in.Code: true}
+	if in.Code == "" {
+		lines[""] = true
+	}
 	others := code.follow(in, text, lines)
+	if in.Code == "" {
+		others = append(others, "the function "+in.Name+", whose dependencies exceed the census's traversal bound")
+	}
 	return linesHash(lines), others
 }
 
@@ -180,6 +187,9 @@ func (code *builtCode) ownCode(name string) string {
 }
 
 func (code *builtCode) funcCode(fn *program.TextFunc) string {
+	if fn.Code == "" {
+		return ""
+	}
 	lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
 	for _, text := range fn.Built {
 		code.follow(fn, text, lines)
@@ -206,7 +216,7 @@ func (code *builtCode) pinned(name string) (hash string, found bool) {
 			hashes = append(hashes, linesHash(lines))
 		}
 	}
-	if len(hashes) != 1 {
+	if len(hashes) != 1 || hashes[0] == "" {
 		return "", false
 	}
 	return hashes[0], true
@@ -216,9 +226,9 @@ func (code *builtCode) codeOf(names []string) (hash string, missing []string) {
 	lines := map[string]bool{}
 	for _, name := range names {
 		switch fn, declared, hashed := code.funcs[name], code.decls[name], code.hashes[name]; {
-		case fn != nil:
+		case fn != nil && fn.Code != "":
 			lines["func "+fn.Name+" "+fn.Code] = true
-		case declared != nil:
+		case declared != nil && declared.Code != "":
 			lines["decl "+declared.Name+" "+declared.Code] = true
 		case hashed != "":
 			lines["func "+name+" "+hashed] = true
@@ -226,10 +236,16 @@ func (code *builtCode) codeOf(names []string) (hash string, missing []string) {
 			missing = append(missing, name)
 		}
 	}
+	if len(missing) > 0 {
+		return "", missing
+	}
 	return linesHash(lines), missing
 }
 
 func linesHash(lines map[string]bool) string {
+	if lines[""] {
+		return ""
+	}
 	sum := sha256.Sum256([]byte(strings.Join(slices.Sorted(maps.Keys(lines)), "\n")))
 	return hex.EncodeToString(sum[:8])
 }
@@ -252,6 +268,7 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 		visited++
 		if visited > 1<<16 {
 			others = append(others, "text in "+in.Name+" whose dependencies exceed the census's traversal bound")
+			lines[""] = true
 			exhausted = true
 			return
 		}
@@ -278,8 +295,14 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 				return
 			}
 			lines["func "+callee.Name+" "+callee.Code] = true
+			if callee.Code == "" {
+				lines[""] = true
+				others = append(others, "the function "+callee.Name+", whose dependencies exceed the census's traversal bound")
+				return
+			}
 			if at.depth > 32 {
 				others = append(others, "a call of "+callee.Name+" nested deeper than the census follows")
+				lines[""] = true
 				return
 			}
 			entered := &frame{fn: callee, args: text.Of, caller: at, depth: at.depth + 1}
@@ -305,18 +328,25 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 			}
 			for _, each := range code.callers[at.fn.Name] {
 				lines[each.line] = true
+				if each.caller.Code == "" {
+					lines[""] = true
+					others = append(others, "the function "+each.caller.Name+", whose dependencies exceed the census's traversal bound")
+				}
 				if text.Value >= len(each.call.Of) {
 					others = append(others, "parameter "+strconv.Itoa(text.Value)+" of "+at.fn.Name+", which a call of "+each.caller.Name+" spreads")
 					continue
 				}
 				visit(&frame{fn: each.caller}, each.call.Of[text.Value])
 			}
-		case program.TextPure, program.TextAll, program.TextJoin:
+		case program.TextPure, program.TextAll, program.TextJoin, program.TextDeps:
 			for _, each := range text.Of {
 				visit(at, each)
 			}
 		case program.TextOther:
 			others = append(others, text.Name+" in "+at.fn.Name)
+			for _, each := range text.Of {
+				visit(at, each)
+			}
 		case program.TextField:
 			if other := code.field(text.Name, lines); other != "" {
 				others = append(others, other+" in "+at.fn.Name)

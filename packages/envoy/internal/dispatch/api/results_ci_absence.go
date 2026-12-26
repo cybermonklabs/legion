@@ -85,9 +85,8 @@ func (s *server) requireStoredCIAbsence(ctx context.Context, q queryer, check re
 
 func (s *server) requireEventCIAbsence(ctx context.Context, q queryer, check resolvedCheck, tested checkStateSubject, recorded cievents.Head, readErr error) error {
 	name, sha := check.Attributes.CICheck, tested.head
-	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	if readErr != nil {
-		return refused(ciRecordUnreadDetail(tested.repo, sha, readErr))
+		return ciResultRefusal(check.BlockID, name, ciRecordUnreadDetail(tested.repo, sha, readErr))
 	}
 	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.repo)})
 	if err != nil {
@@ -98,10 +97,10 @@ func (s *server) requireEventCIAbsence(ctx context.Context, q queryer, check res
 	selected := answers[name]
 	ignored := cichecks.IsWholeSuiteJob(name)
 	if !ignored && eventBridgeMarker(selected).id != 0 {
-		return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
+		return ciResultRefusal(check.BlockID, name, fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
 	}
 	if !eventAbsenceVerified(recorded) || !ignored && !eventJobAbsent(name, selected, runs) {
-		return refused(eventAbsenceDetail(selected))
+		return ciResultRefusal(check.BlockID, name, eventAbsenceDetail(selected))
 	}
 	return nil
 }
@@ -118,15 +117,18 @@ func (s *server) requireCIAbsence(ctx context.Context, q queryer, check resolved
 		recorded, err := s.deps.CIEvidence.Read(ctx, tested.repo, tested.head)
 		return s.requireEventCIAbsence(ctx, q, check, tested, recorded, err)
 	}
+	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: tested.head, pullRequests: tested.pullRequests})
+	return refuseLegacyCIAbsence(check, tested, bucket)
+}
+
+func refuseLegacyCIAbsence(check resolvedCheck, tested checkStateSubject, bucket headCIRecords) error {
 	name, sha := check.Attributes.CICheck, tested.head
-	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
-	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: sha, pullRequests: tested.pullRequests})
 	decision := bucket.job(name, cichecks.IsWholeSuiteJob(name))
 	if decision.problem != "" {
-		return refused(decision.problem)
+		return ciResultRefusal(check.BlockID, name, decision.problem)
 	}
 	if decision.run != nil {
-		return refused(fmt.Sprintf("the listener records an Actions run at %s in %s", sha, tested.repo))
+		return ciResultRefusal(check.BlockID, name, fmt.Sprintf("the listener records an Actions run at %s in %s", sha, tested.repo))
 	}
 	return nil
 }

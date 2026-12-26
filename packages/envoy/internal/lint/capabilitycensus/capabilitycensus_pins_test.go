@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -78,7 +79,11 @@ func TestBuiltReadFunctionsPinReturnedDeclarationsBehindACallback(t *testing.T) 
 	const rows = "internal/dispatch/api/rows_callback.go"
 	const source = `package api
 
-import "context"
+import (
+	"context"
+	"slices"
+	"strings"
+)
 
 const callbackMarker = "true"
 const callbackTail = "true"
@@ -87,8 +92,19 @@ var callbackPredicate = callbackPredicateSQL()
 
 func callbackPredicateSQL() string { return callbackTail }
 
+const callbackKind = "first"
+var callbackValues = [...]string{callbackKind}
+var callbackRelations = []string{"second"}
+var callbackKindsList = strings.Join(callbackKinds(), ",")
+
+func callbackKinds() []string {
+	kinds := append(slices.Clone(callbackValues[:]), callbackRelations...)
+	slices.Sort(kinds)
+	return kinds
+}
+
 func callbackSQL() string {
-	return callbackMarker + " and " + callbackPredicate
+	return callbackMarker + " and " + callbackPredicate + " and '" + callbackKindsList + "' <> ''"
 }
 
 func callbackStatement(visible func() string) string {
@@ -113,7 +129,8 @@ func callbackRead(ctx context.Context, q queryer, visible func() string) error {
 	writeSource(t, tree, source)
 	key := SiteKey{Function: "api.callbackRead", Form: "Exec", Ordinal: 1}
 	entry := BuiltRead{Code: "0000000000000000", Reason: "the callback returns boolean predicates from the pinned declarations",
-		Functions: []string{apiTree + ".callbackSQL"}, Leaves: []string{"the call visible in " + apiTree + ".callbackStatement"}}
+		Functions: []string{apiTree + ".callbackSQL"}, Leaves: []string{"the call visible in " + apiTree + ".callbackStatement",
+			"strings.Join of a slice that is no literal in " + apiTree + ".callbackKindsList"}}
 	table := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping},
 		BuiltReads: map[SiteKey]BuiltRead{key: entry}}, "writetexts")
 	reports := func(t *testing.T, dir string, table Census) []string {
@@ -153,7 +170,21 @@ func callbackRead(ctx context.Context, q queryer, visible func() string) error {
 			to: `const callbackTail = "pg_try_advisory_lock(1) and true"`, want: "pg_try_advisory_lock"},
 		{name: "transitive-returned-function", from: `func callbackPredicateSQL() string { return callbackTail }`,
 			to: `func callbackPredicateSQL() string { return "false" }`, want: "and that code now hashes to "},
+		{name: "collection-supplier", from: "slices.Sort(kinds)", to: "slices.Sort(kinds)\n\tkinds = append(kinds, \"third\")",
+			want: "and that code now hashes to "},
+		{name: "collection-array", from: `var callbackValues = [...]string{callbackKind}`, to: `var callbackValues = [...]string{callbackKind, "third"}`,
+			want: "and that code now hashes to "},
+		{name: "collection-slice", from: `var callbackRelations = []string{"second"}`, to: `var callbackRelations = []string{"third"}`,
+			want: "and that code now hashes to "},
+		{name: "collection-constant", from: `const callbackKind = "first"`, to: `const callbackKind = "third"`,
+			want: "and that code now hashes to "},
+		{name: "collection-address-taken", extra: "\nvar callbackValuesAlias = &callbackValues\nfunc init() { callbackValuesAlias[0] = \"third\" }\n",
+			want: "the package-level variable " + apiTree + ".callbackValues, which a function of the module assigns"},
+		{name: "collection-unsupported-call", from: "slices.Sort(kinds)", to: "slices.Sort(kinds)\n\tkinds = callbackUnknown()",
+			extra: "\nvar callbackUnknown func() []string\n", want: "the call callbackUnknown in " + apiTree + ".callbackKinds"},
 		{name: "assigned-declaration", extra: "\nfunc assignCallbackPredicate() { callbackPredicate = \"false\" }\n",
+			want: "the package-level variable " + apiTree + ".callbackPredicate, which a function of the module assigns"},
+		{name: "address-taken-declaration", extra: "\nvar callbackAlias = &callbackPredicate\nfunc init() { *callbackAlias = \"pg_try_advisory_lock(1) and true\" }\n",
 			want: "the package-level variable " + apiTree + ".callbackPredicate, which a function of the module assigns"},
 		{name: "dynamic-declaration", from: "var callbackPredicate = callbackPredicateSQL()",
 			to: `var callbackPredicate = (func() string { return "true" })()`, want: "which no hash of code holds"},
@@ -273,5 +304,28 @@ func WithMade(made func() string) Options {
 			}
 			linttest.Expect(t, gotUnread, wantUnread...)
 		})
+	}
+}
+
+func TestExhaustedDepsReadCannotMatchAnEmptyPin(t *testing.T) {
+	t.Parallel()
+	query := "var titleQuery = queryBound0()\n"
+	for depth := range 17 {
+		next := "queryBound" + strconv.Itoa(depth+1) + "()"
+		query += "func queryBound" + strconv.Itoa(depth) + "() string { return " + next + " + " + next + " }\n"
+	}
+	query += `func queryBound17() string { return "select title from rows where key = $1" }`
+	dir := editedTree(t, "forwards", "internal/dispatch/indexer/indexer.go", `const titleQuery = "select title from rows where key = $1"`, query)
+	table := forwarded
+	table.DepsReads = map[string]map[string]string{endpointToken: {}}
+	for name, pin := range forwarded.DepsReads[endpointToken] {
+		table.DepsReads[endpointToken][name] = pin
+	}
+	table.DepsReads[endpointToken]["indexer.ReadTitle"] = ""
+	got := linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, serverTree)
+	if !slices.ContainsFunc(got, func(line string) bool {
+		return strings.Contains(line, "Census.DepsReads cannot pin indexer.ReadTitle, whose dependencies exceed the census's traversal bound")
+	}) {
+		t.Fatalf("the exhausted read matches an empty dependency pin: the census reports %q", got)
 	}
 }

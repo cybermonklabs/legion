@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -124,17 +126,44 @@ func capabilityTwins(t *testing.T, fill storetest.Filled, options testServerOpti
 	broker = append([]func(*ciphertoken.Options){serveDelegationForTest}, broker...)
 	twin := func(options testServerOptions) *brokerTokenRig {
 		options.store = storetest.OpenFilled(t, fill)
-		pool := options.store.Pool
-		if options.tracer != nil {
-			pool = storetest.Traced(t, pool, options.tracer, nil)
-		}
-		options.identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(pool)}
-		return newBrokerTokenRigOn(t, options, broker...)
+		return newCapabilityServingRig(t, options, true, broker...)
 	}
 	check = twin(options)
 	options.tracer = nil
 	call = twin(options)
 	return check, call
+}
+
+type capabilityWire struct {
+	mu       sync.Mutex
+	database *store.Store
+	sent     *storetest.SentStatements
+}
+
+var capabilityWires sync.Map
+
+func newCapabilityServingRig(t *testing.T, options testServerOptions, cookie bool, broker ...func(*ciphertoken.Options)) *brokerTokenRig {
+	t.Helper()
+	var wire *capabilityWire
+	if options.tracer != nil {
+		wire = &capabilityWire{database: options.store, sent: &storetest.SentStatements{}}
+		options.store = storetest.SentStore(t, options.store, wire.sent, func(config *pgxpool.Config) {
+			config.MinConns, config.MinIdleConns = 0, 0
+		})
+	}
+	if cookie {
+		pool := options.store.Pool
+		if options.tracer != nil {
+			pool = storetest.Traced(t, pool, options.tracer, nil)
+		}
+		options.identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(pool)}
+	}
+	rig := newBrokerTokenRigOn(t, options, broker...)
+	if wire != nil {
+		capabilityWires.Store(rig, wire)
+		t.Cleanup(func() { capabilityWires.Delete(rig) })
+	}
+	return rig
 }
 
 type credentialClass struct {
@@ -306,20 +335,78 @@ func (rig capabilityRig) ask(t *testing.T, class credentialClass, command string
 
 func (rig capabilityRig) tracedAsk(t *testing.T, class credentialClass, command string, targets map[string]string, policy map[string]any) capabilityAnswerForTest {
 	t.Helper()
+	response, _ := rig.tracedSend(t, class, capabilityRequest(class, command, targets, policy))
+	return decodeBody[capabilityAnswerForTest](t, response)
+}
+
+func (rig capabilityRig) tracedSend(t *testing.T, class credentialClass, body map[string]any) (*httptest.ResponseRecorder, []capabilityStatement) {
+	t.Helper()
+	recorded, ok := capabilityWires.Load(rig.check)
+	if !ok {
+		t.Fatal("the capability request has no wire recorder on its server and identity pools")
+	}
+	wire := recorded.(*capabilityWire)
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+	request := class.request(t, http.MethodPost, capabilityChecksPath, body)
+	caller := capabilityRequestCaller(t, rig.check, wire.database, request)
+	awaitQuietDatabase(t, wire.database, false)
+	firstTrip, firstStatement := wire.sent.RoundTripCount(), len(wire.sent.Statements())
 	trace := &capabilityTrace{}
-	request := class.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(class, command, targets, policy))
 	response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
-	statements := trace.read()
+	awaitQuietDatabase(t, wire.database, false)
+	if blind := wire.sent.Blind(); len(blind) != 0 {
+		t.Fatalf("the capability recorder could not read the complete wire: %v", blind)
+	}
+	status := trace.read()
+	var statements []capabilityStatement
+	completed, matched := 0, 0
+	connections := map[int]*pgx.Conn{}
+	statusConnections := map[*pgx.Conn]int{}
+	for _, trip := range wire.sent.RoundTripsSince(firstTrip) {
+		if len(trip.Refused) != 0 {
+			t.Errorf("the check's wire exchange on connection %d was refused before execution: %+v", trip.Connection, trip.Refused)
+		}
+		for _, sent := range trip.Statements {
+			completed++
+			if sent.SQL == storetest.PoolPing || sent.ConnectionFirst && sent.SQL == store.RecordDefaultStatementTimeoutQuery {
+				continue
+			}
+			statement := capabilityStatement{sql: sent.SQL, connection: trip.Connection, sent: sent}
+			if matched < len(status) && normalizedStatement(status[matched].sql) == normalizedStatement(sent.SQL) {
+				observed := status[matched]
+				statement.before, statement.after = observed.before, observed.after
+				if previous := connections[trip.Connection]; previous != nil && previous != observed.conn {
+					t.Errorf("wire connection %d has status observations from two pgx connections", trip.Connection)
+				}
+				if previous := statusConnections[observed.conn]; previous != 0 && previous != trip.Connection {
+					t.Errorf("one pgx connection has wire observations from connections %d and %d", previous, trip.Connection)
+				}
+				statusConnections[observed.conn] = trip.Connection
+				connections[trip.Connection] = observed.conn
+				statement.traced = true
+				matched++
+			}
+			statement.callerResolution = caller.permits(sent)
+			statements = append(statements, statement)
+		}
+	}
+	if executed := len(wire.sent.Statements()) - firstStatement; completed != executed {
+		t.Errorf("the check completed %d wire statements but only %d belong to completed exchanges", executed, completed)
+	}
+	if matched != len(status) {
+		t.Errorf("the check's wire stream accounts for %d of %d status observations: %+v", matched, len(status), status)
+	}
 	requireCapabilityReadOnlyTransaction(t, statements)
-	if class.name == "browser" && !slices.ContainsFunc(statements[:checkBegins(statements)], func(statement capabilityStatement) bool {
-		return normalizedStatement(statement.sql) == "select generation from user_sessions where login = $1"
+	if caller.cookie && !slices.ContainsFunc(statements[:checkBegins(statements)], func(statement capabilityStatement) bool {
+		return normalizedStatement(statement.sql) == callerSessionStatement && statement.callerResolution
 	}) {
-		t.Errorf("the browser's check traced no caller session-generation lookup before its transaction: %+v", statements)
+		t.Errorf("the browser's check recorded no caller session-generation lookup before its transaction: %+v", statements)
 	}
 	if response.Code != http.StatusOK {
-		t.Fatalf("%s's check of %s answered %d %s, want 200", class.name, command, response.Code, response.Body)
+		t.Fatalf("%s's check answered %d %s, want 200", class.name, response.Code, response.Body)
 	}
-	return decodeBody[capabilityAnswerForTest](t, response)
+	return response, statements
 }
 
 func capabilityRequest(class credentialClass, command string, targets map[string]string, policy map[string]any) map[string]any {
@@ -350,13 +437,14 @@ func (rig capabilityRig) send(t *testing.T, class credentialClass, body map[stri
 }
 
 type capabilityCallDoer struct {
-	t     *testing.T
-	twin  *brokerTokenRig
-	class credentialClass
-	added map[string]any
+	t            *testing.T
+	twin         *brokerTokenRig
+	class        credentialClass
+	added        map[string]any
+	method, path string
 }
 
-func (doer capabilityCallDoer) Do(request *http.Request) (*http.Response, error) {
+func (doer *capabilityCallDoer) Do(request *http.Request) (*http.Response, error) {
 	body := map[string]any{}
 	if request.Body != nil {
 		read, err := io.ReadAll(request.Body)
@@ -375,20 +463,24 @@ func (doer capabilityCallDoer) Do(request *http.Request) (*http.Response, error)
 	for name, value := range doer.added {
 		body[name] = value
 	}
-	return doer.twin.serve(doer.class.request(doer.t, request.Method, request.URL.EscapedPath(), body)).Result(), nil
+	outgoing := doer.class.request(doer.t, request.Method, request.URL.EscapedPath(), body)
+	doer.method, doer.path = outgoing.Method, outgoing.URL.EscapedPath()
+	return doer.twin.serve(outgoing).Result(), nil
 }
 
 type callResult struct {
-	status int
-	code   string
-	body   string
+	status       int
+	code         string
+	body         string
+	method, path string
 }
 
 func (rig capabilityRig) makeCall(t *testing.T, class credentialClass, command string, arguments, added map[string]any) callResult {
 	t.Helper()
+	doer := &capabilityCallDoer{t: t, twin: rig.call, class: class, added: added}
 	caller := GoingCaller{
 		Catalogue: rig.call.served.goingV2, BaseURL: testServerURL, Session: class.session,
-		Doer: capabilityCallDoer{t: t, twin: rig.call, class: class, added: added},
+		Doer: doer,
 	}
 	response, err := caller.Do(t.Context(), command, arguments)
 	if err != nil {
@@ -399,7 +491,7 @@ func (rig capabilityRig) makeCall(t *testing.T, class credentialClass, command s
 	if err != nil {
 		t.Fatalf("read %s's call of %s: %v", class.name, command, err)
 	}
-	result := callResult{status: response.StatusCode, body: string(read)}
+	result := callResult{status: response.StatusCode, body: string(read), method: doer.method, path: doer.path}
 	if response.StatusCode >= http.StatusBadRequest {
 		var refusal refusalAnswer
 		_ = json.Unmarshal(read, &refusal)
@@ -517,22 +609,34 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityS
 	if begun < 0 {
 		t.Fatalf("the check began no transaction: %+v", statements)
 	}
-	if begin := statements[begun]; normalizedStatement(begin.sql) != "begin isolation level repeatable read read only" || begin.before != 'I' || begin.after != 'T' {
+	begin := statements[begun]
+	if normalizedStatement(begin.sql) != "begin isolation level repeatable read read only" || begin.before != 'I' || begin.after != 'T' {
 		t.Errorf("the check began %q (transaction status %c -> %c), want an idle connection opening a healthy repeatable read, read only transaction", begin.sql, begin.before, begin.after)
 	}
-	for _, statement := range statements[:begun] {
-		if statement.before != 'I' || statement.after != 'I' || !callerResolutionStatement(statement.sql) {
-			t.Errorf("before its transaction the check ran %q (transaction status %c -> %c), which is no idle statement of the caller's resolution", statement.sql, statement.before, statement.after)
+	for _, statement := range statements {
+		if !statement.traced {
+			t.Errorf("the check's wire executed SQL with no attributable status observation on connection %d: %q", statement.connection, statement.sql)
+		}
+		if statement.sent.Failed {
+			t.Errorf("the check's wire statement failed with SQLSTATE %s: %q", statement.sent.Code, statement.sql)
 		}
 	}
-	if !slices.ContainsFunc(statements[begun+1:], func(statement capabilityStatement) bool {
-		return normalizedStatement(statement.sql) == normalizedStatement(access.VisibleProjectsSQL)
-	}) {
-		t.Errorf("the check traced no caller visibility read inside its transaction: %+v", statements)
+	for _, statement := range statements[:begun] {
+		if statement.before != 'I' || statement.after != 'I' || !statement.callerResolution {
+			t.Errorf("before its transaction the check ran %q (connection %d, transaction status %c -> %c), which is no idle statement bound to the actual caller's credential rows",
+				statement.sql, statement.connection, statement.before, statement.after)
+		}
 	}
-	ended := false
+	ended, visible := false, false
 	for _, statement := range statements[begun+1:] {
-		lower := normalizedStatement(statement.sql)
+		lower := normalizedStatement(pgmigrate.WithoutComments(statement.sql))
+		if statement.connection != begin.connection {
+			t.Errorf("the check ran %q on connection %d, outside its transaction on connection %d", statement.sql, statement.connection, begin.connection)
+		}
+		if normalizedStatement(statement.sql) == normalizedStatement(access.VisibleProjectsSQL) && !ended &&
+			statement.connection == begin.connection && statement.before == 'T' && statement.after == 'T' && statement.traced && !statement.sent.Failed {
+			visible = true
+		}
 		switch {
 		case ended:
 			t.Errorf("after its transaction the check ran %q (transaction status %c -> %c)", statement.sql, statement.before, statement.after)
@@ -541,15 +645,21 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityS
 				t.Errorf("the check ended its transaction with %q (transaction status %c -> %c), want a healthy transaction becoming idle", statement.sql, statement.before, statement.after)
 			}
 			ended = true
-		case capabilityTransactionStatement.MatchString(strings.ToLower(statement.sql)):
+		case capabilityTransactionStatement.MatchString(lower):
 			t.Errorf("the check changed its transaction: %q", statement.sql)
-		case statement.before != 'T' || statement.after != 'T':
-			t.Errorf("the check ran %q outside a healthy transaction (transaction status %c -> %c)", statement.sql, statement.before, statement.after)
-		case writeStatement.MatchString(lower):
-			t.Errorf("the check wrote: %q", statement.sql)
-		case capabilityLockStatement.MatchString(strings.ToLower(statement.sql)):
+		case capabilityLockStatement.MatchString(lower):
 			t.Errorf("the check took a lock: %q", statement.sql)
+		case !capabilityStatementHasNoWrites(statement.sql) || writeStatement.MatchString(lower):
+			t.Errorf("the check wrote: %q", statement.sql)
+		case !capabilityReadStatement.MatchString(lower) || capabilityEffectStatement.MatchString(lower) || len(pgmigrate.Statements(statement.sql)) != 1:
+			t.Errorf("the check ran SQL that is not one side-effect-free read: %q", statement.sql)
 		}
+		if lower != "rollback" && lower != "commit" && (statement.before != 'T' || statement.after != 'T') {
+			t.Errorf("the check ran %q outside a healthy transaction (transaction status %c -> %c)", statement.sql, statement.before, statement.after)
+		}
+	}
+	if !visible {
+		t.Errorf("the check recorded no healthy caller visibility read inside its transaction: %+v", statements)
 	}
 	if !ended {
 		t.Errorf("the check ended no transaction: %+v", statements)
@@ -561,13 +671,44 @@ type capabilityTraceKey struct{}
 type capabilityStatementKey struct{}
 
 type capabilityStatement struct {
-	sql           string
-	before, after byte
+	sql              string
+	before, after    byte
+	conn             *pgx.Conn
+	connection       int
+	sent             storetest.SentStatement
+	traced           bool
+	callerResolution bool
 }
 
 type capabilityTrace struct {
 	mu         sync.Mutex
 	statements []capabilityStatement
+	prepared   map[capabilityPrepared]string
+}
+
+type capabilityPrepared struct {
+	conn *pgx.Conn
+	name string
+}
+
+type capabilityPrepareKey struct{}
+
+func (capabilityTracer) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	return context.WithValue(ctx, capabilityPrepareKey{}, data)
+}
+
+func (capabilityTracer) TracePrepareEnd(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	trace, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace)
+	if !traced || data.Err != nil {
+		return
+	}
+	prepared := ctx.Value(capabilityPrepareKey{}).(pgx.TracePrepareStartData)
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if trace.prepared == nil {
+		trace.prepared = map[capabilityPrepared]string{}
+	}
+	trace.prepared[capabilityPrepared{conn: conn, name: prepared.Name}] = prepared.SQL
 }
 
 func (trace *capabilityTrace) read() []capabilityStatement {
@@ -646,8 +787,12 @@ func recordCapabilityStatement(ctx context.Context, conn *pgx.Conn, statement ca
 		return -1
 	}
 	statement.after = conn.PgConn().TxStatus()
+	statement.conn = conn
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
+	if sql, prepared := trace.prepared[capabilityPrepared{conn: conn, name: statement.sql}]; prepared {
+		statement.sql = sql
+	}
 	trace.statements = append(trace.statements, statement)
 	return len(trace.statements) - 1
 }

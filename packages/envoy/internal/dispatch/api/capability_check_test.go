@@ -3,9 +3,14 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,16 +23,25 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var writeStatement = regexp.MustCompile(
 	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
 
-var capabilityLockStatement = regexp.MustCompile(`(?s)\b(?:pg_(?:try_)?advisory\w*|owner_lock)\b|\bfor\s+(?:(?:no\s+key|key)\s+)?(?:update|share)\b|(?:^|;)(?:\s|--[^\n]*|/\*.*?\*/)*lock\b`)
+var capabilityLockStatement = regexp.MustCompile(`(?s)\b(?:pg_(?:try_)?advisory\w*|owner_lock)\b|\bfor\s+(?:(?:no\s+key|key)\s+)?(?:update|share)\b|(?:^|;)\s*lock\b`)
 
-var capabilityTransactionStatement = regexp.MustCompile(`(?s)(?:^|;)(?:\s|--[^\n]*|/\*.*?\*/)*(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release|prepare\s+transaction|set\s+(?:(?:local|session)\s+)?transaction|set\s+session\s+characteristics)\b`)
+var capabilityTransactionStatement = regexp.MustCompile(`(?s)(?:^|;)\s*(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release|prepare\s+transaction|set|reset|discard)\b|\bset_config"?\s*\(`)
+
+var capabilityReadStatement = regexp.MustCompile(`^(?:\(\s*)*(?:select|with)\b`)
+
+var capabilityEffectStatement = regexp.MustCompile(`\b(?:pg_notify|nextval|setval|pg_logical_emit_message)"?\s*\(`)
 
 func TestTheCapabilityRouteNamesNoDeclarationForAToolTheCatalogueLeavesOut(t *testing.T) {
 	t.Parallel()
@@ -305,31 +319,32 @@ var sessionMoveStatement = sync.OnceValue(func() string {
 	return normalizedStatement(sent.sql)
 })
 
-var callerResolutionStatements = []string{
-	normalizedStatement(`select generation from user_sessions where login = $1`),
+const callerSessionStatement = "select generation from user_sessions where login = $1"
+
+var callerPersonStatements = []string{
 	normalizedStatement(`select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`),
-	normalizedStatement(`
-		select id::text, name, owner, scopes, projects, revoked_at is not null, expires_at, expires_at - now(),
-		       last_used_at is null or last_used_at < now() - interval '1 minute', false
-		from agent_tokens
-		where token_hash = $1
-		union all
-		select id::text, name, owner, scopes, null::text[], revoked_at is not null, expires_at, expires_at - now(),
-		       last_used_at is null or last_used_at < now() - interval '1 minute', true
-		from agent_read_tokens
-		where token_hash = $1`),
-	normalizedStatement(`insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
-		on conflict (jti, htu) do update set expires_at = excluded.expires_at
-		where dpop_proofs.expires_at <= coalesce($4::timestamptz, now())
-		returning true`),
-	normalizedStatement(`update agent_tokens ` + agentTokenUse),
-	normalizedStatement(`update agent_read_tokens ` + agentTokenUse),
 	normalizedStatement(`update people set last_request_at = now() where email = $1
 		and (last_request_at is null or last_request_at < now() - interval '1 hour')`),
 	normalizedStatement(`update people set refresh_token = $2, confirmed_at = now() where email = $1`),
 	normalizedStatement(`update people set refresh_token = $2, confirmed_at = now() where email = $1
 		and sub is not distinct from $3`),
 }
+
+var callerTokenStatement = normalizedStatement(`
+	select id::text, name, owner, scopes, projects, revoked_at is not null, expires_at, expires_at - now(),
+	       last_used_at is null or last_used_at < now() - interval '1 minute', false
+	from agent_tokens
+	where token_hash = $1
+	union all
+	select id::text, name, owner, scopes, null::text[], revoked_at is not null, expires_at, expires_at - now(),
+	       last_used_at is null or last_used_at < now() - interval '1 minute', true
+	from agent_read_tokens
+	where token_hash = $1`)
+
+var callerProofStatement = normalizedStatement(`insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
+	on conflict (jti, htu) do update set expires_at = excluded.expires_at
+	where dpop_proofs.expires_at <= coalesce($4::timestamptz, now())
+	returning true`)
 
 var personRecordStatement = regexp.MustCompile(`(?is)^\s*with\s+stale\s+as\s*\(\s*update\s+people\s+set\s+last_request_at\s*=\s*now\(\)\s+where\s+email\s*=\s*\$1\s+and\s+\(last_request_at\s+is\s+null\s+or\s+last_request_at\s*<\s*now\(\)\s*-\s*interval\s+'1 hour'\)\s+returning\s+1\s*\)\s*` +
 	`insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+stale\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*$`)
@@ -356,10 +371,103 @@ func checkBegins(statements []capabilityStatement) int {
 	})
 }
 
-func callerResolutionStatement(sql string) bool {
-	normalized := normalizedStatement(sql)
-	return normalized == sessionTieStatement() || normalized == sessionMoveStatement() ||
-		personRecordStatement.MatchString(sql) || slices.Contains(callerResolutionStatements, normalized)
+type capabilityCaller struct {
+	person, session, tokenHash, tokenTable string
+	proofID, proofTarget                   string
+	cookie, pod                            bool
+}
+
+func capabilityRequestCaller(t *testing.T, rig *brokerTokenRig, database *store.Store, request *http.Request) capabilityCaller {
+	t.Helper()
+	caller := capabilityCaller{}
+	scheme, token, _ := strings.Cut(request.Header.Get("Authorization"), " ")
+	switch {
+	case strings.EqualFold(scheme, "DPoP"):
+		form := url.Values{"token": {token}}
+		query := httptest.NewRequest(http.MethodPost, ciphertoken.IntrospectPath, strings.NewReader(form.Encode()))
+		query.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		rig.broker.Server.Config.Handler.ServeHTTP(response, query)
+		var answer ciphertoken.Introspection
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &answer) != nil || !answer.Active {
+			t.Fatalf("read the actual capability credential's broker identity: %d %s", response.Code, response.Body)
+		}
+		caller.person, caller.session, caller.pod = answer.Person, answer.Session, answer.PersonPod
+		parts := strings.Split(request.Header.Get("DPoP"), ".")
+		if len(parts) != 3 {
+			t.Fatal("the capability request has no readable DPoP claims")
+		}
+		claims, err := base64.RawURLEncoding.DecodeString(parts[1])
+		var proof struct {
+			ID     string `json:"jti"`
+			Target string `json:"htu"`
+		}
+		if err != nil || json.Unmarshal(claims, &proof) != nil || proof.ID == "" || proof.Target == "" {
+			t.Fatal("the capability request has no DPoP proof identity or target")
+		}
+		caller.proofID, caller.proofTarget = proof.ID, proof.Target
+	case strings.EqualFold(scheme, "Bearer"):
+		if !strings.HasPrefix(token, PersonalAgentTokenPrefix) {
+			break
+		}
+		hash := sha256.Sum256([]byte(token))
+		rows, err := database.Pool.Query(t.Context(), `
+			select owner, 'agent_tokens' from agent_tokens where token_hash = $1
+			union all
+			select owner, 'agent_read_tokens' from agent_read_tokens where token_hash = $1`, hash[:])
+		if err != nil {
+			t.Fatalf("read the actual capability credential's owner: %v", err)
+		}
+		defer rows.Close()
+		count := 0
+		for rows.Next() {
+			count++
+			if err := rows.Scan(&caller.person, &caller.tokenTable); err != nil {
+				t.Fatalf("read the actual capability credential's row: %v", err)
+			}
+		}
+		if err := rows.Err(); err != nil || count != 1 {
+			t.Fatalf("the actual capability credential has %d owner rows (%v), want one", count, err)
+		}
+		caller.tokenHash = string(hash[:])
+	default:
+		if session, ok := auth.SessionFromRequest(request, testSigningKey); ok {
+			caller.person, caller.cookie = session.Login, true
+		} else {
+			caller.person = request.Header.Get(identity.UserHeader)
+		}
+	}
+	return caller
+}
+
+func (caller capabilityCaller) permits(statement storetest.SentStatement) bool {
+	bound := func(index int, want string) bool {
+		got, ok := statement.Text(index)
+		return ok && want != "" && got == want
+	}
+	sql := normalizedStatement(statement.SQL)
+	switch {
+	case sql == callerSessionStatement:
+		return caller.cookie && bound(0, caller.person)
+	case sql == sessionTieStatement():
+		return bound(0, caller.session) && bound(1, caller.person) && bound(2, accessrule.SessionOwnerLock)
+	case sql == sessionMoveStatement():
+		return caller.pod && bound(0, caller.session)
+	case sql == callerProofStatement:
+		return bound(0, caller.proofID) && bound(1, caller.proofTarget)
+	case sql == callerTokenStatement || caller.tokenTable != "" && sql == normalizedStatement("update "+caller.tokenTable+" "+agentTokenUse):
+		hash, ok := statement.Text(0)
+		return ok && caller.tokenHash != "" && (hash == caller.tokenHash || hash == fmt.Sprintf("\\x%x", caller.tokenHash))
+	case personRecordStatement.MatchString(statement.SQL), slices.Contains(callerPersonStatements, sql):
+		return bound(0, caller.person)
+	default:
+		return false
+	}
+}
+
+func capabilityStatementHasNoWrites(sql string) bool {
+	writes, readable := driveWritesOf(sql)
+	return readable && len(writes) == 0
 }
 
 func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
@@ -494,17 +602,16 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 		t.Run("readable-no-op/"+noOp.tool, func(t *testing.T) {
 			familyName := map[string]string{"dispatch_resolve_comment": "comments", "dispatch_resolve_ask": "asks", "dispatch_result": "records"}[noOp.tool]
 			family := capabilityMatrixFamilies[familyName]
-			serving := family.options
-			family.options = func(t *testing.T) testServerOptions {
-				var options testServerOptions
-				if serving != nil {
-					options = serving(t)
-				}
-				options.tracer = capabilityTracer{}
-				return options
+			var options testServerOptions
+			if family.options != nil {
+				options = family.options(t)
 			}
 			issuer := newServiceTokenIssuer(t)
-			twin := newUnreadableStateRig(t, capabilityMatrixFixture(t), family, issuer)
+			options.store = storetest.OpenFilled(t, capabilityMatrixFixture(t))
+			options.tracer, options.oidc = capabilityTracer{}, issuer.verifier(t)
+			twin := newCapabilityServingRig(t, options, false, serveDelegationForTest)
+			seedMember(t, twin.database, twin.deps, unlistedPerson, "full", "")
+			seedMember(t, twin.database, twin.deps, unreadableRowRestricted, string(model.MemberRestricted), "")
 			rig := capabilityRig{check: twin, call: twin}
 			var readers []unreadableStateCaller
 			for _, caller := range unreadableStateOtherCallers(t, twin, issuer) {

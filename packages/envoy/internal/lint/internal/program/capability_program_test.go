@@ -146,6 +146,76 @@ func TestEachStatementKeepsTheConstantsItsSQLMayHold(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), constantTexts, "github.com/sjawhar/envoy/internal/constants")
 }
 
+func TestAJoinedStringCollectionKeepsItsFunctionAndDeclarations(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/collections"
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/collections.go": `package collections
+
+import (
+	"slices"
+	"strings"
+)
+
+const firstKind = "first"
+var values = [...]string{firstKind}
+var relations = []string{"second"}
+
+func Kinds() []string {
+	kinds := append(slices.Clone(values[:]), relations...)
+	slices.Sort(kinds)
+	return kinds
+}
+
+var joined = "'" + strings.Join(Kinds(), "', '") + "'"
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	var pkg *program.Package
+	analyzer := &analysis.Analyzer{Name: "collections", Doc: "reads the string collection summary", Requires: []*analysis.Analyzer{program.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			for _, each := range pass.ResultOf[program.Analyzer].(*program.Result).Summary.Packages {
+				if each.Path == path {
+					pkg = each
+				}
+			}
+			return nil, nil
+		}}
+	analysistest.Run(t, dir, analyzer, path)
+	if pkg == nil {
+		t.Fatal("the summary holds no string collection package")
+	}
+	var declarations, calls []string
+	var visit func(program.Text)
+	visit = func(text program.Text) {
+		if text.Kind == program.TextDecl {
+			declarations = append(declarations, strings.TrimPrefix(text.Name, path+"."))
+		}
+		if text.Kind == program.TextCall {
+			calls = append(calls, strings.TrimPrefix(text.Name, path+"."))
+		}
+		for _, child := range text.Of {
+			visit(child)
+		}
+	}
+	for _, declared := range pkg.Declarations {
+		visit(declared.Value)
+	}
+	for _, fn := range pkg.Texts {
+		for _, returned := range fn.Returns {
+			visit(returned)
+		}
+	}
+	slices.Sort(declarations)
+	if got := slices.Compact(declarations); !slices.Equal(got, []string{"firstKind", "relations", "values"}) {
+		t.Errorf("the string collection keeps declarations %q, want its arrays and their constant", got)
+	}
+	if !slices.Equal(calls, []string{"Kinds"}) {
+		t.Errorf("the joined string collection keeps calls %q, want Kinds", calls)
+	}
+}
+
 func TestEachFieldAndMapATextTakesIsKept(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), fieldTexts, "github.com/sjawhar/envoy/internal/fields")

@@ -182,9 +182,13 @@ func newProgram(packages []*Package) *Program {
 			p.generics = append(p.generics, newConcrete(pkg, t))
 		}
 	}
+	retainedOpen := map[string]bool{}
 	for _, pkg := range packages {
 		for _, element := range pkg.OpenElements {
 			p.openElements[pkg.Strings[element]] = true
+		}
+		for _, element := range pkg.RetainedOpen {
+			retainedOpen[pkg.Strings[element]] = true
 		}
 	}
 	for _, pkg := range packages {
@@ -225,6 +229,9 @@ func newProgram(packages []*Package) *Program {
 				p.storedPassed[key] = append(p.storedPassed[key], StoredPassedOf{Package: pkg, Read: read})
 			}
 			p.storedOpen[key] = p.storedOpen[key] || store.Open || store.Elem > 0 && p.openElements[pkg.Strings[store.Elem-1]]
+			if store.Retained && store.Elem > 0 && retainedOpen[pkg.Strings[store.Elem-1]] {
+				p.storedOpen[key] = true
+			}
 			p.storedMap[key] = p.storedMap[key] || store.Map
 		}
 	}

@@ -481,6 +481,9 @@ func (r *run) bindingStopFaults(code *builtCode, handler *node, held bindingWalk
 	for _, name := range slices.Sorted(maps.Keys(pins)) {
 		pinned, ok := plan.stop.Code[name]
 		switch {
+		case pins[name] == "":
+			findings = append(findings, r.c.findingAt(held.bound.judge, checkStop, bindingStopText(key)+"it cannot pin the code of "+name+
+				", whose dependencies exceed the census's traversal bound: build its statements with fewer text dependencies"))
 		case !ok:
 			findings = append(findings, r.c.findingAt(held.bound.judge, checkStop, bindingStopText(key)+"it pins no code of "+name+
 				", which its claim rests on, and that code now hashes to "+pins[name]+": read the reason again against that code, and pin its hash "+

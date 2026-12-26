@@ -7,13 +7,18 @@ body: |-
   Body-named checks retain the caller's original read visibility, and document
   comment paths consume their document input without an undeclared-input gap.
   The v2 read-first gates retain the UUID admission of their write handlers.
-  Capability transaction proofs include browser session resolution and batched
-  statements, reject replacement transactions and detect advisory try-locks.
-  SQL-builder pins include declarations returned through opaque callbacks.
+  Capability transaction proofs observe executed SQL and its connection, bind
+  caller-resolution exceptions to the presented credential and reject changed
+  transaction settings, replacement transactions and advisory try-locks.
+  SQL-builder pins include returned declarations, string-list suppliers and
+  address-taken mutations, and refuse incomplete dependency traversals.
   OIDC test deadlines are built inside the issuer package, where the census
   follows their implementation instead of treating the callback as a test seam.
   Result checks judge database-backed CI absence and supersession on the
-  capability transaction, retaining at-call answers for external CI readers.
+  capability transaction, preserve mapped SQL failures and local legacy
+  refusals, and retain at-call answers for external CI readers.
+  Approved close checks read stored Verification and plan failures before
+  outside CI or deployment state, without replacing live document reads.
 time: 2026-12-26T00:05:00Z
 custom:
     Issue: INFRA-7640

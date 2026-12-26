@@ -71,46 +71,50 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 		return nil, err
 	}
 	key := step.path.PathValue("key")
-	check, err := s.resolveResultCheckForStep(ctx, q, caller, key, input.Check)
-	if err != nil {
-		return nil, err
+	check, checkErr := s.resolveResultCheckForStep(ctx, q, caller, key, input.Check)
+	if checkErr != nil {
+		return nil, checkErr
 	}
 	if err := refuseUncoveredCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
+	if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+		return nil, err
+	}
 	if check.pin == 0 && check.approvedDocumentVersion == 0 {
-		if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
-			return nil, err
-		}
 		return ruleAtCallOf(apicode.CheckProvedByCI,
 			"the ci_check of an unpinned check that no approved Verification version holds is the check block's live attribute, which only the call reads through the document service"), nil
 	}
-	ci, err := isCIResultCheck(ctx, q, check)
-	outside := false
-	if err == nil && ci {
-		var tested checkStateSubject
-		tested, err = s.resultCISubject(ctx, q, check, input.Commit)
-		if err == nil {
-			var event bool
-			event, err = s.deps.eventCIServing(ctx, q)
-			outside = !event || !s.deps.storedCIEvidence()
-			if err == nil && !outside {
-				err = s.requireStoredCIAbsence(ctx, q, check, tested)
-				if err == nil {
-					err = refuseSupersededCIResult(ctx, q, check, tested.repo, input.Commit)
-				}
+	ci, ciErr := isCIResultCheck(ctx, q, check)
+	if ciErr != nil {
+		return nil, ciErr
+	}
+	if ci {
+		tested, subjectErr := s.resultCISubject(ctx, q, check, input.Commit)
+		if subjectErr != nil {
+			return nil, subjectErr
+		}
+		event, modeErr := s.deps.eventCIServing(ctx, q)
+		if modeErr != nil {
+			return nil, modeErr
+		}
+		if !event {
+			_, _, bucket := prepareHeadCIRecords(s.deps.CIRecords,
+				checkStateHead{repo: tested.repo, sha: tested.head, pullRequests: tested.pullRequests})
+			if bucket.problem != "" {
+				return nil, refuseLegacyCIAbsence(check, tested, bucket)
 			}
 		}
-	}
-	if accessErr := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); accessErr != nil {
-		return nil, accessErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	if outside {
-		return ruleAtCallOf(apicode.CheckProvedByCI,
-			"the call verifies the CI job's absence through the legacy listener or the configured external CI reader"), nil
+		if !event || !s.deps.storedCIEvidence() {
+			return ruleAtCallOf(apicode.CheckProvedByCI,
+				"the call verifies the CI job's absence through the legacy listener or the configured external CI reader"), nil
+		}
+		if err := s.requireStoredCIAbsence(ctx, q, check, tested); err != nil {
+			return nil, err
+		}
+		if err := refuseSupersededCIResult(ctx, q, check, tested.repo, input.Commit); err != nil {
+			return nil, err
+		}
 	}
 	if !ci {
 		lookup, err := s.lookUpResultCommit(ctx, q, check.IssueKey, s.resultCheckRepository(ctx, q, check.IssueKey), input.Commit)
@@ -121,9 +125,9 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 			return ruleAtCallOf(apicode.ResultCommitUnknown, "GitHub answers whether a repository holds the commit, which only the call asks"), nil
 		}
 	}
-	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, q, key, check.IssueKey)
-	if err != nil {
-		return nil, err
+	recordingOpen, checkOpen, openErr := issuesOpenForResult(ctx, q, key, check.IssueKey)
+	if openErr != nil {
+		return nil, openErr
 	}
 	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
 		return nil, err

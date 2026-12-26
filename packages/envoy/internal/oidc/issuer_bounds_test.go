@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	read := func(deadline *time.Time, bounded *bool) func(ctx context.Context) (int, error) {
 		return func(ctx context.Context) (int, error) {
@@ -40,10 +39,13 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 		bounded bool
 		end     time.Time
 	}{
+		{name: "a zero deadline", options: []LazyOption{WithWaitDeadline(clock.Deadline{})}, bounded: true},
 		{name: "an explicit deadline", options: []LazyOption{WithWaitDeadline(clock.DeadlineAt(end, true))}, bounded: true, end: end},
 		{name: "no deadline", options: []LazyOption{WithWaitDeadline(clock.DeadlineAt(time.Time{}, false))}},
 		{name: "a later arm replaces the deadline", options: []LazyOption{WithWaitDeadline(clock.DeadlineAt(time.Time{}, false)), WithWaitArm(context.WithTimeout)}, bounded: true},
 		{name: "a later deadline replaces the arm", options: []LazyOption{WithWaitArm(context.WithTimeout), WithWaitDeadline(clock.DeadlineAt(end, true))}, bounded: true, end: end},
+		{name: "a later no-deadline option replaces the arm", options: []LazyOption{WithWaitArm(context.WithTimeout), WithWaitDeadline(clock.DeadlineAt(time.Time{}, false))}},
+		{name: "a later nil arm restores the bound", options: []LazyOption{WithWaitDeadline(clock.DeadlineAt(end, true)), WithWaitArm(nil)}, bounded: true},
 		{name: "a zero deadline restores the bound", options: []LazyOption{WithWaitDeadline(clock.DeadlineAt(time.Time{}, false)), WithWaitDeadline(clock.Deadline{})}, bounded: true},
 	} {
 		t.Run(run.name, func(t *testing.T) {
@@ -93,7 +95,6 @@ func newSilentServer(t *testing.T) (server *httptest.Server, arrived <-chan stru
 	return server, reached
 }
 
-// If this test fails because it is brittle, delete it.
 func TestACodeFlowWaitsForItsIssuerUnderItsBounds(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	product := NewCodeFlowOn("https://issuer.example", flowClientID, flowClientSecret, "", fake)
@@ -116,7 +117,6 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBounds(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	silent, arrived := newSilentServer(t)
@@ -200,7 +200,6 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestALazyVerifiersKeyReadRunsUnderItsBound(t *testing.T) {
 	unarmed := &Keys{FetchTimeout: DefaultKeysFetchTimeout}
 	before := time.Now()

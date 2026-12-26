@@ -383,21 +383,17 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 		targets[name] = id
 	}
 	body := capabilityRequest(rig.class, each.tool, targets, each.policy)
-	request := rig.class.request(t, http.MethodPost, capabilityChecksPath, body)
-	trace := &capabilityTrace{}
-	traced := each.traced || each.route == "POST /api/v2/issues/{key}/result-carries"
-	if traced {
-		request = request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace))
+	var response *httptest.ResponseRecorder
+	if each.traced || each.route == "POST /api/v2/issues/{key}/result-carries" {
+		response, _ = rig.tracedSend(t, rig.class, body)
+	} else {
+		response = rig.check.serve(rig.class.request(t, http.MethodPost, capabilityChecksPath, body))
 	}
-	response := rig.check.serve(request)
 	if response.Code != http.StatusOK {
 		t.Errorf("%s: the check answered %d %s, want 200", what, response.Code, response.Body)
 		return
 	}
 	answer := decodeBody[capabilityAnswerForTest](t, response)
-	if traced {
-		requireCapabilityReadOnlyTransaction(t, trace.read())
-	}
 	if answer.Command != each.tool {
 		t.Errorf("%s: the check names command %q, want %q", what, answer.Command, each.tool)
 	}
@@ -440,6 +436,10 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 	delete(arguments, "actor")
 	maps.Copy(arguments, each.withheld)
 	call := rig.makeCall(t, rig.class, each.tool, arguments, each.added)
+	if want.reason != "TARGET_NOT_READABLE" && (step.Method != call.method || step.Path != call.path || step.Input != "") {
+		t.Errorf("%s: the readable step names %s %s with input %q, want its real call %s %s with no input",
+			what, step.Method, step.Path, step.Input, call.method, call.path)
+	}
 	if step.Verdict != want.verdict || step.Code != want.code || step.Reason != want.reason || !strings.Contains(step.Message, want.message) {
 		t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", what, step, want, call.status, call.body)
 		return

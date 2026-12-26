@@ -92,7 +92,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.server.authorizeChildStatus":                         "c1d9493fe4a17ff5",
 			"api.server.judgeIssueWrite":                              "e9913fb1a5536508",
 			"api.server.patchStatusRights":                            "03779f6207fd3af4",
-			"api.server.writeIssueAttempt":                            "657a60393fe0e46b",
+			"api.server.writeIssueAttempt":                            "2f420e5b46042808",
 			"api.stringPointersEqual":                                 "472c0f4284304a57",
 			"api.unreadTargetQueryer.Query":                           "a60c9b1019b3125d",
 			"api.unreadTargetQueryer.QueryRow":                        "86c9225a9389683b",
@@ -199,7 +199,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.server.refuseUnauthorizedCloseBeforeSettlement": "0eb185fdeaa47093",
 			"api.server.settleIssueBeforeClose":                  "efd31b477a69d1c0",
 			"api.server.unauthorizedCloseRefusal":                "8d745be634a3d557",
-			"api.server.writeIssueAttempt":                       "657a60393fe0e46b",
+			"api.server.writeIssueAttempt":                       "2f420e5b46042808",
 			"api.stringPointersEqual":                            "472c0f4284304a57",
 			"api.unreadTargetQueryer.QueryRow":                   "86c9225a9389683b",
 			"asof.Bind":                                          "4fc79d4865d1e764",
@@ -210,7 +210,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"asof.refuse":                                        "bf9587727c99119e",
 			"asof.shadowList":                                    "61079a35d7bbd227",
 			"bus.consumerReplyWitness.Value":                     "da0b5ac055f3ebef",
-			"docs.Ledger.Discard":                                "d627b78a81f98893",
+			"docs.Ledger.Discard":                                "aacb4d7cb0d2c53e",
 			"docs.LoggedError":                                   "3d5b2b6bbcbefaa2",
 			"docs.Service.Join":                                  "8668e9e132cb631c",
 			"docs.withLedger":                                    "00cf7c921499231b",
@@ -239,7 +239,7 @@ var carryTranslations = map[SiteKey]Translation{
 		},
 		Handed: map[string]HandOff{
 			"api.server.readCloseChecks": {Reason: "readCloseChecks reads the close checks of the issue the write closes. Between the probe and the " +
-				"plan the write hands it ctx, the issue's key, a string, and the close basis edit that newCloseBasisEdit makes, which copies repo and " +
+				"plan the write hands it ctx, the issue's key and caller project, both strings, and the close basis edit that newCloseBasisEdit makes, which copies repo and " +
 				"parent and builds its own list of URLs, so it holds no memory of call's; its receiver is s, which planBoardMove is not handed. Handed " +
 				"nothing of call's, it can neither write into what planBoardMove reads nor store a reference to it where a function beneath could",
 				Builders: map[string]string{"api.newCloseBasisEdit": "1a88c848fdc4046e"}},
@@ -421,10 +421,10 @@ var carryTranslations = map[SiteKey]Translation{
 		"check text; the judge and write both keep no evidence from it, and accept recovered text only where its digest equals the recorded digest", Code: "bd5c5bea154450d2"},
 	{Function: "api.server.resolveResultCheckForStep", Form: "api.server.resolveCheckRows", Ordinal: 2}: {Reason: "for a listed project the caller cannot " +
 		"read, the caller-view error is mapped by handlerRefusalOf; a 5xx result is returned unchanged, while a client or document refusal is " +
-		"kept for comparison with the write-view resolution"},
+		"kept for comparison with the write-view resolution", Code: "f922b84c4ba98f67"},
 	{Function: "api.server.resolveResultCheckForStep", Form: "api.server.resolveCheckRows", Ordinal: 3}: {Reason: "for a listed project the caller cannot " +
 		"read, a write-view resolution is returned only where the caller-view resolution names the same check; a 5xx write-view error propagates, " +
-		"identical mapped refusals return the caller-view error, and every other mismatch answers errStepTargetUnreadable"},
+		"identical mapped refusals return the caller-view error, and every other mismatch answers errStepTargetUnreadable", Code: "f922b84c4ba98f67"},
 }
 
 var carryResults = map[SiteKey]ResultCarry{
@@ -462,7 +462,7 @@ var carryResults = map[SiteKey]ResultCarry{
 		"sets there, and the judge returns it as its error (if read.refusal " +
 		"!= nil) right after the read's own error, as readClosingChecks returns it and writeIssueAttempt answers it through validateIssueParent " +
 		"or confirmCloseCheckRead; " +
-		"the read's inputs then decide the at-call", Code: "b2af178342d2de67"},
+		"the read's inputs, and then the approved Verification version they name, decide the at-call", Code: "b2af178342d2de67"},
 
 	{Function: "api.server.closeSettlesAtCall", Form: "api.server.startCloseCheckRead", Ordinal: 1}: {Reason: "the judge asks of the read only " +
 		"whether the write settles, which it does for a read that holds no refusal; a refusal the read holds is answered by closeChecksAtCall, whose " +

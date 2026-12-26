@@ -1,6 +1,11 @@
 package program
 
-import "testing"
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/analysistest"
+)
 
 func TestAStopPinsTheWholeStatement(t *testing.T) {
 	t.Parallel()
@@ -53,5 +58,83 @@ func TestAStopPinsTheWholeStatement(t *testing.T) {
 			t.Errorf("%q reads as one row %t with hash %q, a one-row pin %t, into %q; want one row %t, a hash %t, a one-row pin %t, into %q",
 				each.sql, one, pin.Hash, pin.OneRow, pin.Insert, each.one, each.pin, each.oneRow, each.insert)
 		}
+	}
+}
+
+func TestRetainedVariadicFunctionsKeepBackingSliceProvenance(t *testing.T) {
+	for _, row := range []struct {
+		name, caller string
+		open         bool
+		unknown      bool
+	}{
+		{name: "literal", caller: `func use() { New(func() {}) }`},
+		{name: "local literal", caller: `func use() { options := []Option{func() {}}; New(options...) }`},
+		{name: "append", caller: `func use(extra ...Option) { New(append([]Option{func() {}}, extra...)...) }`},
+		{name: "mutated backing slice", caller: `func use() { options := []Option{func() {}}; New(options...); options[0] = func() {} }`, open: true},
+		{name: "aliased backing slice", caller: `func use() { options := []Option{func() {}}; New(options...); alias := options; alias[0] = func() {} }`, open: true},
+		{name: "escaped backing slice", caller: `func use(send func([]Option)) { options := []Option{func() {}}; New(options...); send(options) }`, open: true},
+		{name: "addressed backing slice", caller: `func use() { options := []Option{func() {}}; New(options...); _ = &options[0] }`, open: true},
+		{name: "unknown supplier", caller: `func use(supply func() []Option) { New(supply()...) }`, unknown: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const path = "github.com/sjawhar/envoy/internal/retained"
+			dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/retained.go": `package retained
+type Option func()
+type Reader struct { options []Option }
+func New(options ...Option) *Reader { return &Reader{options: options} }
+func (r *Reader) Run() { for _, option := range r.options { option() } }
+type Ordinary struct { options []Option }
+func ordinary() { _ = &Ordinary{options: []Option{func() {}}} }
+` + row.caller})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			inspect := &analysis.Analyzer{
+				Name:     "retainedstores",
+				Doc:      "checks retained variadic function stores",
+				Requires: []*analysis.Analyzer{Analyzer},
+				Run: func(pass *analysis.Pass) (any, error) {
+					result := pass.ResultOf[Analyzer].(*Result)
+					prog := result.Program()
+					_, params, open, written := prog.StoredIn(path + ".Reader.options")
+					if !written || open != row.open || len(params) != 1 || params[0].Param != 0 {
+						t.Errorf("retained options: written %t, open %t, params %+v; want written, open %t, constructor parameter 0", written, open, params, row.open)
+					}
+					_, _, ordinaryOpen, _ := prog.StoredIn(path + ".Ordinary.options")
+					if ordinaryOpen {
+						t.Error("retained provenance changed an ordinary literal store")
+					}
+					var marked, unread bool
+					for _, pkg := range result.Summary.Packages {
+						if pkg.Path != path {
+							continue
+						}
+						for _, store := range pkg.Stores {
+							if pkg.Strings[store.Var] == path+".Reader.options" {
+								marked = store.Retained
+							}
+						}
+						for _, fn := range pkg.Functions {
+							if fn.Name != "use" {
+								continue
+							}
+							for _, call := range fn.Calls {
+								for _, arg := range call.Funcs {
+									for _, from := range arg.From {
+										unread = unread || from.Kind == ReadUnread
+									}
+								}
+							}
+						}
+					}
+					if !marked || !row.open && unread != row.unknown {
+						t.Errorf("retained marker %t, unread supplier %t; want true, %t", marked, unread, row.unknown)
+					}
+					return nil, nil
+				},
+			}
+			analysistest.Run(t, dir, inspect, path)
+		})
 	}
 }

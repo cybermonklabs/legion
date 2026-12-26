@@ -257,6 +257,11 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 		}
 		slices.Sort(names)
 		got := code.withNames("main", mainStoresHash(pass.Fset, decls), slices.Compact(names))
+		if got == "" && len(decls) > 0 {
+			report.Absence(pass, 0, "%s: %s: Census.MainHashes cannot pin main's functions that store it (%s), whose dependencies exceed the "+
+				"census's traversal bound: build their statements with fewer text dependencies", checkUnread, name, mainStoresNames(stores[name]))
+			continue
+		}
 		if pinned, ok := table.MainHashes[name]; ok && pinned == got {
 			continue
 		}
@@ -313,6 +318,18 @@ func depsReadFaults(pass *analysis.Pass, prog *program.Program, api map[string]b
 				"store a function main declares, a literal or a call's result", checkUnread, name)
 		}
 		now := programReads(roots, held, code)
+		var unpinnable []string
+		for function, hash := range now {
+			if hash == "" {
+				unpinnable = append(unpinnable, function)
+			}
+		}
+		if len(unpinnable) > 0 {
+			slices.Sort(unpinnable)
+			report.Absence(pass, 0, "%s: %s: Census.DepsReads cannot pin %s, whose dependencies exceed the census's traversal bound: build "+
+				"their statements with fewer text dependencies", checkUnread, name, strings.Join(unpinnable, ", "))
+			continue
+		}
 		if maps.Equal(now, table.DepsReads[name]) {
 			continue
 		}

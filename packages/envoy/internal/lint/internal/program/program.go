@@ -96,6 +96,7 @@ type Package struct {
 	Converted      []Converted
 	Stores         []Store
 	OpenElements   []int
+	RetainedOpen   []int
 	Sentinels      []Sentinel
 	Contexts       []int
 	Rows           []int
@@ -442,17 +443,21 @@ type Interface struct {
 	Methods []Method
 }
 
+// Store is what the writes of a package put in one variable or field. Retained marks a store of
+// the elements a variadic parameter holds, which keeps the caller's own backing array, so a later
+// write through it or an escape of it changes what the store holds (Package.RetainedOpen).
 type Store struct {
-	Var     int
-	Values  []Value
-	Params  []StoredParam
-	Results []StoredResult
-	Copies  []int
-	Passed  []Read
-	Inert   bool
-	Open    bool
-	Elem    int
-	Map     bool
+	Var      int
+	Values   []Value
+	Params   []StoredParam
+	Results  []StoredResult
+	Copies   []int
+	Passed   []Read
+	Inert    bool
+	Open     bool
+	Elem     int
+	Map      bool
+	Retained bool
 }
 
 // StoredParam is parameter Param of Functions[Func-1], which a write stores in a Store.

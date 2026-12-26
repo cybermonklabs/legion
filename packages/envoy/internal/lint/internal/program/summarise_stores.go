@@ -37,7 +37,7 @@ func (b *builder) recordStores() {
 	slices.Sort(table.keys)
 	for _, key := range table.keys {
 		each := table.stores[key]
-		store := Store{Var: b.str(key), Values: each.values, Params: each.params, Results: each.results, Passed: each.passed, Inert: each.inert, Open: each.open, Map: each.mapped}
+		store := Store{Var: b.str(key), Values: each.values, Params: each.params, Results: each.results, Passed: each.passed, Inert: each.inert, Open: each.open, Map: each.mapped, Retained: each.retained}
 		for _, copied := range slices.Compact(slices.Sorted(slices.Values(each.copies))) {
 			store.Copies = append(store.Copies, b.str(copied))
 		}
@@ -49,18 +49,20 @@ func (b *builder) recordStores() {
 	for _, elem := range slices.Sorted(maps.Keys(table.open)) {
 		b.pkg.OpenElements = append(b.pkg.OpenElements, b.str(elem))
 	}
+	b.recordRetainedEscapes()
 }
 
 type storeWrites struct {
-	values  []Value
-	params  []StoredParam
-	results []StoredResult
-	copies  []string
-	passed  []Read
-	inert   bool
-	open    bool
-	elem    string
-	mapped  bool
+	values   []Value
+	params   []StoredParam
+	results  []StoredResult
+	copies   []string
+	passed   []Read
+	inert    bool
+	open     bool
+	elem     string
+	mapped   bool
+	retained bool
 }
 
 type storeTable struct {
@@ -530,6 +532,13 @@ func (b *builder) storeElements(each *storeWrites, variable *types.Var, value as
 		if _, isNil := info.Uses[x].(*types.Nil); isNil {
 			return
 		}
+		if n != nil && n.recorded && n.sink != nil {
+			if param := n.sink.VariadicParam(x); param >= 0 {
+				each.params = append(each.params, StoredParam{Func: n.index + 1, Param: param})
+				each.retained = true
+				return
+			}
+		}
 	case *ast.CompositeLit:
 		for _, element := range x.Elts {
 			if pair, ok := element.(*ast.KeyValueExpr); ok {
@@ -674,6 +683,112 @@ func (b *builder) staysStored(e ast.Expr, parents map[ast.Node]ast.Node) bool {
 		return parent.Key == e || field != nil && field.IsField() && leafFunc(field.Type()) != nil
 	}
 	return false
+}
+
+func (b *builder) recordRetainedEscapes() {
+	info := b.pass.TypesInfo
+	open := map[string]bool{}
+	mark := func(e ast.Expr) {
+		if t := info.TypeOf(e); t != nil {
+			if elem := funcElement(t); elem != nil {
+				open[types.TypeString(elem, nil)] = true
+			}
+		}
+	}
+	alias := func(e ast.Expr) {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			if _, nilValue := info.Uses[x].(*types.Nil); !nilValue {
+				mark(e)
+			}
+		case *ast.SelectorExpr, *ast.SliceExpr, *ast.TypeAssertExpr, *ast.StarExpr:
+			mark(e)
+		}
+	}
+	for _, file := range b.sources {
+		ast.Inspect(file, func(visited ast.Node) bool {
+			switch x := visited.(type) {
+			case *ast.AssignStmt:
+				for _, target := range x.Lhs {
+					if indexed, ok := ast.Unparen(target).(*ast.IndexExpr); ok {
+						mark(indexed.X)
+					}
+				}
+				for _, source := range x.Rhs {
+					alias(source)
+				}
+			case *ast.RangeStmt:
+				for _, target := range []ast.Expr{x.Key, x.Value} {
+					if target != nil {
+						if indexed, ok := ast.Unparen(target).(*ast.IndexExpr); ok {
+							mark(indexed.X)
+						}
+					}
+				}
+			case *ast.ValueSpec:
+				for _, source := range x.Values {
+					alias(source)
+				}
+			case *ast.ReturnStmt:
+				for _, result := range x.Results {
+					mark(result)
+				}
+			case *ast.SendStmt:
+				mark(x.Value)
+			case *ast.UnaryExpr:
+				if x.Op == token.AND {
+					mark(x.X)
+					if indexed, ok := ast.Unparen(x.X).(*ast.IndexExpr); ok {
+						mark(indexed.X)
+					}
+				}
+			case *ast.CallExpr:
+				if ident, ok := ast.Unparen(x.Fun).(*ast.Ident); ok {
+					if builtin, ok := info.Uses[ident].(*types.Builtin); ok {
+						switch builtin.Name() {
+						case "append", "copy", "clear":
+							if len(x.Args) > 0 {
+								alias(x.Args[0])
+							}
+						}
+						return true
+					}
+				}
+				fn := b.calledFunction(x)
+				for index, argument := range x.Args {
+					safe := false
+					if fn != nil && fn.Pkg() != nil && report.InModule(fn.Pkg().Path()) {
+						params := fn.Signature().Params()
+						at := index
+						if fn.Signature().Variadic() {
+							at = min(at, params.Len()-1)
+						}
+						safe = at >= 0 && at < params.Len() && types.Identical(info.TypeOf(argument), params.At(at).Type())
+					}
+					if !safe {
+						mark(argument)
+					}
+				}
+			case *ast.CompositeLit:
+				for _, element := range x.Elts {
+					source := element
+					if pair, ok := source.(*ast.KeyValueExpr); ok {
+						if key, ok := pair.Key.(*ast.Ident); ok {
+							if field, ok := info.Uses[key].(*types.Var); ok && field.IsField() && types.Identical(field.Type(), info.TypeOf(pair.Value)) {
+								continue
+							}
+						}
+						source = pair.Value
+					}
+					mark(source)
+				}
+			}
+			return true
+		})
+	}
+	for _, elem := range slices.Sorted(maps.Keys(open)) {
+		b.pkg.RetainedOpen = append(b.pkg.RetainedOpen, b.str(elem))
+	}
 }
 
 func storeVar(info *types.Info, expression ast.Expr) *types.Var {

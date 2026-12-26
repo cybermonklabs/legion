@@ -117,7 +117,7 @@ var mainHashes = map[string]string{
 	"api.Deps.BeforeDeliveryCommit":          "64fc583fa4003035",
 	"api.DepsInput.ResultsGitHubTokenSource": "eb7227693b2cc5bf",
 	"ciphertoken.Options.Address":            "cf500e4535981796",
-	"identity.CookieIdentity.RecordRequest":  "a223a11d31fbf674",
+	"identity.CookieIdentity.RecordRequest":  "4fb5c033195b9632",
 	"outbox.Deps.Listen":                     "fc64b887017ea875",
 	"pglisten.Hub.Dial":                      "2b1210b590c250e2",
 	"api.Deps.LiveSocketAge":                 "",
@@ -419,7 +419,7 @@ var admission = Admission{
 		"api.server.gateV2Authorities":       "1257be0bdc2659e7",
 		"api.server.authorityRefusal":        "b575f08de2f05000",
 		"api.server.withControllerAdmission": "32ac92b6c0b0fa06",
-		"api.v1Route":                        "3bc7d8b0fa81b20c",
+		"api.v1Route":                        "dc471f8c905abaf5",
 		"api.mountRow":                       "da10b5f755de9fdb",
 	},
 }
@@ -743,6 +743,9 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.closeChecksAtCall", Form: atCallForm, Ordinal: 1}: {"api.closeChecksRefusal", "api.server.confirmCloseCheckRead",
 		"api.storedCheckVersionTree", "cievents.Serving", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
 		"pmdoc.ParseRendering", "pmdoc.RenderWithBlockOffsets"},
+	{Function: "api.server.closeChecksAtCall", Form: atCallForm, Ordinal: 2}: {"api.closeChecksRefusal", "api.server.confirmCloseCheckRead",
+		"api.storedCheckVersionTree", "cievents.Serving", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
+		"pmdoc.ParseRendering", "pmdoc.RenderWithBlockOffsets", "versions.Text", "versions.Stored.Tree"},
 	{Function: "api.laterStepConflictAtCall", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
 	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}: {"api.nearCopyRefusal"},
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 1}: append([]string{"docs.WriteDocumentText", "docs.Ledger.Commit",
@@ -753,10 +756,10 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeResultRetraction", Form: atCallForm, Ordinal: 1}: {"api.resultRetractionRefusal"},
 	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 1}: {"api.refuseCheckProvedByCI",
 		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
-		"api.server.resultCISubject", "api.server.requireCIAbsence", "api.refuseSupersededCIResult",
+		"api.server.resultCISubject", "api.server.requireEventCIAbsence", "api.refuseLegacyCIAbsence", "api.refuseSupersededCIResult",
 		"api.server.refuseUnknownCommit", "api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
-	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 2}: {"api.server.requireCIAbsence",
+	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 2}: {"api.refuseLegacyCIAbsence", "api.server.requireEventCIAbsence",
 		"api.refuseSupersededCIResult", "api.refuseCheckProvedByCI",
 		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
@@ -858,9 +861,12 @@ var atCallReasons = map[string]string{
 		"only the call reads",
 	"api.server.resultCISubject": "an unpinned check no approved Verification holds supplies its ci_check and ci_repo through the live document " +
 		"service only at the call; those attributes decide whether and in which repository the call selects a CI subject",
-	"api.server.requireCIAbsence": "an unpinned check no approved Verification holds supplies its live ci_check and ci_repo only at the call; " +
-		"for a pinned or approved check, only the legacy listener or a genuinely custom CI reader remains outside the capability transaction, " +
-		"while a StoreReader's absence and map predicates are shared on that transaction",
+	"api.server.requireEventCIAbsence": "an unpinned check no approved Verification holds supplies its live ci_check and ci_repo only at the call; " +
+		"for a pinned or approved check, only a genuinely custom CI reader's record is read outside the capability transaction, while a " +
+		"StoreReader's record and the CI map are read on that transaction",
+	"api.refuseLegacyCIAbsence": "an unpinned check no approved Verification holds supplies its live ci_check and ci_repo only at the call; " +
+		"for a pinned or approved check, the legacy listener's record is read only by the call, while the decisions that need no listener read " +
+		"(prepareHeadCIRecords) are shared with the judge",
 	"api.refuseSupersededCIResult": "the call checks stored supersession after the unpinned live-check or external legacy/custom-reader " +
 		"decision at which that step stopped; a pinned or approved check's database-only path shares this predicate on its transaction",
 	"api.server.refuseUnknownCommit": "GitHub answers whether a repository holds the result's commit, which only the call asks",
@@ -875,6 +881,10 @@ var atCallReasons = map[string]string{
 		"its check results reaches it on the call's own pool (readIssueChecks), which only the call reads",
 	"cievents.Serving": "it reads which CI lane serves the close's check results (ci_lane_serving), as the close's read of its checks' CI " +
 		"evidence reaches it on the call's own pool, which only the call reads",
+	"versions.Text": "the close with no approved Verification reads the live document service before stored result annotations read the " +
+		"selected plan's version; the approved branch reads that version on the capability transaction before its outside-state boundary",
+	"versions.Stored.Tree": "the close with no approved Verification reads the live document service before stored result annotations parse " +
+		"the selected plan; the approved branch parses that plan on the capability transaction before its outside-state boundary",
 	"docs.CarryUploadedApproval": "it carries the newest approval onto the version the upload itself queues, read in the write's " +
 		"transaction, which only the call writes",
 	"docs.Ledger.Commit": "it runs the writes the write's own transaction queued and their after-write checks, which only the call queues",

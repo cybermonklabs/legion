@@ -30,7 +30,7 @@ func TestBoundedHeadReadKeepsTimeoutAndRefusalDistinct(t *testing.T) {
 			parent, cancel := context.WithTimeout(t.Context(), 2*bus.RequestTimeout)
 			defer cancel()
 			parentDeadline, _ := parent.Deadline()
-			read := boundedHeadRead(func(ctx context.Context, _, _, _, head string) (State, bool, error) {
+			read := boundedHeadRead{read: func(ctx context.Context, _, _, _, head string) (State, bool, error) {
 				deadline, ok := ctx.Deadline()
 				if !ok || !deadline.Before(parentDeadline) || deadline.After(time.Now().Add(bus.RequestTimeout)) {
 					t.Fatalf("read deadline = %v, present %t; want one request's allowance inside %v", deadline, ok, parentDeadline)
@@ -39,7 +39,7 @@ func TestBoundedHeadReadKeepsTimeoutAndRefusalDistinct(t *testing.T) {
 					return State{}, false, row.failure
 				}
 				return State{SHA: head}, true, nil
-			})
+			}}
 			state, present, err := read.Head(parent, "acme", "widgets", "7", "head-7")
 			if !errors.Is(err, row.failure) || nettimeout.InChain(err) != row.timeout || present != row.present {
 				t.Fatalf("read = present %t, error %v (timeout %t); want present %t, cause %v (timeout %t)", present, err, nettimeout.InChain(err), row.present, row.failure, row.timeout)

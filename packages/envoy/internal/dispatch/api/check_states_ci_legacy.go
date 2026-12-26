@@ -213,18 +213,25 @@ type headCIRecords struct {
 	expired  bool
 }
 
-func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head checkStateHead) headCIRecords {
+func prepareHeadCIRecords(records delivery.CIRecords, head checkStateHead) (string, string, headCIRecords) {
 	owner, repo, err := refs.SplitGitHubRepo(head.repo)
 	if err != nil {
-		return headCIRecords{problem: err.Error(), err: err}
+		return "", "", headCIRecords{problem: err.Error(), err: err}
 	}
 	if records == nil {
-		return headCIRecords{problem: "Dispatch runs with no CI bucket, so it holds no verified listener record"}
+		return "", "", headCIRecords{problem: "Dispatch runs with no CI bucket, so it holds no verified listener record"}
 	}
 	if len(head.pullRequests) == 0 {
-		return headCIRecords{problem: "Dispatch knows no pull request at this head"}
+		return "", "", headCIRecords{problem: "Dispatch knows no pull request at this head"}
 	}
-	bucket := headCIRecords{settled: true}
+	return owner, repo, headCIRecords{settled: true}
+}
+
+func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head checkStateHead) headCIRecords {
+	owner, repo, bucket := prepareHeadCIRecords(records, head)
+	if bucket.problem != "" {
+		return bucket
+	}
 	seen := make(map[int]bool, len(head.pullRequests))
 	numbers := make([]string, 0, len(head.pullRequests))
 	var overflowed error

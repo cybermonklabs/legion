@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -135,12 +138,8 @@ func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
 	}
 	pair := func(t *testing.T, rig capabilityMatrixRig, input map[string]any, want matrixWant, status int, staged bool, beforeCall func()) {
 		t.Helper()
-		trace := &capabilityTrace{}
-		request := rig.class.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(rig.class, "dispatch_result", targets, input))
-		response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
+		response, statements := rig.tracedSend(t, rig.class, capabilityRequest(rig.class, "dispatch_result", targets, input))
 		requireTaken(t, "check the CI result capability", response, http.StatusOK)
-		statements := trace.read()
-		requireCapabilityReadOnlyTransaction(t, statements)
 		if staged {
 			readMode := false
 			for _, statement := range statements {
@@ -157,7 +156,7 @@ func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
 		if answer.Command != "dispatch_result" || answer.Decision != want.verdict || len(answer.Gaps) != 0 ||
 			step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/results" ||
 			step.Path != "/api/v2/issues/"+issue+"/results" || step.Verdict != want.verdict ||
-			step.Reason != want.reason || step.Code != want.code || step.Input != "" {
+			step.Reason != want.reason || step.Code != want.code || step.Input != "" || !strings.Contains(step.Message, want.message) {
 			t.Errorf("the CI result capability answered %+v, want %s on POST /api/v2/issues/%s/results", answer, want, issue)
 		}
 		if want.verdict == "at-call" && step.Message == "" {
@@ -339,6 +338,104 @@ func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
 		requireStored(t, rig.check, headCommit, 0)
 		requireStored(t, rig.call, headCommit, 1)
 	})
+	t.Run("legacy-without-listener", func(t *testing.T) {
+		family := capabilityMatrixFamilies["records"]
+		family.options = func(t *testing.T) testServerOptions {
+			options := matrixRecordsServers(t, nil)
+			options.stagedCI = true
+			return options
+		}
+		rig := newCapabilityMatrixRig(t, fixture, family, "browser")
+		for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+			twin.served.deps.CIRecords = nil
+			ci := newCIRecordRig(t)
+			ci.attach(twin.database.Pool)
+			if err := cievents.SetServing(t.Context(), twin.database.Pool, 1, false); err != nil {
+				t.Fatalf("select legacy CI serving without a listener: %v", err)
+			}
+		}
+		row := capabilityMatrixCase{
+			tool: "dispatch_result", state: "a-pinned-ci-check-with-no-legacy-listener", route: "POST /api/v2/issues/{key}/results", traced: true,
+			targets: targets, policy: policy(newHeadCommit),
+			want: matrixRecordsWant(matrixWant{verdict: "denied", code: "CHECK_PROVED_BY_CI",
+				message: "Dispatch runs with no CI bucket, so it holds no verified listener record"}),
+		}
+		pair(t, rig, row.policy, matrixWantOf(row, rig.class), http.StatusConflict, true, nil)
+		requireStored(t, rig.check, newHeadCommit, 0)
+		requireStored(t, rig.call, newHeadCommit, 0)
+	})
+}
+
+func TestCapabilityResultCIReadFailureKeepsItsMappedRefusal(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["records"], "browser")
+	issue := matrixRecord(matrixCIChecks)
+	targets := map[string]string{"issue": issue}
+	policy := map[string]any{
+		"check": "dispatch://" + issue + "/artifact/verification-md#b-scoped@v1", "verdict": "fail", "commit": newHeadCommit,
+	}
+	rig.check.served.deps.Store = storetest.Reopened(t, rig.check.database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["lock_timeout"] = "200ms"
+		config.ConnConfig.Tracer = capabilityTracer{}
+	})
+	holder, err := rig.check.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the CI record's lock holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(t.Context()) }()
+	if _, err := holder.Exec(t.Context(), `lock table ci_check_runs in access exclusive mode`); err != nil {
+		t.Fatalf("hold the CI record against reads: %v", err)
+	}
+
+	trace := &capabilityTrace{}
+	request := rig.class.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(rig.class, "dispatch_result", targets, policy))
+	response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
+	requireTaken(t, "check a result whose CI record read fails", response, http.StatusOK)
+	answer := decodeBody[capabilityAnswerForTest](t, response)
+	step := oneStep(t, "the failed CI record read", answer)
+	if answer.Decision != "denied" || len(answer.Gaps) != 0 || step.Verdict != "denied" ||
+		step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/results" ||
+		step.Path != "/api/v2/issues/"+issue+"/results" || step.Code != "CHECK_PROVED_BY_CI" ||
+		step.Reason != "" || step.Input != "" || !strings.Contains(step.Message, "lock timeout") {
+		t.Errorf("the failed CI record read answered %+v, want denied CHECK_PROVED_BY_CI naming the lock timeout", answer)
+	}
+	statements := trace.read()
+	begun := checkBegins(statements)
+	if begun < 0 {
+		t.Fatalf("the failed CI record check began no transaction: %+v", statements)
+	}
+	if begin := statements[begun]; normalizedStatement(begin.sql) != "begin isolation level repeatable read read only" ||
+		begin.before != 'I' || begin.after != 'T' {
+		t.Errorf("the failed CI record check began %+v, want a healthy read-only repeatable-read transaction", begin)
+	}
+	failed := -1
+	for i, statement := range statements {
+		if strings.Contains(normalizedStatement(statement.sql), "from ci_check_runs") {
+			if statement.before != 'T' || statement.after != 'E' {
+				t.Errorf("the blocked CI record read ran %+v, want transaction status T -> E", statement)
+			}
+			failed = i
+			break
+		}
+	}
+	if failed < 0 {
+		t.Fatalf("the capability made no CI record read: %+v", statements)
+	}
+	if after := statements[failed+1:]; len(after) != 1 || normalizedStatement(after[0].sql) != "rollback" ||
+		after[0].before != 'E' || after[0].after != 'I' {
+		t.Errorf("after its failed CI record read the capability ran %+v, want only rollback from E -> I", after)
+	}
+
+	call := rig.check.serve(rig.class.request(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", policy))
+	requireTaken(t, "record a result whose CI record read fails", call, http.StatusConflict)
+	refusal := decodeBody[refusalAnswer](t, call)
+	if refusal.Code != "CHECK_PROVED_BY_CI" || !strings.Contains(refusal.Error, "lock timeout") || step.Message != refusal.Error {
+		t.Errorf("the real result call answered %s, want the capability's CHECK_PROVED_BY_CI refusal %q", call.Body, step.Message)
+	}
+	if stored := countRows(t, rig.check.database, `select count(*) from check_results
+		where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`, issue, newHeadCommit); stored != 0 {
+		t.Errorf("the failed CI record read stored %d results, want none", stored)
+	}
 }
 
 func TestResultCheckMappedRefusalsRespectTheOriginalViewer(t *testing.T) {
@@ -1006,6 +1103,10 @@ var _ = capabilityMatrixStates{
 	"api.server.resolveCheckPin": {cases: []string{"dispatch_result/a-pin-past-the-newest-version"}},
 	"api.ciResultRefusal": {cases: []string{"dispatch_result/a-pinned-check-ci-proves", "dispatch_result/an-unpinned-check-ci-proves-in-an-approved-verification",
 		"dispatch_result/a-pinned-ci-check-with-an-ambiguous-commit", "dispatch_result/a-pinned-ci-check-scoped-to-one-commit-repository"}},
+	"api.server.requireEventCIAbsence": {cases: []string{"dispatch_result/a-pinned-ci-check-scoped-to-one-commit-repository"}},
+	"api.refuseLegacyCIAbsence":        {cases: []string{"dispatch_result/a-pinned-ci-check-with-no-legacy-listener"}},
+	"cievents.Serving": {noFixture: "ci_lane_serving is a scalar SELECT of coalesce over its latest control, with no outer FROM, so it " +
+		"always returns one boolean row even before any control exists; SQL failures other than no row map to no refusal"},
 	"api.refuseResultOnClosedIssue":    {cases: []string{"dispatch_result/a-pinned-result-on-a-closed-issue", "dispatch_result/carry-on-a-closed-issue"}},
 	"api.refuseMissingNegativeControl": {cases: []string{"dispatch_result/a-pinned-pass-with-no-negative-control"}},
 	"api.server.refuseResultScreenshots": {cases: []string{"dispatch_result/a-pinned-result-with-a-screenshot-of-no-image",

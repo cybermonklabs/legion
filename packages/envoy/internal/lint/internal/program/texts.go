@@ -41,8 +41,8 @@ const (
 	// TextCycle is a local read again within its own value, as `q = q + x` reads q: its value at
 	// run time, which no one text gives.
 	TextCycle
-	// TextOther is a value no hash of code holds, Name saying what it is: a request's value, a
-	// field, an element, a call through an interface or a func value, text read at run time.
+	// TextOther is text the census cannot render, Name saying why, and Of the dependencies it
+	// can still pin.
 	TextOther
 	// TextField is the string field Name ("<path>.<type>.<field>") of a struct type of the module,
 	// which the census admits while no function assigns it and every composite literal of the
@@ -52,6 +52,8 @@ const (
 	// the census admits while its literal holds only constants and no function writes it or hands
 	// it on (Package.Maps, Package.MapWrites).
 	TextElem
+	// TextDeps is a string collection's dependencies, Of, with no scalar text to render.
+	TextDeps
 )
 
 // Text is where a value that feeds a statement's text comes from, as the summary keeps it, for
@@ -135,9 +137,9 @@ func NamedDeclarations(info *types.Info, body *ast.BlockStmt, sig *types.Signatu
 	return slices.Sorted(maps.Keys(held))
 }
 
-// TextDeclaration is a package-level constant or variable of a string or an integer type: Name,
-// "<path>.<name>"; Code, the hash of its declaration; Var, whether it is a variable; the text of
-// its declared value; and each string literal of that value (Pieces).
+// TextDeclaration is a package-level constant or variable of a string, an integer or a string
+// collection type: Name, "<path>.<name>"; Code, the hash of its declaration; Var, whether it is a
+// variable; the text or dependencies of its declared value; and its string literals (Pieces).
 type TextDeclaration struct {
 	Name, Code string
 	Var        bool
@@ -294,7 +296,15 @@ func (s *Sink) callText(c *ast.CallExpr, seen map[*types.Var]bool) Text {
 	if name == "strings.Join" && len(arguments) == 2 {
 		elements, ok := s.literalElements(arguments[0])
 		if !ok {
-			return Text{Kind: TextOther, Name: "strings.Join of a slice that is no literal"}
+			unread := Text{Kind: TextOther, Name: "strings.Join of a slice that is no literal"}
+			argument := ast.Unparen(arguments[0])
+			switch argument.(type) {
+			case *ast.CallExpr, *ast.Ident, *ast.SelectorExpr:
+				if supplier := s.text(argument, seen); supplier.Kind == TextCall || supplier.Kind == TextDecl {
+					unread.Of = []Text{supplier}
+				}
+			}
+			return unread
 		}
 		arguments = append(slices.Clone(elements), arguments[1])
 	}
@@ -662,6 +672,9 @@ func (b *builder) recordTexts() {
 				sink.ReadBodies(b.bodyOf)
 				recorded := TextFunc{Name: TextName(fn), Returns: sink.TextReturns(), Calls: sink.TextCalls(), Built: sink.Built(), Sent: sink.SentTexts(b.pos),
 					Names: NamedDeclarations(info, x.Body, fn.Signature())}
+				if len(recorded.Returns) == 0 && slices.ContainsFunc(sink.results, func(result *types.Var) bool { return stringCollection(result.Type()) }) {
+					recorded.Returns = []Text{sink.collectionDependencies()}
+				}
 				code := codeHash(b.pass.Fset, &ast.FuncDecl{Recv: x.Recv, Name: x.Name, Type: x.Type, Body: x.Body})
 				if len(recorded.Returns) == 0 && len(recorded.Calls) == 0 && len(recorded.Built) == 0 && len(recorded.Sent) == 0 {
 					b.pkg.Hashes = append(b.pkg.Hashes, TextHash{Name: recorded.Name, Code: code, Names: recorded.Names})
@@ -728,7 +741,7 @@ func (b *builder) recordDeclarations(declared *ast.GenDecl) {
 			if object == nil {
 				continue
 			}
-			if basic, ok := object.Type().Underlying().(*types.Basic); !ok || basic.Info()&(types.IsString|types.IsInteger) == 0 {
+			if basic, ok := object.Type().Underlying().(*types.Basic); (!ok || basic.Info()&(types.IsString|types.IsInteger) == 0) && !stringCollection(object.Type()) {
 				continue
 			}
 			text := zeroText(object.Type())
@@ -737,7 +750,18 @@ func (b *builder) recordDeclarations(declared *ast.GenDecl) {
 			}
 			var pieces []string
 			if len(value.Values) == len(value.Names) {
-				text = sink.Text(value.Values[index])
+				if stringCollection(object.Type()) {
+					text = Text{Kind: TextDeps}
+					if elements, ok := sink.literalElements(value.Values[index]); ok {
+						for _, element := range elements {
+							text.Of = append(text.Of, sink.Text(element))
+						}
+					} else {
+						text.Of = []Text{sink.Text(value.Values[index])}
+					}
+				} else {
+					text = sink.Text(value.Values[index])
+				}
 				pieces = Pieces(value.Values[index])
 			} else if len(value.Values) > 0 {
 				text = Text{Kind: TextOther, Name: "a value of a call with more than one result"}
@@ -745,4 +769,56 @@ func (b *builder) recordDeclarations(declared *ast.GenDecl) {
 			b.pkg.Declarations = append(b.pkg.Declarations, TextDeclaration{Name: objectName(object), Code: code, Var: declared.Tok == token.VAR, Value: text, Pieces: pieces})
 		}
 	}
+}
+
+func stringCollection(t types.Type) bool {
+	switch held := t.Underlying().(type) {
+	case *types.Array:
+		return isString(held.Elem())
+	case *types.Slice:
+		return isString(held.Elem())
+	}
+	return false
+}
+
+func (s *Sink) collectionDependencies() Text {
+	text := Text{Kind: TextDeps}
+	seen := map[types.Object]bool{}
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.Ident:
+			object := s.info.Uses[x]
+			if object == nil || object.Pkg() == nil || seen[object] {
+				break
+			}
+			switch object.(type) {
+			case *types.Const:
+				if report.InModule(object.Pkg().Path()) && object.Parent() == object.Pkg().Scope() {
+					seen[object] = true
+					text.Of = append(text.Of, Text{Kind: TextDecl, Name: objectName(object)})
+				}
+			case *types.Var:
+				seen[object] = true
+				switch {
+				case report.InModule(object.Pkg().Path()) && object.Parent() == object.Pkg().Scope():
+					text.Of = append(text.Of, Text{Kind: TextDecl, Name: objectName(object)})
+				case object.Pos() < s.body.Pos() || object.Pos() >= s.body.End():
+					text.Of = append(text.Of, s.Text(x))
+				}
+			}
+		case *ast.CallExpr:
+			if fun, ok := ast.Unparen(x.Fun).(*ast.Ident); ok {
+				if builtin, ok := s.info.Uses[fun].(*types.Builtin); ok && builtin.Name() == "append" {
+					break
+				}
+			}
+			fn := calledFunc(s.info, x)
+			if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "slices" && (fn.Name() == "Clone" || fn.Name() == "Sort") {
+				break
+			}
+			text.Of = append(text.Of, s.Text(x))
+		}
+		return true
+	})
+	return text
 }

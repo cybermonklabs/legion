@@ -321,8 +321,23 @@ func (s *server) closeChecksAtCall(ctx context.Context, q queryer, key, callerPr
 	if read.inputs.artifact == "" {
 		return nil, nil
 	}
-	return ruleAtCallOf(apicode.IssueChecksNotPassing, "the close's check results read GitHub-derived state (deploys, default branches, "+
-		"commit attribution and CI discovery) on the call's own pool, which only the call reads"), nil
+	version, err := approvedVerificationVersion(ctx, q, read.inputs.artifact)
+	if err != nil {
+		return nil, err
+	}
+	const outside = "the close's check results read GitHub-derived state (deploys, default branches, " +
+		"commit attribution and CI discovery) on the call's own pool, which only the call reads"
+	if version != 0 {
+		if _, err := approvedCheckBlocks(ctx, q, read.inputs.artifact, version, "", nil); err != nil {
+			return nil, err
+		}
+		if _, err := loadCheckResults(ctx, q, read.inputs.artifact); err != nil {
+			return nil, err
+		}
+		return ruleAtCallOf(apicode.IssueChecksNotPassing, outside), nil
+	}
+	return ruleAtCallOf(apicode.IssueChecksNotPassing,
+		"the close reads its live Verification document through the documents service before stored results; "+outside), nil
 }
 
 func issueAskStatesAtCall(ctx context.Context, q queryer, key string, closing bool) (*ruleAtCall, error) {
