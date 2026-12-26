@@ -18,6 +18,11 @@ import (
 	"time"
 )
 
+type standProtection struct {
+	status int
+	body   any
+}
+
 type stackStandIn struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -43,7 +48,6 @@ type stackStandIn struct {
 	failGroupCall       bool
 	conflictMovedHead   bool
 	wrongTree           bool
-	checksWait          time.Duration
 	reviewToken         string
 	authorToken         string
 	codeOwners          map[string]string
@@ -51,6 +55,7 @@ type stackStandIn struct {
 	codeOwnersNoContent bool
 	bypass              map[int64]string
 	bypassStatus        int
+	protection          *standProtection
 
 	commits   map[string]standCommit
 	trees     map[string][]string
@@ -242,6 +247,10 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			answer(http.StatusOK, []any{})
 		case path == "/rules/branches/main":
 			answer(http.StatusOK, rules)
+		case path == "/branches/main/protection" && s.protection != nil:
+			answer(s.protection.status, s.protection.body)
+		case path == "/branches/main/protection":
+			answer(http.StatusNotFound, map[string]string{"message": "Branch not protected", "status": "404"})
 		case strings.HasPrefix(path, "/rulesets/") && r.Method == http.MethodGet:
 			id, _ := strconv.ParseInt(parts[1], 10, 64)
 			if auth != "Bearer "+standToken {
@@ -397,8 +406,6 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				return
 			}
 			answer(http.StatusOK, map[string]any{"id": number(), "name": "merge-bot", "app": map[string]any{"id": app, "slug": "legion-implementer"}})
-		case strings.HasPrefix(path, "/commits/") && strings.HasSuffix(path, "/check-runs"):
-			answer(http.StatusOK, map[string]any{"total_count": 0, "check_runs": []any{}})
 		case len(parts) == 3 && parts[0] == "pulls" && parts[2] == "merge-async" && r.Method == http.MethodPut:
 			n := number()
 			body["number"] = n
@@ -471,7 +478,7 @@ func fastStackBounds(t *testing.T, wait time.Duration) {
 
 func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	t.Helper()
-	fastStackBounds(t, cmp.Or(s.checksWait, 30*time.Second))
+	fastStackBounds(t, 30*time.Second)
 	server := httptest.NewServer(s.handler())
 	defer server.Close()
 	t.Setenv("GH_TOKEN", standToken)
@@ -479,7 +486,7 @@ func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	t.Setenv("GH_AUTHOR_TOKEN", s.authorToken)
 	record := filepath.Join(t.TempDir(), "stack.json")
 	s.record = record
-	args := []string{"github-stack", "--repo", "acme/spike", "--github-api", server.URL, "--record", record}
+	args := []string{"github-stack", "--repo", "acme/spike", "--profile", "cutover", "--github-api", server.URL, "--record", record}
 	if s.fault != "" {
 		args = append(args, "--"+s.fault)
 	}
@@ -497,7 +504,7 @@ func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	replay := run(t.Context(), []string{"github-stack", "--from-file", record}, &stdout, &stderr)
+	replay := run(t.Context(), []string{"github-stack", "--from-file", record, "--profile", "cutover"}, &stdout, &stderr)
 	return code, out, replay
 }
 
@@ -715,17 +722,43 @@ func TestGithubStackStandIn(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a required check that never passes stops the run before any post", func(t *testing.T) {
+	t.Run("main's rules that also require pr-title refuse the run before any write", func(t *testing.T) {
 		s := newStackStandIn(t)
 		rules := readFixture[map[string]any](t, "github-stack", "pass")["main_rules"].([]any)
 		required := stackValue(rules, 1, "parameters").(map[string]any)
 		required["required_status_checks"] = append(required["required_status_checks"].([]any), map[string]any{"context": "pr-title", "integration_id": 15368})
-		s.rules, s.checksWait = rules, 300*time.Millisecond
-		code, out, _ := runStackAgainst(t, s)
-		if code != 3 || len(s.checks) != 0 || !strings.Contains(out, "pr-title") {
-			t.Fatalf("live exit %d, posts on %v: %s", code, s.checks, out)
+		s.rules = rules
+		code, out, replay := runStackAgainst(t, s)
+		writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+		if code != 3 || replay != 3 || len(writes) != 0 || !strings.Contains(out, "main's rules require pr-title from App 15368") {
+			t.Fatalf("live exit %d, replay exit %d, writes %v: %s", code, replay, writes, out)
 		}
 	})
+	for _, tc := range []struct {
+		name, fault string
+		edit        func(*stackStandIn)
+	}{
+		{"classic protection that requires ci refuses the run before any write", "main's classic branch protection requires status checks ci", func(s *stackStandIn) {
+			s.protection = &standProtection{http.StatusOK, map[string]any{"required_status_checks": map[string]any{"contexts": []string{"ci"}, "checks": []any{map[string]any{"context": "ci", "app_id": 15368}}}}}
+		}},
+		{"classic protection the token cannot read refuses the run before any write", "main's classic branch protection is unreadable: HTTP 403", func(s *stackStandIn) {
+			s.protection = &standProtection{http.StatusForbidden, map[string]string{"message": "Resource not accessible by integration"}}
+		}},
+		{"a required workflow refuses the run before any write", "main's rules hold a workflows rule (ruleset 28951581)", func(s *stackStandIn) {
+			rules := readFixture[map[string]any](s.t, "github-stack", "pass")["main_rules"].([]any)
+			s.rules = append(rules, map[string]any{"type": "workflows", "ruleset_id": 28951581, "parameters": map[string]any{"workflows": []any{map[string]any{"path": ".github/workflows/ci.yaml", "repository_id": 4242}}}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStackStandIn(t)
+			tc.edit(s)
+			code, out, replay := runStackAgainst(t, s)
+			writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+			if code != 3 || replay != 3 || len(writes) != 0 || !strings.Contains(out, tc.fault) {
+				t.Fatalf("live exit %d, replay exit %d, writes %v: %s", code, replay, writes, out)
+			}
+		})
+	}
 	t.Run("GitHub refusing a moved head with HTTP 409 passes, and leaves merge-bot failure on its heads", func(t *testing.T) {
 		s := newStackStandIn(t)
 		s.conflictMovedHead = true

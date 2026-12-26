@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,7 +48,7 @@ import (
 )
 
 func architect() api.SpawnRequest {
-	return api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}
+	return api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}
 }
 
 func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
@@ -261,7 +264,7 @@ func TestAnOwnersLaunchReadsThePlanGuidanceCopy(t *testing.T) {
 	}
 
 	owner := lastLaunch(t, rt, d.spawn(architect()))
-	worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+	worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, OldPrompt: "Wait."}))
 
 	if want := filepath.Join(cfg.StateDir, "plan-guidance.md"); owner.Prompt.PlanGuidancePath != want {
 		t.Errorf("the architect's launch reads the plan guidance from %q, want boot's copy %q", owner.Prompt.PlanGuidancePath, want)
@@ -309,7 +312,7 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
-			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, OldPrompt: "Wait."}))
 			for kind, spec := range map[string]runtime.SpawnSpec{"root": root, "worker": worker} {
 				got, carried := spec.Secrets["NATS_NKEY_SEED"]
 				if carried != (tc.want != "") || got != tc.want {
@@ -849,7 +852,7 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 		return c.State == "launch_uncertain" && c.Locator == nil
 	})
 	status, body = d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
-		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, Prompt: "Retry the launch.",
+		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, OldPrompt: "Retry the launch.",
 	}, true)
 	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
 		t.Fatalf("operator spawn while the old pane is uncertain = %d %s, want a named 409", status, body)
@@ -870,7 +873,7 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 		t.Fatalf("claim after a second failed boot reconciliation = %+v, want persisted launch_uncertain with no locator", c)
 	}
 	status, body = restarted.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
-		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, Prompt: "Retry the launch.",
+		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, OldPrompt: "Retry the launch.",
 	}, true)
 	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
 		t.Fatalf("operator spawn after a second failed reconciliation = %d %s, want a named 409", status, body)
@@ -1486,7 +1489,7 @@ func TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled(t *testin
 	t.Cleanup(held.open)
 	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_tester", Generation: 3}, "")
+		Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_tester", Generation: 3})
 	if err != nil {
 		t.Fatalf("create the tester's claim: %v", err)
 	}
@@ -1552,3 +1555,128 @@ func (s *heldStepStore) PutClaimStep(ctx context.Context, token claim.Token, ste
 }
 
 func (s *heldStepStore) open() { s.opened.Do(func() { close(s.release) }) }
+
+func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	rt := fake.NewRuntime()
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+	old := "You have no work to do. Reply ready and wait."
+	spawn := func(issue string, prompt *string) (http.Header, []byte) {
+		t.Helper()
+		body := map[string]string{"tree": issue, "issue": issue, "role": string(claim.RoleArchitect)}
+		if prompt != nil {
+			body["prompt"] = *prompt
+		}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, d.base+"/legion/v1/operator/claims", bytes.NewReader(encoded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+		response, err := d.client.Do(req)
+		if err != nil {
+			t.Fatalf("spawn %s: %v", issue, err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read the answer to the spawn of %s: %v", issue, err)
+		}
+		if response.StatusCode != http.StatusCreated {
+			t.Fatalf("spawn of %s with prompt %v = %d %s, want 201", issue, prompt, response.StatusCode, answer)
+		}
+		return response.Header, answer
+	}
+	keys := func(answer []byte) []string {
+		t.Helper()
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(answer, &fields); err != nil {
+			t.Fatalf("decode the answer %s: %v", answer, err)
+		}
+		return slices.Sorted(maps.Keys(fields))
+	}
+
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	override := filepath.Join(cfg.StateDir, "prompts", string(seeded)+".md")
+	if err := os.MkdirAll(filepath.Dir(override), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(override, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	header, answer := spawn("LEGION-1", &old)
+	if note := header.Get(api.PromptNotReadHeader); !strings.Contains(note, "composes") {
+		t.Errorf("the answer's %s = %q, want it to say the daemon composes the role prompt", api.PromptNotReadHeader, note)
+	}
+	before := []string{"budgets", "compacting", "failure", "forgottenSession", "forgottenSessionFile", "generation",
+		"issue", "lastDeathAt", "lastDeathCause", "lastReady", "lastStartFailure", "lastStartFailureAt", "lastTurnEnd",
+		"lastTurnStart", "launchProfile", "leakCheckCause", "locator", "pending", "phaseNotRestarted", "pluginContract",
+		"processGone", "role", "session", "sessionFile", "state", "step", "suspendedBy", "suspensionHeld",
+		"suspensionHeldBy", "token", "tree", "uncertainStreak", "updateHead", "updateRound"}
+	var spawned api.OperatorClaim
+	strict := json.NewDecoder(bytes.NewReader(answer))
+	strict.DisallowUnknownFields()
+	if err := strict.Decode(&spawned); err != nil {
+		t.Fatalf("a strict reader of the operator's claim answer refuses the answer to the old client's spawn %s: %v", answer, err)
+	}
+	for _, key := range keys(answer) {
+		if !slices.Contains(before, key) {
+			t.Errorf("the old client's spawn answered the key %q, which its own reader does not know: a key it does not know fails it after its claim launched; it knows %q",
+				key, before)
+		}
+	}
+	plainHeader, plain := spawn("LEGION-2", nil)
+	if note := plainHeader.Get(api.PromptNotReadHeader); note != "" {
+		t.Errorf("a spawn with no prompt answered %s = %q, want none", api.PromptNotReadHeader, note)
+	}
+	if got, want := keys(answer), keys(plain); !slices.Equal(got, want) {
+		t.Errorf("the old client's spawn answered the keys %q, want a spawn's with no prompt, %q", got, want)
+	}
+	empty := ""
+	emptyHeader, emptyAnswer := spawn("LEGION-3", &empty)
+	if note := emptyHeader.Get(api.PromptNotReadHeader); note != "" {
+		t.Errorf("a spawn whose prompt is empty answered %s = %q, want none: the daemon read nothing to tell of", api.PromptNotReadHeader, note)
+	}
+	if got, want := keys(emptyAnswer), keys(plain); !slices.Equal(got, want) {
+		t.Errorf("the spawn with an empty prompt answered the keys %q, want a spawn's with no prompt, %q", got, want)
+	}
+	spec := lastLaunch(t, rt, spawned.Token)
+	if want := composedRootArchitect(t, cfg.StateDir); !slices.Equal(spec.Prompt.RolePromptPaths, want) {
+		t.Errorf("role prompts = %q, want the root architect's composed parts, %q", spec.Prompt.RolePromptPaths, want)
+	}
+	for _, path := range spec.Prompt.RolePromptPaths {
+		if text, err := os.ReadFile(path); err != nil || strings.Contains(string(text), old) {
+			t.Errorf("role prompt part %s holds the request's prompt or cannot be read: %v", path, err)
+		}
+	}
+}
+
+func composedRootArchitect(t *testing.T, stateDir string) []string {
+	t.Helper()
+	shipped := t.TempDir()
+	composer, err := prompts.New(shipped)
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	composed, err := composer.Compose(claim.RoleArchitect, true)
+	if err != nil {
+		t.Fatalf("compose the root architect's prompt: %v", err)
+	}
+	paths := make([]string, len(composed.RolePromptPaths))
+	for i, path := range composed.RolePromptPaths {
+		paths[i] = filepath.Join(stateDir, strings.TrimPrefix(path, shipped))
+	}
+	return paths
+}

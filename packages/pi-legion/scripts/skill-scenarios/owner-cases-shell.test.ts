@@ -17,7 +17,7 @@ import {
   useOwnerCaseRig,
 } from "./owner-cases-rig-fixtures";
 import { StagedCase } from "./rebuild-case";
-import { OWNER_CASES } from "./run-names";
+import { OWNER_CASES } from "./run-names/run-names";
 import { sha256 } from "./scored-run-fixtures";
 import { LaunchRequest } from "./scored-runs-contracts";
 import { rowWithLimit, SCRIPT_RUN } from "./test-limit";

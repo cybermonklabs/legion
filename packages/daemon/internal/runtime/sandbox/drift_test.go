@@ -3,6 +3,8 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -968,6 +970,178 @@ func TestTheLaunchAfterAReplacementProvisionsAPodOnTheConfiguredAccount(t *testi
 	}
 	if drifted := driftOf(t, g, r2, resumed); len(drifted) > 0 {
 		t.Fatalf("the pod the launch provisioned has drifted: %q", drifted)
+	}
+}
+
+type replacementTaskStore struct {
+	*fakeStore
+	branches []string
+}
+
+func (s *replacementTaskStore) RunningTaskBranches(_ context.Context, project, issue string) ([]string, error) {
+	if project != testProject || issue != testTree {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.branches), nil
+}
+
+func TestTheLaunchAfterAReplacementRestoresTheTestersTaskCopy(t *testing.T) {
+	t.Parallel()
+	checkReplacementTaskCopy(t, workerSpec(t), ".sdk", "sdk.txt", ".awaiting-push")
+}
+
+func TestTheLaunchAfterAReplacementRestoresTheReviewersTaskCopy(t *testing.T) {
+	t.Parallel()
+	checkReplacementTaskCopy(t, testSpec(t, otherToken, claim.RoleReviewer, testTree), ".docs.2", "docs.txt", ".waiting-for-push")
+}
+
+func TestTheLaunchAfterAReplacementPassesBothRunningBranchesToWorkspaceInit(t *testing.T) {
+	t.Parallel()
+	store := &replacementTaskStore{fakeStore: newFakeStore()}
+	g := newRig(t, nil, withOptions(func(o *Options) { o.Store = store }))
+	spec := workerSpec(t)
+	original := g.spawn(spec)
+
+	issueBranch := "legion/" + testTree
+	store.mu.Lock()
+	store.branches = []string{issueBranch + ".docs.2", issueBranch + ".sdk"}
+	store.mu.Unlock()
+
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &original}, stillDue); err != nil {
+		t.Fatalf("ReplacePod: %v", err)
+	}
+	replacement := g.relaunchOnNewPod(original, &spec)
+	pod := g.pod(original.Sandbox.Name)
+	if pod == nil || string(pod.UID) != replacement.Sandbox.PodUID {
+		t.Fatalf("the replacement launch recorded pod %s, got %+v", replacement.Sandbox.PodUID, pod)
+	}
+	at := slices.IndexFunc(pod.Spec.InitContainers, func(c corev1.Container) bool {
+		return c.Name == "workspace-init"
+	})
+	if at < 0 {
+		t.Fatal("the replacement pod has no workspace-init container")
+	}
+	const want = "legion/LEGION-208.docs.2\nlegion/LEGION-208.sdk"
+	if got := envOf(pod.Spec.InitContainers[at])["LEGION_WORKSPACE_TASK_BRANCHES"]; got != want {
+		t.Errorf("replacement workspace-init gets running task branches %q, want %q", got, want)
+	}
+}
+
+func checkReplacementTaskCopy(t *testing.T, spec runtime.SpawnSpec, suffix, file, unpublishedSuffix string) {
+	t.Helper()
+	store := &replacementTaskStore{fakeStore: newFakeStore()}
+	g := newRig(t, nil, withOptions(func(o *Options) { o.Store = store }))
+	local := newInitRigOf(t, buildLegion(t), goldenOptions())
+	agent := local.agent()
+	git, jj := filepath.Join(local.bin, "git"), filepath.Join(local.bin, "jj")
+	seed, origin := filepath.Join(local.root, "seed"), local.github.remote
+	publish := func(branch, file string) string {
+		t.Helper()
+		agent.Run(seed, git, "checkout", "--quiet", "--detach", "main")
+		writeFile(t, filepath.Join(seed, file), file+"\n")
+		agent.Run(seed, git, "add", "--", file)
+		agent.Run(seed, git, "-c", "user.name=Legion test", "-c", "user.email=legion-test@example.invalid", "commit", "--quiet", "-m", file)
+		agent.Run(seed, git, "push", "--quiet", origin, "HEAD:refs/heads/"+branch)
+		return agent.Run(seed, git, "--git-dir="+origin, "rev-parse", "refs/heads/"+branch)
+	}
+	standing := func(dir string) string {
+		t.Helper()
+		return strings.TrimSpace(agent.Out(dir, jj, "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
+	}
+
+	issueBranch := "legion/" + testTree
+	issueHead := publish(issueBranch, "issue.txt")
+	originalLoc := g.spawn(spec)
+	name := originalLoc.Sandbox.Name
+	original, err := local.create(g.pod(name).Spec)
+	if err != nil {
+		t.Fatalf("allocate the original pod's disk: %v", err)
+	}
+
+	taskBranch := issueBranch + suffix
+	taskHead := publish(taskBranch, file)
+	publish(issueBranch+".finished", "finished.txt")
+	branches := []string{taskBranch, issueBranch + unpublishedSuffix}
+	slices.Sort(branches)
+	store.mu.Lock()
+	store.branches = branches
+	store.mu.Unlock()
+
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &originalLoc}, stillDue); err != nil {
+		t.Fatalf("ReplacePod: %v", err)
+	}
+	local.delete(original)
+	g.autoStart.Store(false)
+	g.commandsMu.Lock()
+	clear(g.wanted)
+	g.commandsMu.Unlock()
+	spec = nextGeneration(spec, spec.Generation+1)
+	spec.ResumeSessionFile = resumeSession
+	type resumeResult struct {
+		loc runtime.Locator
+		err error
+	}
+	resumed := make(chan resumeResult, 1)
+	go func() {
+		loc, err := g.r.Resume(g.ctx, &originalLoc, spec)
+		resumed <- resumeResult{loc: loc, err: err}
+	}()
+	g.pendingPod(name, initializing)
+	pod := g.pod(name)
+	if string(pod.UID) == originalLoc.Sandbox.PodUID {
+		t.Fatalf("the launch is still using the original pod %s", pod.UID)
+	}
+	replacement, err := local.start(pod.Spec)
+	if err != nil {
+		t.Fatalf("run the replacement pod's workspace init: %v", err)
+	}
+	issue := replacement.workspace(testTree)
+	listed := agent.Out(issue, git, "worktree", "list", "--porcelain", "-z")
+	locked := make(map[string]bool)
+	for block := range strings.SplitSeq(listed, "\x00\x00") {
+		line, fields, _ := strings.Cut(block, "\x00")
+		if dir, ok := strings.CutPrefix(line, "worktree "); ok {
+			locked[dir] = slices.ContainsFunc(strings.Split(fields, "\x00"), func(field string) bool {
+				return field == "locked" || strings.HasPrefix(field, "locked ")
+			})
+		}
+	}
+	for _, copy := range []struct{ dir, file, head string }{
+		{issue, "issue.txt", issueHead},
+		{issue + suffix, file, taskHead},
+	} {
+		if _, err := os.Stat(copy.dir); err != nil {
+			t.Errorf("replacement init did not restore working copy %s: %v", copy.dir, err)
+			continue
+		}
+		if err := fileHolds(filepath.Join(copy.dir, copy.file), copy.file+"\n"); err != nil {
+			t.Errorf("replacement checkout: %v", err)
+		}
+		marker := filepath.Join(copy.dir, ".jj", "legion-created")
+		if info, err := os.Stat(marker); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("replacement working copy has no creation marker at %s: info %v, error %v", marker, info, err)
+		}
+		top := agent.Run(copy.dir, git, "rev-parse", "--show-toplevel")
+		if !locked[top] {
+			t.Errorf("replacement working copy %s is missing a locked Git worktree in %q", copy.dir, listed)
+		}
+		if got := standing(copy.dir); got != copy.head {
+			t.Errorf("handoff from %s reads @- as %s, want the published branch head %s", copy.dir, got, copy.head)
+		}
+	}
+	if _, err := os.Stat(issue + ".finished"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("replacement init left a working copy for the finished task: stat error %v", err)
+	}
+	if _, err := os.Stat(issue + unpublishedSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("replacement init left a working copy for the unpublished task: stat error %v", err)
+	}
+	g.update(pod, func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
+	g.connect(spec.Claim)
+	got := testwait.Receive(t, string(spec.Role)+" resume after workspace init", resumed)
+	if got.err != nil || got.loc.Sandbox == nil || got.loc.Sandbox.PodUID != string(pod.UID) {
+		t.Fatalf("the %s resumed as %+v, error %v, want the replacement pod %s", spec.Role, got.loc, got.err, pod.UID)
 	}
 }
 

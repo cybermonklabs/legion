@@ -26,7 +26,7 @@ func TestTheDaemonReadsAStepsAgentFromItsClaimsMachine(t *testing.T) {
 	supervised := func(token claim.Token, role claim.Role, session string, generation uint64) *supervise.Machine {
 		t.Helper()
 		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-			Role: role, State: supervise.StateWorking, Session: session, Generation: generation}, "")
+			Role: role, State: supervise.StateWorking, Session: session, Generation: generation})
 		if err != nil {
 			t.Fatalf("create the %s's claim: %v", role, err)
 		}
@@ -79,7 +79,7 @@ func TestAnAnswerWithNoModelLeavesTheStepWithNone(t *testing.T) {
 	planner := mustClaimToken(t, "LEGION-208", claim.RolePlanner)
 	const generation = 3
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RolePlanner, State: supervise.StateWorking, Session: "ses_planner", Generation: generation}, "")
+		Role: claim.RolePlanner, State: supervise.StateWorking, Session: "ses_planner", Generation: generation})
 	if err != nil {
 		t.Fatalf("create the planner's claim: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestAStepsAgentLeavesOutTextOutsideTheForm(t *testing.T) {
 			issue := fmt.Sprintf("LEGION-%d", 300+i)
 			planner := mustClaimToken(t, issue, claim.RolePlanner)
 			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-				Role: claim.RolePlanner, State: supervise.StateWorking, Session: tc.session, Generation: generation}, "")
+				Role: claim.RolePlanner, State: supervise.StateWorking, Session: tc.session, Generation: generation})
 			if err != nil {
 				t.Fatalf("create the planner's claim: %v", err)
 			}

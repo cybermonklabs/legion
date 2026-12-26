@@ -191,10 +191,9 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 		}
 		settleOnce(t, j.f.pool, j.f.engine, j.key)
 		x = tasksOf(t, j.f.pool, j.f.engine, j.key)["x"]
-		attempts := joinRowAttempts(t, j.f.pool, j.key, "x")
-		if x.StepWait != record.StepWaitNone || x.JoinAttempt != 1 || x.JoinedHead != "" || x.JoinedInputs["a"] != j.a1 ||
-			len(attempts) != 0 || len(reviewerStarts(t, j)) != 1 {
-			t.Errorf("after settling X's saved start: X = %+v, branch rows %v; want one reviewer start at attempt 1 with A pinned and no proved head or branch rows", x, attempts)
+		if x.State != record.TaskRunning || x.Place != stepPlace(1) || x.JoinAttempt != 1 || len(joinRowAttempts(t, j.f.pool, j.key, "x")) != 0 ||
+			len(reviewerStarts(t, j)) != 1 {
+			t.Errorf("after settling X's saved start: X = %+v; want it running at step 1 with the one start its saved start resumes: the upgrade preserves a task that began", x)
 		}
 	})
 }
@@ -225,13 +224,13 @@ func reviewerStarts(t *testing.T, j firstJoin) []string {
 
 func TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart(t *testing.T) {
 	t.Parallel()
-	t.Run("control: the first join's end tells the kept reason", func(t *testing.T) {
+	t.Run("control: a rejoin with no kept reason tells none", func(t *testing.T) {
 		t.Parallel()
 		j := newFirstJoin(t, "")
-		keepStartReason(t, j)
-		settleOnce(t, j.f.pool, j.f.engine, j.key)
-		if texts := reviewerStarts(t, j); len(texts) != 1 || !strings.Contains(texts[0], keptStartReason) {
-			t.Fatalf("control: X's reviewer starts %q; want one start telling %q", texts, keptStartReason)
+		j.sentBack(t, j.requestChanges(t, false))
+		j.passAAgain(t)
+		if texts := reviewerStarts(t, j); len(texts) != 1 || strings.Contains(texts[0], keptStartReason) {
+			t.Fatalf("control: X's reviewer starts %q; want one start that does not tell %q", texts, keptStartReason)
 		}
 	})
 	t.Run("the rejoin before X's first join keeps its first start", func(t *testing.T) {

@@ -1,18 +1,35 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 
 import { ApiError, apiErrorMessage } from "../../api/client";
+import { anyPendingMutation, useKeyedMutationState } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
+import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
+import { heldChoice } from "../../components/held-press";
 import { checkboxAccent } from "../../theme/classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import {
   disablePush,
   enablePush,
+  type PushDevice,
   permissionRefused,
   pushConfigQuery,
   pushDeviceQuery,
   pushUnsupportedReason,
 } from "./browser-push";
+
+type PushTurnPress = {
+  readonly login: string;
+  readonly current: PushDevice;
+  readonly writeOut: () => void;
+} & (
+  | { readonly turn: "on"; readonly key: string }
+  | {
+      readonly turn: "off";
+      readonly registration: ServiceWorkerRegistration;
+      readonly subscription: PushSubscription;
+    }
+);
 
 export function PhoneNotifications(): ReactNode {
   const queries = useQueryClient();
@@ -20,7 +37,27 @@ export function PhoneNotifications(): ReactNode {
   const config = useQuery({ ...pushConfigQuery(), enabled: login !== undefined });
   const deviceQuery = pushDeviceQuery(login ?? "");
   const device = useQuery({ ...deviceQuery, enabled: login !== undefined });
-  const [changing, setChanging] = useState(false);
+  const changing = { exact: true, mutationKey: deviceQuery.queryKey };
+  const running = useKeyedMutationState({
+    filters: { ...changing, status: "pending" },
+    select: (mutation) => (mutation.state.variables as PushTurnPress | undefined)?.turn,
+  }).at(-1);
+  const turnChange = useMutation({
+    mutationKey: deviceQuery.queryKey,
+    networkMode: "always",
+    retry: false,
+    mutationFn: (press: PushTurnPress) =>
+      press.turn === "off"
+        ? disablePush(press.registration, press.subscription, press.login)
+        : enablePush(press.key, press.login),
+    onError: (error, press) => {
+      queries.setQueryData(pushDeviceQuery(press.login).queryKey, { ...press.current, error });
+    },
+    onSuccess: (next, press) => {
+      queries.setQueryData(pushDeviceQuery(press.login).queryKey, next);
+    },
+    onSettled: (_next, _error, press) => press.writeOut(),
+  });
   const failure = device.data?.error;
   if (
     login === undefined ||
@@ -36,8 +73,9 @@ export function PhoneNotifications(): ReactNode {
   const current = device.data;
   const unsupported = pushUnsupportedReason();
   const on = current?.on ?? false;
-  const held = changing || unsupported !== undefined || !key || !current;
-  let reason = unsupported;
+  const held = running !== undefined || unsupported !== undefined || !key || !current;
+  let reason =
+    running === undefined ? unsupported : running === "on" ? "Turning on…" : "Turning off…";
   if (reason === undefined) {
     if (failure instanceof Error) {
       reason = failure.message;
@@ -57,26 +95,28 @@ export function PhoneNotifications(): ReactNode {
         Phone notifications
       </h2>
       <label className={`mt-3 flex items-center gap-2 text-sm font-medium ${textPrimaryOnCanvas}`}>
+        {/* biome-ignore lint/plugin: a native checkbox input; the shared design's migration replaces it */}
         <input
           aria-describedby={reason ? "phone-notifications-status" : undefined}
-          aria-disabled={held || undefined}
           checked={on}
           className={`size-4 shrink-0 rounded-xs refused:opacity-50 ${checkboxAccent}`}
-          onChange={async () => {
-            if (held || !key || !current) return;
-            setChanging(true);
-            try {
-              const next =
-                on && current.subscription && current.registration
-                  ? await disablePush(current.registration, current.subscription, login)
-                  : await enablePush(key, login);
-              queries.setQueryData(deviceQuery.queryKey, next);
-            } catch (error) {
-              queries.setQueryData(deviceQuery.queryKey, { ...current, error });
-            } finally {
-              setChanging(false);
-            }
-          }}
+          {...heldChoice(held, () => {
+            if (!key || !current) return;
+            if (anyPendingMutation(queries, changing)) return;
+            const writeOut = pressWriteOut(pressOfWrite());
+            turnChange.mutate(
+              on && current.subscription && current.registration
+                ? {
+                    turn: "off",
+                    registration: current.registration,
+                    subscription: current.subscription,
+                    login,
+                    current,
+                    writeOut,
+                  }
+                : { turn: "on", key, login, current, writeOut }
+            );
+          })}
           type="checkbox"
         />
         Notify me on this device

@@ -858,6 +858,27 @@ test("an armed press whose write is held hands the focus on when the write lands
   expect(landed).toEqual({ "a hold on what answers it": "Three", "its control held": "Three" });
 });
 
+test("an armed press whose landing's redraw has settled leaves the focus on the page when another writer then takes the landing away", async () => {
+  const landed = await inMain([], async (main) => {
+    const line = armedLineIn(main, { labels: LINE });
+    try {
+      clickPress(line.button("Two"));
+      const answered = holdHandOff();
+      for (const _ of [0, 1, 2]) await frameAndTasks();
+      line.redraw({ labels: ["One", "Three"] });
+      answered();
+      const handedTo = landing();
+      for (const _ of [0, 1, 2]) await frameAndTasks();
+      line.redraw({ labels: ["One"] });
+      await frameAndTasks();
+      return { after: landing(), handedTo };
+    } finally {
+      line.remove();
+    }
+  });
+  expect(landed).toEqual({ after: "the page", handedTo: "Three" });
+});
+
 const HELD_READ = ["issues"] as const;
 
 function underClient(): (props: { children: ReactNode }) => ReactNode {

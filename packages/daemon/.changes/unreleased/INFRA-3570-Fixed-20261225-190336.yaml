@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A daemon whose legion.yaml still carries the retired `roles` key starts, and warns once that it
+  ignores the key and defines no role from it. Before, the config check and the start both failed
+  while the key was there at all, empty or null included, so a deployment had to edit the file
+  before it could run the release that replaced the setting.
+time: 2026-12-25T19:03:36Z
+custom:
+    Issue: INFRA-3570

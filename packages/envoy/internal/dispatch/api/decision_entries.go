@@ -62,6 +62,7 @@ type decisionEntry struct {
 	Shaped         []model.DecisionLink `json:"shaped"`
 	FromAsk        []string             `json:"from_ask"`
 	Readings       []decisionReading    `json:"readings"`
+	model.NamedDocument
 
 	openedAt time.Time
 }
@@ -194,7 +195,8 @@ func decisionEntriesSQL(scope string) string {
 		        where part.asserted
 		          and not exists (select 1 from artifacts reading_document
 		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
-		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null))
+		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null)),
+		       ` + refs.ScopeColumn("ask", "q.id", "$2") + `
 		from members m
 		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
 		left join lateral (
@@ -242,9 +244,10 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		var issueKey, session *string
 		var primary bool
 		var facts, readings []byte
+		var scope *string
 		if err := rows.Scan(&entry.Node.Kind, &entry.Node.ID, &entry.State, &question, &options, &urgency, &multiple, &opened, &askBlock,
 			&document, &artifactID, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary, &holds,
-			&facts, &readings); err != nil {
+			&facts, &readings, &scope); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read a decision of %s: %w", key, err)
 		}
@@ -264,6 +267,7 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		}
 		if entry.Node.Kind == graphstore.KindAsk {
 			entry.Kind, entry.Question, entry.Urgency, entry.Multiple = "person", question, urgency, multiple
+			entry.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 			if opened != nil {
 				entry.openedAt = *opened
 			}
@@ -397,6 +401,7 @@ func compatDecision(entry decisionEntry, decision displaymodel.Decision) display
 	if entry.Node.Kind == refs.BlockNodeKind && entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindPerson && decision.Kept == nil {
 		decision.Kind = "person"
 	}
+	decision.NamedDocument = entry.NamedDocument
 	return decision
 }
 

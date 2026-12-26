@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // post-fix passing evidence. The walk uses a stored plan and the live gate, handoff and review routes.
@@ -258,17 +260,52 @@ func (r *tasksRig) seedLegacyTasksPlan(p tasksPlan) {
 	v := record.PlanVersion{Issue: r.key, Generation: 1, Version: 1, ArtifactID: strings.ToLower(artifact),
 		Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	if err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPlan(ctx, tx, v, tasks, record.NameAgents(nil, nil, nil, steps))
+		if err := r.records.PutPlan(ctx, tx, v, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		return r.seedEarlierReaderRuns(ctx, tx)
 	}); err != nil {
 		r.t.Fatalf("store legacy plan of %s: %v", r.key, err)
 	}
+}
+
+func (r *tasksRig) seedEarlierReaderRuns(ctx context.Context, tx pgx.Tx) error {
+	stored, err := r.records.Plan(ctx, tx, r.key, 1)
+	if err != nil {
+		return err
+	}
+	at := time.Now().UTC().Add(-time.Hour)
+	for _, task := range stored.Tasks {
+		steps := stored.Steps[task.Task]
+		if len(steps) == 0 || slices.ContainsFunc(steps, func(s record.PlanStep) bool { return s.Role == string(claim.RoleImplementer) }) {
+			continue
+		}
+		token, err := claim.AgentToken(r.project, r.key, steps[0].AgentName())
+		if err != nil {
+			return err
+		}
+		id := task.Task
+		run, err := r.records.StartRun(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{Claim: token, StartedAt: at,
+			Entry: record.RunEntry{Entry: 1, Task: "An earlier run of task " + id + "."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()), Task: id, Kind: record.PlaceStep,
+					Step: 1, Role: steps[0].Role, Agent: string(token), Generation: 1, StartedAt: &at}
+			}})
+		if err != nil {
+			return err
+		}
+		if _, _, err := r.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *tasksRig) requirePublishedFirstTesterPass(task, head string) {
 	r.t.Helper()
 	var originalStep string
 	if err := r.st.Pool().QueryRow(r.t.Context(), `select record->>'id' from step_starts
-		where issue = $1 and task = 'c' and kind = 'step' and place = 1 and starts = 1`, r.key).Scan(&originalStep); err != nil || originalStep == "" {
+		where issue = $1 and task = 'c' and kind = 'step' and place = 1 and starts = 2`, r.key).Scan(&originalStep); err != nil || originalStep == "" {
 		r.t.Fatalf("read C's original tester's step record: %q (%v)", originalStep, err)
 	}
 	type attestation struct {

@@ -1,0 +1,5 @@
+kind: Added
+body: 'A broker profile can give a person''s direct Slack login or Google login a second name with "loginAlias": true. The second name uses the same stored credential and policy, and the original name remains available.'
+time: 2026-12-24T23:37:22Z
+custom:
+  Issue: INFRA-9191

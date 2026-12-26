@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  A daemon restart no longer applies again every `check.state_changed` event its live consumer
+  applied since the last boot. Only the boot's catch-up of check states raised
+  `issues.check_states_seq`, so each boot read every state event since the last finished catch-up
+  and applied each one again as one exclusive fact, and a project with a long run behind it stayed
+  not Ready for tens of minutes while it did. Three changes:
+  - The fact that applies a state event raises the cursor to that event's sequence in the same
+    transaction, when every earlier state event of the issue is applied: Dispatch numbers an
+    issue's state events 1, 2, 3 (`serial`), and the new column `issues.check_states_serial`
+    (migration `20261224064840_check_states_serial`) holds the highest serial at and below which
+    every one is applied. An event the live consumer never received leaves the cursor below it. An
+    event it applied after a later one (a nak and a redelivery) raises the cursor to itself only,
+    and the issue's later live state events raise nothing until a boot's catch-up records a serial
+    again.
+  - The boot's catch-up submits no fact for a state event whose set of checks and check state the
+    daemon already holds at that event's sequence or a later one: applying it would change no row,
+    since the store keeps the newer row. It moves the cursor past such an event, and records its
+    serial, in the commit of the page's cursor, unless an earlier state event of its read failed.
+    So a boot applies only the state events whose rows it does not hold yet, the first boot of this
+    release included.
+  - One issue's page that runs past its deadline no longer cancels the other issues' readers: they
+    finish reading their logs in the same attempt, and the attempt then ends with the same
+    transient error, so the boot's readiness reads that issue again.
+time: 2026-12-24T07:05:15Z
+custom:
+    Issue: INFRA-3570
