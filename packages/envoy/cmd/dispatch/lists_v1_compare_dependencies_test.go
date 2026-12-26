@@ -612,8 +612,14 @@ func assertV1SameReferences(t *testing.T, cell v1SameCell, body []byte) {
 	seen := make(map[string]bool, len(answer.Edges))
 	for _, edge := range answer.Edges {
 		other, kind := edge.Node.ID, edge.Node.Kind
-		if kind == "comment_block" && edge.Node.Parent != nil {
-			other, kind = edge.Node.Parent.ID, edge.Node.Parent.Kind
+		if d.referenceDirection == "in" {
+			parent := edge.Node.Parent
+			if kind != "block" || parent == nil || parent.Kind != "comment" || edge.Node.BlockID == "" ||
+				edge.Node.ID != "comment/"+parent.ID+"#"+edge.Node.BlockID {
+				t.Errorf("%s: incoming mention has an invalid comment block %+v", cell.describe(""), edge.Node)
+				continue
+			}
+			other, kind = parent.ID, parent.Kind
 		}
 		seq, held := d.referenceEdges[other]
 		wantKind := "comment"
@@ -749,7 +755,10 @@ func assertV1SameAskThread(t *testing.T, cell v1SameCell, thread v1SameAskThread
 	}) {
 		t.Errorf("%s: the actual ask thread omits reply %s", cell.describe(""), cell.subject.dependency.reply)
 	}
-	if cell.subject.key == listseed.BigIssue && len(thread.Replies) < 200 {
+	if cell.atCut && len(thread.Replies) != 1 {
+		t.Errorf("%s: the cut ask thread holds %d replies, want only the known API reply", cell.describe(""), len(thread.Replies))
+	}
+	if !cell.atCut && cell.subject.key == listseed.BigIssue && len(thread.Replies) < 200 {
 		t.Errorf("%s: the largest ask thread holds only %d replies", cell.describe(""), len(thread.Replies))
 	}
 }
