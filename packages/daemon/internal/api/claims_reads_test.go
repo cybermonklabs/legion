@@ -335,8 +335,8 @@ func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 	seedClaims(t, h, pgplan.ClaimsFixture, pgplan.PoisonClaims)
 	for _, spawn := range []SpawnRequest{
 		spawnBody(),
-		{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."},
-		{Tree: "LEGION-300", Issue: "LEGION-300", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."},
+		{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."},
+		{Tree: "LEGION-300", Issue: "LEGION-300", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."},
 	} {
 		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawn); recorder.Code != http.StatusCreated {
 			t.Fatalf("spawn %s %s = %d; body %s", spawn.Issue, spawn.Role, recorder.Code, recorder.Body)

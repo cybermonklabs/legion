@@ -172,7 +172,7 @@ func queuedImplementer(t *testing.T, sup *supervisor, issue record.Issue) (*supe
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateQueued, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
+		State: supervise.StateQueued, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1094,6 +1094,10 @@ func newLookRetirement(t *testing.T) *lookRetirement {
 	putOutboxIssue(t, pool, records, root)
 	check := openCheck(root, "a1b2c3d4")
 	check.Role = claim.RoleTester
+	// The look is served and the check recorded: an over tester has no open obligation, because an
+	// open production check keeps its checker a live claim (migrations/20261225235304_claims_over).
+	closed := check.OpenedAt.Add(time.Minute)
+	check.LookOpen, check.ClosedAt, check.Outcome = false, &closed, record.CheckRecorded
 	putProductionCheck(t, pool, records, check)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	answers := &workflowRuntime{pool: pool, records: records}
@@ -1124,7 +1128,7 @@ func (r *lookRetirement) claimIn(state supervise.ClaimState, pending *supervise.
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: r.token, Incarnation: "4242:77", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 	}
-	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c, "")
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c)
 	if err != nil {
 		r.t.Fatalf("create the tester's claim %s: %v", state, err)
 	}
@@ -1235,7 +1239,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 	t.Run("a send in flight waits", func(t *testing.T) {
 		r := newLookRetirement(t)
 		machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
-			Role: claim.RoleTester, State: supervise.StateQueued}, "")
+			Role: claim.RoleTester, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatalf("create the tester's claim: %v", err)
 		}

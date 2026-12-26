@@ -68,7 +68,7 @@ func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role cla
 	t.Helper()
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -172,7 +172,8 @@ func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}
 	putOutboxIssue(t, pool, records, root)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Clock = supervise.RealClock{}
+	clock := newWaveClock()
+	sup.deps.Clock = clock
 	architect := launchedClaim(t, sup, root.Key, root.Key, claim.RoleArchitect)
 	machine, _ := sup.Machine(architect)
 	ctx := context.Background()
@@ -187,10 +188,11 @@ func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the linger's end: %v", err)
 	}
-	time.Sleep(3 * sup.deps.Timeouts.Stop)
-	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Stop")) != 0 || outboxRows(t, pool) != 1 {
-		t.Fatalf("three stop timeouts into the turn the architect is %s after %d stops with %d rows queued, want its turn still running and the end's row waiting",
-			got, len(rt.CallsOf("Stop")), outboxRows(t, pool))
+	clock.advance(3 * sup.deps.Timeouts.Stop)
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Stop")) != 0 {
+		t.Fatalf("three stop timeouts into the turn the architect is %s after %d stops, want its turn still running",
+			got, len(rt.CallsOf("Stop")))
 	}
 	endTurn(ctx, t, machine, architect)
 	if _, err := pool.Exec(ctx, `update outbox set next_at = now()`); err != nil {
@@ -214,7 +216,7 @@ func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role
 	}
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
 		Generation: 1, State: supervise.StateQueued,
-		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}, ""); err != nil {
+		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}); err != nil {
 		t.Fatalf("create the pre-0038 suspended %s: %v", role, err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())

@@ -358,7 +358,7 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	for role, state := range map[claim.Role]supervise.ClaimState{claim.RoleImplementer: supervise.StateQueued,
 		claim.RoleMerger: supervise.StateLaunching} {
 		c := r.claim(role, state)
-		if _, _, err := createPinnedForTest(r.t, sup, r.ctx, c, ""); err != nil {
+		if _, _, err := createPinnedForTest(r.t, sup, r.ctx, c); err != nil {
 			t.Fatalf("create the %s's machine: %v", role, err)
 		}
 	}
@@ -493,11 +493,11 @@ func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
 	}
 	held := r.pauseLegion()
 	sup, _ := r.supervisor()
-	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, r.claim(claim.RoleTester, supervise.StateQueued), ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, r.claim(claim.RoleTester, supervise.StateQueued)); err != nil {
 		t.Fatalf("create the tester's own machine: %v", err)
 	}
 	keyed.State = supervise.StateQueued
-	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, keyed, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, keyed); err != nil {
 		t.Fatalf("create the keyed machine: %v", err)
 	}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",

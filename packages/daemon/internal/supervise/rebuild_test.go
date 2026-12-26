@@ -63,6 +63,23 @@ func refuseMethod(method string) func(string, Claim) bool {
 	return func(asked string, _ Claim) bool { return asked == method }
 }
 
+func refuseAClaimWrite(t *testing.T, h *harness) {
+	t.Helper()
+	held, reread := h.pending().ID, len(h.records.of(RereadLine))
+	h.store.fail("PutClaim", checkRefusal())
+	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Uncertain, At: h.clock.Now()}}); err == nil {
+		t.Fatal("the uncertain observation's claim write was not refused")
+	}
+	h.store.fail("PutClaim", nil)
+	h.advance(testProbe)
+	if got := len(h.records.of(RereadLine)); got != reread+1 {
+		t.Fatalf("the claim was read again %d times after the refused write, want once", got-reread)
+	}
+	if p := h.pending(); p.ID != held {
+		t.Fatalf("the rebuild holds %+v, want the delivery %s it held before", p, held)
+	}
+}
+
 const refusedCall = " (refused)"
 
 func (s *refusingStore) asked(method string, c Claim) error {
@@ -369,7 +386,7 @@ var rebuildFields = map[string]string{
 	"send":                  built,
 	"helloDuringSend":       built,
 	"heldSend":              built,
-	"refusedEarly":          built,
+	"refusedEarly":          built + ", but kept for the send lastSend retains, whose acknowledgement reads it",
 	"unansweredPrompt":      built,
 	"unsaved":               built,
 	"owedWrite":             built,
@@ -387,6 +404,7 @@ var rebuildFields = map[string]string{
 	"answeredBusy":          built,
 	"waitedOut":             built,
 	"shimCopy":              built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
+	"issued":                "kept and merged with the row (restoreIssued): the live sends of other deliveries, the row's sends of its pending delivery with the marks the row holds, then the live sends the row lacks, at most maxIssuedSends",
 	"sends":                 "kept: Machine.sends, which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
 	"owedEvents":            "kept: worker events the store did not take, which the row does not hold; the next decision writes them again (writeOwedWorkerEvents)",
 	"ranTask":               built,
@@ -421,6 +439,7 @@ var rebuildFields = map[string]string{
 	"pluginRelaunch":        built,
 	"heldNames":             built,
 	"unheldDelivery":        built,
+	"staleHeldDelivery":     built + ", but for the row's own pending delivery, whose hold the gate logged and does not log again",
 	"refusalLogged":         built,
 	"unagedSession":         built,
 	"admitted":              built,
@@ -545,11 +564,20 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 		h.t.Fatalf("the refused decision asked the agent %v, want nothing", asked)
 	}
 	h.conn.SetStreaming(false)
+	h.clock.Advance(testProbe)
 	h.observe(runtime.Alive)
 	p := h.pending()
 	if asked := conn.take(); !slices.Equal(asked, []string{"get_state", "prompt " + p.ID}) {
 		h.t.Fatalf("the agent was asked %v, want its state and then the task %s", asked, p.ID)
 	}
+}
+
+type sendMemory struct {
+	staleHeldDelivery string
+}
+
+func sendMemoryOf(m *Machine) sendMemory {
+	return sendMemory{staleHeldDelivery: m.staleHeldDelivery}
 }
 
 func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
@@ -568,6 +596,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		refuse   func(method string, c Claim) bool
 		decide   func(h *harness) error
 		relaunch bool
+		memory   func(m *Machine)
 	}{
 		{
 			name: "queued: a spawn's launching write", claim: queuedClaim(),
@@ -639,6 +668,15 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, Exempt: true}) },
 		},
 		{
+			name: "idle: an operator's suspension, over the plugin gate's mark of a task the row does not hold", claim: queuedClaim(),
+			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
+			memory: func(m *Machine) {
+				m.staleHeldDelivery = "outbox:41"
+			},
+			refuse: refuseMethod("PutClaim"),
+			decide: func(h *harness) error { return h.handle(RequestStop{Claim: h.token, By: AskedByOperator}) },
+		},
+		{
 			name: "failed: a retry", claim: failed,
 			refuse: refuseMethod("AdmitClaim"),
 			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token}) },
@@ -674,11 +712,29 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			suspends := len(h.rt.CallsOf("Stop"))
 			process := h.claim().Locator
 			mark := s.mark()
-			s.refuseWhere(tc.refuse)
+			refuse := tc.refuse
+			var set, atRefusal sendMemory
+			if tc.memory != nil {
+				h.m.mu.Lock()
+				tc.memory(h.m)
+				set = sendMemoryOf(h.m)
+				h.m.mu.Unlock()
+				refuse = func(method string, c Claim) bool {
+					if !tc.refuse(method, c) {
+						return false
+					}
+					atRefusal = sendMemoryOf(h.m)
+					return true
+				}
+			}
+			s.refuseWhere(refuse)
 			if err := tc.decide(h); !errors.Is(err, s.err) {
 				t.Fatalf("the decision returned %v, want the store's refusal", err)
 			}
 			s.wantOneRefusalLast(t, mark, "")
+			if tc.memory != nil && atRefusal != set {
+				t.Fatalf("control: memory held %+v of the task's sends at the refused write, want %+v as the row set it", atRefusal, set)
+			}
 			h.wantBuiltAsAtStart(tc.relaunch)
 			h.wantMemoryIsTheRow()
 			if tc.relaunch {

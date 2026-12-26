@@ -772,9 +772,16 @@ const (
 )
 
 const deliveryPluginContractFloorVersion = 20261223101324
-const startPluginContractFloorVersion = 20261225052004
+const startPluginContractFloorVersion = 20261226022227
 
 const coreAgentWaitVersion = 20261217084907
+
+const (
+	endedUnmergedVersion = 20261224115612
+	verifyingOverVersion = 20261224115613
+)
+
+const carriedTaskAttestationsVersion = 20261224115614
 
 var answerRecordVersions = []int{
 	20261202073000, 20261202073001, 20261202073002, 20261202073003,

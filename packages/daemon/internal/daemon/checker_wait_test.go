@@ -1,12 +1,16 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	nats "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -23,6 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -371,6 +379,241 @@ func checkerWaitSend(t *testing.T, r *idleWakeRig, d *scratchDispatch, issue idl
 	if status != http.StatusOK && status != http.StatusAccepted {
 		t.Fatalf("%s message = %d %s", route, status, body)
 	}
+}
+
+const idleRigCopyHold = 9 * time.Second
+
+const idleRigHoldBound = time.Minute
+
+func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, message string) func() (waited bool) {
+	t.Helper()
+	conn := testnats.Connect(t, r.natsURL)
+	answers, err := conn.SubscribeSync("$JS.ACK.ENVOY_NOTIFICATIONS.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	advisories, err := conn.SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED.ENVOY_NOTIFICATIONS.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wakes, err := conn.SubscribeSync("notifications.legion.wake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = answers.Unsubscribe()
+		_ = advisories.Unsubscribe()
+		_ = wakes.Unsubscribe()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Remaining(t))
+	t.Cleanup(cancel)
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return func() bool {
+		t.Helper()
+		stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first *nats.Msg
+		var metadata *nats.MsgMetadata
+		var held, decided *listenerwire.Envelope
+		idleRigEventually(t, "the listener's answer to the first delivery of "+message+": its agent wait, its hold for the session's consumer, or its wake at once", func() bool {
+			answer, err := answers.NextMsg(100 * time.Millisecond)
+			if errors.Is(err, nats.ErrTimeout) {
+				return false
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta, err := (&nats.Msg{Reply: answer.Subject, Sub: answer.Sub}).Metadata()
+			if err != nil || !idleRigListenerDurable(meta.Consumer) || meta.NumDelivered != 1 {
+				return false
+			}
+			acked := bytes.Equal(bytes.TrimSpace(answer.Data), []byte("+ACK"))
+			if !acked && !bytes.HasPrefix(answer.Data, []byte("-NAK")) {
+				return false
+			}
+			stored, err := stream.GetMsg(t.Context(), meta.Sequence.Stream)
+			if err != nil {
+				t.Fatalf("read the answered stream message %d: %v", meta.Sequence.Stream, err)
+			}
+			if stored.Subject != idleRigAgentSubjectPrefix+r.session(issue) {
+				return false
+			}
+			var item listenerwire.Envelope
+			if json.Unmarshal(stored.Data, &item) != nil || !checkerWaitIsComment(item, issue, message) {
+				return false
+			}
+			if acked {
+				decided = &item
+				return true
+			}
+			var delay struct {
+				Delay time.Duration `json:"delay"`
+			}
+			if err := json.Unmarshal(bytes.TrimSpace(bytes.TrimPrefix(answer.Data, []byte("-NAK"))), &delay); err != nil {
+				t.Fatalf("listener NAK for %s = %q: %v", message, answer.Data, err)
+			}
+			switch delay.Delay {
+			case idleRigAgentWait:
+			case idleRigCopyHold:
+				held = &item
+			default:
+				t.Fatalf("listener NAK for %s = %q, want the %s agent wait or the %s hold for the session's consumer", message, answer.Data, idleRigAgentWait, idleRigCopyHold)
+			}
+			first, metadata = answer, meta
+			return true
+		})
+		if decided != nil {
+			if !idleRigCapRefused(t, r, r.session(issue), decided.EventID) {
+				t.Fatalf("the listener acknowledged the first delivery of %s (event %s) with no wait and no hold, and wrote no record that its cap refused that message within %s: below the cap the message must wait the agent wait",
+					message, decided.EventID, idleRigHoldBound)
+			}
+			if _, ok := idleRigAgentWakeOf(t, wakes, r.session(issue), *decided); !ok {
+				t.Fatalf("the listener's cap refused the first delivery of %s and acknowledged it, and no wake report keyed on its dedupe key %q followed within %s",
+					message, decided.DedupeKey, idleRigHoldBound)
+			}
+			t.Logf("the listener's set of held messages was full at the first delivery of %s, so it reported the wake of %s at once", message, r.session(issue))
+			return false
+		}
+		idleRigEventually(t, "JetStream to apply the delayed NAK of "+message, func() bool {
+			advisory, err := advisories.NextMsg(100 * time.Millisecond)
+			if errors.Is(err, nats.ErrTimeout) {
+				return false
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var taken struct {
+				Consumer   string `json:"consumer"`
+				StreamSeq  uint64 `json:"stream_seq"`
+				Deliveries uint64 `json:"deliveries"`
+			}
+			if err := json.Unmarshal(advisory.Data, &taken); err != nil {
+				t.Fatalf("decode JetStream's NAK advisory: %v", err)
+			}
+			return taken.Consumer == metadata.Consumer && taken.StreamSeq == metadata.Sequence.Stream && taken.Deliveries == metadata.NumDelivered
+		})
+		if err := conn.Publish(first.Subject, []byte("-NAK")); err != nil {
+			t.Fatalf("request redelivery of %s: %v", message, err)
+		}
+		if err := conn.FlushWithContext(ctx); err != nil {
+			t.Fatalf("flush the redelivery request for %s: %v", message, err)
+		}
+		if held != nil {
+			idleRigAwaitCopyWake(t, wakes, r.session(issue), *held, message)
+			t.Logf("LIVE-PATH the listener held %s for the consumer of %s, and its wake for the copy followed", message, r.session(issue))
+		}
+		return true
+	}
+}
+
+func idleRigListenerDurable(consumer string) bool {
+	return consumer == "listener-idlerig"
+}
+
+func checkerWaitIsComment(item listenerwire.Envelope, issue idleRigIssue, message string) bool {
+	var event struct {
+		Type     string `json:"type"`
+		IssueKey string `json:"issue_key"`
+		Payload  struct {
+			IssueKey      string `json:"issue_key"`
+			Body          string `json:"body"`
+			BodyTruncated bool   `json:"body_truncated"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal([]byte(item.Payload), &event) != nil {
+		return false
+	}
+	return event.Type == "comment.created" && event.IssueKey == issue.key && event.Payload.IssueKey == issue.key &&
+		event.Payload.Body == message && !event.Payload.BodyTruncated
+}
+
+var idleRigCapRefusalLines = []string{
+	"listener could not hold a copy for its session's consumer",
+	"listener could not hold a message for the agent wait",
+}
+
+func idleRigCapRefused(t *testing.T, r *idleWakeRig, session, event string) bool {
+	t.Helper()
+	return testwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), testwait.Poll, func() bool {
+		data, err := os.ReadFile(r.listener.logs)
+		if err != nil {
+			t.Fatalf("read the rig listener's log: %v", err)
+		}
+		for line := range strings.SplitSeq(string(data), "\n") {
+			var entry struct {
+				Level          string `json:"level"`
+				Msg            string `json:"msg"`
+				SessionID      string `json:"session_id"`
+				EventID        string `json:"event_id"`
+				DeliveryStatus string `json:"delivery_status"`
+				Reason         string `json:"reason"`
+			}
+			if json.Unmarshal([]byte(line), &entry) != nil || !slices.Contains(idleRigCapRefusalLines, entry.Msg) {
+				continue
+			}
+			if entry.Level == "WARN" && entry.SessionID == session && entry.EventID == event &&
+				entry.DeliveryStatus == "deferral_cap" && entry.Reason == "deferral_cap" {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func idleRigStoredCopy(t *testing.T, r *idleWakeRig, session, message string) listenerwire.Envelope {
+	t.Helper()
+	stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := stream.GetLastMsgForSubject(t.Context(), idleRigAgentSubjectPrefix+session)
+	if err != nil {
+		t.Fatalf("read the copy the stream holds for %s: %v", session, err)
+	}
+	var item listenerwire.Envelope
+	if err := json.Unmarshal(stored.Data, &item); err != nil || !strings.Contains(string(stored.Data), message) {
+		t.Fatalf("the stream's last message for %s = %s, %v; want the copy of %q", session, stored.Data, err, message)
+	}
+	return item
+}
+
+func idleRigAwaitCopyWake(t *testing.T, wakes *nats.Subscription, session string, copied listenerwire.Envelope, what string) listenerwire.Envelope {
+	t.Helper()
+	event, ok := idleRigAgentWakeOf(t, wakes, session, copied)
+	if !ok {
+		t.Fatalf("the listener held %s for the consumer of %s, which it still read live, and no agent wake under key %s followed within %s",
+			what, session, idleRigAgentWakeKey(session, copied), idleRigHoldBound)
+	}
+	return event
+}
+
+func idleRigAgentWakeKey(session string, item listenerwire.Envelope) string {
+	base := item.DedupeKey
+	if item.Source != "dispatch" {
+		base = "envoy.caller." + base
+	}
+	return "legion.wake.agent." + session + "." + base
+}
+
+func idleRigAgentWakeOf(t *testing.T, wakes *nats.Subscription, session string, item listenerwire.Envelope) (listenerwire.Envelope, bool) {
+	t.Helper()
+	key := idleRigAgentWakeKey(session, item)
+	var event listenerwire.Envelope
+	came := testwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), testwait.Poll, func() bool {
+		msg, err := wakes.NextMsg(100 * time.Millisecond)
+		if err != nil {
+			return false
+		}
+		if err := json.Unmarshal(msg.Data, &event); err != nil {
+			t.Fatal(err)
+		}
+		return event.DedupeKey == key
+	})
+	return event, came
 }
 
 func checkerWaitReceipt(t *testing.T, r *idleWakeRig, issue idleRigIssue, message, session string) {

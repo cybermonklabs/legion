@@ -969,6 +969,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		_, err := intake.ApplyFact(ctx, r.pool, "outbox", "wait-due:"+value.ID,
 			intake.WaitDue{Issue: row.Issue, ID: value.ID}, r.handlers...)
 		return err
+	case record.GoalCheckDue:
+		fact := intake.GoalCheckDue{Issue: row.Issue, Opening: value.Opening, DueAt: value.DueAt}
+		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fact.ID(), fact, r.handlers...)
+		return err
 	case record.RetroBound:
 		return r.retroBound(ctx, row, value)
 	case record.PhaseEnded:
@@ -1938,6 +1942,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its outbox row was deleted before it ran")
 	}
+	if errors.Is(err, errGoalCheckEnded) {
+		r.log.Info("outbox goal-check notice finished without publishing: its opening no longer stands",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "opening", payload.GoalCheck.Opening)
+		return nil
+	}
 	var superseded changesSuperseded
 	if errors.As(err, &superseded) {
 		r.log.Info("outbox changes request finished without publishing: the person's approval followed it", "row", row.ID, "issue", row.Issue,
@@ -2090,6 +2099,26 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 		told = view.Claim
+	}
+	if payload.GoalCheck != nil {
+		link := r.goalCheckPlanLink(ctx, row.Issue, tree.goalPlan)
+		if link != "" {
+			var current *record.GoalCheck
+			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				current, err = r.records.GoalCheckOf(ctx, tx, row.Issue)
+				return err
+			}); err != nil {
+				return err
+			}
+			if current == nil || current.Opening != payload.GoalCheck.Opening {
+				r.log.Info("outbox goal-check notice finished without publishing: its opening no longer stands",
+					"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "opening", payload.GoalCheck.Opening)
+				return nil
+			}
+		}
+		payload.Reason = workflow.GoalCheckReason(row.Issue, link)
+		notice.Reason = payload.Reason
 	}
 	publishKey := payload.PublishKey(row)
 	if first := row.FirstPublish; first != nil {
@@ -2938,6 +2967,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
+		if checkerStart(payload) && record.VerificationParked(issue) {
+			r.log.Info("outbox checker start of an issue parked in verifying; finished without acting", "row", row.ID,
+				"issue", issue.Key, "status", issue.Status, "role", payload.Role, "look", payload.CheckLook)
+			return r.owedRowDropped(ctx, issue.Key, payload)
+		}
 		if workflowStart(payload) {
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
@@ -3050,13 +3084,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			var releaseCreated func()
 			machine, releaseCreated, _, err = r.supervisor.Create(ctx, supervise.Claim{
 				Token: token, Project: r.project, Tree: issue.Tree, Issue: issue.Key, Role: payload.Role, State: supervise.StateQueued,
-			}, "")
+			})
 			if err != nil {
 				return r.checkLookStartError(ctx, row, issue, check, fmt.Errorf("create claim %s: %w", token, err))
 			}
 			defer releaseCreated()
-			if workflowStart(payload) {
-				left, err := r.leftWithUnstartedClaims(ctx, issue.Key)
+			if workflowStart(payload) || checkerStart(payload) {
+				left, err := r.leftWithUnstartedClaims(ctx, issue.Key, checkerStart(payload))
 				if err != nil {
 					return err
 				}
@@ -3352,13 +3386,18 @@ func (r *outbox) claimsOfIssueWhere(issue string, keeps func(supervise.Claim) bo
 	return machines
 }
 
-func (r *outbox) leftWithUnstartedClaims(ctx context.Context, issue string) (bool, error) {
+func (r *outbox) leftWithUnstartedClaims(ctx context.Context, issue string, checker bool) (bool, error) {
 	unstarted := r.claimsOfIssueWhere(issue, supervise.Claim.Unstarted)
 	if len(unstarted) == 0 {
 		return false, nil
 	}
 	var stands bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if checker {
+			at, status, found, err := store.IssuePhaseAndStatusForShare(ctx, tx, issue)
+			stands = found && !record.VerificationParked(record.Issue{Phase: at, Status: status})
+			return err
+		}
 		var err error
 		stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow)
 		return err

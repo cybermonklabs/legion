@@ -255,17 +255,13 @@ if ! command -v "$bazel" >/dev/null; then
   bazel=bazelisk
   command -v "$bazel" >/dev/null || refuse 'Bazel or Bazelisk is required to read the test and PostgreSQL targets'
 fi
-query_flags=()
-if [ "$query_root" != "$root" ]; then
-  query_flags=(--batch "--output_base=$work/bazel")
-fi
 printf '%s\n' "$step_json" > "$work/requested.json"
 python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" \
   "$work/resolved.json" "$root" "$ref" "${patch:+true}" > "$work/bazel.query" ||
   refuse 'cannot resolve the requested Go packages'
 (
   cd "$query_root"
-  "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
+  "$bazel" --batch "--output_base=$work/bazel" query --query_file="$work/bazel.query" \
     --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
     --noproto:flatten_selects --proto:output_rule_attrs=env,args,service,services > "$work/rules.jsonl"
 ) || {

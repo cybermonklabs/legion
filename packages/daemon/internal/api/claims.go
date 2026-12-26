@@ -28,7 +28,7 @@ const maxRequestBytes = 1 << 20
 type Supervisor interface {
 	Machine(token claim.Token) (*supervise.Machine, bool)
 	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
-	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error)
+	Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, func(), bool, error)
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
 	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)

@@ -32,6 +32,7 @@ type workspaceReadAdminPlan struct {
 }
 
 func TestAWorkspaceReadRunsNoProgramThatReachesTheAdminSocket(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	for _, tc := range []struct {
 		name    string
@@ -103,6 +104,7 @@ func TestAWorkspaceReadRunsNoProgramThatReachesTheAdminSocket(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // its marked helper reentry changes the process's mount namespace; an unmarked call returns.
 func TestWorkspaceReadAdminHelper(t *testing.T) {
 	body := os.Getenv(workspaceReadAdminEnv)
 	if body == "" {
@@ -139,6 +141,7 @@ func TestWorkspaceReadAdminHelper(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // its marked helper reentry writes the signing protocol and exits the process; an unmarked call returns.
 func TestAdminSignerHelper(t *testing.T) {
 	value := os.Getenv(adminSignerEnv)
 	if value == "" {

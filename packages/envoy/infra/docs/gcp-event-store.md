@@ -8,10 +8,16 @@ beside a Keeper ensemble of their own, and the bus reader, Redpanda Connect, bes
 `backup`, it backs the store up into Cloud Storage on a schedule. Dispatch applies the store's
 schema in the background at its start once its
 `DISPATCH_CLICKHOUSE_URL`, `DISPATCH_CLICKHOUSE_SCHEMA_USER` and
-`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` name the store, which `gcp:Dispatch`'s `eventStore` input sets
-from the outputs `httpUrl`, `schemaUser` and `schemaPassword`, and it tries again every 5 minutes
-until the store answers. The reader binds the JetStream durables `clickhouse-notifications` and
-`clickhouse-ci` and inserts each message into `events.bus_in`.
+`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` name the store, and it tries again every 5 minutes until the
+store answers; with a read login, it reads the store's views for the Legion board and each
+project's Delivery and Pipeline pages as `DISPATCH_CLICKHOUSE_READ_USER`, with
+`DISPATCH_CLICKHOUSE_READ_PASSWORD`. `gcp:Dispatch`'s `eventStore` input sets the first three from
+the outputs `httpUrl`, `schemaUser` and `schemaPassword`, and its optional pair `readUser` and
+`readPassword` sets the read login from `dispatchReaderUser` and `dispatchReaderPassword`; a
+Dispatch without the pair, or without `eventStore`, says `telemetry not configured` where the
+store's numbers would be. The reader binds the JetStream
+durables `clickhouse-notifications` and `clickhouse-ci` and inserts each message into
+`events.bus_in`.
 `packages/envoy/internal/dispatch/telemetry/REFERENCE.md` says what the store holds, who reads what
 and what a deployment must provide, which this component provides. The cluster, the namespace and
 the reader's NATS seed are the consumer's; the component creates none of them.
@@ -336,7 +342,12 @@ resources:
         - ${gcp}
   dispatch: # add to envoy-infra:gcp:Dispatch
     properties:
-      eventStore: {url: "${store.httpUrl}", schemaUser: "${store.schemaUser}", schemaPassword: "${store.schemaPassword}"}
+      eventStore:
+        url: ${store.httpUrl}
+        schemaUser: ${store.schemaUser}
+        schemaPassword: ${store.schemaPassword}
+        readUser: ${store.dispatchReaderUser}
+        readPassword: ${store.dispatchReaderPassword}
 ```
 
 The Secret `event-store-reader-seed` holds, under `nats-seed`, the seed whose public key the hub's
