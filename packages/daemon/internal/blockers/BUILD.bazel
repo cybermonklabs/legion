@@ -20,6 +20,7 @@ go_library(
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/supervise",
         "@com_github_jackc_pgx_v5//:pgx",

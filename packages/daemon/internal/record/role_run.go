@@ -13,7 +13,7 @@ func StopActs(id int64, stop SuperviseRequest, lastStart int64, root *Issue) boo
 	switch stop.Op {
 	case "tree_close":
 		return root != nil && root.LingersAt(stop.Linger)
-	case "suspend", "step_stop", "release", "issue_close":
+	case "end_session", "step_stop", "issue_close":
 		return id <= 0 || id >= lastStart
 	default:
 		return false
@@ -47,8 +47,7 @@ func StartFor(run RoleRun, root Issue, generation uint64, current phase.Phase) b
 	if stop != 0 || held == nil || held.Tree != root.Key {
 		return true
 	}
-	holds := held.Pending != nil && held.Pending.StillWorked(generation, current, held.State)
-	return !slices.Contains(supervise.LiveStates(), held.State) && !(holds && held.State == supervise.StateLaunchUncertain)
+	return !slices.Contains(supervise.LiveStates(), held.State)
 }
 
 func QueuedStartActs(run RoleRun, stop int64, current phase.Phase) bool {
@@ -61,7 +60,7 @@ func QueuedStartActs(run RoleRun, stop int64, current phase.Phase) bool {
 }
 
 func StartActs(queued QueuedSupervise, stop int64, current phase.Phase) bool {
-	return StartsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
+	return queued.Request.StartsWork() && queued.Request.Phase == current && queued.ID > stop
 }
 
 func StepWorkMatches(run Run, task, branch string) bool {
@@ -88,10 +87,6 @@ func PhaseEntryPending(c *RoleClaim, issue Issue, run Run, current phase.Phase) 
 		StepWorkMatches(run, p.PlanTask, p.Branch)
 }
 
-func StartsWork(request SuperviseRequest) bool {
-	return request.Op == "start" && !request.News
-}
-
 func OwedEntry(run RoleRun, root Issue, role claim.Role, entry int64) bool {
 	if GivenEntry(run, role) >= entry {
 		return false
@@ -110,13 +105,4 @@ func GivenEntry(run RoleRun, role claim.Role) int64 {
 		return 0
 	}
 	return run.Claim.GivenEntryOf(role)
-}
-
-func QueuedStart(run RoleRun) bool {
-	for _, queued := range run.Queued {
-		if StartsWork(queued.Request) {
-			return true
-		}
-	}
-	return false
 }

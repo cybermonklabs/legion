@@ -139,14 +139,14 @@ type StepEntryRepair struct {
 
 func StepRepairCandidate(run *record.Run, held record.RoleRun, root record.Issue) StepEntryCandidate {
 	c := held.Claim
-	checkLoss := (c == nil || c.State == supervise.StateFailed || c.State == supervise.StateQueued ||
-		c.State == supervise.StateSuspended) && record.OwedEntry(held, root, run.Role, run.Entry.Entry)
+	checkLoss := (c == nil || c.State == supervise.StateFailed || c.State == supervise.StateQueued) &&
+		record.OwedEntry(held, root, run.Role, run.Entry.Entry)
 	return StepEntryCandidate{Run: run, CheckLoss: checkLoss}
 }
 
 func CanRepairStepEntry(run record.Run, held record.RoleRun, issue, root record.Issue, current phase.Phase, repair StepEntryRepair) bool {
 	c := held.Claim
-	if repair.NoLegacySend || c != nil && (c.State == supervise.StateRetired || c.State == supervise.StateSuspended && c.SuspendedBy.Holds()) {
+	if repair.NoLegacySend {
 		return false
 	}
 	if repair.Ref.Episode != 0 {

@@ -30,18 +30,10 @@ func StartActs(queued record.QueuedSupervise, stop int64, current phase.Phase) b
 	return record.StartActs(queued, stop, current)
 }
 
-func StartsWork(request record.SuperviseRequest) bool {
-	return record.StartsWork(request)
-}
-
 func OwedEntry(run record.RoleRun, root record.Issue, role claim.Role, entry int64) bool {
 	return record.OwedEntry(run, root, role, entry)
 }
 
 func GivenEntry(run record.RoleRun, role claim.Role) int64 {
 	return record.GivenEntry(run, role)
-}
-
-func queuedStart(run record.RoleRun) bool {
-	return record.QueuedStart(run)
 }

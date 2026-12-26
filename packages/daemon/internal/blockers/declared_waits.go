@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -113,8 +114,7 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 				continue
 			}
 			if !found || run.Ref.Generation() != issue.Generation {
-				delete(waiting, key)
-				break
+				continue
 			}
 			if run.Mark != record.RunOpen || run.Kept.Report != nil && *run.Kept.Report != "" {
 				continue
@@ -144,7 +144,7 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 			delete(waiting, w.issue.Key)
 			continue
 		}
-		if w.canRepair(held) {
+		if w.canRepair() {
 			candidates = append(candidates, workflowcore.StepRepairCandidate(&w.run, held, w.root))
 		}
 	}
@@ -154,7 +154,7 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 	}
 	for _, w := range workers {
 		held := roleRuns[w.token]
-		if len(waiting[w.issue.Key]) == 0 || !w.canRepair(held) {
+		if len(waiting[w.issue.Key]) == 0 || !w.canRepair() {
 			continue
 		}
 		current, ok := w.run.Phase()
@@ -168,58 +168,50 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 	return nil
 }
 
-func (w siblingWorker) canRepair(held record.RoleRun) bool {
-	c := held.Claim
+func (w siblingWorker) canRepair() bool {
 	return w.step.Role != claim.RoleArchitect && w.run.Entry.Entry > 0 &&
-		record.InWorkflow(w.issue) && record.InWorkflow(w.root) && w.root.HandedOver &&
-		(c == nil || c.State != supervise.StateRetired) && !siblingHeld(c)
-}
-
-func siblingHeld(c *record.RoleClaim) bool {
-	return c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
+		record.InWorkflow(w.issue) && record.InWorkflow(w.root) && w.root.HandedOver && !w.root.Lingers()
 }
 
 func (w siblingWorker) hasDelivery(ctx context.Context, tx pgx.Tx, store record.Store, held record.RoleRun) (bool, error) {
 	c := held.Claim
-	if siblingHeld(c) {
-		return false, nil
-	}
-	if w.step.Role == claim.RoleArchitect && (c == nil || !supervise.FailedOrRetired(c.State)) {
-		return true, nil
-	}
-	if c != nil && c.Tree == w.issue.Tree && slices.Contains(supervise.LiveStates(), c.State) {
-		return true, nil
-	}
-	if c != nil && !supervise.FailedOrRetired(c.State) && record.PhaseEntryPending(c, w.issue, w.run, w.step.Phase) {
-		return true, nil
-	}
-	var actor record.StartClaimState
+	stop := record.ActingStop(held, w.root)
+	var state supervise.ClaimState
 	if c != nil {
-		actor.State, actor.SuspendedBy = c.State, c.SuspendedBy
-		if c.State == supervise.StateSuspended {
-			actor.Holder = c.SuspendedBy
+		state = c.State
+		if stop == 0 && c.Tree == w.issue.Tree && slices.Contains(supervise.LiveStates(), state) {
+			return true, nil
 		}
 	}
-	stop := record.ActingStop(held, w.root)
 	for _, queued := range held.Queued {
 		q := queued.Request
-		if queued.ID <= stop || !record.StartsWork(q) || !w.startServesSibling(q) {
+		if queued.ID <= stop || !q.StartsWork() || !w.startServesSibling(q) {
 			continue
 		}
-		check, err := record.CheckQueuedStart(ctx, tx, store, w.issue, w.token, q, actor)
+		check, err := record.CheckQueuedStart(ctx, tx, store, w.issue, w.token, q, state)
 		if err != nil {
 			return false, err
 		}
 		if check.Refusal != "" || q.WaitID != "" && check.WaitRun != w.run.Ref {
 			continue
 		}
-		if c == nil || c.State != supervise.StateRetired {
-			return true, nil
+		if state == supervise.StateQueued && q.Agent == "" {
+			expected := plan.AgentID(w.step.Agent)
+			if q.WaitID != "" && check.WaitRun.Kind() == record.PlaceStep {
+				expected, err = record.WaitRunAgent(ctx, tx, store, check.WaitRun)
+				if err != nil {
+					return false, err
+				}
+			}
+			_, saved, err := store.ClaimSession(ctx, tx, w.token)
+			if err != nil {
+				return false, err
+			}
+			if expected != "" && saved != "" && saved != expected {
+				continue
+			}
 		}
-		before, err := store.StartPredatesRetirement(ctx, tx, queued.ID, w.token)
-		if err != nil || !before {
-			return !before, err
-		}
+		return true, nil
 	}
 	return false, nil
 }

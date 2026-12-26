@@ -3,8 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,142 +22,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
-
-func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	c := r.claim(claim.RoleImplementer, supervise.StateSuspended)
-	var run record.Run
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		run, found, err = r.pauses.records.RunOfClaim(ctx, tx, pauseIssue, 1, c.Token)
-		if err == nil && !found {
-			t.Fatal("the fixture has no stored implementer run")
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	issue, err := runner.issue(r.ctx, pauseIssue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{string(c.Token)}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the first release armed %v, want %v", got, want)
-	}
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "wait-a", WaitingOn: "the check result", Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); len(got) != 0 {
-		t.Fatalf("the waiting worker retained or rearmed backstops: %v", got)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.pauses.records.EndRunWait(ctx, tx, run.Ref, "wait-a", "news", "test-news", at.Add(time.Minute))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the ended wait still blocked backstops: %v, want %v", got, want)
-	}
-}
-
-func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	root := podIssueRecord()
-	root.Key, root.Tree = "LEGION-207", "LEGION-207"
-	putOutboxIssue(t, r.pool, r.pauses.records, root)
-	child := podIssueRecord()
-	child.Tree, child.Parent = root.Key, &root.Key
-	putOutboxIssue(t, r.pool, r.pauses.records, child)
-	c := r.claim(claim.RoleImplementer, supervise.StateIdle)
-	c.Tree = root.Key
-	var run record.Run
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		run, found, err = r.pauses.records.RunOfClaim(ctx, tx, pauseIssue, 1, c.Token)
-		if err == nil && !found {
-			t.Fatal("the fixture has no stored implementer run")
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "idle-wait", WaitingOn: "the check result", Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	decision, read := r.idleDecisionWithPastDueReminder(c)
-	if !read.WaitStanding {
-		t.Fatalf("the idle view lost the standing wait on %v under root %s: %+v", run.Ref, root.Key, read)
-	}
-	if !decision.Release {
-		t.Fatalf("the standing wait left the pod held by %s, want released despite the past-due reminder", decision.Hold)
-	}
-
-	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'done', status = 'done',
-		linger_until = now() + interval '1 hour' where key = $1`, root.Key); err != nil {
-		t.Fatal(err)
-	}
-	if _, read := r.idleDecisionWithPastDueReminder(c); read.WaitStanding {
-		t.Fatalf("the idle view retained the child's wait after root %s closed and lingered", root.Key)
-	}
-	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'implementing', status = 'in_progress',
-		linger_until = null where key = $1`, root.Key); err != nil {
-		t.Fatal(err)
-	}
-	if _, read := r.idleDecisionWithPastDueReminder(c); !read.WaitStanding {
-		t.Fatal("the idle view lost the unchanged wait after its root returned")
-	}
-
-	c.Session = "fresh-implementer-session"
-	r.putClaim(c)
-	decision, read = r.idleDecisionWithPastDueReminder(c)
-	if read.WaitStanding {
-		t.Fatal("the idle view retained a wait declared by the replaced session")
-	}
-	if decision.Hold != workflow.IdleHoldReminder {
-		t.Fatalf("the fresh session's pod is held by %s, want %s: the old session's wait no longer suppresses its reminder",
-			decision.Hold, workflow.IdleHoldReminder)
-	}
-}
 
 const mergeWindow = "the merge window opens at 09:00 UTC"
 
@@ -213,6 +87,44 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 		r.t.Fatalf("%s after its ready is %s on %q, want a claim that can be prompted on %s", token, got.State, got.Session, session)
 	}
 	return answer.Secret
+}
+
+func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing.T) {
+	t.Parallel()
+	const waitingOn = "the remote check"
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	implementer := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	r.seed(r.root(issue, phase.Implementing), implementer, r.running(issue, claim.RoleArchitect, supervise.StateIdle))
+	r.boot()
+	sh := r.dialShim(pauseRigBootToken(implementer.Token))
+	var run record.Run
+	if err := store.TransactWith(t.Context(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		run, found, err = r.records.RunOfClaim(ctx, tx, issue, 1, implementer.Token)
+		if err == nil && !found {
+			t.Fatalf("%s works no stored run of %s", implementer.Token, issue)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	declared := r.clock.Now().UTC().Add(-time.Minute)
+	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Session: implementer.Session,
+		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(time.Minute), TakenEntry: run.Entry.Entry})
+
+	prompt := promptWithin(t, sh, 10*time.Second)
+
+	if !strings.Contains(prompt.Message, "The time of your wait live-wait came.") || !strings.Contains(prompt.Message, waitingOn) {
+		t.Fatalf("the live implementer was prompted %q, want its wait's time task naming live-wait and %q", prompt.Message, waitingOn)
+	}
+	if launched := r.rt.launchesOf(implementer.Token); len(launched) != 0 {
+		t.Fatalf("the implementer was launched %+v, want its time task sent to the session that stood idle", launched)
+	}
+	if held := r.claim(implementer.Token); held.Pending == nil || held.Pending.WaitID != "live-wait" {
+		t.Fatalf("the implementer holds the task %+v, want the time task of wait live-wait", held.Pending)
+	}
 }
 
 func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
@@ -281,121 +193,33 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
 }
 
-func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	r.standAt(phase.Merging)
-	records := record.NewStore()
-	recordPullRequest(t, r.pool, records, pauseIssue, "legion/"+pauseIssue, 42, "head", record.PullRequestOpen)
-	c := r.claim(claim.RoleMerger, supervise.StateSuspended)
-	run := mergeRunOf(t, r.pool, records, pauseIssue, c.Token)
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	issue, err := runner.issue(r.ctx, pauseIssue)
-	if err != nil {
-		t.Fatal(err)
+func promptWithin(t *testing.T, sh *shim, d time.Duration) shimwire.Prompt {
+	t.Helper()
+	if err := sh.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
 	}
-	want := []string{string(c.Token)}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the release of the merger with no wait armed %v, want %v", got, want)
-	}
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "merge-window", WaitingOn: mergeWindow, Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := openBackstopTokens(t, r.pool, pauseIssue); len(got) != 0 {
-		t.Fatalf("the release of the waiting merger kept or armed the backstops %v, want none", got)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := records.EndRunWait(ctx, tx, run.Ref, "merge-window", "news", "test-news", at.Add(time.Minute))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the release after the merger's wait ended armed %v, want %v", got, want)
-	}
-}
-
-func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
-	t.Parallel()
-	const session = "ses-merger"
-	w, pool, _ := wakeRuntime(t)
-	ctx := context.Background()
-	records := record.NewStore()
-	merging := podIssueRecord()
-	merging.Phase = phase.Merging
-	putOutboxIssue(t, pool, records, merging)
-	recordPullRequest(t, pool, records, pauseIssue, "legion/"+pauseIssue, 42, "head", record.PullRequestOpen)
-	merger := mustClaimToken(t, pauseIssue, claim.RoleMerger)
-	if err := w.idleStore.PutClaim(ctx, supervise.Claim{Token: merger, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
-		Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased, Session: session}); err != nil {
-		t.Fatalf("store the released merger: %v", err)
-	}
-	run := mergeRunOf(t, pool, records, pauseIssue, merger)
-	released := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	if _, _, err := w.idleStore.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: pauseIssue, Generation: 1,
-		Roles: []string{string(claim.RoleMerger)}, At: released}); err != nil {
-		t.Fatalf("record the pod's release: %v", err)
-	}
-	if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: pauseIssue, Claim: merger,
-		Role: claim.RoleMerger, ArmedAt: released, DueAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
-		t.Fatalf("arm the backstop: %v", err)
-	}
-	podRecords, err := w.idleStore.PodRecordsOf("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine := workflow.New(projectRecords{Store: records, project: "LEGION", wake: w.wakeOutbox, log: quietLogger()},
-		workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	w.handlers = []intake.Handler{engine}
-	declared := time.Now().UTC().Truncate(time.Microsecond)
-	applyFact(t, pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: merger, Session: session,
-		ID: "merge-window", WaitingOn: mergeWindow, At: declared, WakeAt: declared.Add(time.Hour), TakenEntry: run.Entry.Entry}, engine)
-	starts := func() int {
-		t.Helper()
-		var queued int
-		if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`,
-			pauseIssue).Scan(&queued); err != nil {
-			t.Fatalf("count the start rows of %s: %v", pauseIssue, err)
+	for {
+		line, err := sh.lines.ReadBytes('\n')
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("the daemon sent the agent no prompt within %s", d)
 		}
-		return queued
-	}
-
-	w.fireDueBackstops(ctx, time.Now().UTC())
-
-	if got := openBackstopTokens(t, pool, pauseIssue); !slices.Equal(got, []string{string(merger)}) {
-		t.Fatalf("the backstops of %s after a pass during the merger's wait = %v, want the merger's still armed", pauseIssue, got)
-	}
-	if queued := starts(); queued != 0 {
-		t.Fatalf("a pass during the merger's wait queued %d start rows, want none: no backstop wakes a merger whose wait stands", queued)
-	}
-	applyFact(t, pool, "api", "wait-news:merge-window", intake.WaitNews{Issue: pauseIssue, Claim: merger, Session: session,
-		ID: "merge-window"}, engine)
-
-	w.fireDueBackstops(ctx, time.Now().UTC())
-
-	if woken := backstopWokeClaim(t, pool); woken != merger {
-		t.Fatalf("the backstop's wake after the wait ended queued a start for %s, want the merger %s", woken, merger)
+		if err != nil {
+			t.Fatalf("read a frame from the daemon: %v", err)
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			t.Fatalf("decode %q: %v", line, err)
+		}
+		switch f := frame.(type) {
+		case shimwire.NegotiateProtocol:
+			sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			sh.answerState(f.ID, false)
+		case shimwire.Prompt:
+			return f
+		default:
+			t.Fatalf("the daemon sent %#v, want the prompt", f)
+		}
 	}
 }
 
@@ -748,6 +572,62 @@ func TestAWaitKeepsTheSlotForACurrentTimedWakeOfAFailedSibling(t *testing.T) {
 	}
 }
 
+func TestATimedWakeUsesItsOwnSiblingStepToCheckTheSavedSession(t *testing.T) {
+	t.Parallel()
+	const expired, session = "wait-b", "ses-wait-b"
+	agentOf := func(task string) stepplan.AgentID {
+		return stepplan.AgentOf(task, 1, stepplan.Step{Role: "implementer"}).ID()
+	}
+	for _, tc := range []struct {
+		name       string
+		savedAgent stepplan.AgentID
+		launches   bool
+	}{
+		{name: "its own agent", savedAgent: agentOf("b"), launches: true},
+		{name: "another task's agent", savedAgent: agentOf("a")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLeftRig(t)
+			r.seedWaitRetryPlan(false)
+			worker := r.token(leftRoot, "implementer-2")
+			c := supervise.Claim{Token: worker, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
+				State: supervise.StateQueued, Generation: 1, ServingGeneration: 1, GivenEntry: 1, ServedEntry: 1,
+				Session: session, SessionAgent: tc.savedAgent, SessionFile: leftSessionFile(session)}
+			if _, _, err := createPinnedForTest(t, r.sup, r.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			r.declareWaitRetryFact(worker, session, expired, r.clock.Now().Add(-time.Minute))
+			applyFact(t, r.pool, "outbox", "retry-wait-due", intake.WaitDue{Issue: leftRoot, ID: expired}, r.engine)
+			starts := roleStartRows(t, r.pool, leftRoot, claim.RoleImplementer)
+			if len(starts) != 1 || starts[0].request.WaitID != expired || starts[0].request.Agent != "" {
+				t.Fatalf("starts = %+v, want the single agentless timed wake for b", starts)
+			}
+			r.declareWaitRetryFact(mustClaimToken(t, leftRoot, claim.RoleImplementer), "ses-wait-a", "wait-a", r.clock.Now().Add(time.Hour))
+			r.requireTaskWaits("a")
+			r.admitPass()
+			if holds := slices.Contains(slotHolders(t, r.pool), leftRoot); holds != tc.launches {
+				t.Errorf("the issue holds a slot = %t, want %t while a waits", holds, tc.launches)
+			}
+			wake, due := r.waitSlotDueRow(starts[0].row.ID)
+			if !due {
+				t.Fatalf("the outbox cannot judge timed wake %d", starts[0].row.ID)
+			}
+			if err := r.runner.runRow(r.ctx, wake); err != nil {
+				t.Fatal(err)
+			}
+			r.settle()
+			if got := launchesOfToken(r.rt, worker); (got == 1) != tc.launches || got > 1 {
+				t.Fatalf("b's launches = %d, want one = %t", got, tc.launches)
+			}
+			if got := r.machine(worker).Claim().Session; got != session {
+				t.Fatalf("b's session = %q, want its original session %q", got, session)
+			}
+			r.requireTaskWaits("a")
+		})
+	}
+}
+
 func (r *leftRig) seedWaitRetryPlan(ownerAcceptances bool) {
 	r.t.Helper()
 	const generation = 1
@@ -787,7 +667,7 @@ func (r *leftRig) seedWaitRetryPlan(ownerAcceptances bool) {
 		r.t.Fatalf("seed the parallel waiting and retry tasks: %v", err)
 	}
 	worker := mustClaimToken(r.t, leftRoot, claim.RoleImplementer)
-	if err := r.st.PutClaim(r.ctx, supervise.Claim{Token: worker, Project: "legion", Tree: leftRoot, Issue: leftRoot,
+	if _, err := r.st.PutClaim(r.ctx, supervise.Claim{Token: worker, Project: "legion", Tree: leftRoot, Issue: leftRoot,
 		Role: claim.RoleImplementer, State: supervise.StateIdle, Generation: 1, ServingGeneration: generation,
 		Session: "ses-wait-a", GivenEntry: 1, ServedEntry: 1}); err != nil {
 		r.t.Fatalf("store a's worker: %v", err)
@@ -1008,4 +888,119 @@ func assertDaemonSettlementParentHeld(t *testing.T, pool *store.Pool, parent, ch
 	if read.Phase != phase.AwaitingChildren || read.ChildrenWait == nil || !slices.Equal(read.ChildrenWait.Children, []string{child}) {
 		t.Fatalf("%s stands at %s with wait %+v, want awaiting_children for %s", parent, read.Phase, read.ChildrenWait, child)
 	}
+}
+
+func TestAReleasedSlotReturnsForAnOwedEntryWhileItsSiblingStillWaits(t *testing.T) {
+	t.Parallel()
+	for _, state := range []supervise.ClaimState{supervise.StateWorking, supervise.StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			replayOwedSiblingEntry(t, state)
+		})
+	}
+}
+
+func replayOwedSiblingEntry(t *testing.T, state supervise.ClaimState) {
+	t.Helper()
+	r := newLeftRig(t)
+	issue := record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: leftRoot, Title: "A worker owes a new entry", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "U", HandedOver: true, LastDispatchSeq: 5}
+	r.put(issue)
+	holdSlot(t, r.pool, leftRoot)
+	steps := []stepplan.Step{{Role: "implementer"}}
+	tasks := []stepplan.Task{
+		{ID: "waiting", Text: "Wait for the remote check.", Steps: steps},
+		{ID: "worker", Text: "Update the package.", Steps: steps},
+		{ID: "integrate", Text: "Integrate both changes.", Steps: steps, Needs: []string{"waiting", "worker"}, Merges: true},
+	}
+	applyFact(t, r.pool, "api", "give-recovery-plan", intake.PlanGiven{Issue: leftRoot, Generation: 1,
+		GivenBy: mustClaimToken(t, leftRoot, claim.RoleArchitect), Plan: stepplan.Plan{ArtifactID: "recovery-plan", Version: 49, Tasks: tasks}}, r.engine)
+	if err := store.TransactScoped(r.engine.OpenFact(r.ctx), r.pool, "start the recovery plan", treelock.Exclusive(),
+		func(ctx context.Context, tx pgx.Tx) error {
+			if err := r.engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+				return err
+			}
+			return r.engine.SettleFact(ctx, tx)
+		}); err != nil {
+		t.Fatal(err)
+	}
+
+	waiting := r.takeWaitSlotStart("waiting")
+	worker := r.takeWaitSlotStart("worker")
+	r.must(worker.token, supervise.StreamPromptResult{Claim: worker.token, DeliveryID: worker.delivery, AgentInvoked: true})
+	r.must(worker.token, supervise.StreamTurnEnd{Claim: worker.token})
+	if state == supervise.StateWorking {
+		r.must(worker.token, supervise.StreamTurnStart{Claim: worker.token})
+	}
+	r.declareTaskWait(waiting)
+	nextEntry := worker.entry + 4
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, found, err := r.records.RunOfClaim(ctx, tx, leftRoot, issue.Generation, worker.token)
+		if err != nil {
+			return err
+		}
+		if !found || run.Entry.Entry != worker.entry {
+			t.Fatalf("worker run = %+v (found %t), want entry %d", run, found, worker.entry)
+		}
+		entry := run.Entry
+		entry.Entry = nextEntry
+		entry.Task = "Work the current entry. Issue: " + leftRoot
+		if _, err := restartRun(ctx, tx, r.records, run, worker.token, entry, r.clock.Now()); err != nil {
+			return err
+		}
+		return r.records.ReleaseSlotForWait(ctx, tx, leftRoot, r.clock.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.requireTaskWaits("waiting")
+	before := r.machine(worker.token).Claim()
+	sentBefore := len(r.conns[worker.token].Prompts())
+	if before.State != state || before.GivenEntry != worker.entry || before.Pending != nil ||
+		slices.Contains(slotHolders(t, r.pool), leftRoot) || r.issue(leftRoot).ReleasedForWaitAt == nil {
+		t.Fatalf("claim before recovery = %s, given %d, pending %+v, slots %v, wait-release mark %v",
+			before.State, before.GivenEntry, before.Pending, slotHolders(t, r.pool), r.issue(leftRoot).ReleasedForWaitAt)
+	}
+
+	r.admitPass()
+	if held := slotHolders(t, r.pool); !slices.Contains(held, leftRoot) {
+		t.Fatalf("owed entry %d did not get its issue's slot while another task waited: holders = %v", nextEntry, held)
+	}
+	start := r.waitSlotStart(worker.task)
+	row, due := r.waitSlotDueRow(start.row.ID)
+	if !due || start.request.Entry != nextEntry || start.token != worker.token {
+		t.Fatalf("start for owed entry %d: %+v, due %t", nextEntry, start, due)
+	}
+	if err := r.runner.runRow(r.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	queued := r.machine(worker.token).Claim()
+	wantSent := sentBefore
+	if state == supervise.StateIdle {
+		wantSent++
+	}
+	if queued.State != state || queued.Session != before.Session || queued.Generation != before.Generation ||
+		queued.GivenEntry != nextEntry || queued.Pending == nil || queued.Pending.Entry != nextEntry ||
+		len(r.conns[worker.token].Prompts()) != wantSent {
+		t.Fatalf("claim after queueing entry %d = %s, session %q, generation %d, given %d, pending %+v, prompts %d",
+			nextEntry, queued.State, queued.Session, queued.Generation, queued.GivenEntry, queued.Pending, len(r.conns[worker.token].Prompts()))
+	}
+
+	if state == supervise.StateWorking {
+		r.must(worker.token, supervise.StreamTurnEnd{Claim: worker.token})
+		r.settle()
+	}
+	sent := r.conns[worker.token].Prompts()
+	if len(sent) != sentBefore+1 || sent[len(sent)-1].DeliveryID != queued.Pending.ID {
+		t.Fatalf("sent %d prompts, want exactly one more for entry %d with delivery %s", len(sent), nextEntry, queued.Pending.ID)
+	}
+	if pending := r.machine(worker.token).Claim().Pending; pending == nil || !pending.ConfirmedAt.IsZero() {
+		t.Fatalf("pending delivery before the worker takes its turn = %+v, want an unconfirmed delivery", pending)
+	}
+	r.must(worker.token, supervise.StreamTurnStart{Claim: worker.token, DeliveryID: queued.Pending.ID})
+	taken := r.machine(worker.token).Claim()
+	if taken.Session != before.Session || taken.Pending == nil || taken.Pending.ID != queued.Pending.ID || taken.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("claim after taking entry %d = session %q, pending %+v, want the original session and confirmed delivery", nextEntry, taken.Session, taken.Pending)
+	}
+	r.requireTaskWaits("waiting")
 }

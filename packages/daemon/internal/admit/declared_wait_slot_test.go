@@ -36,7 +36,7 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	seedStarted(t, pool, waiter, phase.Implementing, nil)
 	seedMirror(t, pool, waiter, "in_progress")
 	pwPullRequest(t, pool, waiter, record.PullRequestOpen)
-	implementer := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle, "")
+	implementer := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle)
 	session := pnSession(t, pool, implementer)
 	seedWaiting(t, pool, root, "B")
 	seedMirror(t, pool, root, "todo")
@@ -123,8 +123,8 @@ func TestAPartialDeclaredWaitDoesNotBypassTheCapAfterABlockerEnds(t *testing.T) 
 				startStepRun(t, tx, records, waiter, 1, "a", first, taskA, record.RunEntry{Entry: 1}, fixedNow)
 				startStepRun(t, tx, records, waiter, 1, "b", first, taskB, record.RunEntry{Entry: 1}, fixedNow)
 			})
-			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskA, claim.RoleImplementer, 1, supervise.StateIdle, "")
-			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskB, claim.RoleImplementer, 1, supervise.StateWorking, "")
+			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskA, claim.RoleImplementer, 1, supervise.StateIdle)
+			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskB, claim.RoleImplementer, 1, supervise.StateWorking)
 			seedMirror(t, pool, waiter, "in_progress")
 			seedMirror(t, pool, blocker, "in_progress")
 			seedWaiting(t, pool, filler, "B")
@@ -256,8 +256,8 @@ func TestADeclaredWaitReturnsTheSlotWhenTheOtherTaskHasNoRetry(t *testing.T) {
 				startStepRun(t, tx, records, waiter, 1, "a", first, taskA, record.RunEntry{Entry: 1}, now)
 				startStepRun(t, tx, records, waiter, 1, "b", first, taskB, record.RunEntry{Entry: 1}, now)
 			})
-			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskA, role, 1, supervise.StateIdle, "")
-			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskB, role, 1, supervise.StateFailed, "")
+			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskA, role, 1, supervise.StateIdle)
+			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskB, role, 1, supervise.StateFailed)
 			seedMirror(t, pool, waiter, "in_progress")
 			seedWaiting(t, pool, filler, "B")
 			seedMirror(t, pool, filler, "todo")
@@ -327,140 +327,130 @@ func TestADeclaredWaitReturnsTheSlotWhenTheOtherTaskHasNoRetry(t *testing.T) {
 	}
 }
 
-func TestADeclaredWaitReturnsTheSlotWhenTheOtherTaskIsSuspendedWithPendingWork(t *testing.T) {
+func TestADeclaredWaitReturnsTheSlotWhenTheOtherTaskHasOnlyQueuedPendingWork(t *testing.T) {
 	t.Parallel()
-	for _, by := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController} {
-		t.Run(string(by), func(t *testing.T) {
-			t.Parallel()
-			const waiter, filler = "LEGION-51", "LEGION-60"
-			const role, generation, entry = claim.RoleImplementer, 1, 1
-			ctx := t.Context()
-			pool := migratedPool(t)
-			admission := quiet(t, 1)
-			records := record.NewStore()
-			seedStarted(t, pool, waiter, phase.Implementing, nil)
-			first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			active := record.PlanTask{State: record.TaskRunning, Place: first}
-			seedTwoTasks(t, pool, waiter, waiter, generation, active, active)
-			taskA, taskB := agentToken(t, waiter, "implementer"), agentToken(t, waiter, "implementer-2")
-			var runB record.Run
-			inTx(t, pool, func(tx pgx.Tx) {
-				startStepRun(t, tx, records, waiter, generation, "a", first, taskA, record.RunEntry{Entry: entry}, fixedNow)
-				startStepRun(t, tx, records, waiter, generation, "b", first, taskB, record.RunEntry{Entry: entry}, fixedNow)
-				var found bool
-				var err error
-				runB, found, err = records.RunOfClaim(ctx, tx, waiter, generation, taskB)
-				if err != nil || !found || runB.Mark != record.RunOpen || runB.Ref.Task().String() != "b" {
-					t.Fatalf("task b's run = %+v (found %t, error %v), want its open run", runB, found, err)
-				}
-			})
-			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskA, role, generation, supervise.StateIdle, "")
-			claims, err := store.Open(ctx, pool.Config().ConnString())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer claims.Close()
-			held := supervise.Claim{Token: taskB, Project: "legion", Tree: waiter, Issue: waiter, Role: role,
-				Generation: generation, ServingGeneration: generation, TreeEpoch: 1, Session: "ses_worker_b",
-				State: supervise.StateSuspended, SuspendedBy: by}
-			pending := supervise.Delivery{ID: "outbox:11", Task: "Build the gadget.", Role: role, Phase: phase.Implementing,
-				Generation: generation, Entry: entry, PlanTask: "b", Branch: runB.Branch, QueuedAt: fixedNow}
-			if err := claims.PutClaimAndDelivery(ctx, held, pending); err != nil {
-				t.Fatalf("store task b's held claim and delivery: %v", err)
-			}
-			seedMirror(t, pool, waiter, "in_progress")
-			seedWaiting(t, pool, filler, "B")
-			seedMirror(t, pool, filler, "todo")
-			assertRowHolders(t, pool, waiter)
-
-			before := issue(t, pool, waiter)
-			if !slices.ContainsFunc(before.Running, func(step record.RunningStep) bool { return step.Task == "b" && !step.Held }) {
-				t.Fatalf("task b has no open plan step: %+v", before.Running)
-			}
-			inTx(t, pool, func(tx pgx.Tx) {
-				worker, err := records.RoleRun(ctx, tx, taskB, before, role)
-				if err != nil || worker.Claim == nil || worker.Claim.State != supervise.StateSuspended || worker.Claim.SuspendedBy != by {
-					t.Fatalf("task b's mapped claim = %+v (error %v), want a claim suspended by %s", worker.Claim, err, by)
-				}
-				saved := worker.Claim.Pending
-				if saved == nil || !saved.ConfirmedAt.IsZero() || !worker.Claim.PendingHasText || saved.ID != pending.ID ||
-					saved.Generation != pending.Generation || saved.Role != pending.Role || saved.Phase != pending.Phase ||
-					saved.Entry != pending.Entry || saved.PlanTask != pending.PlanTask || saved.Branch != pending.Branch {
-					t.Fatalf("task b's pending delivery = %+v, want its unconfirmed delivery for the open run", saved)
-				}
-			})
-
-			declareSlotTestWait(t, pool, admission, waiter, "a", fixedNow)
-			tick(t, pool, admission, "after-task-a-waits")
-			assertRowHolders(t, pool, filler)
-		})
+	const waiter, filler = "LEGION-51", "LEGION-60"
+	const role, generation, entry = claim.RoleImplementer, 1, 1
+	ctx := t.Context()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	records := record.NewStore()
+	seedStarted(t, pool, waiter, phase.Implementing, nil)
+	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	active := record.PlanTask{State: record.TaskRunning, Place: first}
+	seedTwoTasks(t, pool, waiter, waiter, generation, active, active)
+	taskA, taskB := agentToken(t, waiter, "implementer"), agentToken(t, waiter, "implementer-2")
+	var runB record.Run
+	inTx(t, pool, func(tx pgx.Tx) {
+		startStepRun(t, tx, records, waiter, generation, "a", first, taskA, record.RunEntry{Entry: entry}, fixedNow)
+		startStepRun(t, tx, records, waiter, generation, "b", first, taskB, record.RunEntry{Entry: entry}, fixedNow)
+		var found bool
+		var err error
+		runB, found, err = records.RunOfClaim(ctx, tx, waiter, generation, taskB)
+		if err != nil || !found || runB.Mark != record.RunOpen || runB.Ref.Task().String() != "b" {
+			t.Fatalf("task b's run = %+v (found %t, error %v), want its open run", runB, found, err)
+		}
+	})
+	putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskA, role, generation, supervise.StateIdle)
+	claims, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer claims.Close()
+	held := supervise.Claim{Token: taskB, Project: "legion", Tree: waiter, Issue: waiter, Role: role,
+		Generation: generation, ServingGeneration: generation, TreeEpoch: 1, Session: "ses_worker_b",
+		State: supervise.StateQueued, GivenEntry: entry}
+	pending := supervise.Delivery{ID: "outbox:11", Task: "Build the gadget.", Role: role, Phase: phase.Implementing,
+		Generation: generation, Entry: entry, PlanTask: "b", Branch: runB.Branch, QueuedAt: fixedNow}
+	if _, err := claims.PutClaimAndDelivery(ctx, held, pending); err != nil {
+		t.Fatalf("store task b's held claim and delivery: %v", err)
+	}
+	seedMirror(t, pool, waiter, "in_progress")
+	seedWaiting(t, pool, filler, "B")
+	seedMirror(t, pool, filler, "todo")
+	assertRowHolders(t, pool, waiter)
+
+	before := issue(t, pool, waiter)
+	if !slices.ContainsFunc(before.Running, func(step record.RunningStep) bool { return step.Task == "b" && !step.Held }) {
+		t.Fatalf("task b has no open plan step: %+v", before.Running)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		worker, err := records.RoleRun(ctx, tx, taskB, before, role)
+		if err != nil || worker.Claim == nil || worker.Claim.State != supervise.StateQueued {
+			t.Fatalf("task b's mapped claim = %+v (error %v), want a queued claim", worker.Claim, err)
+		}
+		saved := worker.Claim.Pending
+		if saved == nil || !saved.ConfirmedAt.IsZero() || !worker.Claim.PendingHasText || saved.ID != pending.ID ||
+			saved.Generation != pending.Generation || saved.Role != pending.Role || saved.Phase != pending.Phase ||
+			saved.Entry != pending.Entry || saved.PlanTask != pending.PlanTask || saved.Branch != pending.Branch {
+			t.Fatalf("task b's pending delivery = %+v, want its unconfirmed delivery for the open run", saved)
+		}
+	})
+
+	declareSlotTestWait(t, pool, admission, waiter, "a", fixedNow)
+	tick(t, pool, admission, "after-task-a-waits")
+	assertRowHolders(t, pool, filler)
 }
 
-func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerIsSuspended(t *testing.T) {
+func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerEndsItsSession(t *testing.T) {
 	t.Parallel()
-	for _, by := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController} {
-		t.Run(string(by), func(t *testing.T) {
-			t.Parallel()
-			const waiter, filler = "LEGION-51", "LEGION-60"
-			const generation = 1
-			ctx := t.Context()
-			pool := migratedPool(t)
-			admission := quiet(t, 1)
-			records := record.NewStore()
-			owner, worker, ownerRun := seedOwnerAcceptanceSlotTest(t, pool, waiter, generation)
-			claims, err := store.Open(ctx, pool.Config().ConnString())
-			if err != nil {
-				t.Fatalf("open the claim store: %v", err)
-			}
-			defer claims.Close()
-			architect := supervise.Claim{Token: owner, Project: "legion", Tree: waiter, Issue: waiter, Role: claim.RoleArchitect,
-				Generation: generation, ServingGeneration: generation, TreeEpoch: 1, Session: "ses_owner", State: supervise.StateWorking}
-			ownerStep := supervise.OwnerStepRun(ownerRun.Notice())
-			delivery := supervise.Delivery{ID: "outbox:11", Task: "Accept task b.", Phase: phase.Accepting,
-				Generation: generation, OwnerStep: &ownerStep, QueuedAt: fixedNow, ConfirmedAt: fixedNow}
-			if err := claims.PutClaimAndDelivery(ctx, architect, delivery); err != nil {
-				t.Fatalf("store the working owner and the acceptance delivery it took: %v", err)
-			}
-			if known, err := claims.PutClaimStep(ctx, owner, supervise.StepRecord{At: fixedNow, TurnStartedAt: fixedNow}); err != nil || !known {
-				t.Fatalf("record the owner's turn (claim found %t): %v", known, err)
-			}
-			seedMirror(t, pool, waiter, "in_progress")
-			seedWaiting(t, pool, filler, "B")
-			seedMirror(t, pool, filler, "todo")
-			assertRowHolders(t, pool, waiter)
+	const waiter, filler = "LEGION-51", "LEGION-60"
+	const generation = 1
+	ctx := t.Context()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	records := record.NewStore()
+	owner, worker, ownerRun := seedOwnerAcceptanceSlotTest(t, pool, waiter, generation)
+	claims, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the claim store: %v", err)
+	}
+	defer claims.Close()
+	architect := supervise.Claim{Token: owner, Project: "legion", Tree: waiter, Issue: waiter, Role: claim.RoleArchitect,
+		Generation: generation, ServingGeneration: generation, TreeEpoch: 1, Session: "ses_owner", State: supervise.StateWorking}
+	ownerStep := supervise.OwnerStepRun(ownerRun.Notice())
+	delivery := supervise.Delivery{ID: "outbox:11", Task: "Accept task b.", Phase: phase.Accepting,
+		Generation: generation, OwnerStep: &ownerStep, QueuedAt: fixedNow, ConfirmedAt: fixedNow}
+	if _, err := claims.PutClaimAndDelivery(ctx, architect, delivery); err != nil {
+		t.Fatalf("store the working owner and the acceptance delivery it took: %v", err)
+	}
+	if known, err := claims.PutClaimStep(ctx, owner, supervise.StepRecord{At: fixedNow, TurnStartedAt: fixedNow}); err != nil || !known {
+		t.Fatalf("record the owner's turn (claim found %t): %v", known, err)
+	}
+	seedMirror(t, pool, waiter, "in_progress")
+	seedWaiting(t, pool, filler, "B")
+	seedMirror(t, pool, filler, "todo")
+	assertRowHolders(t, pool, waiter)
 
-			assertFixture := func(state supervise.ClaimState, source supervise.SuspendSource, confirmedAt time.Time) {
-				t.Helper()
-				assertWaitingWorkerBesideOwnerAcceptance(t, pool, waiter, worker, owner, ownerRun)
-				inTx(t, pool, func(tx pgx.Tx) {
-					held, err := records.RoleClaims(ctx, tx, []claim.Token{owner})
-					got := held[owner]
-					if err != nil || got == nil || got.State != state || got.SuspendedBy != source || !got.Step.TurnStartedAt.Equal(fixedNow) {
-						t.Fatalf("stored owner claim = %+v (error %v), want %s by %q after starting its turn at %s", got, err, state, source, fixedNow)
-					}
-					pending := got.Pending
-					if pending == nil || pending.OwnerStep == nil || *pending.OwnerStep != ownerStep || !pending.ConfirmedAt.Equal(confirmedAt) {
-						t.Fatalf("owner delivery while %s = %+v, want task b's acceptance with confirmation time %s", state, pending, confirmedAt)
-					}
-				})
+	assertFixture := func(state supervise.ClaimState, confirmedAt time.Time) {
+		t.Helper()
+		assertWaitingWorkerBesideOwnerAcceptance(t, pool, waiter, worker, owner, ownerRun)
+		inTx(t, pool, func(tx pgx.Tx) {
+			held, err := records.RoleClaims(ctx, tx, []claim.Token{owner})
+			got := held[owner]
+			if err != nil || got == nil || got.State != state || !got.Step.TurnStartedAt.Equal(fixedNow) {
+				t.Fatalf("stored owner claim = %+v (error %v), want %s after starting its turn at %s", got, err, state, fixedNow)
 			}
-
-			declareSlotTestWait(t, pool, admission, waiter, "a", fixedNow)
-			tick(t, pool, admission, "owner-still-working")
-			assertFixture(supervise.StateWorking, "", fixedNow)
-			assertRowHolders(t, pool, waiter)
-
-			architect.State, architect.SuspendedBy = supervise.StateSuspended, by
-			delivery.ConfirmedAt = time.Time{}
-			if err := claims.PutClaimAndDelivery(ctx, architect, delivery); err != nil {
-				t.Fatalf("store the owner suspended by %s and its retained acceptance delivery: %v", by, err)
+			pending := got.Pending
+			if pending == nil || pending.OwnerStep == nil || *pending.OwnerStep != ownerStep || !pending.ConfirmedAt.Equal(confirmedAt) {
+				t.Fatalf("owner delivery while %s = %+v, want task b's acceptance with confirmation time %s", state, pending, confirmedAt)
 			}
-			tick(t, pool, admission, "owner-suspended")
-			assertFixture(supervise.StateSuspended, by, time.Time{})
-			assertRowHolders(t, pool, filler)
 		})
 	}
+
+	declareSlotTestWait(t, pool, admission, waiter, "a", fixedNow)
+	tick(t, pool, admission, "owner-still-working")
+	assertFixture(supervise.StateWorking, fixedNow)
+	assertRowHolders(t, pool, waiter)
+
+	architect.State = supervise.StateQueued
+	delivery.ConfirmedAt = time.Time{}
+	if _, err := claims.PutClaimAndDelivery(ctx, architect, delivery); err != nil {
+		t.Fatalf("store the queued owner and its retained acceptance delivery: %v", err)
+	}
+	tick(t, pool, admission, "owner-session-ended")
+	assertFixture(supervise.StateQueued, time.Time{})
+	assertRowHolders(t, pool, filler)
 }
 
 func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerHasNoRetry(t *testing.T) {
@@ -492,7 +482,7 @@ func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerHasNoRetry(t *testing.T) {
 				t.Fatalf("open the claim store: %v", err)
 			}
 			defer claims.Close()
-			if err := claims.PutClaim(ctx, supervise.Claim{Token: owner, Project: "legion", Tree: waiter, Issue: waiter,
+			if _, err := claims.PutClaim(ctx, supervise.Claim{Token: owner, Project: "legion", Tree: waiter, Issue: waiter,
 				Role: claim.RoleArchitect, Generation: generation, ServingGeneration: generation, TreeEpoch: 1,
 				Session: "ses_owner", State: supervise.StateFailed}); err != nil {
 				t.Fatalf("store the failed owner: %v", err)
@@ -645,7 +635,7 @@ func seedOwnerAcceptanceSlotTest(t *testing.T, pool *pgxpool.Pool, waiter string
 		}
 		ownerRun = run.Ref
 	})
-	putWorkerClaimAs(t, pool, "legion", waiter, waiter, worker, claim.RoleImplementer, generation, supervise.StateWorking, "")
+	putWorkerClaimAs(t, pool, "legion", waiter, waiter, worker, claim.RoleImplementer, generation, supervise.StateWorking)
 	return owner, worker, ownerRun
 }
 

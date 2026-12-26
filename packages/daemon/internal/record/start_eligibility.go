@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -30,6 +31,13 @@ func DeliveryStepStands(ctx context.Context, tx pgx.Tx, records Store, issue Iss
 	if err != nil || !stands {
 		return false, err
 	}
+	if d.ID != "" && d.Phase != "" && d.Phase != phase.Retro && d.PlanTask == "" && d.OwnerStep == nil {
+		task, bound, err := deliveryTask(ctx, tx, records, c, d, generation)
+		if err != nil || !bound {
+			return false, err
+		}
+		d.PlanTask = task
+	}
 	if d.OwnerStep != nil {
 		if stands, err = OwnerStepRuns(ctx, tx, records, issue, NoticeStep(*d.OwnerStep)); err != nil || !stands {
 			return false, err
@@ -50,6 +58,24 @@ func DeliveryStepStands(ctx context.Context, tx pgx.Tx, records Store, issue Iss
 		}
 	}
 	return stands, nil
+}
+
+func deliveryTask(ctx context.Context, tx pgx.Tx, records Store, c supervise.Claim, d supervise.Delivery, generation uint64) (string, bool, error) {
+	if d.Entry > 0 {
+		role := d.Role
+		if role == "" {
+			role = c.Role
+		}
+		run, found, err := records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, d.Entry)
+		if err != nil || found {
+			return run.Ref.Task().String(), found, err
+		}
+	}
+	tasks, err := records.TasksOfClaim(ctx, tx, c.Issue, generation, c.Token)
+	if err != nil || len(tasks) != 1 {
+		return "", false, err
+	}
+	return tasks[0], true, nil
 }
 
 func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records Store, issue Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
@@ -167,41 +193,50 @@ func WaitWakeRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tok
 	return run, err == nil && cause == "", err
 }
 
-type StartClaimState struct {
-	State       supervise.ClaimState
-	SuspendedBy supervise.SuspendSource
-	Holder      supervise.SuspendSource
-}
-
-func (c StartClaimState) startRefusal(q SuperviseRequest) string {
-	switch {
-	case c.State == supervise.StateFailed && q.RuleResume:
-		return "the claim spent its launch budget"
-	case q.ExitWake && c.State != "" && (c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByExit):
-		return "the claim is no longer suspended by its own exit"
-	case q.WakeKind != "" && c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByDaemon:
-		return "the daemon took over the claim"
+func WaitRunAgent(ctx context.Context, tx pgx.Tx, records Store, ref StepRef) (plan.AgentID, error) {
+	if ref.Kind() != PlaceStep {
+		return "", nil
 	}
-	return ""
+	stored, err := records.Plan(ctx, tx, ref.Issue(), ref.Generation())
+	if err != nil || stored == nil {
+		return "", err
+	}
+	step, found := StepAt(stored.Steps[ref.Task().String()], TaskPlace{Kind: PlaceStep, Position: ref.Position()})
+	if !found {
+		return "", nil
+	}
+	agent := step.PlanAgent()
+	if agent.Owner() {
+		return "", nil
+	}
+	return agent.ID(), nil
 }
 
 type StartEligibility struct {
 	WaitRun StepRef
-	Held    bool
 	Refusal string
 }
 
 func CheckQueuedStart(ctx context.Context, tx pgx.Tx, records Store, issue Issue, token claim.Token, q SuperviseRequest,
-	actor StartClaimState,
+	state supervise.ClaimState,
 ) (StartEligibility, error) {
-	if actor.Holder.Holds() {
-		return StartEligibility{Held: true, Refusal: "the claim is held"}, nil
-	}
-	if reason := actor.startRefusal(q); reason != "" {
-		return StartEligibility{Refusal: reason}, nil
+	if state == supervise.StateFailed && q.RuleResume {
+		return StartEligibility{Refusal: "the claim spent its launch budget"}, nil
 	}
 	if q.Tree != issue.Tree || q.Generation != issue.GenerationOf("start", q.Role) {
 		return StartEligibility{Refusal: "the start is for a different tree or generation"}, nil
+	}
+	if OutOfWorkflow(issue.Status) {
+		return StartEligibility{Refusal: "the issue left the workflow"}, nil
+	}
+	if lingers, err := TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
+		return StartEligibility{Refusal: "the issue's tree is lingering"}, err
+	}
+	if HeldFor(issue, HoldTaskStopped) {
+		stopped, found, err := records.StoppedStep(ctx, tx, issue, q.PlanTask)
+		if err != nil || found && stopped.Role != claim.RoleArchitect && stopped.Role == q.Role {
+			return StartEligibility{Refusal: "the task's step is stopped"}, err
+		}
 	}
 	if q.Phase != "" {
 		stands, err := QueuedStartPhaseStands(ctx, tx, records, issue.Key, token, q)
