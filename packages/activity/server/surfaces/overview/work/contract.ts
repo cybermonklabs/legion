@@ -89,10 +89,49 @@ const forecast = z.discriminatedUnion("status", [
     dated: z.int().positive(),
   }),
 ]);
+/**
+ * The priorities whose work should move: Dispatch's coarse priority is 0 (P0) to 3 (P3), and this
+ * card reads the two most urgent, 0 as critical and 1 as high.
+ */
+export const shouldMovePriorities = { 0: "critical", 1: "high" } as const;
+const shouldMoveRow = issue.extend({
+  /** The priority the card used, 0 (critical) or 1 (high). */
+  priority: z.literal([0, 1]),
+  /** Whether that priority is the issue's own or the one Dispatch resolved from an issue above it. */
+  priorityFrom: z.enum(["own", "resolved"]),
+  /** The event time of the issue's newest record at the cut, which is at or before the checkpoint. */
+  lastChangeAt: timestampSchema,
+});
+/**
+ * The issues of the selection that should move and do not: at the cut their resolved priority is
+ * critical or high, their status is neither done nor closed, nobody holds a claim on them, no
+ * prerequisite of theirs is unfinished, and they have no record after the checkpoint.
+ * `unclaimed` counts the wider set that only the first three parts hold, so a reader sees that the
+ * list is a selection of it. A figure whose claim is unknown is null, and the rows are empty.
+ */
+const shouldMove = z.strictObject({
+  /** The checkpoint the staleness is read from: the request's `since`, else the window start. */
+  checkpoint: timestampSchema,
+  count: count.nullable(),
+  unclaimed: count.nullable(),
+  /**
+   * Issues of the selection with a record at the cut that carries no priority. An issue with no
+   * record at the cut has no priority either, and the open-work counts already state it as
+   * unknown, so it is not one of these.
+   */
+  priorityUnknown: count.nullable(),
+  /**
+   * The card's own words when a shown issue's own priority differs from the resolved one, which
+   * says which of the two the card used; null when none of them differ.
+   */
+  note: text.nullable(),
+  ...pageSchema(shouldMoveRow).shape,
+});
 const workClaimsSchema = claimsSchema.pick({
   counts: true,
   series: true,
   forecast: true,
+  shouldMove: true,
   workThrough: true,
 });
 
@@ -105,6 +144,7 @@ export const workSchema = z
     counts: counts.nullable(),
     /** Blocked first, then in progress, then the rest, each by key; `total` counts the whole list, and is null when the counts are unknown. */
     issues: pageSchema(workIssue).extend({ total: count.nullable() }),
+    shouldMove,
     /** One witnessed chain from the work that waits to the work it needs, not a critical path. */
     prerequisiteChain: z.array(issue),
     history: history.nullable(),
@@ -131,6 +171,16 @@ export const workPageSchema = z
     "An issue range needs an available forecast."
   );
 
+export const shouldMovePageSchema = z.strictObject({
+  asOf: timestampSchema,
+  observedAt: timestampSchema,
+  checkpoint: timestampSchema,
+  claims: claimsSchema.pick({ shouldMove: true }),
+  issues: pageSchema(shouldMoveRow),
+});
+
 export type Work = z.infer<typeof workSchema>;
 export type WorkPage = z.infer<typeof workPageSchema>;
 export type WorkValidation = z.infer<typeof validationSchema>;
+export type ShouldMove = Work["shouldMove"];
+export type ShouldMovePage = z.infer<typeof shouldMovePageSchema>;

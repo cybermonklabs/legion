@@ -4,7 +4,13 @@ import { HttpError } from "../../../http";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
 import { issuesAtCut, snapshotAt } from "../claims";
 import type { Claims } from "../figures";
-import { type Work, type WorkGroup, workGroups } from "./contract";
+import {
+  type ShouldMove,
+  shouldMovePriorities,
+  type Work,
+  type WorkGroup,
+  workGroups,
+} from "./contract";
 import {
   decideForecast,
   type ForecastInterval,
@@ -453,4 +459,163 @@ export function readWorkPage(
     false
   );
   return { ...page, status };
+}
+
+/** The place of a row in the should-move list: its priority, its last change and its key. */
+export type ShouldMovePosition = { priority: number; lastChangeAt: number; key: string };
+type ShouldMoveRow = ShouldMove["rows"][number];
+/** One page of the should-move list, and the place of its last row when another page follows. */
+export type ShouldMovePage = { rows: ShouldMoveRow[]; last: ShouldMovePosition | null };
+/** The counts the card states beside its list, and its words about the priority it used. */
+export type ShouldMoveCounts = Pick<
+  ShouldMove,
+  "count" | "unclaimed" | "priorityUnknown" | "note"
+>;
+
+/** The least urgent priority the card reads: `shouldMovePriorities` names each one it holds. */
+const leastUrgent = Math.max(...Object.keys(shouldMovePriorities).map(Number));
+/**
+ * The issues that should move and do not, at the cut and the checkpoint.
+ * `priorities` is every issue of the selection with the priority it resolves to: the one Dispatch
+ * resolved, else its own. An issue known only from its life has neither, so its priority is not
+ * known, and it is in no other list here.
+ * `unclaimed` holds those whose priority is critical or high, whose status is neither done nor
+ * closed, and on which nobody holds a claim. `card` keeps those of them that no unfinished
+ * prerequisite waits on and that have no record after the checkpoint. A prerequisite counts as
+ * unfinished unless its own snapshot at the cut is done, so one whose state is not known waits.
+ */
+const shouldMoveCte = `unfinished AS (
+    SELECT DISTINCT i.issue_key FROM work i ${links} ${lookupBlocker}
+    WHERE b.state IS NOT 'done'
+  ), priorities AS (
+    SELECT w.issue_key AS key, w.title, w.state, w.at AS lastChangeAt, s.priority AS own,
+      s.resolved_priority AS resolved, coalesce(s.resolved_priority, s.priority) AS priority,
+      s.claimed
+    FROM work w LEFT JOIN overview_work_snapshot s
+      ON (s.issue_key, s.at, s.event_id, s.observed_at)
+        = (w.issue_key, w.at, w.event_id, w.observed_at)
+  ), unclaimed AS (
+    SELECT * FROM priorities
+    WHERE priority <= ${leastUrgent} AND state NOT IN ('done', 'closedOther') AND claimed = 0
+  ), card AS (
+    SELECT * FROM unclaimed
+    WHERE lastChangeAt <= $checkpoint AND key NOT IN (SELECT issue_key FROM unfinished)
+  )`;
+const shouldMoveOrder = "ORDER BY priority, lastChangeAt, key";
+const shouldMoveRows = `SELECT key, title, priority, lastChangeAt,
+    iif(resolved IS NULL, 'own', 'resolved') AS priorityFrom
+  FROM card
+  WHERE $afterKey IS NULL
+    OR (priority, lastChangeAt, key) > ($afterPriority, $afterChangeAt, $afterKey)
+  ${shouldMoveOrder} LIMIT $limit`;
+
+/** What the card says when a shown issue's own priority differs from the one Dispatch resolved. */
+function priorityNote(differing: number) {
+  if (differing === 0) return null;
+  const issues =
+    differing === 1
+      ? "One issue on this card carries a priority of its own that differs from the one Dispatch resolved for it"
+      : `${new Intl.NumberFormat("en-GB").format(differing)} issues on this card carry a priority of their own that differs from the one Dispatch resolved for them`;
+  return `${issues}. The card shows the priority Dispatch resolved.`;
+}
+
+type ShouldMoveQueryRow = Omit<ShouldMoveRow, "href" | "lastChangeAt" | "status"> & {
+  lastChangeAt: number;
+};
+
+function shouldMoveBindings(
+  { read, observedAt }: WorkRead,
+  checkpoint: number,
+  after: ShouldMovePosition | null
+): Bindings {
+  return {
+    ...read.bindings,
+    observedAt,
+    checkpoint,
+    afterPriority: after?.priority ?? null,
+    afterChangeAt: after?.lastChangeAt ?? null,
+    afterKey: after?.key ?? null,
+    limit: pageSize + 1,
+  };
+}
+
+function shouldMoveList(work: WorkRead, checkpoint: number, after: ShouldMovePosition | null) {
+  const { db, read, dispatchOrigin } = work;
+  const page = db
+    .query<ShouldMoveQueryRow, [Bindings]>(`${issuesAtCut(read, true)}, ${shouldMoveCte}
+    ${shouldMoveRows}`)
+    .all(shouldMoveBindings(work, checkpoint, after));
+  const end = page.length > pageSize ? page[pageSize - 1] : undefined;
+  const last = end
+    ? { priority: end.priority, lastChangeAt: end.lastChangeAt, key: end.key }
+    : null;
+  if (last !== null) page.pop();
+  const rows = page.map((row) => ({
+    ...row,
+    status: null,
+    lastChangeAt: iso(row.lastChangeAt),
+    href: dispatchHref(dispatchOrigin, row.key),
+  }));
+  return { rows, last };
+}
+
+/**
+ * The first page of the issues that should move and do not, with the counts the card states: the
+ * size of the list, the wider set of unclaimed critical and high work it selects from, and the
+ * issues whose priority is not known. A figure whose claim is unknown is null, with no rows.
+ */
+export function readShouldMove(
+  work: WorkRead,
+  checkpoint: number,
+  claim: Claims["shouldMove"]
+): ShouldMoveCounts & ShouldMovePage {
+  if (claim.state === "unknown")
+    return {
+      count: null,
+      unclaimed: null,
+      priorityUnknown: null,
+      note: null,
+      rows: [],
+      last: null,
+    };
+  const counts = work.db
+    .query<
+      { count: number; unclaimed: number; priorityUnknown: number; differing: number },
+      [Bindings]
+    >(`${issuesAtCut(work.read, true)}, ${shouldMoveCte}
+    SELECT (SELECT count(*) FROM card) AS count,
+      (SELECT count(*) FROM unclaimed) AS unclaimed,
+      (SELECT count(*) FROM priorities WHERE priority IS NULL AND lastChangeAt IS NOT NULL)
+        AS priorityUnknown,
+      (SELECT count(*) FROM card WHERE own IS NOT NULL AND resolved IS NOT NULL AND own <> resolved)
+        AS differing`)
+    .get(shouldMoveBindings(work, checkpoint, null));
+  if (counts === null) throw new Error("The should-move counts returned no row.");
+  const { differing, ...totals } = counts;
+  return { ...totals, note: priorityNote(differing), ...shouldMoveList(work, checkpoint, null) };
+}
+
+/**
+ * A later page of the should-move list. A cursor whose place no longer names a row is refused:
+ * the list changed, and the page would drop or repeat rows.
+ */
+export function readShouldMovePage(
+  work: WorkRead,
+  checkpoint: number,
+  after: ShouldMovePosition,
+  claim: Claims["shouldMove"]
+): ShouldMovePage {
+  if (claim.state === "unknown") return { rows: [], last: null };
+  const held = work.db
+    .query<{ held: number }, [Bindings]>(`${issuesAtCut(work.read, true)}, ${shouldMoveCte}
+    SELECT count(*) AS held FROM card
+    WHERE priority = $afterPriority AND lastChangeAt = $afterChangeAt AND key = $afterKey`)
+    .get(shouldMoveBindings(work, checkpoint, after))?.held;
+  if (!held)
+    throw new HttpError(
+      400,
+      "invalid_cursor",
+      "Use the cursor from the previous page of this should-move list."
+    );
+  return shouldMoveList(work, checkpoint, after);
 }
