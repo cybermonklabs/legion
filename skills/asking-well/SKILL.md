@@ -51,7 +51,7 @@ Draft in this order:
    An ask without options states its current state in a sentence.
    Name a shared unit once in the question.
    State a limit as either a shared threshold or its consequence for an option, not both.
-   In an ask block, give each condition a short sentence in a paragraph of its own, linked on its value: Dispatch reserves its final list for options.
+   In an ask block, give each condition a short sentence in a paragraph of its own: Dispatch reserves its final list for options.
    For standalone conditions and steps, follow the list rules of `skill://asd-ste100`.
    Records hold background: locations, methods, history, how a number was found, and implementation schedules that do not change the answer.
 
