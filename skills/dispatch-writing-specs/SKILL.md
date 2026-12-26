@@ -49,6 +49,14 @@ A small change gets a few sentences per part, no matrix; split a large design in
   A spec states the outcomes the person cares about and their limits, not the steps to reach them.
   Put order, staging and test procedure in the plan, so a change to them needs no spec version and no approval.
 
+- **Provenance on every requirement.**
+  Give each assigned outcome its `From:` source from the person or the parent's approved spec.
+  Label any additional outcome or stronger guarantee than its source supports as `From: agent-added proposal (not approved)`.
+  A parent architect's approval does not make an agent-added proposal a person's requirement.
+  Inheritance by another child does not change that status.
+  Obtain the person's approval through the existing root route, or remove only that agent-added proposal.
+  Keep person-approved requirements intact unless the person approves changing them.
+
 - **A check only where it can show a real failure.**
   One model run is no check.
   Write no check for each sentence and no negative control for each clause.
@@ -62,7 +70,8 @@ For the spec:
 - Write about the current design, never the person or how people reached it, and never quote or upload their words.
 
 - Link each source where the person wrote it.
-  With no link, state the design.
+  For an implementation choice with no source link, put it in `Design` or the plan.
+  Never use a missing source link to treat an additional outcome or stronger guarantee as routine design.
 
 - Treat a stated preference as evidence of taste.
   Follow a person's answer, on the question it answered and no other, while its underlying facts and factors remain unchanged.

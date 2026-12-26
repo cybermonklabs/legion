@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The bundled `dispatch-writing-specs` and `asking-well` skills carry the requirement-provenance
+  and real authority-option clarifications: additional outcomes or stronger guarantees stay labeled
+  as agent-added proposals until person-approved or removed, authority asks retain real stock-tool
+  and no-new-write choices with honest consequences, and design approval remains separate from
+  exact public-write approval without adding a gate for ordinary engineering work.
+time: 2026-12-26T08:45:00Z
+custom:
+  Issue: INFRA-7393

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The child and common architect role prompts distinguish assigned person-approved requirements from
+  agent-added proposals. Parent approval covers only assigned scope and never converts an
+  agent-added outcome or stronger guarantee into a person's requirement, including across child
+  inheritance. Workflow step 5 checks `From:` provenance during child-spec review while keeping
+  ordinary engineering decisions with agents.
+time: 2026-12-26T08:45:00Z
+custom:
+  Issue: INFRA-7393

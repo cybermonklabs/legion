@@ -30,6 +30,14 @@ Ask when the remaining question needs the person's authority, taste, risk judgme
 - **Check the facts.** State only findings and unknowns that affect the decision. Link to searches and evidence instead of recounting them. Measure claims that need measurements. Do not call an approach unavailable without evidence that its precondition fails.
 - **Link each record you name** with words that describe it, as `skill://plain-words` explains. Attach a link to the words it supports instead of adding a sentence just for the link.
 - **Make each real choice selectable.** Give each offered answer its own option. Put what happens and what it costs in the option, not again in the question. Do not invent options. Use no fixed count unless your role prompt requires one. Give an open-ended question no options. For a request for one act, you may offer `Done` and `Can't` as completion responses, not alternative decisions.
+- **Keep real stock and no-new-write options.**
+  In an authority ask, include the real stock-tool or no-new-write choice.
+  An agent-approved design does not exclude it.
+  Write each option as `<Choice>: <what it delivers>. <What it omits or leaves unmet>.`
+  State any unmet person-approved requirement and any guarantee that only an agent proposed.
+  Listing an option neither approves a requirement change nor authorizes execution.
+  Design approval does not replace the exact person approval required by the existing public-write policy.
+  Ordinary implementation choices within approved outcomes still need no ask.
 - **Explain a requested act.** Say what only the person can do, its effect and how to do it. For example: “The test account cannot publish reports. Can you enable report publishing for it under Settings → Permissions?” Leave the options empty or offer `Done` and `Can't`.
 - **Make recommendations useful.** Say which trade-off makes an option preferable. Do not recommend approval merely because you wrote the document. A recommendation is optional unless your role prompt requires one.
 
