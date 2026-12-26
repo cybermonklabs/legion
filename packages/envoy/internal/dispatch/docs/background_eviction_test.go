@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -259,5 +260,84 @@ func TestABackgroundCloseDoesNotAcquireTheDocumentLock(t *testing.T) {
 	testwait.Receive(t, "the fixture's document lock to be released", released)
 	if !returned {
 		testwait.Receive(t, "the caught close to finish once its document lock is free", done)
+	}
+}
+
+func TestAColdSocketReconnectsWhileItsOldRoomFinalizes(t *testing.T) {
+	t.Parallel()
+	service, room := newTestService(t)
+	service.settle = time.Hour
+	unloading, proceed := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	defer release()
+	var firstUnload sync.Once
+	service.beforeUnloadEndsLoad = func(current string) {
+		if current == room {
+			park := false
+			firstUnload.Do(func() { park = true })
+			if park {
+				close(unloading)
+				<-proceed
+			}
+		}
+	}
+
+	const text = "The first room has durable text."
+	seedServiceText(t, service, room, text)
+	waitForLandedAppends(t, service, room)
+	server := newTestServer(t, service)
+	first := connectWithScope(t, server.URL, room, "alice", "read-write", text+"\n")
+	old := service.srv.LookupRoom(room)
+	oldDoc := old.Doc()
+	if oldDoc == nil {
+		t.Fatal("the first socket did not leave a resident document to close")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	done := make(chan struct{})
+	var closeErr error
+	defer func() {
+		release()
+		cancel()
+		testwait.Receive(t, "the old room's close to return during cleanup", done)
+	}()
+	go func() {
+		defer close(done)
+		closeErr = service.srv.closeOwned(ctx, room, old, func() bool {
+			return service.srv.LookupRoom(room) == old
+		}, func(err error) error { return err })
+	}()
+	select {
+	case <-unloading:
+	case <-done:
+		t.Fatalf("closing the old room returned before its unload hook: %v", closeErr)
+	case <-ctx.Done():
+		t.Fatalf("the old room did not reach its unload hook: %v", ctx.Err())
+	}
+	if current := service.srv.LookupRoom(room); current != (websocket.RoomHandle{}) {
+		t.Fatal("the old room's unload began before the provider removed it")
+	}
+	requireEnds(t, first, "the old room's close did not disconnect the first socket")
+	connectWithScope(t, server.URL, room, "alice", "read-write", text+"\n")
+	replacement := service.srv.LookupRoom(room)
+	replacementDoc := replacement.Doc()
+	if replacement == old || replacementDoc == nil || replacementDoc == oldDoc {
+		t.Fatal("the reconnect did not load a distinct room and document")
+	}
+	select {
+	case <-done:
+		t.Fatalf("the old room's close returned while its unload was held: %v", closeErr)
+	case <-ctx.Done():
+		t.Fatalf("the old room's close context ended during reconnect: %v", ctx.Err())
+	default:
+	}
+
+	release()
+	testwait.Receive(t, "the old room's close to return after unload", done)
+	if closeErr != nil {
+		t.Fatalf("finish the old room's close: %v", closeErr)
+	}
+	if current := service.srv.LookupRoom(room); current != replacement || current.Doc() != replacementDoc {
+		t.Fatalf("the old room's finalization changed the replacement document: got %p, want %p", current.Doc(), replacementDoc)
 	}
 }
