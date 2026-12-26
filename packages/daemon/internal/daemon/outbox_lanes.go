@@ -219,8 +219,6 @@ func (r *outbox) wakeUnfinished(ctx context.Context, readOverdue bool) (float64,
 			return 0, false
 		}
 		r.ownerMetrics.OutboxAgeReadFailed()
-		// The lane read finished before the age query failed. The read-only transaction has
-		// closed, so the sweep can recover those lanes without publishing a partial sample.
 		r.log.Error("outbox overdue age read failed; waking the lanes already read", "error", ageErr)
 	}
 	for _, key := range lanes {

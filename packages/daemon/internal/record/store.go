@@ -1048,9 +1048,6 @@ var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id
 
 var pauseHeld builtSQL = `outbox.project = $2 and ` + outboxUnleasedDue + ` and not ` + outboxPauseFree
 
-// pauseHeldRowsSQL is PauseHeldRows' statement, and markPauseHeldRowsSQL MarkPauseHeldRows', which
-// writes the pause $3 and its release time $4 on each row it answers. Both statements use the
-// same pause predicate (pauseHeld).
 var (
 	pauseHeldRowsSQL builtSQL = `select ` + outboxColumns + `, coalesce(outbox.payload->>'role', ''), coalesce(outbox.payload->>'claim', '') from outbox
 		where ` + pauseHeld + `
