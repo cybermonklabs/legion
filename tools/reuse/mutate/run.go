@@ -208,10 +208,7 @@ func (k *killLoop) judge(ctx context.Context, m Mutant) verdict {
 	defer stop()
 	bin := filepath.Join(dir, "check")
 	if out, err := buildChecker(deadline, k.snap.Root, overlay, bin); err != nil {
-		if !strings.Contains(out, mutated+":") {
-			return verdict{state: stateUnresolved, reason: "the build failed for a reason other than the mutation: " + firstLine(out, err), detail: out}
-		}
-		return verdict{state: stateNoCompile, reason: firstLine(out, err)}
+		return failedBuild(out, err, mutated, k.snap.Root)
 	}
 	unknown := filepath.Join(dir, "unknown.txt")
 	out, code := runChecker(deadline, bin, k.snap.Root, k.currentGolden(), unknown)
@@ -251,6 +248,33 @@ func (k *killLoop) judgeUnknown(ctx context.Context, bin, unknown, first string)
 	default:
 		return verdict{state: stateUnresolved, reason: fmt.Sprintf("the checker exited %d after proving %d new lines", code, added), detail: out}
 	}
+}
+
+func failedBuild(out string, err error, mutated, builtIn string) verdict {
+	if !namesFile(out, mutated, builtIn) {
+		return verdict{state: stateUnresolved, reason: "the build failed for a reason other than the mutation: " + firstLine(out, err), detail: out}
+	}
+	return verdict{state: stateNoCompile, reason: firstLine(out, err)}
+}
+
+func namesFile(out, file, builtIn string) bool {
+	want, err := os.Stat(file)
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		path, _, found := strings.Cut(strings.TrimSpace(line), ":")
+		if !found {
+			continue
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(builtIn, path)
+		}
+		if named, err := os.Stat(path); err == nil && os.SameFile(named, want) {
+			return true
+		}
+	}
+	return false
 }
 
 func firstLine(out string, err error) string {

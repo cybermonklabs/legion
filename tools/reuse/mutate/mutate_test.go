@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"go/parser"
 	"go/token"
 	"os"
@@ -96,6 +97,36 @@ func TestTheDocumentsNameMutantsTheMutatorMakes(t *testing.T) {
 		}
 		if len(named) < document.least {
 			t.Errorf("%s names %d mutants, the check it answers names %d controls", document.name, len(named), document.least)
+		}
+	}
+}
+
+// TestARefusedMutantIsReadByAnyPathToIt holds the verdict of a failed build to the file the build
+// names, however the compiler spelled its path. Go prints a path relative to the directory it built
+// in when that is the shorter one, and a refused mutant read as one nothing could judge enters the
+// denominator of the score.
+func TestARefusedMutantIsReadByAnyPathToIt(t *testing.T) {
+	t.Parallel()
+	dir, root := t.TempDir(), t.TempDir()
+	mutated, other := filepath.Join(dir, "decide.go"), filepath.Join(dir, "record.go")
+	for _, path := range []string{mutated, other} {
+		if err := os.WriteFile(path, []byte("package reuse\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relative, err := filepath.Rel(root, mutated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const header = "# github.com/sjawhar/legion/tools/reuse\n"
+	for name, failure := range map[string]struct{ out, state string }{
+		"the mutant by an absolute path": {out: header + mutated + ":24:1: missing return\n", state: stateNoCompile},
+		"the mutant by a relative path":  {out: header + relative + ":24:1: missing return\n", state: stateNoCompile},
+		"another file of the build":      {out: header + other + ":3:1: undefined: x\n", state: stateUnresolved},
+		"no file at all":                 {out: "go: go.mod file not found in the current directory\n", state: stateUnresolved},
+	} {
+		if got := failedBuild(failure.out, errors.New("exit status 1"), mutated, root); got.state != failure.state {
+			t.Errorf("a failed build that names %s is %q, want %q", name, got.state, failure.state)
 		}
 	}
 }

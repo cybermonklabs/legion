@@ -146,6 +146,10 @@ func TestEveryLineNamesOneRequest(t *testing.T) {
 				reuse.Read{Question: reuse.Question{Kind: "file", Name: "r"}, Answer: reuse.Answer{Hash: "i"}}),
 			reading(reuse.Read{Question: asked, Answer: reuse.Answer{Hash: "h,file_r=i"}}),
 		},
+		"two hashes that differ only in which separator they hold": {
+			reading(reuse.Read{Question: asked, Answer: reuse.Answer{Hash: "a,b"}}),
+			reading(reuse.Read{Question: asked, Answer: reuse.Answer{Hash: "a;b"}}),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

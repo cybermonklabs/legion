@@ -17,8 +17,10 @@
 //
 // -mutate-harness mutates tools/reuse/proof/enum/gate.go, the harness that renders what the proved
 // rule sees, leaving Describe alone because it renders a message for a reader and decides nothing.
-// Every compiling mutant of the harness must make the enumeration fail: that is the control that
-// the instrument can fail at its root. A harness mutant can render lines the golden does not hold;
+// A harness mutant that changes what the proved rule answers for a request of the bound, or what
+// a verdict on one is held to, must make the enumeration fail: that is the control that the
+// instrument can fail at its root. One that changes neither for any request of the bound survives,
+// and EQUIVALENT.md says why for each. A harness mutant can render lines the golden does not hold;
 // the run proves those with the live oracle, extends the golden and asks the mutant again, so an
 // unknown line is never read as a kill of its own.
 //
