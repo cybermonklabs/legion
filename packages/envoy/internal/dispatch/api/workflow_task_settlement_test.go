@@ -24,6 +24,7 @@ type taskSettlementFixture struct {
 func newTaskSettlementFixture(t *testing.T, tasks ...map[string]any) taskSettlementFixture {
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
+	rig.serveTaskPullIdentity(settlementRepo, settlementPull)
 	rig.setPlan(t, tasks...)
 	writeHead(t, rig.database, settlementRepo, settlementPull, taskWorkflowHead, "open", rig.issue.Key)
 	return taskSettlementFixture{rig, newCheckStatesSettler(rig.served.deps, nil, checkStatesTestSchedule, checkStatesHooks{}), uuid.NewString()}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T) {
@@ -314,6 +315,188 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				if len(snapshot.Attempts) != 2 || taskSlotIn(t, snapshot, "dependent").Ready {
 					t.Fatalf("replaying %s released the dependent more than once: %+v", receipt.ID, snapshot.Attempts)
 				}
+			}
+		})
+	}
+}
+
+func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		anchor, anchored  bool
+		replaceRepository bool
+		legacyNamed       bool
+		provider          bool
+		noPullAtLaunch    bool
+		launchOutage      bool
+		staleAtLaunch     bool
+		conflictingReads  bool
+		keepStaleRow      bool
+		renamed           bool
+	}{
+		{name: "matching pull and repository", anchor: true, anchored: true},
+		{name: "only repository known at launch", anchor: true},
+		{name: "GitHub supplies the repository ID at launch", anchor: true, provider: true},
+		{name: "launch before pull creation", anchor: true, provider: true, noPullAtLaunch: true, legacyNamed: true},
+		{name: "GitHub outage does not block launch", provider: true, launchOutage: true, noPullAtLaunch: true, legacyNamed: true},
+		{name: "same name reused after launch", anchor: true, anchored: true, replaceRepository: true},
+		{name: "same name reused after launch with a stale pull row", anchor: true, anchored: true, replaceRepository: true, keepStaleRow: true},
+		{name: "same name reused before launch", anchor: true, staleAtLaunch: true},
+		{name: "GitHub repository and pull reads disagree", anchor: true, conflictingReads: true},
+		{name: "the original repository was renamed", anchor: true, anchored: true, legacyNamed: true, renamed: true},
+		{name: "no launch anchor"},
+		{name: "older client names the anchored pull", anchor: true, anchored: true, legacyNamed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
+				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+			seedExec(t, f.database, "record the protected default branch", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, settlementRepo)
+			if tc.provider {
+				seedExec(t, f.database, "Dispatch has no pull observation at launch", `delete from pull_request_heads
+					where repo = $1 and number = $2`, settlementRepo, settlementPull)
+			} else if !tc.anchor {
+				seedExec(t, f.database, "the launch cannot see either immutable ID", `update pull_request_heads
+					set pull_repository_id = null, pull_request_id = null where repo = $1 and number = $2`, settlementRepo, settlementPull)
+			} else if !tc.anchored {
+				seedExec(t, f.database, "the launch knows the repository but not its pull ID", `update pull_request_heads
+					set pull_request_id = null where repo = $1 and number = $2`, settlementRepo, settlementPull)
+			}
+			if tc.staleAtLaunch {
+				writeKnownMergeOnBase(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, f.issue.Key, "main", strings.Repeat("c", 40))
+			}
+			repoPath := "/repos/" + settlementRepo
+			repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
+			var metadataReads atomic.Int32
+			f.github.answer(http.MethodGet, repoPath, func(w http.ResponseWriter, _ *http.Request) {
+				metadataReads.Add(1)
+				if tc.launchOutage {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if !tc.anchor {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				currentID := repositoryID
+				if tc.staleAtLaunch {
+					currentID++
+				}
+				WriteJSON(w, http.StatusOK, map[string]any{"id": currentID, "full_name": settlementRepo, "default_branch": "main"})
+			})
+			pullPath := fmt.Sprintf("%s/pulls/%d", repoPath, settlementPull)
+			servePullAs := func(id int64) {
+				f.github.answer(http.MethodGet, pullPath, func(w http.ResponseWriter, _ *http.Request) {
+					WriteJSON(w, http.StatusOK, map[string]any{"id": testPullID(id, settlementPull), "number": settlementPull,
+						"base": map[string]any{"repo": map[string]any{"id": id, "full_name": settlementRepo}}})
+				})
+			}
+			switch {
+			case tc.staleAtLaunch, tc.conflictingReads:
+				servePullAs(repositoryID + 1)
+			case !tc.anchored:
+				f.github.answer(http.MethodGet, pullPath, http.NotFound)
+			}
+			attempt := f.take(t, "source", f.team)
+			worker := f.worker(t, "session-0123456789abcdef")
+			var binding string
+			if tc.noPullAtLaunch {
+				binding = f.confirm(t, attempt, f.team, worker)
+			} else {
+				binding = f.confirmAt(t, attempt, worker, taskWorkflowHead)
+			}
+			if metadataReads.Load() == 0 {
+				t.Fatal("the launch did not request repository metadata from GitHub")
+			}
+			var placement report.Placement
+			err := f.database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
+				where issue_key = $1 and run_id = $2 and launch = 1`, f.issue.Key, attempt).Scan(&placement)
+			if err != nil {
+				t.Fatalf("read confirmed launch placement: %v", err)
+			}
+			wantRepoID, wantPullID := repositoryID, pullID
+			if !tc.anchor || tc.conflictingReads {
+				wantRepoID = 0
+			}
+			if !tc.anchored {
+				wantPullID = 0
+			}
+			if tc.staleAtLaunch {
+				wantRepoID++
+				wantPullID = testPullID(wantRepoID, settlementPull)
+			}
+			if placement.RepositoryID != wantRepoID || placement.PullID != wantPullID {
+				t.Fatalf("stored launch identity = (%d, %d), want (%d, %d)",
+					placement.RepositoryID, placement.PullID, wantRepoID, wantPullID)
+			}
+			writeKnownMergeOnBase(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, f.issue.Key, "main", strings.Repeat("c", 40))
+			if !tc.staleAtLaunch && !tc.conflictingReads {
+				servePullAs(repositoryID)
+			}
+			if tc.replaceRepository {
+				replacement := repositoryID + 1
+				replacementPull := testPullID(replacement, settlementPull)
+				if !tc.keepStaleRow {
+					seedExec(t, f.database, "the same name now points to a different pull with identical Git objects", `update pull_request_heads
+						set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`,
+						settlementRepo, settlementPull, replacement, replacementPull)
+				}
+				servePullAs(replacement)
+			}
+			if tc.renamed {
+				const renamedRepo = "acme/widgets-renamed"
+				renamedPath := fmt.Sprintf("/repos/%s/pulls/%d", renamedRepo, settlementPull)
+				f.github.answer(http.MethodGet, pullPath, func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, githubtest.URL(r, renamedPath), http.StatusMovedPermanently)
+				})
+				f.github.answer(http.MethodGet, renamedPath, func(w http.ResponseWriter, _ *http.Request) {
+					WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": settlementPull,
+						"base": map[string]any{"repo": map[string]any{"id": repositoryID, "full_name": renamedRepo}}})
+				})
+				seedExec(t, f.database, "GitHub moved the original pull and kept its identity",
+					`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, settlementRepo, settlementPull, renamedRepo)
+				seedExec(t, f.database, "record the renamed repository's protected default branch", `insert into merge_window_repositories
+					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, renamedRepo)
+			}
+			facts := report.Facts{Summary: "Finished the source task", Commit: taskWorkflowHead, Body: "{}"}
+			if tc.legacyNamed {
+				facts.PullRequest = &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull}
+			}
+			if !tc.anchor || tc.replaceRepository || tc.conflictingReads {
+				requireRefused(t, f.submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				w := f.workflow(t)
+				if taskAttemptIn(t, w, attempt).Report != nil || taskSlotIn(t, w, "dependent").Ready {
+					t.Fatal("an unproved launch identity left a receipt or released the dependent")
+				}
+				return
+			}
+			receipt := f.reportFor(t, attempt, binding, worker, facts)
+			snapshot := f.workflow(t)
+			if tc.staleAtLaunch {
+				if taskAttemptIn(t, snapshot, attempt).Delivered || taskSlotIn(t, snapshot, "dependent").Ready {
+					t.Fatal("the previous repository's merge delivered the current repository's receipt")
+				}
+				var gotRepo, gotPull int64
+				if err := f.database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id
+					from workflow_run_reports where id = $1`, receipt.ID).Scan(&gotRepo, &gotPull); err != nil {
+					t.Fatal(err)
+				}
+				if gotRepo != wantRepoID || gotPull != wantPullID {
+					t.Fatalf("receipt identity = (%d, %d), want (%d, %d)", gotRepo, gotPull, wantRepoID, wantPullID)
+				}
+				return
+			}
+			if !taskAttemptIn(t, snapshot, attempt).Delivered || !taskSlotIn(t, snapshot, "dependent").Ready {
+				t.Fatalf("original pull did not deliver receipt %s", receipt.ID)
+			}
+			f.take(t, "dependent", f.team)
+			if replay := f.reportFor(t, attempt, binding, worker, facts); !reflect.DeepEqual(receipt, replay) {
+				t.Fatalf("replay returned %+v, want %+v", replay, receipt)
+			}
+			snapshot = f.workflow(t)
+			if len(snapshot.Attempts) != 2 || taskSlotIn(t, snapshot, "dependent").Ready {
+				t.Fatal("replaying the placement report released the dependent again")
 			}
 		})
 	}

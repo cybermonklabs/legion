@@ -153,6 +153,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 }
 
 // ReadPullIdentity reads the IDs from GitHub without attributing the pull or recording a head.
+// The caller matches the returned IDs to the original identity, even when GitHub redirects the name.
 func (a *Attributor) ReadPullIdentity(ctx context.Context, client *githubapp.Client, repository string, number int) (repositoryID, pullID int64, err error) {
 	owner, repo, err := refs.SplitGitHubRepo(repository)
 	if err != nil {
@@ -166,7 +167,7 @@ func (a *Attributor) ReadPullIdentity(ctx context.Context, client *githubapp.Cli
 	if err != nil {
 		return 0, 0, err
 	}
-	if !strings.EqualFold(pull.Base.Repo.FullName, repository) || pull.Number != number || pull.Base.Repo.ID <= 0 || pull.ID <= 0 {
+	if pull.Number != number || pull.Base.Repo.ID <= 0 || pull.ID <= 0 {
 		return 0, 0, fmt.Errorf("GitHub did not identify the requested pull %s#%d", repository, number)
 	}
 	return pull.Base.Repo.ID, pull.ID, nil

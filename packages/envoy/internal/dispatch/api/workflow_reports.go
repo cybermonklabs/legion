@@ -171,11 +171,12 @@ func (s *server) commitRunReport(r *http.Request, writer issueWriter, target run
 }
 
 type runReportPullRead struct {
-	pull report.ResultPullRequest
-	id   workflowstore.ReportPullIdentity
+	pull   report.ResultPullRequest
+	id     workflowstore.ReportPullIdentity
+	launch bool
 }
 
-func (*runReportPullRead) Error() string { return "the report needs a GitHub pull identity read" }
+func (*runReportPullRead) Error() string { return "the workflow write needs a GitHub identity read" }
 
 func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead) {
 	client := s.deps.resultsGitHub()
@@ -188,6 +189,32 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 		return
 	}
 	defer func() { <-s.resultsReads }()
+	if read.launch {
+		owner, repo, err := refs.SplitGitHubRepo(read.pull.Repository)
+		if err != nil {
+			return
+		}
+		token, err := client.RepositoryToken(ctx, owner, repo)
+		if err != nil {
+			return
+		}
+		answer, err := client.Repository(ctx, token, owner, repo)
+		if err != nil || answer.ID <= 0 || !strings.EqualFold(answer.FullName, read.pull.Repository) {
+			return
+		}
+		read.id.RepositoryID = answer.ID
+		if read.pull.Number > 0 {
+			repositoryID, pullID, err := s.deps.Attributor.ReadPullIdentity(ctx, client, read.pull.Repository, read.pull.Number)
+			if err == nil {
+				if repositoryID != answer.ID {
+					read.id = workflowstore.ReportPullIdentity{}
+					return
+				}
+				read.id.PullID = pullID
+			}
+		}
+		return
+	}
 	repositoryID, pullID, err := s.deps.Attributor.ReadPullIdentity(ctx, client, read.pull.Repository, read.pull.Number)
 	if err != nil {
 		slog.InfoContext(ctx, "dispatch: read the identity of a reported pull request", "error", err)
@@ -197,7 +224,6 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 }
 
 func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, placement *report.Placement, requireIdentity bool) (workflowstore.ReportPullIdentity, error) {
-	explicit := pull != nil
 	if pull == nil && placement != nil && placement.Repository != "" && placement.PullRequest > 0 {
 		pull = &report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}
 	}
@@ -209,23 +235,43 @@ func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, 
 		return workflowstore.ReportPullIdentity{}, err
 	}
 	expected := workflowstore.ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID}
+	suppliedIdentity := expected.Known()
+	if placement != nil && placement.RepositoryID > 0 && strings.EqualFold(placement.Repository, pull.Repository) {
+		if expected.RepositoryID == 0 {
+			expected.RepositoryID = placement.RepositoryID
+		}
+		if placement.PullRequest == pull.Number && expected.PullID == 0 {
+			expected.PullID = placement.PullID
+		}
+		if expected.RepositoryID != placement.RepositoryID ||
+			placement.PullRequest == pull.Number && placement.PullID > 0 && expected.PullID != placement.PullID {
+			return workflowstore.ReportPullIdentity{}, pendingReportPull(pull)
+		}
+	}
 	matches := func(id workflowstore.ReportPullIdentity) bool {
-		return id.Known() && id.RepositoryID == expected.RepositoryID && id.PullID == expected.PullID
+		return id.Known() && id.RepositoryID == expected.RepositoryID &&
+			(expected.PullID == 0 || id.PullID == expected.PullID)
 	}
 	read := write.pullRead
 	switch {
-	case matches(observed):
+	case matches(observed) && (suppliedIdentity || !requireIdentity):
 		return observed, nil
 	case read != nil && read.pull == *pull && matches(read.id):
-		return read.id, nil
-	case !expected.Known() && (!requireIdentity || !explicit && observed.Attributed && observed.Known()):
+		id := read.id
+		id.Attributed = observed.Attributed && observed.RepositoryID == id.RepositoryID && observed.PullID == id.PullID
+		return id, nil
+	case expected.RepositoryID == 0 && !requireIdentity:
 		return observed, nil
-	case expected.Known() && read == nil:
+	case expected.RepositoryID > 0 && read == nil:
 		return workflowstore.ReportPullIdentity{}, &runReportPullRead{pull: *pull}
 	default:
-		return workflowstore.ReportPullIdentity{}, errorf(apicode.RunReportPullIdentityUnavailable,
-			"Dispatch cannot confirm the original identity of %s#%d yet. Keep this report pending and retry the same submission.", pull.Repository, pull.Number)
+		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull)
 	}
+}
+
+func pendingReportPull(pull *report.ResultPullRequest) error {
+	return errorf(apicode.RunReportPullIdentityUnavailable,
+		"Dispatch cannot confirm the original identity of %s#%d yet. Keep this report pending and retry the same submission.", pull.Repository, pull.Number)
 }
 
 func (write *runReportWrite) projectedRun() (workflowstore.ReportRun, error) {

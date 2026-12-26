@@ -267,6 +267,7 @@ func responseMessage(body []byte) string {
 // RepositoryAnswer is the repository metadata Dispatch reads when it needs GitHub's
 // current default branch, including when a repository was renamed or transferred.
 type RepositoryAnswer struct {
+	ID            int64  `json:"id"`
 	DefaultBranch string `json:"default_branch"`
 	FullName      string `json:"full_name"`
 	Fork          bool   `json:"fork"`
