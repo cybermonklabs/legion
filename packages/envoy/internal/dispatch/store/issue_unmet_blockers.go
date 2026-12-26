@@ -3,10 +3,11 @@ package store
 // IssueBlockerFact is the fact issue_unmet_blockers (migration 20261225132501) judges for one
 // blocker: target is the alias of the blocker's issues row, delivery the alias of its
 // protected-delivery counts, and dependent the SQL of the key of the issue it blocks. Beside the
-// blocker's status the fact carries how many pull requests Dispatch attributes to it
+// blocker's status the fact carries how many planned protected integrations it has
 // (integrations), how many of those merged into their repository's protected base (qualified),
-// how many tasks its plan has yet to run (owed), and whether the issue it blocks delegates it, as
-// its own child. IssueBlockerDeliveryJoin(target) answers the counts of the row target.
+// how many tasks of its selected plan have yet to run (owed), and whether the issue it blocks
+// delegates it, as its own child. IssueBlockerDeliveryJoin(target) answers the counts of the row
+// target.
 func IssueBlockerFact(target, delivery, dependent string) string {
 	return `jsonb_build_object(
 			'status', ` + target + `.status,
@@ -17,25 +18,56 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 }
 
 // IssueBlockerDeliveryJoin joins the protected-delivery evidence of the blocker whose issues row
-// is the alias target, which IssueBlockerFact reads. A pull request Dispatch attributes to the
-// issue is one of its planned integrations, and it qualifies only merged into the protected base
-// of its repository, the base the merge window holds as its default branch: an open pull request,
-// an attribution Dispatch has not finished and a merge into an intermediate base each count as a
-// planned integration that has not qualified (R51). A task of the issue's plan that has run no
-// attempt owes work, and its integration is not open yet.
+// is the alias target, which IssueBlockerFact reads. A planned protected integration of the issue
+// is a pull request Dispatch attributes to it that is not a merge into another base: an open pull
+// request, an attribution Dispatch has not finished and a merge whose base is unknown each count
+// as a planned integration that has not qualified (R51), and only a merge into the protected base
+// of its repository — the base the merge window holds as its default branch — qualifies. A merge
+// into an intermediate base is no delivery (R40), and no planned integration either: counted, it
+// could never qualify, and an issue that ever merged into an integration branch would block for
+// ever.
+//
+// A task of the issue's selected plan that has run no attempt owes work, so its integration is
+// not open yet. Membership is the plan's own task list (workflowstore.PlanTask.TaskKey over the
+// newest asserted `part_of` plan node of the issue, as workflowstore.NewestPlan picks it), the
+// same walk the task reads use: the merger and retro slots a run generates are no task of that
+// plan and owe it nothing.
 func IssueBlockerDeliveryJoin(target string) string {
 	return ` left join lateral (
-			select count(*) as integrations,
-			       count(*) filter (
-			         where delivery_head.attribution_complete and delivery_head.state = 'merged'
-			           and delivery_head.merge_commit_sha <> ''
-			           and delivery_repo.default_branch = delivery_head.base_ref) as qualified,
+			select count(*) filter (where not delivery_pull.intermediate) as integrations,
+			       count(*) filter (where delivery_pull.qualified) as qualified,
 			       (select count(*) from workflow_task_slots delivery_slot
 			         where delivery_slot.issue_key = ` + target + `.key and delivery_slot.closed_at is null
-			           and not delivery_slot.cancelled and delivery_slot.attempt is null) as owed
-			  from pull_request_heads delivery_head
-			  left join merge_window_repositories delivery_repo on delivery_repo.repo = lower(delivery_head.repo)
-			 where delivery_head.issue_key = ` + target + `.key
+			           and not delivery_slot.cancelled and delivery_slot.attempt is null
+			           and delivery_slot.task_key in (
+			             select coalesce(nullif(delivery_task->>'block_id', ''), 'default/' || (delivery_task->>'id'))
+			             from (
+			               select delivery_plan_node.attributes as plan
+			                 from workflow_tuples delivery_plan_link
+			                 join workflow_nodes delivery_plan_node
+			                   on delivery_plan_node.kind = delivery_plan_link.from_kind
+			                  and delivery_plan_node.id = delivery_plan_link.from_id
+			                where delivery_plan_link.to_kind = 'issue' and delivery_plan_link.to_id = ` + target + `.key
+			                  and delivery_plan_link.kind = 'part_of' and delivery_plan_link.from_kind = 'plan'
+			                  and delivery_plan_link.asserted
+			                order by (delivery_plan_node.attributes->>'generation')::bigint desc nulls last,
+			                         delivery_plan_node.made_at desc, delivery_plan_node.id desc
+			                limit 1
+			             ) delivery_plan,
+			             lateral jsonb_array_elements(coalesce(delivery_plan.plan->'tasks', '[]'::jsonb)) delivery_task
+			           )) as owed
+			  from (
+			    select delivery_head.attribution_complete and delivery_head.state = 'merged'
+			             and delivery_head.merge_commit_sha <> ''
+			             and delivery_repo.default_branch = delivery_head.base_ref as qualified,
+			           delivery_head.attribution_complete and delivery_head.state = 'merged'
+			             and delivery_head.merge_commit_sha <> '' and delivery_head.base_ref <> ''
+			             and delivery_repo.default_branch is not null
+			             and delivery_repo.default_branch <> delivery_head.base_ref as intermediate
+			      from pull_request_heads delivery_head
+			      left join merge_window_repositories delivery_repo on delivery_repo.repo = lower(delivery_head.repo)
+			     where delivery_head.issue_key = ` + target + `.key
+			  ) delivery_pull
 		) ` + target + `_delivery on true`
 }
 

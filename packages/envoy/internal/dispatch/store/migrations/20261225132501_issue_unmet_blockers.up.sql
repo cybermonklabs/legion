@@ -1,15 +1,19 @@
 -- replaces: 20261225132501_issue_unmet_blockers.up.sql sha256:dc5c733b5e84e99cd4c4335b0330bb322a7b978f9ecc12619848a149904a7432
+-- replaces: 20261225132501_issue_unmet_blockers.up.sql sha256:3ec078c132d99ba7dda966037d59edacb05827553befe4fdbc21e9fd742d21d4
 -- issue_unmet_blockers is Dispatch's one rule for an issue's unmet blockers. It takes the issue's
 -- blocked_by targets as an object from each target's key to the fact of that target, and answers
 -- the keys of the targets it leaves unmet, sorted, or '{}' when there is none. An issue is
 -- eligible exactly when the answer is empty.
 --
 -- A blocker is met when its planned protected integrations all qualify, even while its issue is
--- open (R40): every pull request Dispatch attributes to it (integrations) merged into the
--- protected base of its repository (qualified), it has at least one such integration, and its plan
--- owes no task that has yet to run (owed). An open pull request, an attribution Dispatch has not
--- finished and a merge into an intermediate base are integrations that have not qualified, so each
--- still blocks (R51); a child cancelled without delivery has none that qualified and blocks too.
+-- open (R40): every pull request Dispatch attributes to it that is not a merge into another base
+-- (integrations) merged into the protected base of its repository (qualified), it has at least
+-- one such integration, and no task of its selected plan has yet to run (owed). An open pull
+-- request and an attribution Dispatch has not finished are integrations that have not qualified,
+-- so each still blocks (R51); a child cancelled without delivery has none that qualified and
+-- blocks too. A merge into an intermediate base is no delivery (R51) and no planned integration
+-- either: counted, it could never qualify, and an issue that ever merged into an integration
+-- branch would block for ever.
 --
 -- A blocker with no planned integration takes a verified close, and so does one the issue it
 -- blocks delegates, as its own child: both are met only at done. Done meets any blocker, as it did
