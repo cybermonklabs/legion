@@ -76,10 +76,10 @@ func TestProfilesCheckSaysWhichBlockANameIsServedBehind(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, profiles, store, line string }{
 		{"a dpop block", mintedProfiles(`"dispatch.test"`, []string{"FIRST_TOKEN"}),
-			`[{"name": "projects/example/secrets/agent-secrets-other-token", "annotations": {}}]`,
+			`[{"name": "projects/example/secrets/agent-secrets-other-token", "annotations": {"owner": "shared"}}]`,
 			`served "FIRST_TOKEN": behind its dpop block`},
 		{"an old file's block of no kind", `{"profiles": [{"name": "TOKEN", "proxy": {"hosts": ["api.example.com"]}}]}`,
-			`[{"name": "projects/example/secrets/agent-secrets-token", "annotations": {"tier": "agent"}}]`,
+			`[{"name": "projects/example/secrets/agent-secrets-token", "annotations": {"owner": "shared", "tier": "agent"}}]`,
 			`served "TOKEN": behind its proxy block`},
 	} {
 		t.Run(c.name, func(t *testing.T) {

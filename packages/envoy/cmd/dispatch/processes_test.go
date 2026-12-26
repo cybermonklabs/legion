@@ -289,23 +289,32 @@ func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 	return info.State.LastSeq
 }
 
-func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStreamContext, durable, when string, within time.Duration) {
+func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStreamContext, durable, when string) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		info, err := js.ConsumerInfo(bus.Stream, durable)
+	began := time.Now()
+	giveUp := testwait.Context(t)
+	var info *natsgo.ConsumerInfo
+	drained := func() bool {
+		read, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(giveUp))
 		if err != nil {
+			if giveUp.Err() != nil {
+				return false
+			}
 			t.Fatalf("read %s: %v", durable, err)
 		}
-		if info.NumPending == 0 && info.NumAckPending == 0 &&
-			info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s still has %d pending and %d awaiting acknowledgement %s, %v on, its ack floor at consumer %d of stream %d against %d of %d delivered.\n%s",
-				durable, info.NumPending, info.NumAckPending, when, within,
-				info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream, buffers())
-		}
-		time.Sleep(100 * time.Millisecond)
+		info = read
+		return info.NumPending == 0 && info.NumAckPending == 0 &&
+			info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream
 	}
+	if testwait.Holds(testwait.UntilGiveUp(t), 100*time.Millisecond, drained) {
+		return
+	}
+	testwait.NoteGaveUp(t)
+	if info == nil {
+		t.Fatalf("no reading of %s came back %s before the test's give-up, %v on.\n%s",
+			durable, when, time.Since(began).Round(time.Millisecond), buffers())
+	}
+	t.Fatalf("%s still has %d pending and %d awaiting acknowledgement %s, at the test's give-up %v on, its ack floor at consumer %d of stream %d against %d of %d delivered.\n%s",
+		durable, info.NumPending, info.NumAckPending, when, time.Since(began).Round(time.Millisecond),
+		info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream, buffers())
 }
