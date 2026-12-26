@@ -68,7 +68,7 @@ func TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles(t *tes
 		t.Fatalf("the issue was written %q, want one message that its pod went", messages)
 	}
 	for _, want := range []string{"The pod that ran this issue's roles is gone",
-		holdName(t, implementer) + " (ready)", holdName(t, reviewer) + " (suspended)"} {
+		holdName(t, implementer) + " (ready)", holdName(t, reviewer) + " (queued)"} {
 		if !strings.Contains(messages[0], want) {
 			t.Errorf("the message does not say %q:\n%s", want, messages[0])
 		}
@@ -86,8 +86,8 @@ func TestTheKeptPodRecordsGoWithTheIssuesWork(t *testing.T) {
 	if !ok {
 		t.Fatalf("the runner's tree store is %T, want the store", runner.trees)
 	}
-	releasedClaim(t, sup, claim.RoleImplementer)
-	releasedClaim(t, sup, claim.RoleArchitect)
+	queuedClaim(t, sup, claim.RoleImplementer)
+	queuedClaim(t, sup, claim.RoleArchitect)
 	const first, later = "first-kept-pod", "later-kept-pod"
 	keptSince := time.Now().Add(-time.Hour)
 	for _, pod := range []string{first, later} {
@@ -108,7 +108,7 @@ func TestTheKeptPodRecordsGoWithTheIssuesWork(t *testing.T) {
 		t.Fatalf("later pod holds earlier work = %t (%v), want true", holds, err)
 	}
 
-	if err := runner.execute(ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "suspend", Tree: pauseIssue,
+	if err := runner.execute(ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "end_session", Tree: pauseIssue,
 		Role: claim.RoleArchitect, Generation: 1, Reason: "the tree was parked"}, time.Now())); err != nil {
 		t.Fatalf("the architect's suspend: %v", err)
 	}

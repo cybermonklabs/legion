@@ -963,7 +963,7 @@ export function pressWriteOut(press: WritePress): () => void {
 
 export function pressLive(press: WritePress): boolean {
   const held = pressOf(press);
-  return held !== null && held === armed;
+  return held !== null && held === armed && !leftPress(held);
 }
 
 function sightOfFocused(element: HTMLElement): Sight {
@@ -1267,8 +1267,9 @@ function armPress(
       relatedTarget instanceof Element &&
       relatedTarget.isConnected &&
       !relatedTarget.matches(":disabled") &&
-      causedByReader(relatedTarget) &&
-      !causedByReader(target) &&
+      !leftPress(press) &&
+      ownsElement(press, relatedTarget) &&
+      !ownsElement(press, target) &&
       !holds(target)
     ) {
       press.left = target;

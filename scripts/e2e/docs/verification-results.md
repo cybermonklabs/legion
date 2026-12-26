@@ -18,7 +18,8 @@ The target suite runs three independent tests, each with its own PostgreSQL data
 
 For a direct run, install the repository's Bun dependencies and use a fresh loopback PostgreSQL database with pgvector.
 The script resets this database, so do not point it at a database with data you need.
-It uses `go`, `bun`, `curl`, `psql`, `openssl` and `python3`.
+Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`.
+Cases: `k-compared-commit-the-bases-each-check-names`, `k-attribution-what-decides-a-pull-request-issue`, `k-explicit-trailer-ownership`, `k-quoted-evidence-moves-nothing`.
 
 ```sh
 DATABASE_URL='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
@@ -26,6 +27,8 @@ DATABASE_URL='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
 ```
 
 Set `VERIFICATION_RESULTS_E2E_CASES` to a comma-separated list to run only named cases.
+It is for a direct run.
+A build Job holds a run to the `Cases:` field above, and the client takes that name through `--env`, since no step owns it: such a Job renders, runs, and then ends with no verdict and exit 3, naming each case the run left out ([Script steps](daemon-go-job.md#script-steps)).
 `DISPATCH_BIN` and `VERIFICATION_RESULTS_E2E_DISPATCH_CLI` can select a prebuilt server or another checkout's command for a control.
 A server that gives a body trailer precedence over an eligible title key must fail the first attribution case.
 The script prints the retained log directory on failure.
