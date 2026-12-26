@@ -249,12 +249,12 @@ func markHeadNotStored(err error) error {
 // every later event of that head reads the commit list again rather than keeping an issue decided
 // without it: such a row owes the merge window nothing (refusalStands), and its event is its
 // reader. An envelope whose commits can decide its issue, whose head and base hold no stored keys,
-// and whose inputs the row's complete read stands for (keptHeadRead)
-// reads no commit list and keeps that read: under the row's lock the write keeps the row's issue,
-// source, completeness, read time and rule, and where the row no longer stands for it, a link
-// change having left it unread or another write having moved it, the write is incomplete and
-// unread instead (leaveUnkeptHeadUnread), also for an event no newer than the row, whose read time
-// headLaidRules keeps.
+// and whose inputs the row's complete read stands for (keptHeadRead) reads no commit list and keeps
+// that read, but where it closes the pull request without a merge (headCommitRead): under the
+// row's lock the write keeps the row's issue, source, completeness, read time and rule, and where
+// the row no longer stands for it, a link change having left it unread or another write having
+// moved it, the write is incomplete and unread instead (leaveUnkeptHeadUnread), also for an event
+// of the row's own time, whose read time headLaidRules keeps.
 //
 // The row stores the write's completeness (attribution_complete) under the guard every other
 // column is written under, by headLaidRules' rule, which a read-only caller's laying of its
@@ -295,7 +295,9 @@ func markHeadNotStored(err error) error {
 //   - a branch push that says an open pull request may have closed or merged without its
 //     closed event reaching Dispatch (LeaveClosedHeadsUnread);
 //   - an event or refresh whose attribution a change of what it reads from Dispatch, a link most
-//     often, overtook before its write (UpsertPullRequestHead, leaveUnreadIfOvertaken).
+//     often, overtook before its write (UpsertPullRequestHead, leaveUnreadIfOvertaken);
+//   - an event that was to keep the row's read (keptHeadRead) and finds under the row's lock that
+//     the read stands for it no longer (leaveUnkeptHeadUnread).
 //
 // The reconcile's refresh (RefreshPullRequestHead) stamps every other read it makes, one whose
 // commit list GitHub refused for good included (a status that is no outage, a page past
@@ -306,9 +308,10 @@ func markHeadNotStored(err error) error {
 // and unread instead, keeping its issue and its rule, so the next pass reads it again, as the
 // intake leaves an envelope's row it could not complete (readPullRequestHead).
 // An event's copy no newer than the row that agrees with its state and its head keeps the row's
-// read time, complete or not. Keeping an earlier read's time over a write that carried none
-// instead kept that read's issue, or a state an envelope only guessed, on the row for good, since
-// nothing offered it again. No write un-merges a merged row (headWriteKeepsMerge).
+// read time, complete or not, unless it is of the row's own time and was to keep a read that no
+// longer stands. Keeping an earlier read's time over a write that carried none instead kept that
+// read's issue, or a state an envelope only guessed, on the row for good, since nothing offered it
+// again. No write un-merges a merged row (headWriteKeepsMerge).
 //
 // attribution_rule follows checked_at, and it is the bound of the reconcile's rule arm: a
 // write carrying no read time leaves the stored rule alone, while a refresh that did read GitHub
@@ -2195,8 +2198,10 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // headCommitRead is how attributeHead reads the commits of a head whose commits can decide its
 // issue: at, the head it files them under (commitHead.proves, CommitMessageReads.readAt), and, for
 // an intake's event, stored, the keys a write stored at that head and base (storedCommitKeys),
-// kept, whether the row's read stands for the event (keptHeadRead), and bound, the part of the
-// message's deadline the read may use (pullRequestWriter.boundCommitRead).
+// kept, whether the row's read stands for the event (keptHeadRead), nil for a close without a
+// merge: that check waits for no link change, and no pass reads a closed row again
+// (ListStalePullRequestHeads); and bound, the part of the message's deadline the read may use
+// (pullRequestWriter.boundCommitRead).
 type headCommitRead struct {
 	at     commitHead
 	stored func() (*commitKeys, error)
@@ -2977,7 +2982,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 			stored: func() (*commitKeys, error) { return storedCommitKeys(ctx, w.pool, repoFull, number, head, base) },
 			bound:  w.boundCommitRead,
 		}
-		if stated {
+		if stated && state != "closed" {
 			commits.kept = func(kept keptRead) (bool, error) {
 				stored, err := readKeptHead(ctx, w.pool, repoFull, number, head, base, kept)
 				return stored != nil, err

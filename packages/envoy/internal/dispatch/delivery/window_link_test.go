@@ -703,7 +703,7 @@ func TestALinkChangeDuringAKeptHeadWriteLeavesTheRowUnread(t *testing.T) {
 		t.Fatalf("store the read row of #41: %v", err)
 	}
 	later := eventAt.Add(time.Minute)
-	head.keep, head.readInputs, head.EventAt = &keptRead{digest: *head.readInputs}, nil, &later
+	head.keep, head.readInputs, head.EventAt, head.FromEvent = &keptRead{digest: *head.readInputs}, nil, &later, true
 	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 		t.Fatalf("store an event #41's read stands for: %v", err)
 	}
@@ -712,19 +712,22 @@ func TestALinkChangeDuringAKeptHeadWriteLeavesTheRowUnread(t *testing.T) {
 	}
 
 	tracer := &pauseAfterQuery{sql: keptHeadRead, paused: make(chan struct{}), release: make(chan struct{})}
+	writePool, writePID := windowChecksConnection(t, pool, tracer)
+	linkPool, linkPID := windowChecksConnection(t, pool, nil)
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
-	traced := storetest.Traced(t, pool, tracer, nil)
+	raced := later.Add(time.Minute)
+	head.EventAt = &raced
 	written, linked := make(chan error, 1), make(chan error, 1)
-	go func() { written <- UpsertPullRequestHead(ctx, traced, nil, head) }()
+	go func() { written <- UpsertPullRequestHead(ctx, writePool, nil, head) }()
 	testwait.Receive(t, "the write's read of the kept row", tracer.paused)
-	go func() { linked <- NewAttributor().LeaveLinkedHeadsUnread(ctx, pool, []string{url}) }()
-	testwait.Until(t, "the link change to wait for the write, or to answer", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(ctx, &store.Store{Pool: pool}, "%set checked_at = null%")
+	go func() { linked <- NewAttributor().LeaveLinkedHeadsUnread(ctx, linkPool, []string{url}) }()
+	testwait.Until(t, "the link change to wait for the write, or to answer", func() (bool, bool) {
+		waiting, err := storetest.QueuedBehindBackend(ctx, &store.Store{Pool: pool}, writePID, linkPID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return waiting, waiting > 0 || len(linked) > 0
+		return waiting, waiting || len(linked) > 0
 	})
 	release()
 	if err := testwait.Receive(t, "the write of #41", written); err != nil {
@@ -735,6 +738,67 @@ func TestALinkChangeDuringAKeptHeadWriteLeavesTheRowUnread(t *testing.T) {
 	}
 	if got := readHead(t, ctx, pool, "acme/widgets", 41).CheckedAt; got != nil {
 		t.Fatalf("#41 is read at %v after a link change during a write that kept its read, want unread for the reconcile", got)
+	}
+}
+
+func TestACloseDuringALinkChangeIsCreditedToWhatItsCommitsName(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	linked, named := seedGadgetsIssue(t, ctx, pool, 1), seedGadgetsIssue(t, ctx, pool, 2)
+	const number, url = 61, "https://github.com/acme/gadgets/pull/61"
+	fake := newFakeGitHub(t)
+	var commitReads atomic.Int32
+	fake.handle("GET /repos/acme/gadgets/pulls/61", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, headReadPullJSON(number, false))
+	})
+	fake.handle("GET /repos/acme/gadgets/pulls/61/commits", func(w http.ResponseWriter, _ *http.Request) {
+		commitReads.Add(1)
+		mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+named)})
+	})
+	client := fake.newTestClient()
+	linkPullRequest(t, ctx, pool, linked, "acme/gadgets", number)
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
+		t.Fatalf("read #%d: %v", number, err)
+	}
+	if got := headIssue(readHead(t, ctx, pool, "acme/gadgets", number)); got != linked+", read" || commitReads.Load() != 0 {
+		t.Fatalf("#%d with its link = %s after %d commit reads, want %s, read, and none", number, got, commitReads.Load(), linked)
+	}
+	if _, err := pool.Exec(ctx, `delete from issue_external_links where url = $1`, url); err != nil {
+		t.Fatalf("remove the link: %v", err)
+	}
+
+	mark, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mark.Rollback(context.Background()) }()
+	if tag, err := mark.Exec(ctx, leaveHeadsUnread, []string{"acme/gadgets"}, []int64{number}); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("mark #%d unread for its link change: %v (%v)", number, err, tag)
+	}
+	pull := headReadPullJSON(number, false)
+	pull["state"], pull["updated_at"] = "closed", "2026-12-01T00:05:00Z"
+	payload := envelopePayload(t, map[string]any{
+		"action": "closed", "repository": map[string]any{"full_name": "acme/gadgets"}, "pull_request": pull,
+	})
+	eventPool, eventPID := windowChecksConnection(t, pool, nil)
+	intake := newIntake(tuningFor(t), nil, eventPool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
+	closed := make(chan error, 1)
+	go func() {
+		_, err := intake.recordPullRequestHead(ctx, payload, number)
+		closed <- err
+	}()
+	if answer, early := storetest.WaitForQueuedBehind(t, mark, eventPID, closed); early {
+		t.Fatalf("the close answered %v before the link change ended, want it to wait for the row", answer)
+	}
+	if err := mark.Commit(ctx); err != nil {
+		t.Fatalf("commit the link change: %v", err)
+	}
+	if err := testwait.Receive(t, "the close", closed); err != nil {
+		t.Fatalf("the close: %v", err)
+	}
+	if got := headIssue(readHead(t, ctx, pool, "acme/gadgets", number)); got != named+", read" || commitReads.Load() != 1 {
+		t.Fatalf("#%d closed during its link change = %s after %d commit reads, want %s, read, after one: no pass reads a closed row again",
+			number, got, commitReads.Load(), named)
 	}
 }
 
@@ -762,7 +826,7 @@ func TestAWriteKeepsTheReadOnlyOfTheRowItStoresTo(t *testing.T) {
 		{"the one row is stored under another spelling than the event's", gadgetsRepo, otherSpelling, oneRow, true},
 	} {
 		event := foldHead(write.event, write.number, formerH1)
-		event.EventAt, event.keep = &eventAt, &keptRead{digest: digest}
+		event.EventAt, event.FromEvent, event.keep = &eventAt, true, &keptRead{digest: digest}
 		if err := UpsertPullRequestHead(ctx, pool, nil, event); err != nil {
 			t.Fatalf("%s: write %s#%d: %v", write.name, write.event, write.number, err)
 		}
@@ -790,7 +854,15 @@ func TestAWriteThatFindsNoReadToKeepLeavesTheRowUnread(t *testing.T) {
 	if got := readHead(t, ctx, pool, gadgetsRepo, number).CheckedAt; !sameMoment(got, &read) {
 		t.Fatalf("#%d's checked_at after an event its read stands for = %v, want %v", number, got, read)
 	}
-	event.keep = &keptRead{digest: "other inputs"}
+	older, inputsOfAnother := eventAt.Add(-time.Minute), &keptRead{digest: "other inputs"}
+	event.EventAt, event.keep = &older, inputsOfAnother
+	if err := UpsertPullRequestHead(ctx, pool, nil, event); err != nil {
+		t.Fatalf("write an event older than #%d's row: %v", number, err)
+	}
+	if got := readHead(t, ctx, pool, gadgetsRepo, number).CheckedAt; !sameMoment(got, &read) {
+		t.Fatalf("#%d's checked_at after an older event found no read to keep = %v, want %v: the event changes nothing", number, got, read)
+	}
+	event.EventAt, event.keep = &eventAt, inputsOfAnother
 	if err := UpsertPullRequestHead(ctx, pool, nil, event); err != nil {
 		t.Fatalf("write an event #%d's read does not stand for: %v", number, err)
 	}

@@ -1,12 +1,11 @@
 kind: Fixed
 body: |-
-  Dispatch reads the issue keys, GitHub issue citations and `Dispatch:` trailers of a pull request
-  through the public package `attributiontext`, over the listener's own parser, so the delivery
-  package builds under the analyzer that refuses Dispatch's imports of Envoy internals. The
-  versioned body inputs keep their JSON, their order and the difference between an empty list and
-  one that was not read. A write of a pull request's head now locks its row before it reads
-  whether an earlier attribution read still stands for the event, keeps that read only from the
-  row it stores to, and otherwise leaves the row unread for the reconcile.
+  The delivery package builds again: it reads the issue keys, GitHub issue citations and
+  `Dispatch:` trailers of a pull request through the public package `attributiontext`, over the
+  listener's own parser, where the analyzers refused its import of an Envoy internal package and
+  a row lock whose answer it read. An event at the time of a pull request's stored head could
+  leave the row incomplete but marked as read, so no reconcile pass read its issue again; such a
+  row is now left unread. A write now keeps an earlier read only from the row it has locked.
 time: 2026-12-26T21:15:00Z
 custom:
   Issue: INFRA-7377
