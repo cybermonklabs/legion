@@ -1404,8 +1404,10 @@ producer that moves first stops the fleet's workflow in silence.
 
 ```bash
 DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] <commit>
 DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners <commit>
 ```
@@ -1417,8 +1419,11 @@ A missing or invalid project name prints `UNKNOWN`.
 Produce the project manifest from the deployment's production stack.
 The gate requires its repository and revision to match the selected deployment and the default branch head it resolves from GitHub.
 For a direct daemon check of a feature branch, pass its full deployment commit to `--deployment-ref`.
-Set `DAEMON_RELEASE_GATE_PROJECTS` to its local file for daemon and client checks.
-Listener checks also use it when an image names an older repository that must be recognized through `repositoryRenames`.
+Set `DAEMON_RELEASE_GATE_PROJECTS` to the local manifest and `DAEMON_RELEASE_GATE_PROJECTS_RENDERER` to an absolute executable path from trusted deployment tooling.
+The gate runs the renderer with the deployment repository, the independently resolved full commit, and `prod` as three arguments.
+The renderer must read that deployment revision and print its production manifest to standard output.
+The gate compares the complete project records by key, including activity fields, both pins, repository renames, and rendered daemon configuration.
+Listener checks need these inputs only when an image names an older repository that must be recognized through `repositoryRenames`.
 The manifest is a JSON object with a nonempty `projects` array. For example,
 
 ```json
@@ -1441,7 +1446,7 @@ The manifest is a JSON object with a nonempty `projects` array. For example,
 Use one entry per project, with a unique `key` matching `[A-Z][A-Z0-9]*`.
 `replicas` is an optional nonnegative integer and `daemon` is an optional boolean.
 `image` and `daemonImage` name image references and `repositoryRenames` can contain objects with `from` and `to` GitHub `owner/repo` names.
-An unreadable or invalid manifest prints `UNKNOWN`.
+An unreadable or invalid manifest, a renderer that fails or exceeds five minutes, or any difference in the project records prints `UNKNOWN`.
 
 Without a mode it reads the image each Legion daemon runs: each project's `daemonImage` when
 set, else its `image`; a project at `replicas: 0` or `daemon: false` prints `SKIPPED` by name. An entry at
@@ -1574,8 +1579,9 @@ deployment's files and archive, a marketplace, npm, the dotfiles, an error a com
 printed with its control characters written as `\x<hh>`, so none can start or rewrite a line of
 the gate's own. A usage error, such as a missing required input, both modes, or `--dotfiles` without
 `--clients`, exits 2 and reads nothing. It needs `gh` with read access to both
-repositories, docker with buildx able to read each pin's registry, `jq`, python3 with PyYAML and,
-for `--clients`, `npm`. Make each registry login into a `DOCKER_CONFIG` of your own, so the shared
+repositories, Docker with Buildx able to read each pin's registry, `jq`, and Python 3 with PyYAML.
+Rendering uses GNU `timeout`, and client checks need `npm`.
+Make each registry login into a `DOCKER_CONFIG` of your own, so the shared
 one is untouched: for ghcr.io, a token holding `read:packages`, such as `gh auth token`, given to
 `docker login ghcr.io -u x --password-stdin`; for the Artifact Registry images
 (`<region>-docker.pkg.dev`), a Google login that may read them, in the same `DOCKER_CONFIG`, for
@@ -1601,6 +1607,7 @@ the first, so each listener's counter line at the second is newer than the one t
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]...
 # at or after the time the first run names:
 DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record second.json --since first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
   --deployment <owner/repo> --new-form-commit <commit> --hub-statefulset <name> [--hub-server <name>]... \
   --publisher <identity>=<pin key>... [--broker <namespace>/<deployment>]
@@ -1631,10 +1638,11 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
 `unknown`, never `true`.
 
 - **(a1) The pins**, for the clients that start later. The gate runs `daemon-release-gate.sh
-  --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>` with the manifest path it inherits
-  in `DAEMON_RELEASE_GATE_PROJECTS`. The commit is `--new-form-commit`, the full commit from which
-  every client writes only new-form names. The fact is true when the release gate prints `GATE OPEN`
-  after reading at least one pin, false on any of its `GATE SHUT` lines, and unknown otherwise.
+  --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>` with the manifest and renderer
+  it inherits in `DAEMON_RELEASE_GATE_PROJECTS` and `DAEMON_RELEASE_GATE_PROJECTS_RENDERER`.
+  The commit is `--new-form-commit`, the full commit from which every client writes only new-form names.
+  The fact is true when the release gate prints `GATE OPEN` after reading at least one pin, false on any
+  of its `GATE SHUT` lines, and unknown otherwise.
 - **(a2) The running clients**: every connection of every hub server, read with
   `$SYS.REQ.SERVER.PING.CONNZ`, page by page, each from the last connection of the page before,
   from a Job of its own (`lib/legacy-subjects-gate-census.sh`) as the `legacy-cutover` user, under

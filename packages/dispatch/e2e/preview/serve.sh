@@ -2,6 +2,11 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "serve.sh: $*" >&2; exit 1; }
+readonly job_marker_key=legion.cybermonklabs.github.io/dispatch-preview
+readonly job_marker_value=v1
+readonly dns_label='[a-z0-9]([-a-z0-9]*[a-z0-9])?'
+readonly job_name_pattern="^$dns_label(\.$dns_label)*$"
+readonly uid_pattern='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
 title=${PREVIEW_TITLE:-Dispatch preview}
 hostname=${PREVIEW_HOSTNAME:-dispatch-preview}
@@ -20,16 +25,20 @@ case "$mode" in
     ;;
   finish) profile=(PREVIEW_NAMESPACE PREVIEW_FINISH_JOB_PREFIX) ;;
 esac
-deployment=()
+deployment=("JOB_MARKER_KEY=$job_marker_key" "JOB_MARKER_VALUE=$job_marker_value")
 for var in "${profile[@]}"; do
   value=${!var:-}
   [ -n "$value" ] || die "set $var in the preview deployment profile"
   deployment+=("$var=$value")
 done
 if ((${#profile[@]})); then
+  [[ ${#PREVIEW_NAMESPACE} -le 63 && $PREVIEW_NAMESPACE =~ ^$dns_label$ ]] ||
+    die "PREVIEW_NAMESPACE must be a Kubernetes namespace name"
   : "${KUBECONFIG:?set KUBECONFIG to a kubeconfig whose current context is the MultiKueue manager}"
 fi
 if [[ $mode == build || $mode == serve ]]; then
+  [[ $PREVIEW_SESSION_TITLE_ANNOTATION != "$job_marker_key" && $PREVIEW_COMMIT_ANNOTATION != "$job_marker_key" ]] ||
+    die "$job_marker_key is reserved for preview Job ownership"
   manager=$(kubectl config current-context)
 fi
 
@@ -56,11 +65,33 @@ require_bucket() {
 }
 
 create() {
-  local managed
-  managed=$(kubectl -n "$PREVIEW_NAMESPACE" create --dry-run=server -f "$1" -o jsonpath='{.spec.managedBy}')
+  local manifest=$1 fields=$2 managed
+  managed=$(kubectl --context "$manager" -n "$PREVIEW_NAMESPACE" create --dry-run=server -f "$manifest" -o jsonpath='{.spec.managedBy}')
   [ "$managed" = "$PREVIEW_MANAGED_BY" ] ||
-    die "the dry run of $1 returned spec.managedBy '$managed', expected '$PREVIEW_MANAGED_BY'"
-  kubectl -n "$PREVIEW_NAMESPACE" create -f "$1" -o jsonpath='{.metadata.name}'
+    die "the dry run of $manifest returned spec.managedBy '$managed', expected '$PREVIEW_MANAGED_BY'"
+  kubectl --context "$manager" -n "$PREVIEW_NAMESPACE" create -f "$manifest" -o "jsonpath=$fields"
+}
+
+validate_job_name() {
+  [[ ${#1} -le 253 && $1 =~ $job_name_pattern ]] || die "expected a Kubernetes Job name"
+}
+
+delete_preview_job() {
+  local job=$1 created_uid=${2:-} record uid options
+  record=$(kubectl --context "$manager" -n "$PREVIEW_NAMESPACE" get job -o json -- "$job")
+  uid=$(jq -ers --arg name "$job" --arg namespace "$PREVIEW_NAMESPACE" \
+    --arg marker_key "$job_marker_key" --arg marker_value "$job_marker_value" \
+    --arg uid_pattern "$uid_pattern" '
+      select(length == 1) | .[0]
+      | select(.apiVersion == "batch/v1" and .kind == "Job") | .metadata
+      | select(.name == $name and .namespace == $namespace and .annotations[$marker_key] == $marker_value)
+      | .uid | strings | select(test("\\A" + $uid_pattern + "\\z"))
+    ' <<< "$record") || die "cannot verify preview Job ownership and UID for $job"
+  [[ -z $created_uid || $uid == "$created_uid" ]] || die "$job no longer has the Job UID returned by create"
+  options=$(jq -nce --arg uid "$uid" \
+    '{apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: $uid}}') ||
+    die "could not construct UID-preconditioned deletion for $job"
+  kubectl --context "$manager" delete --raw "/apis/batch/v1/namespaces/$PREVIEW_NAMESPACE/jobs/$job" -f - <<< "$options"
 }
 
 follow() {
@@ -117,12 +148,16 @@ case "$mode" in
     trap 'rm -f "$manifest"' EXIT
     render build-job.yaml "${deployment[@]}" COMMIT="$commit" SESSION="$session" TITLE="$title" PREVIEW_BUCKET="$PREVIEW_BUCKET" \
       ARCHIVE_PREFIX="${archive_prefix//\$/\$\$}" > "$manifest"
-    job=$(create "$manifest")
+    created=$(create "$manifest" '{.metadata.name}{" "}{.metadata.uid}')
+    job=${created%% *}
+    uid=${created#* }
+    validate_job_name "$job"
+    [[ $uid =~ ^$uid_pattern$ ]] || die "build creation did not return a valid Job UID"
     echo "PREVIEW-CREATED job=$job" >&2
     line=$(follow "$job" 'PREVIEW-BUILT ')
     printf '%s\n' "${line#PREVIEW-BUILT }" > "$receipt"
     echo "PREVIEW-BUILT job=$job receipt=$receipt $(< "$receipt")"
-    kubectl -n "$PREVIEW_NAMESPACE" delete job "$job" > /dev/null
+    delete_preview_job "$job" "$uid" > /dev/null
     ;;
   serve)
     receipt=${2:?usage: serve.sh serve <receipt file>}
@@ -150,7 +185,7 @@ case "$mode" in
       COMMIT="$commit" PREVIEW_BUCKET="$PREVIEW_BUCKET" ARCHIVE_OBJECT="${object//\$/\$\$}" \
       ARCHIVE_GENERATION="$generation" ARCHIVE_SHA256="$sha256" PREVIEW_TAILSCALE_CLIENT_IDS="${clients//\$/\$\$}" \
       PREVIEW_SERVICE_ACCOUNT="$PREVIEW_SERVICE_ACCOUNT" PREVIEW_TAILNET_TOKEN_AUDIENCE="$PREVIEW_TAILNET_TOKEN_AUDIENCE" > "$manifest"
-    job=$(create "$manifest")
+    job=$(create "$manifest" '{.metadata.name}')
     echo "PREVIEW-CREATED job=$job" >&2
     line=$(follow "$job" 'PREVIEW-OPEN ')
     echo "PREVIEW-READY job=$job ${line#PREVIEW-OPEN }"
@@ -163,8 +198,13 @@ case "$mode" in
     ;;
   finish)
     job=${2:?usage: serve.sh finish <job>}
+    validate_job_name "$job"
+    [[ ${#PREVIEW_FINISH_JOB_PREFIX} -le 253 && $PREVIEW_FINISH_JOB_PREFIX =~ ^($dns_label\.)*([a-z0-9][-a-z0-9]*)?$ ]] ||
+      die "PREVIEW_FINISH_JOB_PREFIX must be a Kubernetes Job name prefix"
     [[ $job == "$PREVIEW_FINISH_JOB_PREFIX"* ]] || die "$job is no preview Job"
-    kubectl -n "$PREVIEW_NAMESPACE" delete job -- "$job"
+    manager=$(kubectl config current-context)
+    delete_preview_job "$job" > /dev/null
+    echo "job.batch/$job deletion requested"
     ;;
   *) die "usage: serve.sh build <commit> <receipt file> | serve <receipt file> | copy <address> <scope file> | finish <job>" ;;
 esac

@@ -6,6 +6,7 @@ usage() {
   echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha> | --listeners | --clients [--dotfiles <dir>]] <commit>" >&2
   echo "  <owner/repo> is the deployment repository for the listener and session stack pins" >&2
   echo "  DAEMON_RELEASE_GATE_PROJECTS names the deployment's JSON project manifest, required for daemon and client checks" >&2
+  echo "  DAEMON_RELEASE_GATE_PROJECTS_RENDERER names the trusted deployment executable that renders the same production revision" >&2
   echo "  --deployment-ref selects a candidate deployment commit for daemon checks; the default is the deployment's default branch" >&2
   echo "  <commit> is the cybermonklabs/legion commit, 7 to 40 hex digits, every reader must run at or after" >&2
   echo "  <dir> is the developer box's dotfiles, whose client pins --clients reads (default ~/.dotfiles)" >&2
@@ -17,10 +18,16 @@ deployment=""
 deployment_ref=HEAD
 deployment_ref_given=0
 projects_manifest=${DAEMON_RELEASE_GATE_PROJECTS:-}
+projects_renderer=${DAEMON_RELEASE_GATE_PROJECTS_RENDERER:-}
 dotfiles=${HOME:+${HOME}/.dotfiles}
 dotfiles_given=0
 listeners=0
 clients=0
+
+renderer_path_valid() {
+  [[ $projects_renderer = /* ]] && [ -f "$projects_renderer" ] && [ -x "$projects_renderer" ]
+}
+
 while [ "$#" -gt 1 ]; do
   case "$1" in
     --listeners) listeners=1; shift ;;
@@ -47,7 +54,8 @@ if [ "$deployment_ref_given" = 1 ]; then
   [[ $deployment_ref =~ ^[0-9a-f]{40}$ ]] || usage "--deployment-ref must be a full lowercase commit ID"
 fi
 [ "$mode" = listeners ] || [ -n "$projects_manifest" ] || usage "DAEMON_RELEASE_GATE_PROJECTS is required: name the deployment's project manifest"
-readonly commit=$1 deployment deployment_ref dotfiles mode projects_manifest
+[ "$mode" = listeners ] || renderer_path_valid || usage "DAEMON_RELEASE_GATE_PROJECTS_RENDERER must name an absolute executable path"
+readonly commit=$1 deployment deployment_ref dotfiles mode projects_manifest projects_renderer
 readonly legion_source="https://github.com/cybermonklabs/legion"
 readonly image_reference='^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$'
 
@@ -414,20 +422,8 @@ PY
 entries_state=unread
 entries_error=""
 
-load_entries() {
-  [ "$entries_state" = unread ] || return 0
-  entries_state=failed
-  if [ -z "$projects_manifest" ]; then
-    entries_error="DAEMON_RELEASE_GATE_PROJECTS is required to read the deployment's project manifest"
-    return 0
-  fi
-  local manifest_label
-  manifest_label=$(printable "$projects_manifest")
-  if [ ! -f "$projects_manifest" ]; then
-    entries_error="cannot read project manifest $manifest_label: expected a regular file"
-    return 0
-  fi
-  if ! gate_python "$work/entries.json" "$projects_manifest" "$deployment" <<'PY'; then
+parse_project_manifest() {
+  gate_python "$1" "$2" "$deployment" <<'PY'
 import json
 import re
 import sys
@@ -477,8 +473,28 @@ for index, entry in enumerate(manifest["projects"], start=1):
         sys.exit(f"project key {key} appears more than once")
     projects[key] = entry
 
-json.dump({"revision": revision, "projects": projects}, sys.stdout)
+json.dump({"revision": revision, "projects": projects}, sys.stdout, allow_nan=False)
 PY
+}
+
+load_entries() {
+  [ "$entries_state" = unread ] || return 0
+  entries_state=failed
+  if [ -z "$projects_manifest" ]; then
+    entries_error="DAEMON_RELEASE_GATE_PROJECTS is required to read the deployment's project manifest"
+    return 0
+  fi
+  if ! renderer_path_valid; then
+    entries_error="DAEMON_RELEASE_GATE_PROJECTS_RENDERER must name an absolute executable path"
+    return 0
+  fi
+  local manifest_label
+  manifest_label=$(printable "$projects_manifest")
+  if [ ! -f "$projects_manifest" ]; then
+    entries_error="cannot read project manifest $manifest_label: expected a regular file"
+    return 0
+  fi
+  if ! parse_project_manifest "$work/candidate.json" "$projects_manifest"; then
     entries_error="cannot read project manifest $manifest_label: $(first_line "$work/err")"
     return 0
   fi
@@ -486,13 +502,51 @@ PY
     entries_error="cannot verify project manifest $manifest_label: $deployment_error"
     return 0
   fi
-  local manifest_revision
-  if ! manifest_revision=$(jq -er '.revision' "$work/entries.json" 2>"$work/err"); then
+  local manifest_revision status=0
+  if ! manifest_revision=$(jq -er '.revision' "$work/candidate.json" 2>"$work/err"); then
     entries_error="cannot read the revision of project manifest $manifest_label: $(first_line "$work/err")"
     return 0
   fi
   if [ "$manifest_revision" != "$deployment_head" ]; then
     entries_error="project manifest $manifest_label names revision $manifest_revision, but $deployment at $deployment_ref is $deployment_head"
+    return 0
+  fi
+  timeout --kill-after=5s 300s "$projects_renderer" "$deployment" "$deployment_head" prod </dev/null \
+    >"$work/rendered-raw.json" 2>"$work/err" || status=$?
+  if [ "$status" -ne 0 ]; then
+    entries_error="project renderer failed for $deployment at $deployment_head (exit $status): $(first_line "$work/err")"
+    return 0
+  fi
+  if ! parse_project_manifest "$work/entries.json" "$work/rendered-raw.json"; then
+    entries_error="cannot read project renderer output: $(first_line "$work/err")"
+    return 0
+  fi
+  if ! gate_python "$work/project-comparison" "$work/candidate.json" "$work/entries.json" "$deployment_head" <<'PY'; then
+import json
+import sys
+
+candidate_path, rendered_path, revision = sys.argv[1:]
+with open(candidate_path, encoding="utf-8") as handle:
+    candidate = json.load(handle)["projects"]
+with open(rendered_path, encoding="utf-8") as handle:
+    rendered = json.load(handle)
+if rendered["revision"] != revision:
+    sys.exit(f"project renderer returned revision {rendered['revision']}, expected {revision}")
+projects = rendered["projects"]
+missing = sorted(projects.keys() - candidate.keys())
+extra = sorted(candidate.keys() - projects.keys())
+if missing or extra:
+    differences = []
+    if missing:
+        differences.append("missing projects " + ", ".join(missing))
+    if extra:
+        differences.append("unexpected projects " + ", ".join(extra))
+    sys.exit(" and ".join(differences))
+for key, project in projects.items():
+    if json.dumps(candidate[key], sort_keys=True) != json.dumps(project, sort_keys=True):
+        sys.exit(f"project {key} does not match the production render")
+PY
+    entries_error="cannot verify project manifest $manifest_label: $(first_line "$work/err")"
     return 0
   fi
   entries_state="read"

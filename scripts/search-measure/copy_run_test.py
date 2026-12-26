@@ -404,6 +404,49 @@ class ManifestTest(CommandTest):
                 self.assertFalse(client.calls)
                 self.assertFalse(self.uploads)
 
+    def test_malformed_placement_annotation_keys_are_refused_before_submission(self):
+        for key in (
+            "/placement",
+            "example.invalid/",
+            "example.invalid/placement/extra",
+            "example..invalid/placement",
+            "example-.invalid/placement",
+            "example_invalid/placement",
+            "example\n.invalid/placement",
+            "example.invalid/placement\n",
+            "example.invalid/_placement",
+            "example.invalid/placement.",
+            "example.invalid/mañana",
+            f"{'a' * 254}/placement",
+            f"example.invalid/{'n' * 64}",
+        ):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                client = Dispatch()
+                self.refused(spec(), "profile.placement_annotation_key: expected a Kubernetes annotation key", client=client)
+                self.assertFalse(self.runner.git)
+                self.assertFalse(client.calls)
+                self.assertFalse(self.uploads)
+
+    def test_placement_annotation_cannot_overwrite_the_session_title_before_submission(self):
+        self.profile["placement_annotation_key"] = self.profile["session_title_annotation"]
+        client = Dispatch()
+        self.refused(spec(), "profile.placement_annotation_key: must differ from profile.session_title_annotation",
+                     client=client)
+        self.assertFalse(self.runner.git)
+        self.assertFalse(client.calls)
+        self.assertFalse(self.uploads)
+
+    def test_kubernetes_annotation_keys_are_submitted_verbatim(self):
+        for key in ("Worker_Pin-1.2", "Example.invalid/Worker_Pin-1.2", f"{'a' * 253}/{'n' * 63}",
+                    "\u0130.example/\u212a"):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                manifest = self.manifest(spec(), "--title", "Example title")
+                annotations = manifest["spec"]["template"]["metadata"]["annotations"]
+                self.assertEqual(annotations[key], "example-worker")
+                self.assertEqual(annotations["example.invalid/session-title"], "Example title")
+
     def test_the_pod_annotation_selects_the_worker_read_back_from_the_manager(self):
         self.profile["placement_annotation_key"] = "example.invalid/placement"
         self.profile["cluster"] = "chosen-worker"

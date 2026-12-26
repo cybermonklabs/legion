@@ -88,7 +88,7 @@ Check with `kubectl auth can-i create pods --subresource=portforward -n "$PREVIE
   | `build`, `serve` | `PREVIEW_SESSION_LABEL`, `PREVIEW_SESSION_TITLE_ANNOTATION`, `PREVIEW_COMMIT_ANNOTATION`, `PREVIEW_KIND_LABEL` and `PREVIEW_SIZE_ANNOTATION` are Kubernetes metadata keys. |
   | `build` | `PREVIEW_BUILD_JOB_PREFIX` supplies `metadata.generateName` for build Jobs. |
   | `serve` | `PREVIEW_SERVE_JOB_PREFIX` supplies `metadata.generateName` for serving Jobs. `PREVIEW_TAILSCALE_TAG` is the Tailscale tag to advertise, such as `tag:example-preview`. |
-  | `finish` | `PREVIEW_FINISH_JOB_PREFIX` is the prefix that Job names must match before deletion. |
+  | `finish` | `PREVIEW_FINISH_JOB_PREFIX` is the literal prefix that eligible Job names must match. |
 
 - `PREVIEW_BUCKET` for `build` and `serve`, set to the same Google Cloud Storage bucket name.
   The build worker needs permission to create objects there and the serve worker needs permission to read them.
@@ -128,6 +128,11 @@ kubectl --context <ctx> -n "$PREVIEW_NAMESPACE" port-forward pod/<pod> 8766:8766
 ./serve.sh copy http://127.0.0.1:8766/ /path/to/approved-scope.json
 ./serve.sh finish <job>
 ```
+
+Both cleanup after `build` and `finish` require the preview ownership annotation that the wrapper writes on each Job.
+They send the Job's Kubernetes UID with the deletion request so Kubernetes refuses to delete a replacement with the same name.
+`finish` returns once the API accepts deletion, and Kubernetes removes the Job's dependents in the background.
+Preview Jobs created without the annotation are ineligible for wrapper cleanup and remain subject to their existing lifetime and cleanup limits.
 
 The copy and any agent reach the harness through that port-forward, never through the tailnet
 address, which answers members' own devices alone. A member opens

@@ -35,8 +35,9 @@
     },
     "placement_annotation_key": {
       "type": "string",
-      "description": "the pod-template annotation key the build manager reads for worker placement",
-      "minLength": 1
+      "description": "the Kubernetes pod-template annotation key the build manager reads for worker placement",
+      "minLength": 1,
+      "maxLength": 317
     },
     "service_account": { "type": "string", "minLength": 1 },
     "job_name_prefix": { "type": "string", "minLength": 1 },
