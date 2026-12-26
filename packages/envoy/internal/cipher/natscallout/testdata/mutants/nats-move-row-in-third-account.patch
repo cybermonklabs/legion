@@ -1,0 +1,14 @@
+# nats-move-row-in-third-account: every store account's operator user but a move's source takes the move's destination rows, so a third account holds a moved store's restore.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachMovedStoreRowSitsInItsTwoAccountsOnly
+--- a/packages/envoy/internal/cipher/natscallout/placement.go
++++ b/packages/envoy/internal/cipher/natscallout/placement.go
+@@ -56,7 +56,7 @@
+ 		switch account {
+ 		case m.From:
+ 			rows = append(rows, natsgrant.MoveSourceRows(m.Store)...)
+-		case m.To:
++		default:
+ 			rows = append(rows, natsgrant.MoveDestinationRows(m.Store)...)
+ 		}
+ 	}

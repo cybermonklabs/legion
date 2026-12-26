@@ -68,7 +68,7 @@ for package; do
     if [[ -n $matrix ]]; then
       if [[ $name == "$matrix" ]]; then
         matrix_found=1
-      elif (( shard != 0 )); then
+      elif (( shard != 0 )) || [[ -n ${FORCED_ORDER_INTAKE_R3_TREATMENT:-} ]]; then
         continue
       fi
       run_case "$path" "$binary" "$name" || failed=1

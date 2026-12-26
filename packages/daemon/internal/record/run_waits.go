@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -105,14 +107,208 @@ func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) (
 	return runs, nil
 }
 
+type waitStateReader interface {
+	Issue(context.Context, pgx.Tx, string) (*Issue, error)
+	Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error)
+	StepStands(context.Context, pgx.Tx, string, uint64, claim.Token, phase.Phase, string) (bool, error)
+	ClaimSession(context.Context, pgx.Tx, claim.Token) (string, plan.AgentID, error)
+	RunRetro(context.Context, pgx.Tx, string, uint64) (*RunRetro, error)
+}
+
+type waitRunKey struct {
+	issue      string
+	generation uint64
+}
+
+type waitStepKey struct {
+	waitRunKey
+	claim claim.Token
+	at    phase.Phase
+}
+
+type waitPhaseRows struct {
+	rows []PhaseRow
+	err  error
+}
+
+type waitStateRows struct {
+	issues    map[string]*Issue
+	phases    map[string]waitPhaseRows
+	retros    map[waitRunKey]*RunRetro
+	standings map[waitStepKey]bool
+	sessions  map[claim.Token]string
+}
+
+func (r waitStateRows) Issue(_ context.Context, _ pgx.Tx, issue string) (*Issue, error) {
+	return r.issues[issue], nil
+}
+
+func (r waitStateRows) Phases(_ context.Context, _ pgx.Tx, issue string) ([]PhaseRow, error) {
+	result := r.phases[issue]
+	return result.rows, result.err
+}
+
+func (r waitStateRows) RunRetro(_ context.Context, _ pgx.Tx, issue string, generation uint64) (*RunRetro, error) {
+	return r.retros[waitRunKey{issue, generation}], nil
+}
+
+func (r waitStateRows) StepStands(_ context.Context, _ pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, _ string) (bool, error) {
+	return r.standings[waitStepKey{waitRunKey{issue, generation}, token, at}], nil
+}
+
+func (r waitStateRows) ClaimSession(_ context.Context, _ pgx.Tx, token claim.Token) (string, plan.AgentID, error) {
+	return r.sessions[token], "", nil
+}
+
+func queryWaitPhases(ctx context.Context, tx pgx.Tx, issues []string) (map[string]waitPhaseRows, error) {
+	rows, err := tx.Query(ctx, phasesByIssueSQL, issues)
+	if err != nil {
+		return nil, fmt.Errorf("list phases of waiting runs: %w", err)
+	}
+	defer rows.Close()
+	phases := make(map[string]waitPhaseRows, len(issues))
+	for rows.Next() {
+		fields, err := scanPhaseFields(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list phases of waiting runs: %w", err)
+		}
+		issue := fields.phase.Issue
+		result := phases[issue]
+		if result.err != nil {
+			continue
+		}
+		phase, err := fields.decode()
+		if err != nil {
+			phases[issue] = waitPhaseRows{err: fmt.Errorf("list phases for %s: %w", issue, err)}
+			continue
+		}
+		result.rows = append(result.rows, phase)
+		phases[issue] = result
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list phases of waiting runs: %w", err)
+	}
+	return phases, nil
+}
+
+var waitIssuesSQL = builtSQL(`select ` + issueColumns + ` from issues where project = $2 and key in
+	(select unnest($1::text[]) union select tree from issues where project = $2 and key = any($1::text[]))`)
+
+var waitStepStandingsSQL = builtSQL(`select w.issue, w.generation, w.claim, w.at, ` +
+	stepStandsFence("w.issue", "w.generation", "w.claim", "w.at", "") + `
+	from unnest($1::text[], $2::bigint[], $3::text[], $4::text[]) as w(issue, generation, claim, at)`)
+
+func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string, runs []Run) (map[StepRef]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	if len(runs) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(runs))
+	tokens := make([]string, 0, len(runs))
+	var retroIssues []string
+	var retroGenerations []int64
+	steps := make([]string, 0, len(runs))
+	generations := make([]int64, 0, len(runs))
+	claims := make([]string, 0, len(runs))
+	phases := make([]string, 0, len(runs))
+	for _, run := range runs {
+		keys = append(keys, run.Ref.Issue())
+		tokens = append(tokens, string(run.Claim))
+		if run.Ref.Kind() == PlaceRetro {
+			retroIssues = append(retroIssues, run.Ref.Issue())
+			retroGenerations = append(retroGenerations, int64(run.Ref.Generation()))
+		}
+		if at, ok := run.Phase(); ok {
+			steps = append(steps, run.Ref.Issue())
+			generations = append(generations, int64(run.Ref.Generation()))
+			claims = append(claims, string(run.Claim))
+			phases = append(phases, string(at))
+		}
+	}
+	issues, err := queryIssues(ctx, tx, string(waitIssuesSQL), keys, project)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues and roots of waiting runs: %w", err)
+	}
+	state := waitStateRows{issues: make(map[string]*Issue, len(issues))}
+	for i := range issues {
+		state.issues[issues[i].Key] = &issues[i]
+	}
+	if len(retroIssues) > 0 {
+		retros, err := queryRunRetros(ctx, tx, "read the retros of waiting runs", `select `+runRetroColumns+` from run_retros
+			where (issue, generation) in (select * from unnest($1::text[], $2::bigint[]))`, retroIssues, retroGenerations)
+		if err != nil {
+			return nil, err
+		}
+		state.retros = make(map[waitRunKey]*RunRetro, len(retros))
+		for i := range retros {
+			row := &retros[i]
+			state.retros[waitRunKey{row.Issue, row.Generation}] = row
+		}
+	}
+	if len(steps) > 0 {
+		state.standings = make(map[waitStepKey]bool, len(steps))
+		rows, err := tx.Query(ctx, string(waitStepStandingsSQL), steps, generations, claims, phases)
+		if err != nil {
+			return nil, fmt.Errorf("read the standing steps of waiting runs: %w", err)
+		}
+		var issue, token, at string
+		var generation int64
+		var stands bool
+		if _, err := pgx.ForEachRow(rows, []any{&issue, &generation, &token, &at, &stands}, func() error {
+			state.standings[waitStepKey{waitRunKey{issue, uint64(generation)}, claim.Token(token), phase.Phase(at)}] = stands
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("read the standing steps of waiting runs: %w", err)
+		}
+	}
+	state.phases, err = queryWaitPhases(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, "select token, session from claims where token = any($1::text[])", tokens)
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions of waiting runs: %w", err)
+	}
+	state.sessions = make(map[claim.Token]string, len(tokens))
+	var token, session string
+	if _, err := pgx.ForEachRow(rows, []any{&token, &session}, func() error {
+		state.sessions[claim.Token(token)] = session
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the sessions of waiting runs: %w", err)
+	}
+	causes := make(map[StepRef]string)
+	for _, run := range runs {
+		issue := state.issues[run.Ref.Issue()]
+		if issue == nil {
+			causes[run.Ref] = "issue no longer recorded"
+			continue
+		}
+		cause, err := waitEndCause(ctx, state, tx, *issue, run)
+		if err != nil {
+			return nil, err
+		}
+		if cause != "" {
+			causes[run.Ref] = cause
+		}
+	}
+	return causes, nil
+}
+
 func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {
+	return waitEndCause(ctx, records, tx, issue, run)
+}
+
+func waitEndCause(ctx context.Context, records waitStateReader, tx pgx.Tx, issue Issue, run Run) (string, error) {
 	if run.Mark != RunOpen {
 		return "run ended", nil
 	}
 	if run.Ref.Generation() != issue.Generation {
 		return "new generation", nil
 	}
-	ownRun, err := RetroOfNoPhase(ctx, records, tx, run)
+	ownRun, err := retroOfNoPhase(ctx, records, tx, run)
 	if err != nil {
 		return "", err
 	}
@@ -121,13 +317,15 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 			return cause, err
 		}
 	}
-	rows, err := records.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return "", err
-	}
-	row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
-	if row.Completed() {
-		return "completed", nil
+	if run.Ref.Kind() != PlaceMerge {
+		rows, err := records.Phases(ctx, tx, issue.Key)
+		if err != nil {
+			return "", err
+		}
+		row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
+		if row.Completed() {
+			return "completed", nil
+		}
 	}
 	session, _, err := records.ClaimSession(ctx, tx, run.Claim)
 	if err != nil {
@@ -139,7 +337,7 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 	return "", nil
 }
 
-func phaseWaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {
+func phaseWaitEndCause(ctx context.Context, records waitStateReader, tx pgx.Tx, issue Issue, run Run) (string, error) {
 	if !InWorkflow(issue) {
 		return "left the workflow", nil
 	}
@@ -158,7 +356,7 @@ func phaseWaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issu
 	if !known {
 		return "run has no working phase", nil
 	}
-	stands, err := records.StepStands(ctx, tx, issue.Key, issue.Generation, run.Claim, at)
+	stands, err := records.StepStands(ctx, tx, issue.Key, issue.Generation, run.Claim, at, "")
 	if err != nil {
 		return "", err
 	}
@@ -169,6 +367,10 @@ func phaseWaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issu
 }
 
 func RetroOfNoPhase(ctx context.Context, records Store, tx pgx.Tx, run Run) (bool, error) {
+	return retroOfNoPhase(ctx, records, tx, run)
+}
+
+func retroOfNoPhase(ctx context.Context, records waitStateReader, tx pgx.Tx, run Run) (bool, error) {
 	if run.Ref.Kind() != PlaceRetro {
 		return false, nil
 	}

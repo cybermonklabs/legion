@@ -17,8 +17,8 @@ const launchWithPodSentence = "The Sandbox ran pod " + podUpdatePod + ", and the
 
 func podlessKeptVolumeRound(t *testing.T) *podUpdateRig {
 	t.Helper()
-	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
-		contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByDaemon, round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
+	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
+		contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
 	rig.drifts(roundBreakingDrift)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
@@ -35,8 +35,8 @@ func withPodTaken(r *podUpdateRig, operation string) runtime.TakenPod {
 func (r *podUpdateRig) recordRoundOverAFailedRead() {
 	r.t.Helper()
 	read := workspaceRead{round: podUpdateRound, by: viaIssue, at: r.clock.Now(), err: errRoundRead}
-	if _, err := r.s.recordRoundReplacement(r.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); err != nil {
-		r.t.Fatalf("record the round's replacement by issue: %v", err)
+	if _, ok := r.s.recordRoundReplacement(r.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); !ok {
+		r.t.Fatal("record the round's replacement by issue")
 	}
 }
 
@@ -246,7 +246,7 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 			write: func(r *podUpdateRig) {
 				r.recordRoundOverAFailedRead()
 				r.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{launchReadCommit}, Count: 1})
-				if ends, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod); err != nil || !ends {
+				if ends, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil || !ends {
 					r.t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 				}
 				r.rt.ScriptSuspendedOver(podUpdatePod)

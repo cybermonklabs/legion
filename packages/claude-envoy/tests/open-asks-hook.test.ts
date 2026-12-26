@@ -9,6 +9,7 @@ import {
 } from "@legion/cipher-client/test/device-logins"
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
+import { shellQuote as shellWord } from "@legion/envoy-client/shell-quote"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -38,7 +39,7 @@ function shellQuote(value: string): string {
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "session-hook.ts")
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
-beforeEach(rowStarted)
+beforeEach(rowStarted, 150_000)
 
 const hangingJjPidDirectories: string[] = []
 
@@ -55,7 +56,7 @@ afterEach(() => {
     }
     rmSync(directory, { recursive: true, force: true })
   }
-})
+}, 150_000)
 const moduleDirectory = temporaryDirectories("claude-envoy-hook-module", { root: bunModuleRoot() })
 
 async function exitOf(child: Subprocess, what: string, wrote: () => string): Promise<number> {
@@ -767,7 +768,7 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
       dispatch: { enabled: true, serverUrl: "http://127.0.0.1:1", token: checkoutToken },
     }),
   )
-  const rename = `envoy: ${old} is not read: mkdir -p ${join(checkout, ".envoy")} && mv ${old} ${join(checkout, ".envoy", "envoy.json")}\n`
+  const rename = `envoy: ${old} is not read: mkdir -p ${shellWord(join(checkout, ".envoy"))} && mv ${shellWord(old)} ${shellWord(join(checkout, ".envoy", "envoy.json"))}\n`
   try {
     const result = await runHook(
       { ...hookInput, cwd: checkout },

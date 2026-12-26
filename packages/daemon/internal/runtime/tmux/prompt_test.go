@@ -28,13 +28,18 @@ func writeLaunchPrompt(t *testing.T, spec runtime.SpawnSpec, host Host) string {
 func TestInnerCommand(t *testing.T) {
 	t.Parallel()
 	const promptFile = "/state/secrets/legion-omp-legion-42-architect-system-prompt.md"
-	if got, want := innerCommand(nil, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{}, promptFile),
+	if got, want := innerCommand(nil, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{}, "", promptFile),
 		"/opt/oh-my-pi/18.0.3/omp --model @default --mode rpc --append-system-prompt "+promptFile; got != want {
 		t.Errorf("fresh: got %q, want %q", got, want)
 	}
+	const session = "01940a6e-7c1f-7d43-9b55-0d4c0e2b6f31"
+	if got, want := innerCommand(nil, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{}, session, promptFile),
+		"/opt/oh-my-pi/18.0.3/omp --model @default --session-id "+session+" --mode rpc --append-system-prompt "+promptFile; got != want {
+		t.Errorf("fresh under a chosen session: got %q, want %q", got, want)
+	}
 	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleArchitect} {
 		resuming := runtime.SpawnSpec{Role: role, ResumeSessionFile: "/state/trees/x/.omp/s 1.jsonl"}
-		if got, want := innerCommand([]string{"env", "K=v", "--"}, "/opt/oh-my-pi/18.0.3/omp", resuming, "/state dir/secrets/p-system-prompt.md"),
+		if got, want := innerCommand([]string{"env", "K=v", "--"}, "/opt/oh-my-pi/18.0.3/omp", resuming, session, "/state dir/secrets/p-system-prompt.md"),
 			"env 'K=v' -- /opt/oh-my-pi/18.0.3/omp --model @default --resume='/state/trees/x/.omp/s 1.jsonl' --resume-in-cwd --mode rpc --append-system-prompt '/state dir/secrets/p-system-prompt.md'"; got != want {
 			t.Errorf("resumed %s: got %q, want %q", role, got, want)
 		}
@@ -44,11 +49,11 @@ func TestInnerCommand(t *testing.T) {
 func TestALaunchNamesTheModelOfItsRole(t *testing.T) {
 	t.Parallel()
 	const promptFile = "/state/secrets/legion-omp-legion-42-checker-system-prompt.md"
-	got := innerCommand(nil, "/opt/omp", runtime.SpawnSpec{Model: "checker-model"}, promptFile)
+	got := innerCommand(nil, "/opt/omp", runtime.SpawnSpec{Model: "checker-model"}, "", promptFile)
 	if !strings.Contains(got, " --model checker-model --mode rpc") || strings.Contains(got, "@default") {
 		t.Errorf("innerCommand with the model checker-model = %q, want it to hold %q and no @default", got, " --model checker-model --mode rpc")
 	}
-	if quoted := innerCommand(nil, "/opt/omp", runtime.SpawnSpec{Model: "a b;c"}, promptFile); !strings.Contains(quoted, " --model 'a b;c'") {
+	if quoted := innerCommand(nil, "/opt/omp", runtime.SpawnSpec{Model: "a b;c"}, "", promptFile); !strings.Contains(quoted, " --model 'a b;c'") {
 		t.Errorf("innerCommand with the model a b;c = %q, want it to hold %q", quoted, " --model 'a b;c'")
 	}
 }
@@ -69,12 +74,12 @@ func TestShimShellCommand(t *testing.T) {
 	want := "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && export PATH='/state dir/bin:/usr/bin' && exec /opt/legion/legion worker-shim" +
 		" --path '/state dir/bin:/usr/bin' --dir /state/workspaces/LEGION-42" +
 		" --connect unix:///state/worker-stream.sock --boot-token-file /state/secrets/legion-omp-LEGION-42-architect" +
-		" --provider-env-dir '/state dir/secrets/provider-env' -- omp --mode rpc"
+		" --provider-env-dir '/state dir/secrets/provider-env' --freeze-writers -- omp --mode rpc"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 	bare := shimCommand{tmux: "/usr/bin/tmux", socket: "legion-omp", workspace: "/w", legion: "/l", streamAddress: "unix:///s", bootTokenFile: "/t", inner: "omp"}
-	if got := shimShellCommand(bare); got != "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && exec /l worker-shim --dir /w --connect unix:///s --boot-token-file /t -- omp" {
+	if got := shimShellCommand(bare); got != "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && exec /l worker-shim --dir /w --connect unix:///s --boot-token-file /t --freeze-writers -- omp" {
 		t.Errorf("no PATH, no provider keys: got %q", got)
 	}
 	for _, tc := range []struct {

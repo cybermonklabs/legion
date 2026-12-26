@@ -119,9 +119,9 @@ func (c *Client) StoreMessage(ctx context.Context, stream string, msg SubjectWri
 	}
 	ctx, cancel := c.requestBound(ctx)
 	defer cancel()
-	// nats.go's request waits for the connection's lock with nothing of ctx's to end the wait, so a
-	// send handed to it during a held reconnect handshake would outlive ctx and go out once the lock
-	// is let go. A read under that lock within ctx answers ctx's end first, and nothing is sent.
+	if err := c.storeGate.open(ctx); err != nil {
+		return StoredAck{}, named(err)
+	}
 	if _, free := readWithin(ctx, conn.Status); !free {
 		return StoredAck{}, named(ctx.Err())
 	}
@@ -130,9 +130,14 @@ func (c *Client) StoreMessage(ctx context.Context, stream string, msg SubjectWri
 	}
 	live := ctx.Err() == nil
 	reply, err := refusedBy(clientOwning(conn), []string{msg.Subject}, func() (*nats.Msg, error) {
+		if err := c.storeGate.allows(); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrStoreUnsent, err)
+		}
 		return conn.RequestMsgWithContext(ctx, out)
 	})
 	switch {
+	case errors.Is(err, ErrStoreUnsent):
+		return StoredAck{}, named(err)
 	case errors.Is(err, ErrPublishDenied):
 		return StoredAck{}, named(err)
 	case errors.Is(err, nats.ErrNoResponders):

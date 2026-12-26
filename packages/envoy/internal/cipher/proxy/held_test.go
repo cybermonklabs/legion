@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The two people of the hold's rows: ada, whom Dispatch holds once a row says so, and bob, whom it
@@ -388,26 +389,11 @@ func (h *heldRig) cutWithin(t *testing.T, s *side, status int, reason, when stri
 		t.Fatalf("the service read %q on %s's joined connection; want the one frame from before the hold", frames, s.who)
 	}
 
-	copied := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(io.Discard, s.stream)
-		copied <- err
-	}()
-	select {
-	case err := <-copied:
-		if err == nil {
-			t.Fatalf("%s's streamed answer %s ended cleanly; want it cut", s.who, when)
-		}
-	case <-time.After(cutWait):
-		t.Fatalf("%s's streamed answer %s was not cut within %v, the watch interval being %v: ada was served", s.who, when, cutWait, watchFast)
+	if err := streamEnd(t, fmt.Sprintf("%s's streamed answer %s to be cut by the watch, its interval being %v", s.who, when, watchFast), s.stream); err == nil {
+		t.Fatalf("%s's streamed answer %s ended cleanly; want it cut", s.who, when)
 	}
-	select {
-	case err := <-s.streamEnd:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("the service's side of %s's stream ended with %v, want it cancelled", s.who, err)
-		}
-	case <-time.After(cutWait):
-		t.Fatalf("the service went on streaming to %s after the proxy cut the command's side", s.who)
+	if err := testwait.Receive(t, "the service's side of "+s.who+"'s stream to end once the proxy cut the command's side", s.streamEnd); !errors.Is(err, context.Canceled) {
+		t.Errorf("the service's side of %s's stream ended with %v, want it cancelled", s.who, err)
 	}
 
 	for _, lines := range [][]logLine{h.logs.joins(), h.logs.cuts()} {
@@ -457,7 +443,7 @@ func (h *heldRig) carriesOn(t *testing.T, s *side, when string) {
 // all the same. With the stand-in refusing the broker's account, a new request is refused 503
 // HOLD_UNCHECKABLE, and a carried call is left alone. Bob's are served throughout the hold.
 //
-// The named reverts: take the gate's check out of serveProxy, serveBound or carryRefusal, and the
+// The named reverts: take the gate's check out of serveProxy, serveBound or readCarried, and the
 // row of that path fails naming ada served; read hold.ErrUncheckable as nil in holdRefusal, and
 // the rows of the uncheckable case fail naming it.
 // If this test fails because it is brittle, delete it.
@@ -538,8 +524,8 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 // are her new connection and plain request: a call already carried does not outlive the deadline
 // a new one is refused at. Bob's calls are served throughout.
 //
-// Controls: carryRefusal ending a held person's call in the words of a broker that requires no
-// deadline (the held row fails naming the cut's words); carryRefusal leaving a call alone once its
+// Controls: readCarried ending a held person's call in the words of a broker that requires no
+// deadline (the held row fails naming the cut's words); readCarried leaving a call alone once its
 // person's deadline passed (the lapsed row fails naming ada served).
 // If this test fails because it is brittle, delete it.
 func TestHeldAirlockCarriedCallUnderADeadline(t *testing.T) {
@@ -600,7 +586,7 @@ func (h *heldRig) dispatchDown() {
 // In each, bob, whom nothing holds and whose deadline has not passed, keeps his calls: a project
 // check that cannot ask Dispatch ends no carried call.
 //
-// Control: carryRefusal leaving the call to the connection read when that read fails (the hold
+// Control: readCarried leaving the call to the connection read when that read fails (the hold
 // asked only after a read that succeeded), as it did: ada's calls are carried on, and each row
 // fails naming her served.
 // If this test fails because it is brittle, delete it.

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -36,6 +37,8 @@ const maxResponseBytes = maxQuestions*(6*(maxAnswerFileBytes+maxAnswerErrorBytes
 
 const deadlineMargin = 5 * time.Second
 
+const DeadlineMargin = deadlineMargin
+
 type Verdict string
 
 const (
@@ -51,11 +54,21 @@ type Question struct {
 	Protected string `json:"protected"`
 }
 
+// Request asks Questions about the repository Repo at Base, whose commits the worker fetches with
+// FetchToken. Deadline, an RFC 3339 time in JSON and absent when zero, is the moment the caller
+// stops waiting for the response, as ForwardMergeRequest's is: where it is later than the worker's
+// clock when the request arrives, the worker answers by Deadline less deadlineMargin, and at once
+// where that moment has passed, and each question it has not answered by then has an error answer
+// that names the deadline (answerBy). The worker keeps no such answer, and the window keeps none
+// either, so the next request asks the question again. A request with no deadline, or with one
+// already past, is answered once every question is. The client sends Deadline as the caller sets
+// it and reads no deadline of its context: the window sets the one its own clock gives its pass.
 type Request struct {
 	Repo       string     `json:"repo"`
 	FetchToken string     `json:"fetch_token"`
 	Base       string     `json:"base"`
 	Questions  []Question `json:"questions"`
+	Deadline   time.Time  `json:"deadline,omitzero"`
 }
 
 func (r Request) secrets() []string { return []string{r.FetchToken} }
@@ -174,6 +187,7 @@ type cacheEntry struct {
 
 type handler struct {
 	gitDir, origin string
+	gitSpace       func() error
 	parallel       int
 	unchanged      bool
 	mux            *http.ServeMux
@@ -183,9 +197,11 @@ type handler struct {
 	cacheMu        sync.Mutex
 	cache          map[cacheKey]*list.Element
 	lru            list.List
-	forwarding     sync.WaitGroup
+	deadlineWork   sync.WaitGroup
 	clock          deadlineClock
 	observePut     func(k int, kept bool)
+	stall          time.Duration
+	pause          func(req Request, pending int)
 }
 
 type deadlineClock interface {
@@ -195,6 +211,12 @@ type deadlineClock interface {
 
 func NewHandler(gitDir, origin string, parallel int) http.Handler {
 	return newHandler(gitDir, origin, parallel, false)
+}
+
+func NewDiskGuardedHandler(gitDir, origin string, parallel int) http.Handler {
+	h := newHandler(gitDir, origin, parallel, false)
+	h.gitSpace = func() error { return checkGitVolume(h.gitDir, syscall.Statfs) }
+	return h
 }
 
 func NewUnchangedHandler(gitDir, origin string, parallel int) http.Handler {
@@ -217,6 +239,7 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 		slots:     make(chan struct{}, parallel),
 		repos:     make(map[string]*repository),
 		cache:     make(map[cacheKey]*list.Element),
+		stall:     defaultStall,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -232,17 +255,17 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)
 }
 
-var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
+const repoPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`
 
 var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func CheckRepo(repo string) error {
-	_, err := parseRepo(repo)
+	_, err := ParseRepo(repo)
 	return err
 }
 
-func parseRepo(repo string) (string, error) {
-	if !repoRule.MatchString(repo) {
+func ParseRepo(repo string) (string, error) {
+	if !regexp.MustCompile(repoPattern).MatchString(repo) {
 		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
 	}
 	return repo, nil
@@ -259,7 +282,7 @@ func parseConflicts(req Request) (Request, error) {
 	if len(req.Questions) > maxQuestions {
 		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions))
 	}
-	repo, err := parseRepo(req.Repo)
+	repo, err := ParseRepo(req.Repo)
 	if err != nil {
 		return Request{}, err
 	}
@@ -267,7 +290,7 @@ func parseConflicts(req Request) (Request, error) {
 	if err != nil {
 		return Request{}, err
 	}
-	checked := Request{Repo: repo, FetchToken: req.FetchToken, Base: base, Questions: make([]Question, len(req.Questions))}
+	checked := Request{Repo: repo, FetchToken: req.FetchToken, Base: base, Questions: make([]Question, len(req.Questions)), Deadline: req.Deadline}
 	for i, q := range req.Questions {
 		var c Question
 		if c.Head, err = parseCommit(fmt.Sprintf("questions[%d].head", i), q.Head); err != nil {
@@ -290,7 +313,7 @@ func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
 	if len(req.Pairs) > maxQuestions {
 		return ForwardMergeRequest{}, fmt.Errorf("a request carries at most %d pairs, and this one carries %d", maxQuestions, len(req.Pairs))
 	}
-	repo, err := parseRepo(req.Repo)
+	repo, err := ParseRepo(req.Repo)
 	if err != nil {
 		return ForwardMergeRequest{}, err
 	}
@@ -374,8 +397,9 @@ func (h *handler) conflicts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
-	response := Response{Answers: make([]Answer, len(req.Questions))}
-	h.answerAll(r.Context(), req, response.Answers)
+	response := Response{Answers: answerBy(r.Context(), h, req.Deadline, len(req.Questions), "question",
+		func(ctx context.Context, put func(k int, a Answer)) { h.answerAll(ctx, req, put) },
+		func(k int, err error) Answer { return errorAnswer(req.Questions[k], err) })}
 	failed := 0
 	for _, a := range response.Answers {
 		if a.Verdict == VerdictError {
@@ -383,7 +407,7 @@ func (h *handler) conflicts(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("merge window: a conflict question has no answer", "repo", req.Repo, "base", req.Base, "below", a.Question.Below, "head", a.Question.Head, "protected", a.Question.Protected, "error", a.Error)
 		}
 	}
-	slog.Info("merge window: answered conflict questions", "repo", req.Repo, "questions", len(req.Questions), "errors", failed, "duration", time.Since(started))
+	slog.Info("merge window: answered conflict questions", "repo", req.Repo, "questions", len(req.Questions), "errors", failed, "duration", time.Since(started), "deadline", req.Deadline.UTC().Format(time.RFC3339Nano))
 	respond(w, response)
 }
 
@@ -391,12 +415,12 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 	return cacheKey{MethodVersion, req.Repo, req.Base, q.Below, q.Head, q.Protected}
 }
 
-func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) {
+func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a Answer)) {
 	pending := make([]int, 0, len(req.Questions))
 	groups := make([][]string, 0, len(req.Questions))
 	for i, q := range req.Questions {
 		if a, ok := h.cached(cacheKeyOf(req, q)); ok {
-			answers[i] = a
+			put(i, a)
 			continue
 		}
 		pending = append(pending, i)
@@ -404,9 +428,9 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 	}
 	if h.unchanged {
 		h.eachPrepared(ctx, req.Repo, remote{token: req.FetchToken}, req.Base, groups, func(k int, err error) {
-			answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
+			put(pending[k], errorAnswer(req.Questions[pending[k]], err))
 		}, func(k int, repo *repository) {
-			answers[pending[k]] = h.answer(ctx, repo, req, req.Questions[pending[k]])
+			put(pending[k], h.answer(ctx, repo, req, req.Questions[pending[k]]))
 		})
 		return
 	}
@@ -416,20 +440,23 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 	repo, err := h.repository(req.Repo)
 	if err != nil {
 		for _, idx := range pending {
-			answers[idx] = errorAnswer(req.Questions[idx], err)
+			put(idx, errorAnswer(req.Questions[idx], err))
 		}
 		return
 	}
 	prepared := make([]int, 0, len(pending))
 	for k, err := range repo.prepareAll(ctx, remote{token: req.FetchToken}, groups) {
 		if err != nil {
-			answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
+			put(pending[k], errorAnswer(req.Questions[pending[k]], err))
 			continue
 		}
 		prepared = append(prepared, pending[k])
 	}
 	if len(prepared) == 0 {
 		return
+	}
+	if pause := h.pause; pause != nil {
+		pause(req, len(prepared))
 	}
 	repo.enterBase(ctx, req.Base)
 	h.landAll(ctx, repo, req, prepared)
@@ -448,12 +475,12 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 		wg.Go(func() {
 			if err := h.acquire(ctx); err != nil {
 				for _, idx := range batch {
-					answers[idx] = errorAnswer(req.Questions[idx], err)
+					put(idx, errorAnswer(req.Questions[idx], err))
 				}
 				return
 			}
 			defer h.release()
-			h.answerBatch(ctx, repo, req, batch, answers)
+			h.answerBatch(ctx, repo, req, batch, put)
 		})
 	}
 	wg.Wait()
@@ -479,13 +506,13 @@ func (h *handler) landAll(ctx context.Context, repo *repository, req Request, pr
 	wg.Wait()
 }
 
-func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request, batch []int, answers []Answer) {
+func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request, batch []int, put func(k int, a Answer)) {
 	toRunIdx := make([]int, 0, len(batch))
 	toRunQ := make([]Question, 0, len(batch))
 	for _, idx := range batch {
 		q := req.Questions[idx]
 		if a, ok := h.cached(cacheKeyOf(req, q)); ok {
-			answers[idx] = a
+			put(idx, a)
 			continue
 		}
 		toRunIdx = append(toRunIdx, idx)
@@ -494,11 +521,10 @@ func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request
 	if len(toRunQ) == 0 {
 		return
 	}
-	results := repo.judgeBatch(ctx, req.FetchToken, req.Base, toRunQ)
-	for j, res := range results {
+	repo.judgeBatch(ctx, req.FetchToken, req.Base, toRunQ, func(j int, res judgeResult) {
 		q := toRunQ[j]
-		answers[toRunIdx[j]] = h.finalizeAnswer(cacheKeyOf(req, q), q, res)
-	}
+		put(toRunIdx[j], h.finalizeAnswer(cacheKeyOf(req, q), q, res))
+	})
 }
 
 func (h *handler) finalizeAnswer(key cacheKey, q Question, res judgeResult) Answer {
@@ -606,7 +632,9 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
-	response := ForwardMergeResponse{Answers: h.forwardBy(r.Context(), req)}
+	response := ForwardMergeResponse{Answers: answerBy(r.Context(), h, req.Deadline, len(req.Pairs), "pair",
+		func(ctx context.Context, put func(k int, a ForwardMergeAnswer)) { h.forwardAll(ctx, req, put) },
+		func(k int, err error) ForwardMergeAnswer { return forwardErrorAnswer(req.Pairs[k], err) })}
 	failed := 0
 	for _, a := range response.Answers {
 		if a.Error != "" {
@@ -618,45 +646,45 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	respond(w, response)
 }
 
-func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest) []ForwardMergeAnswer {
+func answerBy[A any](ctx context.Context, h *handler, deadline time.Time, n int, what string, all func(ctx context.Context, put func(k int, a A)), late func(k int, err error) A) []A {
 	now, withDeadline := time.Now, context.WithDeadline
 	if h.clock != nil {
 		now, withDeadline = h.clock.Now, h.clock.WithDeadline
 	}
 	arrived := now()
-	if req.Deadline.IsZero() || !req.Deadline.After(arrived) {
-		answers := make([]ForwardMergeAnswer, len(req.Pairs))
-		h.forwardAll(ctx, req, func(k int, a ForwardMergeAnswer) { answers[k] = a })
+	if deadline.IsZero() || !deadline.After(arrived) {
+		answers := make([]A, n)
+		all(ctx, func(k int, a A) { answers[k] = a })
 		return answers
 	}
-	respondBy := req.Deadline.Add(-deadlineMargin)
-	answers := &forwardAnswers{observe: h.observePut, answers: make([]ForwardMergeAnswer, len(req.Pairs)), answered: make([]bool, len(req.Pairs))}
+	respondBy := deadline.Add(-deadlineMargin)
+	answers := &deadlineAnswers[A]{observe: h.observePut, answers: make([]A, n), answered: make([]bool, n)}
 	if respondBy.After(arrived) {
 		work, cancel := withDeadline(ctx, respondBy)
 		defer cancel()
 		answers.work = work
 		done := make(chan struct{})
-		h.forwarding.Go(func() {
+		h.deadlineWork.Go(func() {
 			defer close(done)
-			h.forwardAll(work, req, answers.put)
+			all(work, answers.put)
 		})
 		select {
 		case <-done:
 		case <-work.Done():
 		}
 	}
-	return answers.take(req.Pairs, req.Deadline)
+	return answers.take(deadline, what, late)
 }
 
-type forwardAnswers struct {
+type deadlineAnswers[A any] struct {
 	work     context.Context
 	observe  func(k int, kept bool)
 	mu       sync.Mutex
-	answers  []ForwardMergeAnswer
+	answers  []A
 	answered []bool
 }
 
-func (c *forwardAnswers) put(k int, a ForwardMergeAnswer) {
+func (c *deadlineAnswers[A]) put(k int, a A) {
 	c.mu.Lock()
 	kept := c.work.Err() == nil
 	if kept {
@@ -668,19 +696,19 @@ func (c *forwardAnswers) put(k int, a ForwardMergeAnswer) {
 	}
 }
 
-func (c *forwardAnswers) take(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer {
+func (c *deadlineAnswers[A]) take(deadline time.Time, what string, late func(k int, err error) A) []A {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var late error
+	var lateErr error
 	for k, answered := range c.answered {
 		if answered {
 			continue
 		}
-		if late == nil {
-			late = fmt.Errorf("the worker had not answered this pair by %s, %s before the request's deadline %s",
-				deadline.Add(-deadlineMargin).Format(time.RFC3339Nano), deadlineMargin, deadline.Format(time.RFC3339Nano))
+		if lateErr == nil {
+			lateErr = fmt.Errorf(LateAnswerPrefix+"%s by %s, %s before the request's deadline %s",
+				what, deadline.Add(-deadlineMargin).Format(time.RFC3339Nano), deadlineMargin, deadline.Format(time.RFC3339Nano))
 		}
-		c.answers[k] = forwardErrorAnswer(pairs[k], late)
+		c.answers[k] = late(k, lateErr)
 	}
 	return c.answers
 }

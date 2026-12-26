@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A registration whose session's first slot record the stream's leader holds but cannot read answers
+  `unavailable` also where the read of the context's head after that refusal fails. Before, it sent
+  its commit again within the same request.
+time: 2026-12-25T15:02:00Z
+custom:
+    Issue: INFRA-8632

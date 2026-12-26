@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -68,6 +68,7 @@ type FetchedRun struct {
 	HeadSHA             string
 	HeadCommitAt        time.Time
 	StartedAt           time.Time
+	RunStartedAt        *time.Time
 	CreatedAt           time.Time
 	CompletedAt         *time.Time
 	Conclusion          *string
@@ -99,11 +100,13 @@ type ReferencedWorkflow struct {
 // (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
 // id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
 // job ran at. Status is GitHub's status of the job (queued, in_progress, completed, ...), empty
-// where GitHub sent none.
+// where GitHub sent none. RunAttempt is the attempt of the run GitHub says the job belongs to, 0
+// where it sent none.
 type FetchedJob struct {
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
+	RunAttempt  int
 	Status      string
 	StartedAt   *time.Time
 	CompletedAt *time.Time
@@ -193,6 +196,7 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	}
 	if item.RunStartedAt != nil {
 		run.StartedAt = *item.RunStartedAt
+		run.RunStartedAt = item.RunStartedAt
 	}
 	if item.Status == "completed" {
 		completedAt := item.UpdatedAt
@@ -221,8 +225,9 @@ func nonEmpty(s string) *string {
 //
 // visit is called once per window with that window's own upper bound and its runs, so the caller
 // can record how far it has imported after each one rather than only at the end: maxRuns bounds
-// how much work one window is, and so how much a failed pass redoes. Every completed run costs
-// its own jobs request, so a window is far more work than its listing pages alone.
+// how much work one window is, and so how much a failed pass redoes. Every completed run whose jobs
+// the caller has not stored (ListRunIDsSkippingJobs) costs its own jobs request, so a window read
+// for the first time is far more work than its listing pages alone.
 //
 // beforePage, where it is not nil, is called before each page's installation token is minted, so
 // a caller can pace the listing's requests and count them, and a page it refuses sends nothing;
@@ -354,6 +359,7 @@ type jobItem struct {
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
+	RunAttempt  int        `json:"run_attempt"`
 	Status      string     `json:"status"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`
@@ -368,13 +374,36 @@ type stepItem struct {
 }
 
 // ListWorkflowRunJobs lists every job of one run's latest attempt via GET
-// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest. A short listing
-// is taken as it stands. Unlike store.go's ListRunJobs, this reads from GitHub.
-// Each page waits between its tries on waits.
-func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, error) {
-	return readActionsItems(DecodeJobsPage, func(decode githubapp.ActionsPageDecode) error {
+// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest, and reports whether the listing
+// is whole: every page states the total the first states, and the jobs listed hold as many
+// distinct names as that total counts. Names are what UpsertRunJobs keys a run's jobs by, so a page
+// that repeats another's jobs, one that comes back empty or short, or a last page with no link to
+// the next leaves the stored rows short of GitHub's count, and the listing not whole. A listing that
+// is not whole is taken as it stands. Unlike store.go's ListRunJobs, this reads from GitHub. Each
+// page waits between its tries on waits.
+func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, bool, error) {
+	total, oneTotal := -1, true
+	decode := func(body []byte) ([]FetchedJob, int, error) {
+		page, pageTotal, err := DecodeJobsPage(body)
+		if err == nil {
+			if total < 0 {
+				total = pageTotal
+			}
+			oneTotal = oneTotal && pageTotal == total
+		}
+		return page, pageTotal, err
+	}
+	jobs, err := readActionsItems(decode, func(decode githubapp.ActionsPageDecode) error {
 		return client.ListWorkflowRunJobs(ctx, owner, repo, runID, runJobsPageSize, pageRetry(waits), decode)
 	})
+	if err != nil {
+		return nil, false, err
+	}
+	names := make(map[string]struct{}, len(jobs))
+	for _, job := range jobs {
+		names[job.Name] = struct{}{}
+	}
+	return jobs, oneTotal && len(names) >= total, nil
 }
 
 // ListWorkflowRunAttemptJobs lists every job of one attempt of a run, whichever attempt is the
@@ -422,7 +451,7 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status,
+			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, RunAttempt: j.RunAttempt, Status: j.Status,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}
@@ -444,9 +473,10 @@ func checkRunOf(checkRunURL string) int64 {
 
 // FetchedArtifact is one artifact of a run, as GitHub's artifacts listing names it. Digest is
 // GitHub's `sha256:<hex>` of the artifact's zip, empty where it names none (GitHub's schema lets it
-// be null). RunID is the run GitHub says made it (workflow_run.id), zero where it names none.
-// ReadArtifactFile asks for the zip's download by the artifact's id under the client's own API
-// base.
+// be null). RunID is the run GitHub says made it (workflow_run.id), zero where it names none, and
+// HeadSHA that run's commit (workflow_run.head_sha), empty where it names none. CreatedAt is when
+// GitHub says the artifact was made, zero where it names none. ReadArtifactFile asks for the zip's
+// download by the artifact's id under the client's own API base.
 type FetchedArtifact struct {
 	ID          int64
 	Name        string
@@ -454,18 +484,22 @@ type FetchedArtifact struct {
 	Digest      string
 	Expired     bool
 	RunID       int64
+	HeadSHA     string
+	CreatedAt   time.Time
 }
 
 type artifactsPayload struct {
 	TotalCount int `json:"total_count"`
 	Artifacts  []struct {
-		ID          int64  `json:"id"`
-		Name        string `json:"name"`
-		SizeInBytes int64  `json:"size_in_bytes"`
-		Digest      string `json:"digest"`
-		Expired     bool   `json:"expired"`
+		ID          int64     `json:"id"`
+		Name        string    `json:"name"`
+		SizeInBytes int64     `json:"size_in_bytes"`
+		Digest      string    `json:"digest"`
+		Expired     bool      `json:"expired"`
+		CreatedAt   time.Time `json:"created_at"`
 		WorkflowRun struct {
-			ID int64 `json:"id"`
+			ID      int64  `json:"id"`
+			HeadSHA string `json:"head_sha"`
 		} `json:"workflow_run"`
 	} `json:"artifacts"`
 }
@@ -491,7 +525,7 @@ func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
 	for i, a := range payload.Artifacts {
 		artifacts[i] = FetchedArtifact{
 			ID: a.ID, Name: a.Name, SizeInBytes: a.SizeInBytes, Digest: a.Digest, Expired: a.Expired,
-			RunID: a.WorkflowRun.ID,
+			RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA, CreatedAt: a.CreatedAt,
 		}
 	}
 	return artifacts, payload.TotalCount, nil

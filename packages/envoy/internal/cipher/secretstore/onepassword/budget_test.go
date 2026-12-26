@@ -11,12 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -159,6 +159,7 @@ func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, enrollm
 
 // If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudget(t *testing.T) {
+	t.Parallel()
 	for _, enrollments := range []int{0, 1, 20} {
 		t.Run(fmt.Sprintf("%d enrollments asking", enrollments), func(t *testing.T) {
 			r := newBudgetRig(t, 900)

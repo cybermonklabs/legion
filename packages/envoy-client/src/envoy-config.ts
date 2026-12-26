@@ -17,6 +17,7 @@ import { hasErrnoCode, messageFor } from "./errors";
 import { jsonErrorPosition } from "./json-position";
 import { spawnWatched, type WatchedCommand } from "./process-group";
 import { sendable } from "./secret-file";
+import { shellQuote } from "./shell-quote";
 
 export type EnvoyHarness = "omp" | "claude" | "codex" | "command";
 
@@ -316,14 +317,14 @@ async function readOutput(file: FileHandle): Promise<string> {
 async function runCommand(
   command: string,
   env: EnvoyConfigEnvironment,
-  cwd: string
+  cwd: string,
+  file: FileHandle
 ): Promise<CommandOutcome> {
   const timeoutMs = commandTimeoutMs(env);
   const childEnv: Record<string, string> = {};
   for (const [name, variable] of Object.entries(env)) {
     if (variable !== undefined) childEnv[name] = variable;
   }
-  const file = await unnamedFile();
   try {
     let watched: WatchedCommand<number, "ignore">;
     try {
@@ -374,6 +375,40 @@ async function runCommand(
   }
 }
 
+async function commandRun(
+  key: string,
+  command: string,
+  env: EnvoyConfigEnvironment,
+  cwd: string,
+  commands: "run" | (() => CommandMode)
+): Promise<KeptOutcome | undefined> {
+  const running = commandRuns.get(key);
+  if (running !== undefined) return running;
+  const file = await unnamedFile();
+  const completed = commandOutcomes.get(key);
+  if (
+    completed !== undefined &&
+    ("value" in completed || completed.timedOut || Date.now() - completed.at < FAILURE_KEPT_MS)
+  ) {
+    await file.close();
+    return completed;
+  }
+  const started = commandRuns.get(key);
+  if (started !== undefined || (commands !== "run" && commands() === "kept")) {
+    await file.close();
+    return started ?? completed;
+  }
+  const run = runCommand(command, env, cwd, file)
+    .then((ran) => {
+      const kept = { ...ran, at: Date.now() };
+      commandOutcomes.set(key, kept);
+      return kept;
+    })
+    .finally(() => commandRuns.delete(key));
+  commandRuns.set(key, run);
+  return run;
+}
+
 export type CommandMode = "run" | "kept";
 
 export async function fileValue(
@@ -381,7 +416,7 @@ export async function fileValue(
   field: string,
   filePath: string,
   env: EnvoyConfigEnvironment,
-  commands: CommandMode = "run"
+  commands: CommandMode | (() => CommandMode) = "run"
 ): Promise<string> {
   if (!value.startsWith("!")) {
     if (!sendable(value)) {
@@ -393,28 +428,18 @@ export async function fileValue(
   const cwd = path.dirname(path.resolve(filePath));
   const key = JSON.stringify([command, filePath, cwd]);
   let outcome = commandOutcomes.get(key);
-  if (commands === "kept") {
-    if (outcome === undefined) {
+  if (
+    outcome === undefined ||
+    ("failure" in outcome && !outcome.timedOut && Date.now() - outcome.at >= FAILURE_KEPT_MS)
+  ) {
+    let ran: KeptOutcome | undefined;
+    if (commands !== "kept") ran = await commandRun(key, command, env, cwd, commands);
+    if (ran !== undefined) outcome = ran;
+    else if (outcome === undefined) {
       throw new Error(
         `${filePath}: ${field}'s command has not run in this process yet, and this read does not run it`
       );
     }
-  } else if (
-    outcome === undefined ||
-    ("failure" in outcome && !outcome.timedOut && Date.now() - outcome.at >= FAILURE_KEPT_MS)
-  ) {
-    let run = commandRuns.get(key);
-    if (run === undefined) {
-      run = runCommand(command, env, cwd)
-        .then((ran) => {
-          const kept = { ...ran, at: Date.now() };
-          commandOutcomes.set(key, kept);
-          return kept;
-        })
-        .finally(() => commandRuns.delete(key));
-      commandRuns.set(key, run);
-    }
-    outcome = await run;
   }
   if ("failure" in outcome) throw new Error(`${filePath}: ${field}'s command ${outcome.failure}`);
   return outcome.value;
@@ -543,7 +568,7 @@ export async function readEnvoyConfig(
           await moveNotice(
             oldCheckout,
             checkoutPath,
-            `mkdir -p ${path.dirname(checkoutPath)} && mv ${oldCheckout} ${checkoutPath}`,
+            `mkdir -p ${shellQuote(path.dirname(checkoutPath))} && mv ${shellQuote(oldCheckout)} ${shellQuote(checkoutPath)}`,
             deviceOf
           ),
         ]

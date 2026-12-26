@@ -26,6 +26,7 @@ func TestAMergeTaskThatPassedAtNoHeadAndWhoseOwnPullRequestMergedToMainEndsItsMe
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"planner"}, agents: []claim.Agent{"planner-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+			ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "b", "planner-b")
 			ownB := f.pulls["b"]
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				return record.NewStore().DeletePullRequest(t.Context(), tx, ownB.Repo, ownB.Number)
@@ -35,7 +36,6 @@ func TestAMergeTaskThatPassedAtNoHeadAndWhoseOwnPullRequestMergedToMainEndsItsMe
 			pullA := f.pulls["a"]
 			mustTake(t, "a person's merge of A's pull request into main", apply("merged-a", intake.PullRequestMerged{
 				Repo: pullA.Repo, Number: pullA.Number, HeadSHA: "head-a", MergeSHA: "merge-a", Base: "main", MergedAt: stepClock.Add(time.Hour)}))
-			joinsEndAll(t, f.pool, f.engine)
 			deliverStart(t, f.pool, f.issue.Key, "b", claim.RolePlanner)
 			planned := completedBy(t, f.issue.Key, claim.RolePlanner, "planner-b", "b", "")
 			planned.Commit, planned.HandoffRecord = tc.commit, "b-plan"

@@ -3,6 +3,14 @@
   "type": "CatchupTailRequest",
   "valid": [
     {
+      "name": "a request for the registration set",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"registration_set\":true}"
+    },
+    {
+      "name": "an explicit ordinary tail request",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"registration_set\":false}"
+    },
+    {
       "name": "the request id",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
     },
@@ -21,6 +29,14 @@
     }
   ],
   "refused": [
+    {
+      "name": "a registration_set that is no boolean",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"registration_set\":1}"
+    },
+    {
+      "name": "a null registration_set",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"registration_set\":null}"
+    },
     {
       "name": "not JSON",
       "value": "{"

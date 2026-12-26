@@ -136,25 +136,21 @@ func fillResolutionThrough(t *testing.T, r *rig, seq uint64) {
 	}
 }
 
-// restoreStreamFrom deletes the stream name and restores it from snapshot. A restore can answer its
-// first chunk with no responders; it deletes and restores again, as cmd/listener's
-// restoreNotificationStream does.
 func restoreStreamFrom(t *testing.T, r *rig, name string, snapshot testnats.StreamSnapshot) {
 	t.Helper()
-	for attempt := 1; ; attempt++ {
-		if err := r.js.DeleteStream(testnats.Context(t), name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
-			t.Fatal(err)
-		}
-		r.cluster.AwaitMetaApplied(t)
-		err := testnats.RestoreStream(testnats.Context(t), r.operator, name, snapshot)
-		if err == nil {
-			break
-		}
-		if attempt == 5 {
-			t.Fatalf("restore %s, attempt %d: %v", name, attempt, err)
-		}
+	if err := r.js.DeleteStream(testnats.Context(t), name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitMetaApplied(t)
+	if err := testnats.RestoreStream(testnats.Context(t), r.operator, name, snapshot); err != nil {
+		t.Fatalf("restore %s: %v", name, err)
 	}
 	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, name)
+	admin, err := r.operator.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	r.cluster.AwaitStreamRestored(t, admin, testnats.CatchupStoreAccount, name)
 }
 
 // attachPausedHeadSource attaches epoch's source of the head keys from start, as
@@ -506,19 +502,6 @@ func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) 
 	}
 	return state
 }
-
-// The fixtures of testWrittenResolution, each on a context whose registration accepts alphaTopic, in
-// four groups that each test reading them runs as a test of its own, so the shards of
-// catchup_natslive_test share the slowest of them out; and the fixtures of (28) that answer the
-// evidence read through a hook or a seam of the replica, which only the resolver's own test reads.
-var (
-	firstPairResolutionCases   = resolutionCasesOf("24a", "24b", "24c first run", "24c second run", "24d")
-	laterPairResolutionCases   = resolutionCasesOf("24d second run", "24d witness after expiry", "24e1", "24e2 rt36", "24e2 rt33")
-	unavailableResolutionCases = resolutionCasesOf("24h missing identity", "24h witness of another identity", "24h witness and birth pair differ", "24h corrupt record", "24h failed history read", "24h partial head-subject read", "24h before the re-landed record", "24h before the re-landed record, unconfirmed", "24h restore across the reads", "25i lost head with a failed history read")
-	unknownResolutionCases     = resolutionCasesOf("24h unknown excluded confirmation", "24h unknown unreached confirmation", "24h unknown expired above 33", "24h unknown archive of an earlier identity", "12 fourth way", "28 first sequence above B + 1", "28 fourth way")
-	laterPairEvidenceCases     = resolutionCasesOf("28 first record younger than the bound")
-	unavailableEvidenceCases   = resolutionCasesOf("28 first record older than the bound", "28 scan ends on no message", "28 empty source")
-)
 
 func resolutionCasesOf(names ...string) []resolutionCase {
 	rows := make([]resolutionCase, 0, len(names))

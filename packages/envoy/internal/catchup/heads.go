@@ -1,6 +1,7 @@
 package catchup
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -43,9 +44,11 @@ type head struct {
 	creation *listenerwire.CatchupContextCreation
 	value    *listenerwire.CatchupContextHead
 	// body is the value's bytes as read, which a challenge's binding hashes.
-	body []byte
+	body         []byte
+	decodedValue *listenerwire.CatchupContextHead
 	// anchor is positive source progress read under this head revision and recovery epoch.
-	anchor landingAnchor
+	anchor             landingAnchor
+	minNotificationSeq uint64
 }
 
 // registered reports whether the head holds a registration in force: a value whose status is
@@ -107,19 +110,24 @@ func headSubjects(sid, cid string) (key, subject string, err error) {
 // readHead reads context cid of session sid's head key at the leader of the bucket's stream
 // (readHeadKey), a miss counted for reader key.
 func (s *Service) readHead(ctx context.Context, conn *bus.Client, sid, cid string) (head, error) {
-	key, err := native.ContextHeadKeySubject(sid, cid)
+	return s.readHeadAgain(ctx, conn, head{sid: sid, cid: cid})
+}
+
+func (s *Service) readHeadAgain(ctx context.Context, conn *bus.Client, known head) (head, error) {
+	key, err := native.ContextHeadKeySubject(known.sid, known.cid)
 	if err != nil {
 		return head{}, err
 	}
-	return s.readHeadKey(ctx, conn, sid, cid, key, ReadMissKey)
+	return s.readHeadKey(ctx, conn, known, key, ReadMissKey, false)
 }
 
-// readHeadKey reads key, the subject of context cid of session sid's head key, at the leader of the
-// bucket's stream (readKey), a miss counted for reader: a key the leader's index does not list holds
-// no head.
-func (s *Service) readHeadKey(ctx context.Context, conn *bus.Client, sid, cid, key string, reader ReadMissReader) (head, error) {
-	h := head{sid: sid, cid: cid}
-	msg, read, err := s.readKey(ctx, conn, contextRecordsStream, key, reader)
+// readHeadKey reads key, the subject of known's head key, at the leader of the bucket's stream
+// (readKeyListed), a miss counted for reader: a key the leader's index does not
+// list holds no head, unless listed, where the caller's own listing named it and a second miss is
+// errReadMissPersisting.
+func (s *Service) readHeadKey(ctx context.Context, conn *bus.Client, known head, key string, reader ReadMissReader, listed bool) (head, error) {
+	h := head{sid: known.sid, cid: known.cid}
+	msg, read, err := s.readKeyListed(ctx, conn, contextRecordsStream, key, reader, listed)
 	if err != nil {
 		return head{}, fmt.Errorf("read the head key %s: %w", key, err)
 	}
@@ -131,7 +139,7 @@ func (s *Service) readHeadKey(ctx context.Context, conn *bus.Client, sid, cid, k
 		h.marker = true
 		return h, nil
 	}
-	if h.value, h.creation, err = decodeHeadValue(msg.Data); err != nil {
+	if h.value, h.creation, err = decodeHeadValueAgain(msg.Data, known); err != nil {
 		return head{}, fmt.Errorf("the head key %s at %d: %w", key, msg.Sequence, err)
 	}
 	h.body = msg.Data
@@ -149,6 +157,13 @@ func decodeHeadValue(data []byte) (*listenerwire.CatchupContextHead, *listenerwi
 		return nil, nil, fmt.Errorf("neither a head (%v) nor a creation record (%w)", headErr, err)
 	}
 	return nil, &creation, nil
+}
+
+func decodeHeadValueAgain(data []byte, known head) (*listenerwire.CatchupContextHead, *listenerwire.CatchupContextCreation, error) {
+	if known.decodedValue != nil && known.value == known.decodedValue && bytes.Equal(data, known.body) {
+		return known.value, nil, nil
+	}
+	return decodeHeadValue(data)
 }
 
 // headRecord is one message of a head subject or of the sync subject that the bucket's source
@@ -196,16 +211,6 @@ func sourcePrefix(sources []bus.StreamSource) string {
 	return ""
 }
 
-// notificationsSourcePrefix is sourcePrefix of ENVOY_NOTIFICATIONS's state, read at its leader, for
-// a reader of head records that reads no other state of the stream.
-func notificationsSourcePrefix(ctx context.Context, conn *bus.Client) (string, error) {
-	status, err := conn.StreamStatus(ctx, bus.Stream, "")
-	if err != nil {
-		return "", fmt.Errorf("read the source of %s: %w", bus.Stream, err)
-	}
-	return sourcePrefix(status.Sources), nil
-}
-
 // corruptHeadRecord is a sourced record whose body does not decode, at its sequence and source
 // revision, through epoch. Classification keeps its position as evidence, where every other reader
 // fails on it.
@@ -221,6 +226,10 @@ func (e corruptHeadRecord) Unwrap() error { return e.cause }
 // headRecordOf reads msg, a message of a head subject, as a head record; ok is false for a message
 // no source of the bucket stored, which is no record and is passed over.
 func headRecordOf(msg bus.SubjectMessage, apiPrefix string) (headRecord, bool, error) {
+	return headRecordOfAgain(msg, apiPrefix, head{})
+}
+
+func headRecordOfAgain(msg bus.SubjectMessage, apiPrefix string, known head) (headRecord, bool, error) {
 	revision, epoch, ok := sourceOrigin(msg.Header, apiPrefix)
 	if !ok {
 		return headRecord{}, false, nil
@@ -231,7 +240,7 @@ func headRecordOf(msg bus.SubjectMessage, apiPrefix string) (headRecord, bool, e
 		return r, true, nil
 	}
 	var err error
-	if r.value, r.creation, err = decodeHeadValue(msg.Data); err != nil {
+	if r.value, r.creation, err = decodeHeadValueAgain(msg.Data, known); err != nil {
 		return headRecord{}, false, corruptHeadRecord{seq: msg.Sequence, revision: revision, epoch: epoch, cause: fmt.Errorf("the record %d of %s: %w", msg.Sequence, msg.Subject, err)}
 	}
 	return r, true, nil
@@ -241,6 +250,10 @@ func headRecordOf(msg bus.SubjectMessage, apiPrefix string) (headRecord, bool, e
 // record; held is false when the subject holds none, or when its newest message is none the source
 // stored, which shows nothing about the key.
 func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject, apiPrefix string) (headRecord, bool, error) {
+	return s.lastRecordAgain(ctx, conn, subject, apiPrefix, head{})
+}
+
+func (s *Service) lastRecordAgain(ctx context.Context, conn *bus.Client, subject, apiPrefix string, known head) (headRecord, bool, error) {
 	msg, err := conn.LastBySubject(ctx, bus.Stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return headRecord{}, false, nil
@@ -248,14 +261,14 @@ func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject, api
 	if err != nil {
 		return headRecord{}, false, fmt.Errorf("read the newest record of %s: %w", subject, err)
 	}
-	return headRecordOf(msg, apiPrefix)
+	return headRecordOfAgain(msg, apiPrefix, known)
 }
 
 // nextRecord is the first head record of subject at or after from, read forward at the leader of
 // ENVOY_NOTIFICATIONS, passing over each message no source stored.
 func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject string, from uint64, apiPrefix string) (headRecord, bool, error) {
 	for {
-		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := s.nextStored(ctx, conn, bus.Stream, subject, from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return headRecord{}, false, nil
 		}
@@ -271,12 +284,26 @@ func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject stri
 }
 
 // checkBackPointer reports whether next, the record a scan of a head subject read after prev, may
-// follow prev: next holds no head value, as a creation record or a marker does; or the two came
-// through different source epochs, whose revisions a restore of the bucket reuses; or next names
-// prev's revision as the one its write expected. A head written without expected_revision reads as
-// 0, which no record's revision is, since the creation record comes first, so it never follows.
+// follow prev: next holds no head value, as a creation record or a marker does; or it names a
+// revision its write expected (namesBackPointer) and the two came through different source epochs,
+// whose revisions a restore of the bucket reuses, or that revision is prev's.
 func checkBackPointer(prev, next headRecord) bool {
-	return next.value == nil || prev.epoch != next.epoch || next.value.ExpectedRevision == prev.revision
+	return next.value == nil || namesBackPointer(next) && (prev.epoch != next.epoch || next.value.ExpectedRevision == prev.revision)
+}
+
+// namesBackPointer reports whether next, a head value, names the revision its write expected. The
+// loss mark a restore of the bucket writes over a key that the restored bucket does not hold expects
+// 0, and names it; any other head that names 0 was written without the field, since a context's
+// creation record comes before its first head.
+func namesBackPointer(next headRecord) bool {
+	return next.value.ExpectedRevision != 0 || next.value.Lost != ""
+}
+
+func followsRecord(prev headRecord, known bool, next headRecord) bool {
+	if known {
+		return checkBackPointer(prev, next)
+	}
+	return next.value == nil || namesBackPointer(next)
 }
 
 // readPassedOver reads subject again once, from just after prev up to next, a record whose
@@ -285,8 +312,36 @@ func checkBackPointer(prev, next headRecord) bool {
 // then next, and each of them and next names the record before it, counting head/healed. A read
 // again that reaches next with its back-pointer still unmet counts head/persisting and fails with
 // errReadMissPersisting, also for next's absent back-pointer; one that does not reach next is made
-// once more, and then fails, counting nothing.
+// once more, and then fails, counting nothing. Where the scan read no record before next, which
+// then names no revision (followsRecord), prev holds only the sequence before the scan's read, and
+// the read again goes from there.
 func (s *Service) readPassedOver(ctx context.Context, conn *bus.Client, subject, apiPrefix string, prev, next headRecord) ([]headRecord, error) {
+	passed, err := s.passedOver(ctx, conn, subject, apiPrefix, prev, next)
+	return passed, s.countUnmet(err)
+}
+
+// unmetBackPointer is the end of a read again that reached a record whose back-pointer it left
+// unmet, with the number of records it read before that one. It is errReadMissPersisting.
+type unmetBackPointer struct {
+	between int
+	message string
+}
+
+func (e *unmetBackPointer) Error() string { return e.message }
+
+func (e *unmetBackPointer) Unwrap() error { return errReadMissPersisting }
+
+// countUnmet counts err as head/persisting where it is an unmetBackPointer, and returns it.
+func (s *Service) countUnmet(err error) error {
+	if unmet := (*unmetBackPointer)(nil); errors.As(err, &unmet) {
+		s.countReadMiss(ReadMissHead, ReadMissPersisting)
+	}
+	return err
+}
+
+// passedOver is readPassedOver without the count of a back-pointer that stays unmet, for a caller
+// that can tell such a gap from a miss.
+func (s *Service) passedOver(ctx context.Context, conn *bus.Client, subject, apiPrefix string, prev, next headRecord) ([]headRecord, error) {
 	var err error
 	for range 2 {
 		var passed []headRecord
@@ -303,9 +358,8 @@ func (s *Service) readPassedOver(ctx context.Context, conn *bus.Client, subject,
 			s.countReadMiss(ReadMissHead, ReadMissHealed)
 			return passed, nil
 		}
-		s.countReadMiss(ReadMissHead, ReadMissPersisting)
-		return nil, fmt.Errorf("the head record %d of %s names the revision %d its write expected, which its read again from %d did not find: %w",
-			next.seq, subject, next.value.ExpectedRevision, prev.seq+1, errReadMissPersisting)
+		return nil, &unmetBackPointer{between: len(passed), message: fmt.Sprintf("the head record %d of %s names the revision %d its write expected, which its read again from %d did not find: %v",
+			next.seq, subject, next.value.ExpectedRevision, prev.seq+1, errReadMissPersisting)}
 	}
 	if err == nil {
 		err = fmt.Errorf("it found no record %d", next.seq)
@@ -406,55 +460,52 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, h head,
 	return headRecord{}, false, false, indexErr
 }
 
-// recordSearchStart is where a search of h's head subject for a change begins: the registration in
-// force's position, before which no record of a change under it stands, or the stream's first
-// message for a head that names no confirmed registration.
-func recordSearchStart(h head) uint64 {
-	if h.value != nil && h.value.Registration.ContextRetirementPair != nil {
-		return h.value.Registration.Seq
-	}
-	return 1
-}
-
-// sessionContexts is the head of each context of session sid whose head key the bucket's stream
-// holds a message on, read at the stream's leader on conn, in the order of their revisions: the
-// enumeration of the session's contexts. It lists the keys under the filter
-// $KV.envoy_context_records.h.<sid>.* from the leader's per-subject index (bus.Client.StreamStatus,
-// page by page, each page from the leader alone), then reads each listed key by last-by-subject
-// (readHeadKey, reader enumeration). A next-record read under the filter could pass over a key, and
-// a head written again during the enumeration would leave its older revision behind any bound on
-// such a read; a last-by-subject read answers the key's newest revision. A delete or purge marker is
-// read as a head with no value, and so is a listed key that the index no longer lists when it is
-// read, at revision 0, which the first watermark still places by its head subject's records
-// (headBefore).
+// listSessionHeads lists the head keys of session sid at the leader of the bucket's stream on conn,
+// under the filter $KV.envoy_context_records.h.<sid>.* of the leader's per-subject index
+// (bus.Client.StreamStatus, page by page, each page from the leader alone).
 //
 // The listing is taken only where the stream's last sequence that it carries is at or above anchor,
 // the newest revision of the bucket that the caller's decision already read or wrote: a listing
 // below it is of an older state of the stream, which can lack a context written by then. Such a
-// listing is read again once, and one still below fails the enumeration. An anchor of 0 takes any
-// listing. A listed key whose read misses twice (errReadMissPersisting), a page from a copy that is
-// not the leader and any other error fail it too, and each caller answers its failure unavailable.
-func (s *Service) sessionContexts(ctx context.Context, conn *bus.Client, sid string, anchor uint64) ([]head, error) {
+// listing is read again once, and one still below fails, as does a page from a copy that is not the
+// leader. An anchor of 0 takes any listing.
+func (s *Service) listSessionHeads(ctx context.Context, conn *bus.Client, sid string, anchor uint64) (bus.StreamStatus, error) {
 	filter := keyPrefix() + native.ContextHeadKeyToken + "." + sid + ".*"
-	var listing bus.StreamStatus
 	for read := 1; ; read++ {
-		var err error
-		if listing, err = s.hooks.headsLists(ctx, sid, func() (bus.StreamStatus, error) {
+		listing, err := s.hooks.headsLists(ctx, sid, func() (bus.StreamStatus, error) {
 			return conn.StreamStatus(ctx, contextRecordsStream, filter)
-		}); err != nil {
-			return nil, fmt.Errorf("list the heads of session %s: %w", sid, err)
+		})
+		if err != nil {
+			return bus.StreamStatus{}, fmt.Errorf("list the heads of session %s: %w", sid, err)
 		}
 		if listing.LastSequence >= anchor {
-			break
+			return listing, nil
 		}
 		if read == 2 {
-			return nil, fmt.Errorf("list the heads of session %s: two listings came from the stream at %d, below the revision %d the decision read", sid, listing.LastSequence, anchor)
+			return bus.StreamStatus{}, fmt.Errorf("list the heads of session %s: two listings came from the stream at %d, below the revision %d the decision read", sid, listing.LastSequence, anchor)
 		}
+	}
+}
+
+// sessionContexts is the head of each context of session sid whose head key the bucket's stream
+// holds a message on, read at the stream's leader on conn, in the order of their revisions: the
+// enumeration of the session's contexts. It lists the keys at or above anchor (listSessionHeads),
+// then reads each listed key by last-by-subject (readHeadKey, reader enumeration). A next-record
+// read under the filter could pass over a key, and a head written again during the enumeration would
+// leave its older revision behind any bound on such a read; a last-by-subject read answers the key's
+// newest revision. A delete or purge marker is read as a head with no value. A listed key's read that
+// answers "no message" is read again with no read of the index of its one subject, which a deposed
+// leader can answer without it. A listed key whose read misses twice (errReadMissPersisting) and any
+// other error fail the enumeration, and each caller answers its failure unavailable.
+func (s *Service) sessionContexts(ctx context.Context, conn *bus.Client, sid string, anchor uint64) ([]head, error) {
+	listing, err := s.listSessionHeads(ctx, conn, sid, anchor)
+	if err != nil {
+		return nil, err
 	}
 	s.hooks.headsListTaken(ctx, sid)
 	heads := make([]head, 0, len(listing.Subjects))
 	for key := range listing.Subjects {
-		h, err := s.readHeadKey(ctx, conn, sid, key[strings.LastIndexByte(key, '.')+1:], key, ReadMissEnumeration)
+		h, err := s.readHeadKey(ctx, conn, head{sid: sid, cid: key[strings.LastIndexByte(key, '.')+1:]}, key, ReadMissEnumeration, true)
 		if err != nil {
 			return nil, fmt.Errorf("read the heads of session %s: %w", sid, err)
 		}
@@ -464,47 +515,6 @@ func (s *Service) sessionContexts(ctx context.Context, conn *bus.Client, sid str
 		return cmp.Or(cmp.Compare(a.revision, b.revision), strings.Compare(a.cid, b.cid))
 	})
 	return heads, nil
-}
-
-// scanEnded proves the end of a forward read of filter in stream that answered "no message" from
-// from, which a load error and a leader that lost its quorum answer too, for a read that covers the
-// stream through through. The filter's newest message, read after the miss, proves it below from;
-// above through, so does the filter's first message from from read again, when it is above through
-// too. A filter whose newest message also reads as none holds no message only while the stream's
-// subject index lists no subject under it. Any other answer proves nothing, and the read fails.
-func scanEnded(ctx context.Context, conn *bus.Client, stream, filter string, from, through uint64) error {
-	last, err := conn.LastBySubject(ctx, stream, filter)
-	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		status, err := conn.StreamStatus(ctx, stream, filter)
-		if err != nil {
-			return fmt.Errorf("read the subjects under %s after its read from %d answered none: %w", filter, from, err)
-		}
-		if len(status.Subjects) != 0 {
-			return fmt.Errorf("the read of %s from %d answered no message, and so did its newest message, while %s lists %d subjects under it", filter, from, stream, len(status.Subjects))
-		}
-		return nil
-	case err != nil:
-		return fmt.Errorf("read the newest message on %s after its read from %d answered none: %w", filter, from, err)
-	case last.Sequence < from:
-		return nil
-	case last.Sequence <= through:
-		return fmt.Errorf("the read of %s from %d answered no message below its newest message %d", filter, from, last.Sequence)
-	}
-	next, err := conn.NextBySubject(ctx, stream, filter, from)
-	if err != nil {
-		return fmt.Errorf("read %s from %d again after it answered none: %w", filter, from, err)
-	}
-	if next.Sequence <= through {
-		return fmt.Errorf("the read of %s from %d answered no message below its message %d", filter, from, next.Sequence)
-	}
-	return nil
-}
-
-// bucketLast is the last sequence of the bucket's stream, read at its leader.
-func (s *Service) bucketLast(ctx context.Context, conn *bus.Client) (uint64, error) {
-	last, _, err := s.bucketGeneration(ctx, conn)
-	return last, err
 }
 
 // bucketGeneration is the last sequence of the bucket's stream and the stream's identity, the
@@ -529,6 +539,15 @@ func topicDigests(topics []string) ([]string, error) {
 	}
 	slices.Sort(digests)
 	return slices.Compact(digests), nil
+}
+
+func sortedDigests(digests []string) []string {
+	if slices.IsSorted(digests) {
+		return digests
+	}
+	sorted := slices.Clone(digests)
+	slices.Sort(sorted)
+	return sorted
 }
 
 // touches is what a change touches of before, the digests the context followed just before it,

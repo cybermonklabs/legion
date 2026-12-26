@@ -76,11 +76,11 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 	var held api.OperatorClaim
 	r.await(string(token)+"'s pane to register and report ready", paneReady, func() bool {
 		held = r.claim(token)
-		if held.State == string(supervise.StateFailed) {
+		if claimHeldIn(held, supervise.StateFailed, nil) {
 			r.t.Fatalf("%s failed before its pane reported ready; its workers' output is under %s",
 				token, r.rt.paneLogs)
 		}
-		return held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle)
+		return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 	})
 	r.note("%s is %s in session %s, plugin contract %d, process %s",
 		token, held.State, held.Session, held.PluginContract, held.Locator.Label())
@@ -189,20 +189,26 @@ func buildProofLegion(t *testing.T, root, work string) string {
 		if proofPluginsDir() != "" {
 			return prebuilt
 		}
-		body, err := os.ReadFile(prebuilt)
-		if err != nil {
-			t.Fatalf("%s names %s, which cannot be read: %v", proofLegionEnv, prebuilt, err)
-		}
-		if err := testexec.WriteFile(binary, body, 0o755); err != nil {
-			t.Fatalf("copy %s to %s: %v", prebuilt, binary, err)
+		for name, from := range map[string]string{"legion": prebuilt, "legiond": filepath.Join(filepath.Dir(prebuilt), "legiond")} {
+			body, err := os.ReadFile(from)
+			if err != nil {
+				t.Fatalf("%s names %s, whose %s cannot be read: %v", proofLegionEnv, prebuilt, from, err)
+			}
+			if err := testexec.WriteFile(filepath.Join(work, name), body, 0o755); err != nil {
+				t.Fatalf("copy %s to %s: %v", from, filepath.Join(work, name), err)
+			}
 		}
 		return binary
 	}
-	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
-	build.Dir = filepath.Join(root, "packages", "daemon")
-	build.Env = append(os.Environ(), "GOFLAGS=")
-	if _, err := testgo.Output(build); err != nil {
-		t.Fatalf("build legion from %s: %v", build.Dir, err)
+	for _, build := range []*exec.Cmd{
+		exec.Command("go", "build", "-o", binary, "./cmd/legion"),
+		exec.Command("go", "build", "-o", filepath.Join(work, "legiond"), "./cmd/legiond"),
+	} {
+		build.Dir = filepath.Join(root, "packages", "daemon")
+		build.Env = append(os.Environ(), "GOFLAGS=")
+		if _, err := testgo.Output(build); err != nil {
+			t.Fatalf("%v from %s: %v", build.Args, build.Dir, err)
+		}
 	}
 	return binary
 }

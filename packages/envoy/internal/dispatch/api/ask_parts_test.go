@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -484,10 +484,12 @@ func TestAnAskPartCarriesTheFactsOfEveryNode(t *testing.T) {
 	citer := createThreadComment(t, handler, issue.Key, map[string]any{"body": "We take " + optionRef + "."}, "alice")
 
 	opened, answered := 1, 2
+	ofAsk := &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: askRef,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}
 	asked := nodeFacts{
 		MadeBy: actorNames([]model.Actor{ask.Author}), MadeAt: &ask.CreatedAt,
 		ChangedBy: actorNames([]model.Actor{ask.Author}), ChangedAt: &ask.CreatedAt,
-		Parent: &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: askRef}, ParentVersion: &opened,
+		Parent: ofAsk, ParentVersion: &opened,
 	}
 	requireFacts(t, "the option read by its own reference", readNode(t, handler, optionRef), asked)
 	written := readGraph(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + citer.ID}}).Edges
@@ -507,7 +509,7 @@ func TestAnAskPartCarriesTheFactsOfEveryNode(t *testing.T) {
 	requireFacts(t, "the answer part", readNode(t, handler, askPartRef(issue.Key, ask.ID, "b3")), nodeFacts{
 		MadeBy: actorNames([]model.Actor{{Kind: "user", ID: "alice"}}), MadeAt: &answeredAt,
 		ChangedBy: actorNames([]model.Actor{{Kind: "user", ID: "alice"}}), ChangedAt: &answeredAt,
-		Parent: &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: askRef}, ParentVersion: &answered,
+		Parent: ofAsk, ParentVersion: &answered,
 	})
 }
 

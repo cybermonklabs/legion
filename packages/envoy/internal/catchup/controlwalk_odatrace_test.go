@@ -35,7 +35,7 @@ func seamCopy(w *catchuptest.Writer, predecessor, revision uint64) uint64 {
 // validation record's sequence as skipped. A replica of the same cluster, whose follower is held
 // off its reads, reads the subject itself after each Walk and applies the copies that Walk applied.
 func TestForcedOrderControlWalkSeamResolvesTheReplicasChain(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: time.Minute})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: time.Minute})
 	catchuptest.CreateStores(t, cluster)
 	writer := catchuptest.NewWriter(t, cluster)
 

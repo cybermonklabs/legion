@@ -26,8 +26,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -310,10 +311,17 @@ func TestProbeImageRefusesRoleReferencesTheImageWouldRefuseBeforeAnyPod(t *testi
 
 func TestProbeImagePassesOnTheOKLineConfirmingTheContract(t *testing.T) {
 	t.Parallel()
+	probe := probeOptions(t)
+	probe.Contract = api.DaemonAPIVersion()
+	t.Run("previous contract", func(t *testing.T) {
+		g := newProbeRig(t, nil)
+		g.succeeds(okLine(probe.Contract - 1))
+		wantContains(t, g.probe(probe), fmt.Sprintf("confirmed daemon API contract %d, this daemon requires %d", probe.Contract-1, probe.Contract))
+	})
 	g := newProbeRig(t, nil)
-	g.succeeds("[legion] OMP pi.agents probe failed transiently\n" + okLine(3) + "\n")
+	g.succeeds("[legion] OMP pi.agents probe failed transiently\n" + okLine(probe.Contract) + "\n")
 
-	if err := g.probe(probeOptions(t)); err != nil {
+	if err := g.probe(probe); err != nil {
 		t.Fatalf("ProbeImage = %v, want a pass", err)
 	}
 
@@ -480,7 +488,6 @@ func TestProbeImageReportsTheModelFallbackMark(t *testing.T) {
 func TestProbeImagePassesTheLinesOfEitherRun(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct{ name, sessionStorage string }{
-		{"the image build's run", bootprobe.SessionStorageProbed},
 		{"the daemon's boot run", bootprobe.SessionStorageSkipped},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

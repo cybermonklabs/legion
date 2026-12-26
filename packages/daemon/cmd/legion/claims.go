@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,30 +17,27 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
-	return group(&cobra.Command{Use: "claims", Short: "the operator's hand on the daemon's claims"},
+	return clicmd.Group(&cobra.Command{Use: "claims", Short: "the operator's hand on the daemon's claims"},
 		claimsCommand("spawn", "create a claim on a role of an issue and launch it", claimsSpawn, stdout, stderr),
 		claimsCommand("deliver", "give a claim a task", claimsDeliver, stdout, stderr),
-		claimsCommand("suspend", "suspend a claim, once the turn its agent is in ends", claimsSuspend, stdout, stderr),
-		claimsCommand("resume", "resume a suspended claim", claimRequest("resume"), stdout, stderr),
 		claimsCommand("stop", "stop a claim's agent", claimRequest("stop"), stdout, stderr),
 		claimsCommand("retry", "retry a failed claim, or every failed claim; a claim with no process whose launch waits its paced turn launches now", claimsRetry, stdout, stderr),
 		claimsCommand("compact", "compact a claim's Oh My Pi session and send it the task it owes again", claimsCompact, stdout, stderr),
-		claimsCommand("forget-session", "clear a stopped claim's recorded session", claimsForgetSession, stdout, stderr),
 		claimsCommand("release-names", "free the names of a claim's other sessions once the secrets broker carries nothing of them", claimsReleaseNames, stdout, stderr),
 		claimsCommand("close", "close a tree no workflow issue backs, through its root claim", claimRequest("close"), stdout, stderr),
 		claimsCommand("list", "print shown claims, or every claim of one issue", claimsList, stdout, stderr),
 	)
 }
 
-func claimsCommand(sub, short string, declare func(c *claimsCall) action, stdout, stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{Use: sub, Short: short, Args: noArguments}
-	cmd.RunE = runs(declare(newClaimsCall(cmd, stdout, stderr)))
+func claimsCommand(sub, short string, declare func(c *claimsCall) clicmd.Action, stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{Use: sub, Short: short, Args: clicmd.NoArguments}
+	cmd.RunE = clicmd.Runs(declare(newClaimsCall(cmd, stdout, stderr)))
 	return cmd
 }
 
@@ -126,14 +122,14 @@ func everyClaimServed(get func(path string) ([]byte, bool)) ([]byte, bool, error
 	return append(answer, '\n'), true, nil
 }
 
-func (c *claimsCall) listPage(ctx context.Context, op operator) func(path string) ([]byte, bool) {
+func (c *claimsCall) listPage(ctx context.Context, op clicmd.Operator) func(path string) ([]byte, bool) {
 	return func(path string) ([]byte, bool) {
 		_, answer, ok := c.request(ctx, op, http.MethodGet, path, nil)
 		return answer, ok
 	}
 }
 
-func (c *claimsCall) everyClaim(ctx context.Context, op operator) (api.OperatorClaims, bool) {
+func (c *claimsCall) everyClaim(ctx context.Context, op clicmd.Operator) (api.OperatorClaims, bool) {
 	whole, ok, err := everyClaimPaged(c.listPage(ctx, op), decodeAnswer)
 	if err != nil {
 		c.unreadList(op, err)
@@ -142,7 +138,7 @@ func (c *claimsCall) everyClaim(ctx context.Context, op operator) (api.OperatorC
 	return whole, ok
 }
 
-func (c *claimsCall) everyClaimAsServed(ctx context.Context, op operator) ([]byte, bool) {
+func (c *claimsCall) everyClaimAsServed(ctx context.Context, op clicmd.Operator) ([]byte, bool) {
 	answer, ok, err := everyClaimServed(c.listPage(ctx, op))
 	if err != nil {
 		c.unreadList(op, err)
@@ -151,8 +147,8 @@ func (c *claimsCall) everyClaimAsServed(ctx context.Context, op operator) ([]byt
 	return answer, ok
 }
 
-func (c *claimsCall) unreadList(op operator, err error) {
-	fmt.Fprintf(c.stderr, "%s: read the answer %s served: %v\n", c.name(), redact.URL(op.base+claimsRoute), err)
+func (c *claimsCall) unreadList(op clicmd.Operator, err error) {
+	_, _ = fmt.Fprintf(c.stderr, "%s: read the answer %s served: %v\n", c.name(), redact.URL(op.Base+claimsRoute), err)
 }
 
 type claimsCall struct {
@@ -170,7 +166,7 @@ func (c *claimsCall) check(required ...string) (code int, ok bool) {
 	return c.operatorCall.check(append([]string{"operator-token-file"}, required...)...)
 }
 
-func (c *claimsCall) send(ctx context.Context, op operator, method, path string, body any, print func(io.Writer, []byte) error) int {
+func (c *claimsCall) send(ctx context.Context, op clicmd.Operator, method, path string, body any, print func(io.Writer, []byte) error) int {
 	return c.operatorCall.send(ctx, op, method, claimsRoute+path, body, c.printer(print))
 }
 
@@ -259,13 +255,6 @@ func openCallWord(step *api.StepView) string {
 }
 
 func claimStateWord(c api.OperatorClaim) string {
-	if c.State != string(supervise.StateSuspended) {
-		return c.State
-	}
-	switch supervise.SuspendSource(c.SuspendedBy) {
-	case supervise.SuspendedByReleased, supervise.SuspendedByProjectRelease, supervise.SuspendedByController:
-		return c.State + ":" + c.SuspendedBy
-	}
 	return c.State
 }
 
@@ -290,11 +279,10 @@ func quotedOrNone(value string) string {
 	return strconv.Quote(value)
 }
 
-func claimsSpawn(c *claimsCall) action {
+func claimsSpawn(c *claimsCall) clicmd.Action {
 	tree := c.flags.String("tree", "", "issue key of the tree's root (required)")
 	issue := c.flags.String("issue", "", "issue key the claim is on (required)")
 	role := c.flags.String("role", "", "role the claim holds on the issue (required)")
-	promptFile := c.flags.String("prompt-file", "", "file holding an operator role-prompt override")
 	task := c.flags.String("task", "", "the claim's first task, sent once its agent is ready")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("tree", "issue", "role"); !ok {
@@ -304,22 +292,13 @@ func claimsSpawn(c *claimsCall) action {
 		if !ok {
 			return 1
 		}
-		prompt := ""
-		if *promptFile != "" {
-			body, err := os.ReadFile(*promptFile)
-			if err != nil {
-				fmt.Fprintf(c.stderr, "%s: read the role prompt: %v\n", c.name(), err)
-				return 1
-			}
-			prompt = string(body)
-		}
 		return c.send(ctx, op, http.MethodPost, "", api.SpawnRequest{
-			Tree: *tree, Issue: *issue, Role: legionclaim.Role(*role), Prompt: prompt, Task: *task,
+			Tree: *tree, Issue: *issue, Role: legionclaim.Role(*role), Task: *task,
 		}, printClaim)
 	}
 }
 
-func claimsDeliver(c *claimsCall) action {
+func claimsDeliver(c *claimsCall) clicmd.Action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	task := c.flags.String("task", "", "the task (required)")
 	return func(ctx context.Context, _ []string) int {
@@ -334,8 +313,8 @@ func claimsDeliver(c *claimsCall) action {
 	}
 }
 
-func claimRequest(request string) func(c *claimsCall) action {
-	return func(c *claimsCall) action {
+func claimRequest(request string) func(c *claimsCall) clicmd.Action {
+	return func(c *claimsCall) clicmd.Action {
 		token := c.flags.String("claim", "", "the claim's token (required)")
 		return func(ctx context.Context, _ []string) int {
 			if code, ok := c.check("claim"); !ok {
@@ -350,23 +329,7 @@ func claimRequest(request string) func(c *claimsCall) action {
 	}
 }
 
-func claimsForgetSession(c *claimsCall) action {
-	token := c.flags.String("claim", "", "the claim's token (required)")
-	session := c.flags.String("session", "", "the claim's recorded session to abandon (required)")
-	return func(ctx context.Context, _ []string) int {
-		if code, ok := c.check("claim", "session"); !ok {
-			return code
-		}
-		op, ok := c.connect()
-		if !ok {
-			return 1
-		}
-		return c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(*token)+"/forget-session",
-			api.ForgetSessionRequest{Session: *session}, printClaim)
-	}
-}
-
-func claimsReleaseNames(c *claimsCall) action {
+func claimsReleaseNames(c *claimsCall) clicmd.Action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("claim"); !ok {
@@ -393,7 +356,7 @@ func printReleasedNames(w io.Writer, answer []byte) error {
 	return err
 }
 
-func claimsCompact(c *claimsCall) action {
+func claimsCompact(c *claimsCall) clicmd.Action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("claim"); !ok {
@@ -420,7 +383,7 @@ func printCompaction(w io.Writer, answer []byte) error {
 	return err
 }
 
-func claimsRetry(c *claimsCall) action {
+func claimsRetry(c *claimsCall) clicmd.Action {
 	token := c.flags.String("claim", "", "the claim's token (this, or --failed)")
 	failed := c.flags.Bool("failed", false, "retry every claim the daemon holds failed")
 	fresh := c.flags.Bool("fresh-session", false, "start the claim's agent in a new session rather than resuming the recorded one")
@@ -433,9 +396,9 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	}
 	if (token == "") != failed {
 		if failed {
-			return refuse(c.cmd, "--claim and --failed each name what to retry; give one")
+			return clicmd.Refuse(c.cmd, "--claim and --failed each name what to retry; give one")
 		}
-		return refuse(c.cmd, "--claim is required, or --failed")
+		return clicmd.Refuse(c.cmd, "--claim is required, or --failed")
 	}
 	op, ok := c.connect()
 	if !ok {
@@ -454,7 +417,7 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	}
 	code := 0
 	for _, held := range list.Claims {
-		if supervise.ClaimState(held.State) != supervise.StateFailed {
+		if held.State != string(api.ClaimFailedToStart) {
 			continue
 		}
 		if c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(string(held.Token))+"/retry", retry, printClaim) != 0 {
@@ -465,86 +428,8 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	return code
 }
 
-const suspendPoll = 250 * time.Millisecond
-
-func claimsSuspend(c *claimsCall) action {
-	token := c.flags.String("claim", "", "the claim's token (required)")
-	return func(ctx context.Context, _ []string) int { return c.suspend(ctx, *token) }
-}
-
-func (c *claimsCall) suspend(ctx context.Context, token string) int {
-	if code, ok := c.check("claim"); !ok {
-		return code
-	}
-	op, ok := c.connect()
-	if !ok {
-		return 1
-	}
-	path := claimsRoute + "/" + url.PathEscape(token) + "/suspend"
-	status, answer, ok := c.request(ctx, op, http.MethodPost, path, nil)
-	if !ok {
-		return 1
-	}
-	if status == http.StatusAccepted {
-		if answer, ok = c.awaitSuspended(ctx, op, legionclaim.Token(token)); !ok {
-			return 1
-		}
-		path = claimsRoute
-	}
-	return c.printAnswer(op, path, answer, c.printer(printClaim))
-}
-
-func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legionclaim.Token) ([]byte, bool) {
-	for {
-		path := claimsRoute + "?" + url.Values{"token": {string(token)}}.Encode()
-		_, answer, ok := c.request(ctx, op, http.MethodGet, path, nil)
-		if !ok {
-			return nil, false
-		}
-		var list api.OperatorClaims
-		if err := decodeAnswer(answer, &list); err != nil {
-			c.unreadList(op, err)
-			return nil, false
-		}
-		i := slices.IndexFunc(list.Claims, func(claim api.OperatorClaim) bool { return claim.Token == token })
-		if i < 0 {
-			fmt.Fprintf(c.stderr, "%s: the daemon no longer holds %s, which was not suspended\n", c.name(), token)
-			return nil, false
-		}
-		seen := list.Claims[i]
-		switch supervise.ClaimState(seen.State) {
-		case supervise.StateSuspended:
-			suspended, err := json.Marshal(seen)
-			if err != nil {
-				fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), err)
-				return nil, false
-			}
-			return append(suspended, '\n'), true
-		case supervise.StateFailed, supervise.StateRetired:
-			fmt.Fprintf(c.stderr, "%s: %s is %s, so it will not be suspended\n", c.name(), token, seen.State)
-			return nil, false
-		}
-		if !seen.SuspensionHeld {
-			fmt.Fprintf(c.stderr, "%s: the daemon no longer holds the suspension of %s, which is %s: a start run against "+
-				"the claim dropped it, or the daemon restarted\n", c.name(), token, seen.State)
-			return nil, false
-		}
-		if !c.until.IsZero() && !c.clock.Now().Add(suspendPoll).Before(c.until) {
-			fmt.Fprintf(c.stderr, "%s: %s is still %s after the --wait bound of %s, its suspension held: its agent's turn has not ended, or the "+
-				"runtime refused the stop, which is tried again every probe interval\n", c.name(), token, seen.State, c.waited)
-			return nil, false
-		}
-		select {
-		case <-ctx.Done():
-			fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), ctx.Err())
-			return nil, false
-		case <-c.clock.After(suspendPoll):
-		}
-	}
-}
-
-func claimsList(c *claimsCall) action {
-	issue := c.flags.String("issue", "", "read every claim of this issue, including retired claims")
+func claimsList(c *claimsCall) clicmd.Action {
+	issue := c.flags.String("issue", "", "read every claim of this issue, including those of its closed tree, which the list leaves out")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check(); !ok {
 			return code

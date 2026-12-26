@@ -107,7 +107,8 @@ func (x *recordIndex) drop(subject string, records *subjectRecords) {
 // prepare drops what the stream no longer holds: every record below first, and the whole subject
 // when the stream's last sequence is below the last record read, as after a restore to an earlier
 // sequence under the same identity. A last record read below first is dropped too, so the next
-// record read, whose head before it may have aged out with it, is checked against none.
+// record read, whose head before it may have aged out with it, is checked against none, only for a
+// back-pointer of its own (followsRecord).
 func (r *subjectRecords) prepare(first, last uint64) {
 	if r.scanned > last {
 		r.scanned, r.floor, r.held = 0, 0, false
@@ -154,9 +155,9 @@ func (r *subjectRecords) add(record headRecord) {
 // indexRecords adds the records of subject stored after the last one this replica read. A record
 // that does not decode stops the read there, so the records before it can still be found. The last
 // message bounds an empty answer; a miss cannot hide an unindexed record at or below that bound. A
-// record whose back-pointer does not name the record read before it (checkBackPointer) makes the
-// subject read again (readPassedOver), and a read again that finds no record it passed over stops
-// the read there.
+// record whose back-pointer does not name the record read before it, or that names none where no
+// record before it was read (followsRecord), makes the subject read again (readPassedOver), and a
+// read again that finds no record it passed over stops the read there.
 func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, subject string, records *subjectRecords, apiPrefix string) error {
 	last, err := conn.LastBySubject(ctx, bus.Stream, subject)
 	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
@@ -164,7 +165,7 @@ func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, su
 	}
 	for {
 		from := records.scanned + 1
-		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := s.nextStored(ctx, conn, bus.Stream, subject, from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			if from <= last.Sequence {
 				return fmt.Errorf("the index scan of %s read no message from %d below its known last message %d: %w", subject, from, last.Sequence, err)
@@ -178,8 +179,12 @@ func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, su
 		if err != nil {
 			return err
 		}
-		if ok && records.held && !checkBackPointer(records.last, r) {
-			passed, err := s.readPassedOver(ctx, conn, subject, apiPrefix, records.last, r)
+		prev := records.last
+		if !records.held {
+			prev = headRecord{seq: records.scanned}
+		}
+		if ok && !followsRecord(prev, records.held, r) {
+			passed, err := s.readPassedOver(ctx, conn, subject, apiPrefix, prev, r)
 			if err != nil {
 				return err
 			}
@@ -194,16 +199,14 @@ func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, su
 	}
 }
 
-// indexEnd ends a scan of subject at a read that found no message after its last one. Where last,
-// the subject's last message as LastBySubject read it before the scan, is not 0, the scan has read
-// every message up to it, so the index is complete to that bound: a load error never answers an
-// older last message, since nats-server v2.15.4 answers every load error of a message get "no
-// message found" (server/jetstream_api.go:4062-4063). Where last is 0, that read may itself have
-// been a load error, so the end stands only on the subject index at source progress
-// (headRecords.proveEnd); a head with no value and no landing anchor proves nothing, and each
-// search of one answers a refusal and writes nothing.
+// indexEnd ends a scan only at or above the newest record the head's landing already read.
+// An older nonempty last answer can come from a leader that lost its quorum. An empty answer
+// still needs the subject index at source progress (headRecords.proveEnd).
 func (s *Service) indexEnd(ctx context.Context, conn *bus.Client, h head, subject string, last uint64) error {
 	if last != 0 {
+		if last < h.minNotificationSeq {
+			return fmt.Errorf("the index scan of %s ended at %d, below its known record %d", subject, last, h.minNotificationSeq)
+		}
 		return nil
 	}
 	if h.anchor.seq == 0 && h.value == nil {

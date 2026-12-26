@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -248,7 +248,7 @@ func (r *writersRig) askRun(t *testing.T, words string) string {
 	t.Helper()
 	run := decoded[struct {
 		ID string `json:"id"`
-	}](t, r.request(t, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": words, "project": "SIZE"},
+	}](t, r.request(t, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": words, "project": "SIZE"},
 		"alice", http.StatusCreated)).ID
 	r.awaitTrue(t, "run "+run+"'s answer storing its frame", `
 		select exists (select 1 from going_events where request_id = $1::uuid)

@@ -2,6 +2,7 @@ package natsgrant_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,15 +97,17 @@ func TestOnlyDispatchsGrantPublishesItsOwnFollowsEndpoint(t *testing.T) {
 	require.Error(t, err, "the builder takes an identity that holds *")
 }
 
-// No grant of grantTable, in any account, may publish a session's catch-up request: for each verb
-// of listenerwire.AllCatchupVerbs, every grant but the ones session users hold, which reach
-// catch-up through the session account's import, has a closed publish direction and no publish
+// No grant of grantTable, in any account, may publish a session's catch-up request: for each of the
+// eleven verbs of listenerwire.AllCatchupVerbs, every grant but the ones session users hold, which
+// reach catch-up through the session account's import, has a closed publish direction and no publish
 // allow entry that collides with envoy.catchup.v1.<verb>.session.>, so a forged request with an
 // _R_. reply cannot come from any other account's identity. No grant but the Operator(*) rows may
 // publish on the replay's family, envoy.catchup.v1.replay.operator.>, either. The checker itself
 // refuses an open direction and an allow entry that reaches either family.
 func TestNoGrantPublishesASessionRequestOrTheReplay(t *testing.T) {
 	t.Parallel()
+	verbs := []listenerwire.CatchupVerb{"tail", "catchup", "inherited", "register", "follow", "unfollow", "retire", "deadletter", "charge", "read", "texts"}
+	require.Equal(t, slices.Sorted(slices.Values(verbs)), slices.Sorted(slices.Values(listenerwire.AllCatchupVerbs)), "AllCatchupVerbs is not the eleven session verbs")
 	replay := native.CatchupPrefix + listenerwire.CatchupReplayVerb + "." + listenerwire.CatchupOperatorKind + ".>"
 	for name, grant := range grantTable(t) {
 		if name == "SessionPattern()" || strings.HasPrefix(name, "Session(") {

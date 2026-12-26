@@ -5,15 +5,13 @@ import (
 	"time"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
 )
 
-// CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
 type CloudConfig = cloudConfig
 
-// ShellCommand starts a shell under its test's deadline, ShellCommandUntilTheTestDeadline one that
-// ends on an event of its own under the test's deadline alone, and ScriptContext and
-// UntilTheTestDeadline are the deadlines a test gives any other command it starts (shell_test.go),
-// for the tests outside the package.
 var (
 	ShellCommand                     = shellCommand
 	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline
@@ -42,26 +40,42 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 	return s.vm.natsConf, nil
 }
 
-// ClusteredNatsHubSettings is the resolved gcp:ClusteredNatsHub configuration the external tests
-// assert. Tailnet is nil without tailnet, and Listener without a session listener.
+// HubAuthorization is the authorization both hubs build from users, a seeded listener of
+// listenerMachineID whose seed's public key is listenerNKey, and session, with no callout, for the
+// tests of each user's kind and of how the refusal names the hub's own users.
+func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey string, session *SessionUserArgs) (core.Authorization, error) {
+	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false, nil)
+}
+
+// RefuseProtectedSubjects is both hubs' refusal of a user of auth whose publish rules admit a
+// protected subject, with the seeded listener declared at listenerPath, for the test of how it
+// names the hub's own listener's user and the session user.
+func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error {
+	return refuseProtectedSubjects(auth, &listenerUser{path: listenerPath})
+}
+
+// AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
+var AuthorizationRefusal = authorizationRefusal
+
 type ClusteredNatsHubSettings struct {
-	Name, Namespace, ServiceName, ServiceURL    string
-	NatsImage, ReloaderImage, ExporterImage     string
-	NatsReplicas, StreamMaxBytes                int
-	DiskSizeGb, MaxFileStoreGb                  int
-	NatsCPU, NatsMemory                         string
-	StorageClassName, PriorityClassName         string
-	ClientNamespaces                            []string
-	MonitorNamespaces                           []string
-	MetricsNamespaces                           []string
-	AuthConf                                    string
+	Name, Namespace, ServiceName, ServiceURL string
+	NatsImage, ReloaderImage, ExporterImage  string
+	NatsReplicas, StreamMaxBytes             int
+	DiskSizeGb, MaxFileStoreGb               int
+	NatsCPU, NatsMemory                      string
+	StorageClassName, PriorityClassName      string
+	ClientNamespaces                         []string
+	MonitorNamespaces                        []string
+	MetricsNamespaces                        []string
+	AuthConf                                 string
+	// PodAnnotations are the pod-template annotations the hub's authorization calls for.
+	PodAnnotations                              map[string]string
 	PodSelector                                 map[string]string
 	Tailnet                                     *ClusteredHubTailnetSettings
 	Listener                                    *ClusteredHubListenerSettings
 	RouteSecretName, RouteSecretKey, RouteStage string
 }
 
-// ClusteredHubTailnetSettings is the resolved tailnet entry.
 type ClusteredHubTailnetSettings struct {
 	ServiceName, TailnetDNSName     string
 	Tags                            []string
@@ -70,8 +84,6 @@ type ClusteredHubTailnetSettings struct {
 	TailnetNatsURL, TailnetEnvoyURL string
 }
 
-// ClusteredHubListenerSettings is the resolved session listener, its environment included,
-// wherever it was declared.
 type ClusteredHubListenerSettings struct {
 	Image, MachineID              string
 	SeedSecretName, SeedSecretKey string
@@ -93,8 +105,9 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory,
 		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
 		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
-		AuthConf:    s.authConf,
-		PodSelector: clusteredHubSelector(s.name),
+		AuthConf:       s.authConf,
+		PodAnnotations: s.podAnnotations,
+		PodSelector:    clusteredHubSelector(s.name),
 	}
 	if t := s.tailnet; t != nil {
 		settings.Tailnet = &ClusteredHubTailnetSettings{
@@ -114,7 +127,6 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 	return settings, nil
 }
 
-// ClusteredHubRouteStages are routeAuthorization.stage's names, in their order.
 var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]
 
 func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []string, issuer, audience string, accounts []string, err error) {
@@ -136,11 +148,8 @@ func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []s
 	return listener.env, "", "", nil, nil
 }
 
-// RefuseClusteredHubSecret is gcp:ClusteredNatsHub's check of a secret Input once it resolves.
 var RefuseClusteredHubSecret = refuseClusteredHubSecret
 
-// ProtectClusteredHubStatefulSet is gcp:ClusteredNatsHub's chart transform, for the test that
-// calls it directly: chart children are not registered under the mocks.
 var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
 
 // ClusteredHubMargin is the terms of gcp:ClusteredNatsHub's render that catch-up's margin rests on.
@@ -169,18 +178,29 @@ func RenderClusteredHubMargin(t *testing.T, edit func(*ClusteredHubMargin)) {
 	t.Cleanup(func() { clusteredHubMarginSettings = saved })
 }
 
-// The shutdown budget of each gcp:ClusteredNatsHub workload that stops on a SIGTERM, for the
-// tests that hold each within its own pod's grace period: the tailnet host's tailscale container,
-// whose preStop hook and containerboot's shutdown run inside that pod's grace, and the session
-// listener's own shutdown, which runs inside the listener pod's grace, after its preStop wait.
+// RegisterClusteredHubChart registers the hub's chart through newClusteredHubChart, the seam
+// newClusteredHubKubernetes registers it through, from the values args resolve to once edit has
+// changed them, for the test of the chart's JetStream domain check.
+func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, edit func(values pulumi.Map)) error {
+	s, err := newClusteredHubSettings(args)
+	if err != nil {
+		return err
+	}
+	values := clusteredHubChartValues(s)
+	edit(values)
+	return newClusteredHubChart(ctx, s, values)
+}
+
 const (
 	TailnetShutdownSeconds              = tailnetShutdownSeconds
 	ClusteredHubListenerShutdownSeconds = clusteredHubListenerShutdownSeconds
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
-// DispatchSettings is the resolved Dispatch configuration the external tests assert without
-// exporting the component's internal representation.
+// DispatchConnectionsPerPod is the most connections one app pod opens (dispatchConnectionsPerPod),
+// for the connection budget's tests outside the package, which count every pod at it.
+const DispatchConnectionsPerPod = dispatchConnectionsPerPod
+
 type DispatchSettings struct {
 	DatabaseVersion        string
 	DatabaseName           string
@@ -199,6 +219,8 @@ type DispatchSettings struct {
 	ServerURL              string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
+	ConnectionBudget       int
+	ConnectionProcesses    int
 
 	GitHubLinkClientSecretName string
 	GitHubLinkClientSecretKey  string
@@ -227,6 +249,8 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ServerURL:              s.serverURL(),
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+		ConnectionBudget:       s.connectionBudget.budget,
+		ConnectionProcesses:    s.connectionBudget.processes,
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,

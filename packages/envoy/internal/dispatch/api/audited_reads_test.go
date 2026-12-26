@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type auditedRead struct {
@@ -23,11 +24,11 @@ type auditedRead struct {
 var auditedReads = []auditedRead{
 	{
 		name:       "an issue's asks, every state",
-		query:      listIssueAsksQueryAll,
+		query:      readerIssueAsksQueryAll,
 		relation:   "asks",
 		index:      "asks_issue_key",
-		parameters: []string{"text"},
-		literals:   []string{"'TEST-1'"},
+		parameters: []string{"text", "jsonb"},
+		literals:   []string{"'TEST-1'", "null"},
 	},
 	{
 		name:       "an issue's root messages",
@@ -39,11 +40,11 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "a document's open asks",
-		query:      listArtifactAsksQueryOpen,
+		query:      readerArtifactAsksQueryOpen,
 		relation:   "asks",
 		index:      "asks_artifact_id",
-		parameters: []string{"uuid"},
-		literals:   []string{"'00000000-0000-4000-8000-00000000000a'"},
+		parameters: []string{"uuid", "jsonb"},
+		literals:   []string{"'00000000-0000-4000-8000-00000000000a'", "null"},
 	},
 	{
 		name:       "an issue's comment thread page",
@@ -177,7 +178,7 @@ func newAuditedReadFixture(t *testing.T) *store.Store {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
 		t.Fatalf("analyze the seeded fixture: %v", err)
 	}
 	return database

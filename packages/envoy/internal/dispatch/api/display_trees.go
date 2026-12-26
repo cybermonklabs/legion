@@ -127,11 +127,12 @@ func (w *rewriteWordingRead) treeField(text texttrees.AskText) *displaymodel.Dis
 }
 
 type askRewriteRead struct {
-	State    string             `json:"state"`
-	By       string             `json:"by"`
-	At       time.Time          `json:"at"`
-	Original rewriteWordingRead `json:"original"`
-	Reason   string             `json:"reason,omitempty"`
+	State        string             `json:"state"`
+	By           string             `json:"by"`
+	At           time.Time          `json:"at"`
+	Original     rewriteWordingRead `json:"original"`
+	Reason       string             `json:"reason,omitempty"`
+	Instructions string             `json:"instructions,omitempty"`
 }
 
 func askRewriteReadOf(rewrite model.TextRewrite) askRewriteRead {
@@ -142,6 +143,7 @@ func askRewriteReadOf(rewrite model.TextRewrite) askRewriteRead {
 			Title: original.Title, Body: original.Body,
 			Options: askOptionReads(original.Options), Multiple: original.Multiple,
 		},
+		Instructions: rewrite.Instructions,
 	}
 }
 
@@ -165,6 +167,7 @@ type shapedAsk struct {
 	Options      []askOptionRead                     `json:"options"`
 	Answer       *displaymodel.AskAnswerWithTree     `json:"answer"`
 	Resolution   *displaymodel.AskResolutionWithTree `json:"resolution,omitempty"`
+	model.NamedDocument
 }
 
 func (a *shapedAsk) shape(reader *displayTreeReader) {
@@ -172,6 +175,7 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
 	a.Resolution = askResolutionWithTree(a.Ask.Resolution)
 	a.Rewrite = newAskRewriteRead(a.Ask.Rewrite, reader)
+	a.NamedDocument = model.NamedDocumentOf(a.Scope)
 	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
 	registerChosenLabels(reader, a.Answer)
 }
@@ -293,13 +297,14 @@ func askWordingTreeField(question *displaymodel.DisplayTree, options []askOption
 type replyBlockRead struct {
 	model.ReplyBlock
 	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	model.NamedDocument
 }
 
 func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *replyBlockRead {
 	if block == nil {
 		return nil
 	}
-	read := &replyBlockRead{ReplyBlock: *block}
+	read := &replyBlockRead{ReplyBlock: *block, NamedDocument: model.NamedDocumentOf(block.Scope)}
 	owner, excerpt := replyBlockOwner(block.Node), block.Text
 	if itemBodyBlock(owner) {
 		excerpt = pmdoc.PieceMarkdown(excerpt)
@@ -312,10 +317,12 @@ type shapedComment struct {
 	model.Comment
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
+	model.NamedDocument
 }
 
 func (c *shapedComment) shape(reader *displayTreeReader) {
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
+	c.NamedDocument = model.NamedDocumentOf(c.Scope)
 	reader.body(&c.BodyTree, c.Comment.Body)
 }
 
@@ -341,10 +348,12 @@ type shapedMessage struct {
 	model.Message
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
+	model.NamedDocument
 }
 
 func (m *shapedMessage) shape(reader *displayTreeReader) {
 	m.ReplyBlock = newReplyBlockRead(m.Message.ReplyBlock, reader)
+	m.NamedDocument = model.NamedDocumentOf(m.Scope)
 	reader.body(&m.BodyTree, m.Message.Body)
 }
 
@@ -389,7 +398,8 @@ func artifactReviewReads(reviews []model.ArtifactReview, reader *displayTreeRead
 
 type artifactRead struct {
 	model.Artifact
-	Approval *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
+	Approval     *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
+	VersionCount *int                                   `json:"version_count,omitempty"`
 }
 
 func (a *artifactRead) shape(reader *displayTreeReader) {
@@ -408,12 +418,20 @@ func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displa
 }
 
 func artifactReads(artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
+	return artifactReadsWithVersionCounts(artifacts, nil, reader)
+}
+
+func artifactReadsWithVersionCounts(artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
 	if artifacts == nil {
 		return nil
 	}
 	reads := make([]artifactRead, len(artifacts))
 	for index := range artifacts {
 		reads[index].Artifact = artifacts[index]
+		if counts != nil {
+			count := counts[artifacts[index].ID]
+			reads[index].VersionCount = &count
+		}
 		reads[index].shape(reader)
 	}
 	return reads

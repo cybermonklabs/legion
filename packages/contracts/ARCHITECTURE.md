@@ -13,7 +13,7 @@ The side that defines a shape holds its source; the other side is generated from
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, `LegionProjectToken` into `listenerwire`, and the catch-up wire's types, field tables and constants into `listenerwire/catchup_generated.go`.
 
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
-  The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; and `receipt.go` of `envoy-native-receipts.ts`.
+  The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `receipt.go` of `envoy-native-receipts.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; and `marks.go` of `envoy-native-marks.ts`.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
@@ -21,6 +21,12 @@ The side that defines a shape holds its source; the other side is generated from
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
 
 - The catch-up codec is written twice, `src/envoy-catchup-codec.ts` and `packages/envoy/listenerwire/catchup.go`, each reading the field tables of `src/envoy-catchup-shapes.ts`, Go through their generated copy, and held together by the vectors both run, under `packages/envoy/listenerwire/testdata/catchup/`.
+
+- The legacy-relay retirement record's semantic fields, compact versioned layout and 256-byte limit are declared in `src/envoy-retirements.ts`.
+  `scripts/gen-go.ts` writes its Go declarations, constants and typed field accessors into `listenerwire/retirements_generated.go`.
+  Its codecs are written here and in `packages/envoy/listenerwire/retirements.go`, with shared vectors under `packages/envoy/listenerwire/testdata/retirements/`.
+  Both preserve complete text and refuse invalid text, fields, versions, time order or encoded size.
+  The codec checks time ordering, not the operator's retirement prerequisites or required wait.
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
@@ -47,6 +53,9 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - Import a catch-up module (`envoy-catchup`, `envoy-catchup-codec`, `envoy-catchup-shapes`) from its own subpath, `@legion/contracts/<module>`: the barrel re-exports none of them, so a bundle that imports the barrel, such as Dispatch's web app, does not carry them.
 
+- Import `@legion/contracts/envoy-retirements` from its own subpath.
+  The barrel exports none of the retirement codec, so a bundle that does not read retirement evidence does not carry it.
+
 - A Dispatch shape goes in its area's `src/dispatch-api-*.ts`, which `src/dispatch-api.ts` re-exports.
   A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`), since a bundler keeps a module's schemas with any value it uses.
 
@@ -65,4 +74,4 @@ In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a s
 
 ## Component notes
 
-- `.dispatch/architecture/contracts.md` at the repository root: this package, its Go package `packages/envoy/internal/contracts`, and what `scripts/gen-go.ts` writes into `packages/envoy/listenerwire`: the generated envelope, project token and catch-up files, the catch-up vectors and `listenerwire/native`.
+- `.dispatch/architecture/contracts.md` at the repository root: this package, its Go package `packages/envoy/internal/contracts`, and what `scripts/gen-go.ts` writes into `packages/envoy/listenerwire`: the generated envelope, project token, catch-up and retirement files, their shared vectors and `listenerwire/native`.

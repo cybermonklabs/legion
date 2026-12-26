@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `bus.Client.PublishBatch` keeps the place of a batch whose last message went unanswered while it
+  waits 10 seconds more for that message's answer. A late answer that shows the stream took the
+  message keeps the place until 10 seconds after that answer, since the stream holds a batch open 10
+  seconds after the last message it takes; a late answer that refuses the message or answers the
+  commit gives the place back at once. Before, the place was given back 10 seconds after the call
+  returned, so a first message that reached the stream after its caller's deadline could leave a
+  third batch open on the replica.
+time: 2026-12-25T07:00:01Z
+custom:
+    Issue: INFRA-8632

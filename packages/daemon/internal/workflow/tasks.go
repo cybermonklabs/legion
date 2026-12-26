@@ -17,6 +17,10 @@ func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 			return false
 		}
 	}
+	if stored.TaskAttestations {
+		_, ready := stored.JoinInputs(task.Task)
+		return ready
+	}
 	return true
 }
 
@@ -55,6 +59,12 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if len(ready) == 0 {
 		return nil
 	}
+	if issue.OwnState == record.IssueVerifying {
+		verifies, err := e.coreEvents.TaskVerifies(ctx, tx, issue.Key)
+		if err != nil || verifies {
+			return err
+		}
+	}
 	opening := trigger == TriggerGateOpened
 	carried, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
@@ -80,6 +90,15 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return nil
 	}
 	for _, id := range ready {
+		added, err := e.addImplementer(ctx, tx, written, stored, id)
+		if err != nil {
+			return err
+		}
+		if added {
+			if err := readAgain(); err != nil {
+				return err
+			}
+		}
 		s, ok := scopeOn(written, stored, id)
 		if !ok {
 			return fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
@@ -101,20 +120,20 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if len(steps) == 0 {
 			return fmt.Errorf("start task %s of %s: its line %v holds no first step", id, issue.Key, s.walk.Line)
 		}
-		var startReason string
-		var readmission *record.Readmission
-		if row, ok := stored.TaskOf(id); ok {
-			startReason = row.StartReason
-			readmission = row.Readmission
+		row, _ := stored.TaskOf(id)
+		begun := row.WaitedStart
+		if begun.StepWaitFrom == "" && !begun.StartFirst && !begun.StartMovedBack &&
+			begun.StartReport == "" && begun.StartTask == "" && !begun.StartPull.Known {
+			begun.StartReason = withChangeReasons(withCarried(begun.StartReason, carriedForTask(open, s.issue, id)), carried)
+			begun.StartFirst = true
 		}
-		startReason = withChangeReasons(withCarried(startReason, carriedForTask(open, s.issue, id)), carried)
 		if trigger != TriggerGateOpened {
-			holding, _, err := e.childrenHoldingTaskStart(ctx, tx, s, steps[0])
+			holding, err := e.childrenHoldingTaskStart(ctx, tx, s, steps[0])
 			if err != nil {
 				return err
 			}
 			if len(holding) > 0 {
-				if err := e.holdFirstStep(ctx, tx, s, steps[0], cause, startReason, holding, readmission); err != nil {
+				if err := e.holdFirstStep(ctx, tx, s, steps[0], cause, holding, begun); err != nil {
 					return err
 				}
 				if err := readAgain(); err != nil {
@@ -123,7 +142,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				continue
 			}
 		}
-		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], firstPlace, nil, record.PhaseRow{}, nil, "")
+		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], firstPlace, record.PhaseRow{}, nil, "")
 		if err != nil {
 			return err
 		}
@@ -137,7 +156,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 		}
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
+		if begun.StepWaitFrom == "" {
+			begun.StepWaitFrom = from
+		}
+		if err := e.startWaited(ctx, tx, s, role, begun, startMarks{}); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
@@ -149,21 +171,25 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 			opening = false
 		}
-		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
+		if err := e.pullRequestOnEntry(ctx, tx, s); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause, reason string, open []record.OpenChild,
-	readmission *record.Readmission) error {
+func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild,
+	begun record.WaitedStart) error {
 	from := s.at()
 	moved := s
 	if err := e.moveTask(ctx, tx, &moved, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
-	pull, err := e.resolvedFirst(ctx, tx, moved, firstStartPull)
+	pull, err := e.waitedPull(ctx, tx, moved, begun)
+	if err != nil {
+		return err
+	}
+	pull, err = e.resolvedFirst(ctx, tx, moved, pull)
 	if err != nil {
 		return err
 	}
@@ -175,6 +201,6 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 		"task", s.walk.Task, "holds", first, "cause", cause)
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, reason), TaskPull: pull.snapshot(),
-		Cause: cause, Open: open, Readmission: readmission})
+	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: first, Task: startTaskOf(begun, moved.issue, at), TaskPull: pull.snapshot(),
+		Cause: cause, Open: open, Readmission: begun.Readmission})
 }

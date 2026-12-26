@@ -201,26 +201,85 @@ func TestAFollowOfAStoredTextStoresItsMissingIndexKeys(t *testing.T) {
 	requireIndexValues(t, c, patternTopic, f, w)
 }
 
-// With the bucket held full, a follow of a new topic, whose step 1 stores the topic's text and index
-// keys in one batch, answers unavailable with its one-second retry at the bucket's refusal, and
-// neither the text nor an index key holds a message; the bucket's last sequence does not move. Once
-// room frees, the same change commits with the text and both index keys.
+// A follow's part request that finds its topic's text stored stores each index key the text lacks,
+// charged, before any manifest (R7: a step of a change, "when it finds the text already stored,
+// stores each index key of it that is missing"): in one batch fenced on the head at the revision the
+// part read, with the text at its revision and the budget lower by the charge of the index keys. The
+// same part sent again stores nothing and pays nothing.
+func TestAPartOfAStoredTextStoresItsMissingIndexKeys(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &testClock{}
+	clock.set(time.Now())
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered()
+	textKey := collectionTopic(t, c.ctx, patternTopic)
+	stored := r.writer.WriteKey(textKey, []byte(patternTopic), 0)
+	follower, pattern := indexKeysOf(t, c, patternTopic, true)
+	revision, before := headRevision(t, r, c), budgetValue(t, r, c).Balance
+	part := native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: []byte(patternTopic)}
+
+	sendContextPart(c, listenerwire.CatchupVerbFollow, newChangeID(), part)
+	if text := collectionPresent(t, r, textKey); text.Sequence != stored {
+		t.Errorf("the part stored the text again at %d, want it at %d", text.Sequence, stored)
+	}
+	f, w := collectionPresent(t, r, follower), collectionPresent(t, r, pattern)
+	requireOneBatch(t, "the part's missing index keys", f, w)
+	requireFencedAt(t, "the part's missing index keys", catchuptest.HeadKey(t, c.sid, c.ctx), revision, f, w)
+	requireIndexValues(t, c, patternTopic, f, w)
+	charged := before - expectedIndexCost(t, c, patternTopic)
+	if got := budgetValue(t, r, c).Balance; got != charged {
+		t.Errorf("the part left a balance of %d, want %d: one charge of the two index keys", got, charged)
+	}
+
+	last := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	sendContextPart(c, listenerwire.CatchupVerbFollow, newChangeID(), part)
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != last {
+		t.Errorf("the part sent again moved the bucket's last sequence from %d to %d, want no write", last, after)
+	}
+}
+
+// With the bucket filled once the follow's charge has landed and just before step 1's batch, which
+// stores the topic's text and index keys, the follow answers unavailable with its one-second retry
+// at the bucket's refusal of the batch, and neither the text nor an index key holds a message; the
+// bucket's last sequence does not move after the fill. Once room frees, the same change commits
+// with the text and both index keys.
 func TestAFollowWhoseTextBatchAFullBucketRefusesAnswersUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{store: limitedContextRecords})
-	r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + fullBucketLandingWait.String()}})
+	var textSubject string
+	var armed atomic.Bool
+	type filled struct {
+		free   func()
+		before uint64
+	}
+	fills := make(chan filled, 1)
+	r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + fullBucketLandingWait.String()}, hooks: catchup.Hooks{
+		BucketWriting: func(_ context.Context, subject string) {
+			if armed.Load() && subject == textSubject && armed.CompareAndSwap(true, false) {
+				free := fillContextRecords(t, r)
+				fills <- filled{free: free, before: r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq}
+			}
+		},
+	}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	follower, pattern := indexKeysOf(t, c, patternTopic, true)
 	keys := []string{collectionTopic(t, c.ctx, patternTopic), follower, pattern}
-	free := fillContextRecords(t, r)
+	textSubject = "$KV." + native.ContextRecordsBucket + "." + keys[0]
 
-	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	change := newChangeID()
+	armed.Store(true)
 	sent := time.Now()
 	_, refusal := c.followAs(change, patternTopic)
 	unavailableAtOnce(t, "the follow whose batch the full bucket refused", sent, refusal)
-	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
-		t.Errorf("the follow whose batch the full bucket refused moved the bucket's last sequence from %d to %d", before, after)
+	var fill filled
+	select {
+	case fill = <-fills:
+	default:
+		t.Fatal("the follow sent no batch of its text's key")
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != fill.before {
+		t.Errorf("the follow whose batch the full bucket refused moved the bucket's last sequence from %d to %d", fill.before, after)
 	}
 	for _, key := range keys {
 		if msg, held := collectionKey(t, r, key); held {
@@ -228,7 +287,7 @@ func TestAFollowWhoseTextBatchAFullBucketRefusesAnswersUnavailable(t *testing.T)
 		}
 	}
 
-	free()
+	fill.free()
 	result, refusal := c.followAs(change, patternTopic)
 	stored(t, "the follow sent again once room freed", result, refusal)
 	for _, key := range keys {

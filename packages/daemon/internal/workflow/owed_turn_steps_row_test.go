@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -112,7 +113,7 @@ func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 	}
 }
 
-func TestASilenceReadsEachSweptWorkersOwnTaskAndStepRow(t *testing.T) {
+func TestThePhaseWorkerRecordReadsEachWorkersOwnTaskAndStepRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -137,22 +138,22 @@ func TestASilenceReadsEachSweptWorkersOwnTaskAndStepRow(t *testing.T) {
 				}
 				read, err := engine.phaseWorkerRecord(ctx, tx, root.Key, root.Generation, claim.RoleImplementer, want.Claim)
 				if err != nil || read == nil {
-					t.Fatalf("the silence reading of %s = %+v (%v), want its own incomplete step", want.Claim, read, err)
+					t.Fatalf("read phase worker %s = %+v (%v), want its own incomplete step", want.Claim, read, err)
 				}
 				place := want.Ref.Place()
 				if read.scope.Task() != place.Task || read.scope.taskID != want.Ref.Task() ||
 					read.scope.walk.Place.StepPlace(read.scope.Task()) != place || read.scope.run != want.Ref {
-					t.Fatalf("the silence reading of %s selects scope %+v, want task %s at %+v on run %+v",
+					t.Fatalf("read phase worker %s selects scope %+v, want task %s at %+v on run %+v",
 						want.Claim, read.scope, place.Task, place, want.Ref)
 				}
 				if read.entry.Ref != want.Ref || read.entry.Claim != want.Claim ||
 					read.entry.Entry.Entry != want.Entry.Entry || read.entry.Entry.Task != want.Entry.Task {
-					t.Fatalf("the silence reading of %s selects run %+v, want its stored run %+v", want.Claim, read.entry, want)
+					t.Fatalf("read phase worker %s selects run %+v, want its stored run %+v", want.Claim, read.entry, want)
 				}
 				row, err := engine.phaseRowOn(ctx, tx, read.scope.issue, read.scope.walk, claim.RoleImplementer)
 				if err != nil || row.StepTask != place.Task || row.StepPlace != place.Place ||
 					row.HandoffCommit != "head-"+place.Task || !row.CompletedAt.IsZero() {
-					t.Fatalf("the silence reading of %s selects row %+v (%v), want task %s's incomplete step %d",
+					t.Fatalf("read phase worker %s selects row %+v (%v), want task %s's incomplete step %d",
 						want.Claim, row, err, place.Task, place.Place)
 				}
 				for _, run := range runs {
@@ -161,15 +162,29 @@ func TestASilenceReadsEachSweptWorkersOwnTaskAndStepRow(t *testing.T) {
 					}
 					completed, err := engine.phaseWorkerRecord(ctx, tx, root.Key, root.Generation, claim.RoleImplementer, run.Claim)
 					if err != nil || completed != nil {
-						t.Fatalf("the silence reading of completed worker %s = %+v (%v), want no owed turn", run.Claim, completed, err)
+						t.Fatalf("read completed worker %s = %+v (%v), want no owed work", run.Claim, completed, err)
 					}
 				}
 				own := wakeTokenOf(t, root.Key, claim.RoleImplementer)
 				if read, err := engine.phaseWorkerRecord(ctx, tx, root.Key, root.Generation, claim.RoleImplementer, own); err != nil || read != nil {
-					t.Fatalf("the silence reading of unrelated role-own claim %s = %+v (%v), want none", own, read, err)
+					t.Fatalf("read unrelated claim %s = %+v (%v), want none", own, read, err)
 				}
 				return nil
 			})
 		})
+	}
+}
+
+func seedTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, implA, implB claim.Token, entryA, entryB string) []record.Run {
+	t.Helper()
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	return []record.Run{
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+			implA, record.RunEntry{Entry: 1, Task: entryA}, stepClock, true),
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+			implB, record.RunEntry{Entry: 2, Task: entryB}, stepClock.Add(time.Minute), true),
 	}
 }

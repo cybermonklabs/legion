@@ -197,12 +197,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "dispatch_token_file", Default: "none: a configured `dispatch_url` is refused without it unless `dispatch_token_broker` is true under `runtime: kubernetes`", RequiredBy: "when `dispatch_url` is configured, unless `dispatch_token_broker` is true under `runtime: kubernetes`",
-			Description: "The file holding the bearer token Legion's agents present to Dispatch; the daemon hands each pane or pod its own copy, and no pane or pod reads the operator's file. Under `dispatch_token_broker: true` the daemon's own calls never present it: `runtime: tmux` takes it there as the panes' bearer alone, and `runtime: kubernetes` refuses it.",
+			Description: "The file holding the bearer token Legion's agents present to Dispatch; the daemon hands each pane or pod that presents it its own copy, and no pane or pod reads the operator's file. Under `dispatch_token_broker: true` the daemon's own calls never present it: `runtime: tmux` takes it there as the bearer each Claude Code pane presents, where each Oh My Pi pane trades a Dispatch session of its own at the secrets broker, and `runtime: kubernetes` refuses it.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenFile = v }),
 		},
 		{
 			Name: "dispatch_token_broker", Default: "`false`: the daemon's boot refuses a configured `dispatch_url`, since Dispatch takes a step's handoff record only from the issue project's own proven daemon", RequiredBy: "when `dispatch_url` is configured",
-			Description: "Whether the daemon's Dispatch credential is its own machine identity, traded at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY` in its environment) for a token of the session `legion-daemon:<project>`; it needs `dispatch_url`. Under `runtime: kubernetes` a launch then carries no Dispatch token, since each role trades its pod's exchange identity for its own, so it needs `runtime.kubernetes.agent_secrets.exchange_audience` and is refused beside `dispatch_token_file`. Under `runtime: tmux` it needs `dispatch_token_file`, the bearer every pane presents, which the daemon's own calls never present.",
+			Description: "Whether the daemon's Dispatch credential is its own machine identity, traded at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY` in its environment) for a token of the session `legion-daemon:<project>`; it needs `dispatch_url`. Under `runtime: kubernetes` a launch then carries no Dispatch token, since each role trades its pod's exchange identity for its own, so it needs `runtime.kubernetes.agent_secrets.exchange_audience` and is refused beside `dispatch_token_file`. Under `runtime: tmux` each Oh My Pi pane trades a Dispatch session of its own, which the daemon registers at the secrets broker before the pane opens, and the setting needs `dispatch_token_file`, the bearer each Claude Code pane presents, which the daemon's own calls never present.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.DispatchTokenBroker = v }),
 		},
 		{
@@ -296,11 +296,12 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
 			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}` or `{tmux: {…}}`, whose block the loader reads; a bare `kubernetes` scalar is refused, since the block is the only source of what a pod needs.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
-				kubernetes, tmux, err := readRuntime(value)
+				kubernetes, tmux, warnings, err := readRuntime(value)
 				if err != nil {
 					return err
 				}
 				file.Kubernetes, file.Tmux = kubernetes, tmux
+				file.Warnings = append(file.Warnings, warnings...)
 				return nil
 			},
 		},
@@ -346,12 +347,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_silence_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the daemon sends it its phase's task again; decimals allowed, and a value under 6 is refused, since a healthy worker that has not completed its phase stays quiet for 5 minutes before its own reminder comes again.",
+			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the controller's tick lists it as silent; decimals allowed, and a value under 6 is refused, since a healthy worker that has not completed its phase stays quiet for 5 minutes before its own reminder comes again.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.WorkerSilence = v }),
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of background work a session has reported running in every report since it began. A report that nothing runs ends that count. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours before the controller's tick lists as silent a worker whose session has reported background work running in every report since it began. A report that nothing runs ends that count. Decimals are allowed.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{
@@ -366,13 +367,18 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "pod_update_grace_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "How many minutes a pod's update round waits for its roles after it opens: the round ends at that bound whatever the roles answered and whatever still runs, and an answer from every role the round asks ends it sooner once no turn runs and each role's report since its last turn names no running background work; decimals allowed.",
+			Description: "How many minutes a pod's update round waits for its roles after it opens; decimals allowed. After that bound their answers, turns and background work do not hold the replacement. A suspension that holds or a repository cache that is not ready can still keep the pod.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.PodUpdateGrace = v }),
 		},
 		{
 			Name: "stalled_tree_notice_hours", Default: "`6`", RequiredBy: "no",
 			Description: "How many hours a tree this daemon runs may be quiet — no issue of it moving and no agent of it stepping — before the project's controller is told once that the tree has stopped; decimals allowed. A tree with a role at work is never told, and neither is one whose every quiet issue waits by design while the project's line can still move.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.StalledTreeNotice = v }),
+		},
+		{
+			Name: "goal_check_interval_minutes", Default: "`60`", RequiredBy: "no",
+			Description: "How many minutes apart the daemon wakes a root's architect for its goal check while the root's goal is open; decimals allowed.",
+			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.GoalCheckInterval = v }),
 		},
 		{
 			Name: "pod_update_max_open_rounds", Default: "no limit at all: the daemon opens a round for any number of issues at once", RequiredBy: "no",
@@ -409,7 +415,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "controller_session_max_age_hours", Default: "`72`", RequiredBy: "no",
-			Description: "Under `controller: daemon`, how many hours old, read from its session id, the project controller's session may grow before a launch the daemon makes of it starts a fresh session instead of resuming it: every launch of the controller that no operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past its bound, the keeper's retry or resume, and the boot relaunch of an unfinished launch among them. The daemon stops no live controller for it, and an operator's own resume, or a task an operator delivers to a suspended controller, keeps the session. The fresh session is told which session it replaces and why. Decimals allowed; `0` turns the rule off.",
+			Description: "Under `controller: daemon`, how many hours old, read from its session id, the project controller's session may grow before a launch the daemon makes of it starts a fresh session instead of resuming it: every launch of the controller that no operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past its bound, the keeper's retry or resume, and the boot relaunch of an unfinished launch among them. The daemon stops no live controller for its age. A task an operator delivers to a queued controller, whose session ended, or the operator's retry of a controller held for failed launches, keeps the session. The fresh session is told which session it replaces and why. Decimals allowed; `0` turns the rule off.",
 			Read:        reads(readHoursOrOff, func(f *fileConfig, v *time.Duration) { f.ControllerSessionMaxAge = v }),
 		},
 		{
@@ -419,12 +425,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "prompt_failure_limit", RequiredBy: "no",
-			Description: "How many prompts a worker may acknowledge without taking a turn before the daemon fails its claim.",
+			Description: "How many prompts in a row a worker may acknowledge without taking a turn or answering before the daemon retires its process; a prompt the worker answered is not counted and ends the run. It is also how many sends of one task may fail with an answer other than a busy answer before the issue's architect is told, once for the task, with a worker-stalled notice.",
 			Positive:    &positiveKey{Value: 3, Count: func(c *Config) *int { return &c.PromptFailureLimit }},
 		},
 		{
 			Name: "prompt_retire_limit", RequiredBy: "no",
-			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn before the daemon fails its claim.",
+			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn or answering before the daemon fails its claim; an answer leaves the count as it is, and it goes back to zero only when a turn starts, when the pending task is delivered (a turn took it), or when a production check look's report is recorded.",
 			Positive:    &positiveKey{Value: 2, Count: func(c *Config) *int { return &c.PromptRetireLimit }},
 		},
 		{
@@ -582,7 +588,7 @@ var nestedKeys = []memberGroup{
 		{Name: "commit_issue_trailer_repos", Default: "a pane stamps no commit with its issue key", RequiredBy: "no",
 			Description: "The repositories whose commits carry their issue key, as the `Dispatch: <KEY>` trailer the pane's jj appends, so a squash landing the branch carries the key; the load checks each name's shape and refuses two names of one repository, and a pane working any other repository stamps nothing."},
 		{Name: "default_steps", Default: "`[" + strings.Join(plan.DefaultStepWords, ", ") + "]`, today's line up to the owner's acceptance, the tester before the reviewer", RequiredBy: "no",
-			Description: "The steps a task runs when its plan block names neither steps nor a sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose experiment's group takes none, each entry one step: a role, or a role and the key of its agent, as `acceptance:owner`; Legion's merge, with its retro beside it, follows them, and the loader refuses an empty list and each list this release would refuse as a task's steps whatever the plan in force, with the reason. A list that leaves the task's work with no step that attests it, such as `[implementer]`, loads, and boot and `legion config check` warn of it with the reason; a later release refuses it. Joins written with `+` remain in the grammar but this release refuses them through the same plan check. A key keeps its agent's name on each issue that runs these steps, as a plan's key does. A later plan's unkeyed step of that name's role gets a separate agent name, the role's first free numbered name (`<role>-2`), and leaves the key its name. The agent runs on its own claim and in its own session. Legion does not refuse the plan for this collision of agent names. Name it only once every daemon that reads the file runs this release: an earlier daemon refuses the whole file (`Unknown key \"projects.<KEY>.default_steps\"`), and a daemon of the release before the one that takes keys refuses a key on a step but `acceptance:owner`, so remove each such key before a rollback past it."},
+			Description: "The steps a task runs when its plan block names neither steps nor a sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose experiment's group takes none, each entry one step: a role, or a role and the key of its agent, as `acceptance:owner`; Legion's merge, with its retro beside it, follows them, and the loader refuses an empty list and each list this release would refuse as a task's steps, with the reason. Joins written with `+` remain in the grammar but this release refuses them through the same plan check. A key keeps its agent's name on each issue that runs these steps, as a plan's key does. A later plan's unkeyed step of that name's role gets a separate agent name, the role's first free numbered name (`<role>-2`), and leaves the key its name. The agent runs on its own claim and in its own session. Legion does not refuse the plan for this collision of agent names. Name it only once every daemon that reads the file runs this release: an earlier daemon refuses the whole file (`Unknown key \"projects.<KEY>.default_steps\"`), and a daemon of the release before the one that takes keys refuses a key on a step but `acceptance:owner`, so remove each such key before a rollback past it."},
 		{Name: "deploys", Default: "", RequiredBy: "no",
 			Description: "Removed: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; a project that still sets it is warned about once at boot and the key is read for nothing."},
 		{Name: "experiments", Default: "every tree and issue of the project runs on the deployment's own settings", RequiredBy: "no",
@@ -590,7 +596,7 @@ var nestedKeys = []memberGroup{
 		{Name: "memory", Default: "no tree of the project is drawn into a memory group", RequiredBy: "no",
 			Description: "What each tree this project opens runs with: which new trees are drawn into the memory group, and the overlays and instructions a drawn tree's roles then carry."},
 		{Name: "production_check", Default: "`tester`", RequiredBy: "no",
-			Description: "Who works the production check a merge closing one of this project's issues opens: `tester`, who takes its first look in the live session while the issue's other claims retire, or `off`, which opens none."},
+			Description: "Who works the production check a merge closing one of this project's issues opens: `tester`, who takes its first look while the issue's other agent sessions end, or `off`, which opens none."},
 		{Name: "review_on_github", Default: "`approve`", RequiredBy: "no",
 			Description: "The review this project's reviewer submits on GitHub: `approve`, whose APPROVE or REQUEST_CHANGES decides its review round, or `comment`, a COMMENT that decides nothing, under which the reviewer's completion carries its verdict, the merger asks the reviewer for no approval and no review of the review App decides a round. This release refuses `comment`: its reviewer cannot yet send a verdict at its completion, so no review would decide a round."},
 		{Name: "slack_channels", Default: "no channel's mentions reach the project", RequiredBy: "no",
@@ -697,8 +703,8 @@ var nestedKeys = []memberGroup{
 			Description: "Whether every issue pod's roles container serves its own PostgreSQL for the tests that need one."},
 		{Name: "test_postgres_disk", Default: "the test database stays on the pod's counted disk, an emptyDir the pod's `ephemeral_storage` limit counts", RequiredBy: "no",
 			Description: "The size, as a Kubernetes quantity of at least 4Gi, of a disk of its own on the issue volume's StorageClass that each issue pod keeps its test database on, which the pod's ephemeral-storage limit does not count; a smaller disk would never show the 2 GiB free under which the launcher resets the test database, so it is refused. It requires `test_postgres: true`, and a pod already running when it is set keeps its emptyDir until the pod is replaced."},
-		{Name: "idle_release", Default: "a pod quiet for ten minutes is released, and an open phase's worker is woken an hour after that", RequiredBy: "no",
-			Description: "How long an issue's pod may be quiet before the daemon releases it, and how long after that release a worker whose phase is open is brought back whatever else wakes it."},
+		{Name: "idle_release", Default: "", RequiredBy: "no",
+			Description: "Retired: no pod is released for idle time, so an admitted issue keeps its pod until a person or the controller changes the issue's status; the loader accepts a file that still sets it, reads nothing from it and warns."},
 		{Name: "memory_guard", Default: "the guard runs in every gVisor issue pod and in the gVisor controller's pod, at the defaults of `memory_guard.issue_pods` and `memory_guard.controller_pod`", RequiredBy: "no",
 			Description: "The memory guard in the launcher of each gVisor issue pod and of the gVisor controller's pod, which near the container's memory limit ends with SIGKILL, of the processes that are neither Legion's own nor an agent's own, the process that grew the most over its last few reads, else the largest one it has read at most once in its last two readings near the limit, else the one that grew the most since the guard's first kill while the reading stays near the limit, else the largest, a fork that still runs its parent's program counted by what it holds over its parent, and, from halfway between its act share and the limit, every process that grew over its last few reads and, where one it may end is not new to its stay near the limit, every one new to it that holds memory of its own, each a kill of its own, and tells the role whose process it was, so the pod's agents keep their turns rather than ending with the whole container; in an issue pod it also ends a role's agent where it would otherwise give a rise up and that agent grew by the floor or more since the first scan of the pod's stay near the limit, and acts again after a give-up at each further rise of 1% of the limit; a microVM pod's launcher, an issue pod's or the controller's, runs the guest memory watch instead, whatever this block says."},
 		{Name: "volume_trim", Default: "every issue pod's launcher sweeps its cache roots at 85% of the volume, toward 70%, deleting nothing modified in the last 15 minutes, and reads the volume every 60 seconds", RequiredBy: "no",
@@ -914,12 +920,6 @@ var nestedKeys = []memberGroup{
 		{Name: "interval_seconds", Default: "`60`", RequiredBy: "no",
 			Description: "How often the trimmer reads the volume, at most an hour; `0` is refused."},
 	}},
-	{Path: kubernetesKey + ".idle_release", Members: []member{
-		{Name: "idle_minutes", Default: "`10`", RequiredBy: "no",
-			Description: "How long an issue's pod may be quiet before the daemon releases it, suspending every claim of the released pod with the source `released`; `0` is the one zero the block accepts and releases no pod at all."},
-		{Name: "backstop_minutes", Default: "`60`", RequiredBy: "no",
-			Description: "How long after the release a released worker is brought back whatever else wakes it; a backstop below `idle_minutes` is refused, since it would wake a pod the daemon has only just released."},
-	}},
 	{Path: kubernetesKey + ".memory_guard", Members: []member{
 		{Name: "issue_pods", Default: "the guard on, at the defaults of each of its members", RequiredBy: "no",
 			Description: "The guard's settings for every issue pod; a launcher reads them on the daemon's answer to each hello, so a change reaches running pods with no pod replaced."},
@@ -1014,25 +1014,25 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: kubernetesKey + ".sandbox", Members: []member{
 		{Name: "type", Default: "`gvisor`", RequiredBy: "no",
-			Description: "The sandbox of every issue pod of the project and of its controller's pod: `gvisor` or `microvm`; a change moves the controller's pod at its next launch that installs nothing, and a suspend and resume of its claim moves it at once where the resume installs nothing."},
+			Description: "The sandbox of every issue pod of the project and of its controller's pod: `gvisor` or `microvm`; a change moves the controller's pod at its next launch that installs nothing. After `legion claims stop` of its claim, the controller keeper's retry builds the new pod."},
 		{Name: "canary_issues", Default: "`[]`", RequiredBy: "no",
 			Description: "The issue keys, each exact and named once, whose pods run in the sandbox `type` does not name: in a microVM on a gVisor project, in gVisor on a microVM project; the list never moves the controller's pod."},
 		{Name: "microvm", Default: "none: a block that an issue pod in a microVM needs and the file leaves out is refused", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
 			Description: "Where a microVM pod runs: its ComputeClass, its RuntimeClass and guest memory, a microVM issue pod's workspace volume's StorageClass and the pod-local metadata endpoint; a block while no issue pod runs in a microVM is read and does nothing."},
 		{Name: "virtual", Default: "no issue pod mounts a virtual workspace", RequiredBy: "no",
-			Description: "The issues and repositories whose microVM issue pods mount a virtual workspace at `/vws/workspaces/<owner>/<repo>/<issue>`, served by a privileged `vws` sidecar on a raw block device, in place of a checkout on the pod's volume; an issue named here whose pod runs in gVisor is refused, and a change applies to each issue's next pod."},
+			Description: "The issues and repositories whose microVM issue pods mount a virtual workspace at `/vws/workspaces/<owner>/<repo>/<issue>`, served by a privileged `vws` sidecar on a pod-owned raw block device instead of a checkout. An issue named here whose pod runs in gVisor is refused. A change applies to the next pod, but an existing kept checkout volume stays in use while `microvm.keep_volume` is true."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm", Members: []member{
 		{Name: "compute_class", Default: "none: refused while an issue pod runs in a microVM", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
 			Description: "The GKE ComputeClass whose nodes run the microVM pods, which a microVM pod selects by `cloud.google.com/compute-class` in place of any class `scheduling.node_selector` names, and whose taint it tolerates."},
 		{Name: "runtime_class", Default: "`" + defaultMicroVMRuntimeClass + "`", RequiredBy: "no",
-			Description: "The RuntimeClass every microVM pod runs under, an issue's and the controller's, named as a Kubernetes DNS-1123 subdomain (lowercase letters, digits, `-` and `.`, starting and ending with a letter or digit, in at most 253 characters), such as one whose fixed overhead leaves room for `default_memory`; a change replaces each running microVM pod, an issue's once it drains, at its idle release, and the controller's at its next launch that installs nothing, and a gVisor pod runs under `gvisor` whatever this says."},
+			Description: "The RuntimeClass every microVM pod runs under, an issue's and the controller's, named as a Kubernetes DNS-1123 subdomain (lowercase letters, digits, `-` and `.`, starting and ending with a letter or digit, in at most 253 characters), such as one whose fixed overhead leaves room for `default_memory`; a change reaches an issue's microVM pod when that pod is next made, and the controller's at its next launch that installs nothing, and a gVisor pod runs under `gvisor` whatever this says."},
 		{Name: "default_memory", Default: "`" + strconv.Itoa(defaultMicroVMMemory) + "`", RequiredBy: "no",
 			Description: "The memory, in MiB and above 0, each microVM pod's guest boots with before its container's limit is added, which the pod asks of Kata by the annotation `io.katacontainers.config.hypervisor.default_memory`; past the RuntimeClass's fixed overhead it lets the guest outgrow the room the node keeps for it, a change replaces each running microVM pod as `runtime_class` does, and a gVisor pod carries no such annotation."},
 		{Name: "storage_class", Default: "`runtime.kubernetes.storage_class`", RequiredBy: "no",
 			Description: "The StorageClass a microVM issue pod's own workspace volume is provisioned from; the controller's disk stays on `runtime.kubernetes.storage_class` in either sandbox."},
 		{Name: "keep_volume", Default: "`false`", RequiredBy: "no",
-			Description: "Whether each microVM issue pod's workspace volume is a claim that its issue's Sandbox owns, which stays through the pod's ends and the issue's idle releases and is deleted with the Sandbox; a gVisor issue pod's volume ends with its pod whatever this says."},
+			Description: "Whether a non-virtual microVM issue pod's workspace volume outlives the pod. The issue's Sandbox owns the claim through pod ends and the release of a pod no claim of the issue uses; deleting the Sandbox deletes the claim. Virtual and gVisor issue pods do not keep a volume under this setting."},
 		{Name: "metadata", Default: "a microVM pod's launcher serves no metadata endpoint", RequiredBy: "no",
 			Description: "Has each microVM pod's launcher serve the metadata server's paths for the pod's own account at `127.0.0.1:8169`, exchanging the pod's projected token at Google's Security Token Service, for a microVM pod that does not reach the node's metadata server."},
 	}},
@@ -1041,6 +1041,8 @@ var nestedKeys = []memberGroup{
 			Description: "The cluster's Workload Identity pool, `<PROJECT_ID>.svc.id.goog`: the projected token's audience, and the account and project the endpoint answers."},
 		{Name: "identity_provider", Default: "none: a block that names no provider is refused", RequiredBy: "yes",
 			Description: "The cluster's identity provider, `https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>`, which with the pool makes the token exchange's audience."},
+		{Name: "service_account", Default: "the endpoint serves the federated token", RequiredBy: "no",
+			Description: "Google service account email. The launcher uses the exchanged token to mint an access token for this account. Its policy must authorize the pod's workload identity."},
 	}},
 	{Path: kubernetesKey + ".sandbox.virtual", Members: []member{
 		{Name: "issues", Default: "`[]`", RequiredBy: "no",
@@ -1053,6 +1055,8 @@ var nestedKeys = []memberGroup{
 			Description: "How the workspace lists a commit's tree: `whole` lists every path when it mounts, `lazy` each directory when it is first looked up."},
 		{Name: "git_cache", Default: "`" + defaultVirtualGitCache + "`", RequiredBy: "no",
 			Description: "The git cache's base URL (INFRA-4651), which serves each repository at `/<owner>/<name>`: each virtual workspace's vws sidecar and workspace-init read the repository from it with stock git, sending the pod's GitHub lease, which the cache checks, and trusting the CA in ConfigMap `git-cache-client`."},
+		{Name: "warm_pool", Default: "`{}`: no warm pod", RequiredBy: "no",
+			Description: "How many pods of each repository, `owner/name: N` for a repository `repositories` names, the daemon keeps started with no issue, in a virtual workspace's shape: a new issue of that repository whose pod mounts a virtual workspace takes one in place of a new pod, its launcher given the issue's secrets over the daemon's connection and its workspace provisioned then; the daemon starts another in its place."},
 	}},
 }
 

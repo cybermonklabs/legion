@@ -44,8 +44,7 @@ func TestACurrentReconnectCreatesNoReader(t *testing.T) {
 		Started:  func(context.Context, listenerwire.CatchupQueuedRequest) { reads.Add(1) },
 		Captured: func(context.Context, listenerwire.CatchupQueuedRequest, uint64) { reads.Add(1) },
 	}})
-	ctx := newContext()
-	r.register(rigSession, ctx)
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 2 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
@@ -76,8 +75,7 @@ func TestACurrentReconnectCreatesNoReader(t *testing.T) {
 func TestTheTailAnswerNamesTheIdentityFromStreamMetadata(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
-	ctx := newContext()
-	r.register(rigSession, ctx)
+	ctx := r.ownContext()
 	identity := r.writer.MailboxIdentity()
 	copied := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx, MailboxStreamID: "copied-identity"})
 	c := r.client(1, ctx)
@@ -99,9 +97,8 @@ type clockReading struct {
 	err error
 }
 
-// The service reads its clock just before it captures a read's tail, and returns that time with
-// the tail: a clock that stores a copy each time it is read shows that the tail the tail answer
-// and the read's answer name holds the copy stored by the clock reading whose time they name.
+// A clock that stores a sibling's copy on each reading shows that the stream tail is captured
+// after the reading, while an own-mailbox frames answer still names only its own newest copy.
 func TestTheServiceTimeIsReadBeforeTheTailAndReturnedInTheTailAndReadAnswers(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	js, err := jetstream.New(r.cluster.Connect(t, 0, r.cluster.Writer), testnats.RequestTimeout(t))
@@ -132,10 +129,12 @@ func TestTheServiceTimeIsReadBeforeTheTailAndReturnedInTheTailAndReadAnswers(t *
 		}
 		return at
 	}
-	r.start("a", 0, replicaConfig{now: now})
-	ctx := newContext()
-	r.register(rigSession, ctx)
-	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
+	var captured atomic.Uint64
+	r.start("a", 0, replicaConfig{now: now, hooks: catchup.Hooks{Captured: func(_ context.Context, _ listenerwire.CatchupQueuedRequest, tail uint64) {
+		captured.Store(tail)
+	}}})
+	ctx := r.ownContext()
+	ownCopy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	c := r.client(1, ctx)
 	armed.Store(true)
 	reading := func(what string, at time.Time, tail uint64) {
@@ -161,7 +160,10 @@ func TestTheServiceTimeIsReadBeforeTheTailAndReturnedInTheTailAndReadAnswers(t *
 	c.send(own(id, 0))
 	answer, _ := c.answerOf(id)
 	result := resultOf(t, "the read", id, answer)
-	reading("the read's answer", result.TailAt, result.TailSeq)
+	reading("the read's capture", result.TailAt, captured.Load())
+	if result.TailSeq != ownCopy {
+		t.Errorf("the own-mailbox answer names tail %d, want its own copy %d, not a clock copy from its sibling", result.TailSeq, ownCopy)
+	}
 }
 
 // A read whose mailbox stream identity changes while it runs starts again from a new capture: its
@@ -170,8 +172,7 @@ func TestTheServiceTimeIsReadBeforeTheTailAndReturnedInTheTailAndReadAnswers(t *
 // the answer reports as stream_replaced.
 func TestAReadWhoseIdentityChangesDuringItStartsAgain(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	ctx := newContext()
-	r.register(rigSession, ctx)
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 2 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
@@ -297,5 +298,38 @@ func answersRegistration(t *testing.T, what string, got listenerwire.CatchupTail
 	}
 	if got.AccountedSeq != accountedSeq || !got.AccountedAt.Equal(accountedAt) {
 		t.Errorf("%s answered the first watermark %d at %s, want %d at %s", what, got.AccountedSeq, got.AccountedAt, accountedSeq, accountedAt)
+	}
+}
+
+func TestATailCheckOfAHeldContextAnswersUnavailableIn10SecondsAndWritesNothing(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	revision := putContextHold(t, r, c, listenerwire.CatchupContextHold{Replica: "1111111111111111", Attempt: "2222222222222222"}, 0)
+	before := len(a.pinnedSubjects(t))
+	request := listenerwire.CatchupTailRequest{RequestID: newRequestID()}
+	raw, err := c.conn.RequestWithContext(testnats.Context(t), c.subject(listenerwire.CatchupVerbTail), encode(t, request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](raw.Data)
+	if err != nil || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != 10000 {
+		t.Fatalf("held tail answered %s, %v", raw.Data, err)
+	}
+	for _, subject := range a.pinnedSubjects(t)[before:] {
+		if strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".") {
+			t.Errorf("held tail wrote %s", subject)
+		}
+	}
+	if n := counter(t, a.service, `envoy_catchup_unavailable_answers_total{reason="context_held"}`); n != 1 {
+		t.Errorf("context_held = %d, want one", n)
+	}
+	subject, _ := native.ContextHoldKeySubject(c.sid, c.ctx)
+	if _, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, bus.SubjectWrite{Subject: subject, Header: map[string][]string{"KV-Operation": {"DEL"}, "Nats-TTL": {"30s"}}}, "", revision); err != nil {
+		t.Fatal(err)
+	}
+	if answer := c.tailCheck(); answer.Result == nil {
+		t.Fatalf("tail after hold deletion = %+v", answer)
 	}
 }

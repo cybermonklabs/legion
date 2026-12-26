@@ -13,8 +13,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -469,7 +469,7 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 					badSpan = fmt.Sprintf("retry span ends at %v (present %t), want the limit from the first send's start", deadline, ok)
 					cancel()
 				}
-				retryDeadline = deadline.Add(-noStreamMargin)
+				retryDeadline = deadline.Add(-NoStreamMargin)
 				return nil, nil
 			}}
 			sends := 0
@@ -479,8 +479,8 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 				if sends == 1 {
 					firstEntered = time.Now()
 					if callerDeadline, bounded := caller.Deadline(); bounded {
-						if !ok || !deadline.Equal(callerDeadline.Add(-noStreamMargin)) {
-							t.Errorf("first send ends at %v (present %t), want only its caller's deadline less noStreamMargin", deadline, ok)
+						if !ok || !deadline.Equal(callerDeadline.Add(-NoStreamMargin)) {
+							t.Errorf("first send ends at %v (present %t), want only its caller's deadline less NoStreamMargin", deadline, ok)
 						}
 					} else if given != caller {
 						t.Error("a first send without a caller deadline did not keep its caller context")

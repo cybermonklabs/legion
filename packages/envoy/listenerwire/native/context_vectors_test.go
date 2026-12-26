@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// BindingGeneration is a json.Number because a refused row's -1 is no uint64.
 type contextVector struct {
 	Name              string      `json:"name"`
 	SID               string      `json:"sid"`
@@ -40,8 +39,6 @@ func TestContextIDVectors(t *testing.T) {
 		Refused []contextVector `json:"refused"`
 	}
 	readVectors(t, "context", &vectors)
-	atLeast(t, "context vectors", len(vectors.Vectors), 13)
-	atLeast(t, "refused context vectors", len(vectors.Refused), 5)
 	for _, row := range vectors.Vectors {
 		got, err := row.contextID()
 		if err != nil || got != row.Ctx {

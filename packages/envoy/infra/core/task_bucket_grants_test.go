@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -46,7 +47,7 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	writer, writerLegacy, writerErrs := connectGranted(t, uri, writerSeed, 10*time.Second)
+	writer, writerLegacy, writerErrs := connectGrantedWith(t, uri, writerSeed, testnats.MaxWait(t))
 	writerJS, err := jetstream.New(writer)
 	require.NoError(t, err)
 
@@ -63,7 +64,7 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, value, first)
 	requireTaskUpdatesCaughtUp(t, writerWatch)
 
-	listener, _, listenerErrs := connectGranted(t, uri, listenerSeed, time.Second)
+	listener, listenerErrs := connectGranted(t, uri, listenerSeed)
 	listenerJS, err := jetstream.New(listener)
 	require.NoError(t, err)
 
@@ -90,7 +91,7 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, kv.Delete(taskContext(t), taskKey), "the writer's grant could not delete a claim's value")
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValueDelete, nil, 0)
 
-	session, _, sessionErrs := connectGranted(t, uri, sessionSeed, time.Second)
+	session, sessionErrs := connectGranted(t, uri, sessionSeed)
 	sessionJS, err := jetstream.New(session)
 	require.NoError(t, err)
 	refused(func(ctx context.Context) error { _, err := sessionJS.KeyValue(ctx, legiontasks.Bucket); return err })
@@ -160,14 +161,15 @@ func watchTasks(t *testing.T, kv jetstream.KeyValue) jetstream.KeyWatcher {
 
 func nextTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher) jetstream.KeyValueEntry {
 	t.Helper()
-	select {
-	case entry, ok := <-watcher.Updates():
-		require.True(t, ok, "the watch ended")
-		return entry
-	case <-time.After(10 * time.Second):
-		t.Fatal("the watch delivered nothing within 10 s")
-		return nil
-	}
+	return testwait.Until(t, "the task bucket watch's next update", func() (jetstream.KeyValueEntry, bool) {
+		select {
+		case entry, ok := <-watcher.Updates():
+			require.True(t, ok, "the watch ended")
+			return entry, true
+		default:
+			return nil, false
+		}
+	})
 }
 
 func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.KeyValueOp, want []byte, revision uint64) {

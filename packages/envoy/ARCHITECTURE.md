@@ -19,17 +19,25 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
-- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts and serves the stored reads; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
+- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts, serves the stored reads and confirms each project that turns private; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
   The stored-read subjects are no NATS Services endpoints: each replica holds one queue subscription to each of them, in the endpoints' queue group, for each leased rate slot it covers, so the servers hand it the share of the stored reads its slots give it, and a replica that covers no slot gets none.
   Beside a session's verbs it serves a Legion daemon's trusted read, Dispatch's removal of a session's follow (`envoy.catchup.v1.unfollow.dispatch.<identity>`) and its read of a topic's native followers (`envoy.catchup.v1.follows.dispatch.<identity>`), each of which `natsgrant.Dispatch` lets Dispatch publish to for its own identity alone, and the operator's replay, and it answers each kind of caller only on a reply subject of that caller's family, the operator's under `natsgrant.OperatorInbox`.
   The followers read finds candidates through the topic's follower and pattern index keys and checks each against its newest head.
+  A page reads indexes and resolves candidate heads with bounded concurrency, keeping each candidate's landing, recovery-epoch and witness checks independent.
+  A landed candidate uses one opening observation for its source and landing proof, followed by the resolver's terminal checks; sharing that observation between candidates or pages would hide a source change.
   It writes only the registration witness required by the resolver and its replica's shared tail-check sync, and answers `unavailable` rather than omitting an unreadable candidate.
   Each page fits 524,288 encoded bytes, and each replica admits one read per topic in flight within a token bucket whose `ENVOY_CATCHUP_FOLLOWS_RATE` defaults to 40 page requests a second.
   Dispatch reads catch-up's `served` key of `envoy_context_records` through `envoybus.ConnectCatchupServed`, by the one direct get of that key that `natsgrant.Dispatch` grants, and takes only catch-up's own marker as served.
-  It reads the role service's predecessor chain (`ChainReader`), the sweep watermark of a role mailbox subject (`SweepWatermarkReader`) and each session's verified transition history (`ProfileHistory`) through interfaces that `cmd/catchup` binds to no reader, so the program answers every registration of a native session, tail check, inherited read and read of a role predecessor that only the watermark explains `unavailable`.
-  The program serves nothing until Dispatch's `/healthz`, at `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports the native removal step on and fan-out's readiness, read through `fanoutready`, shows its partitions owned: it reads both at its start and again every 5 seconds until both hold, never after, and its readiness does not wait for them.
+  It reads the role service's predecessor chain (`ChainReader`), the sweep watermark of a role mailbox subject (`SweepWatermarkReader`) and each session's verified transition history (`ProfileHistory`) through interfaces that `cmd/catchup` binds to no reader, so the program answers `unavailable` to every registration of a native session, tail check, inherited read and read of a role predecessor that only the watermark explains, and to Dispatch's removal of a follow of a session whose transfer key reads `activated`.
+  The program serves nothing until three facts hold: Dispatch's `/healthz`, at `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports the native removal step on; fan-out's readiness, read through `fanoutready`, shows its partitions owned; and, while catch-up's marker does not stand on the `served` key, `envoy_context_records` holds no recovery record that lacks what dates a retirement.
+  Such a record is an `envoy_recovery.*` entry of the bucket's metadata, above every record that carries `chain_cut`, that lacks `started_at` or names neither `replaced_stream_id` nor `chain_cut`: a restore wrote it before storage's restore wrote those fields, and the start check's log line names its key.
+  The program reads all three facts at its start and again every 5 seconds until all hold, never after, and its readiness does not wait for them.
   Its start check reads fan-out's partition ownership through `fanoutready` (`internal/fanout/readiness`), using only the direct get of the readiness key in `envoy_fanout`, whose other keys include the secret `wake-key`.
   Any replica may answer the read; an older entry must meet the same freshness and ownership checks.
+
+- Dispatch reads its hub's legacy-relay retirement through `envoybus.ConnectLegacyRelayRetirement`, using only the direct get of `envoy_retirements.legacy-relay`.
+  A positive result requires a writer-owned put with the canonical bounded record.
+  Absence, an unreadable record and a delete marker grant no permission to start closing.
 
 - `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
   It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.
@@ -38,7 +46,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - `internal/githubevent`: the read of the repository a GitHub event names in its own payload, by the exact keys the session's plugin reads, and the one reader of a frame's top-level fields under that read.
   The edge relay and catch-up read a GitHub event's own repository through it, never from its subject: a subject writes a dot in a name as an underscore, so `acme/a.b` and `acme/a_b` publish on one subject.
 
-- `internal/senderbudget`: the sender budget every path that sends for an agent session draws on, kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; catch-up's reserve and settle endpoints serve it.
+- `internal/senderbudget`: the sender budget every native path that sends for an agent session draws on, a token bucket kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; catch-up's charge endpoint serves it.
 
 - `listenerwire/native`, `presence` and `positions` are the shared contracts of native delivery: its wire contracts, its presence records and its session positions; Invariants holds their import and write rules.
 
@@ -54,6 +62,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
+  The one exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
+  It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and every process runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
@@ -85,26 +95,66 @@ The four share one module, which pins their dependency versions, and one image; 
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
 
-- Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
-  A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the newest ci-ok run from before then still decides a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`; the CI record keeps that run for the check states settler, `cistore.Check.BeforeCIOKEnd`).
+- A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
+  Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
+  The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
+  A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
+  Expiry of the listener record does not restore a superseded result.
+  A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): the one selection of a check's runs holds the rule for the results read, the check states settler and the merge gate alike (`internal/dispatch/cichecks`).
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
-  Dispatch records GitHub's commit statuses, which the listener records none of, since a status names no pull request; with `ENVOY_GITHUB_CI_COPIES=on` it publishes a status's copy alone.
+  Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
-- Dispatch's CI intake writes a Postgres CI record from copies on the GitHub lane, using the `dispatch-ci` durable on the notification stream.
-  The intake binds an existing durable without deleting or changing it, because an interest-retention stream can remove unread copies when a consumer is deleted.
+- Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
+  The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
+  Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+  A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
+  `check.state_changed` carries that failure as evidence without making it the check's verdict.
+  A plan, step or role-holder change can change whether an absent-job result counts.
+  Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- Dispatch sends each `controller.feed` copy only to the project's controller role.
+  It publishes no copy on an owner topic, issue route or follower's subject.
+  A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
+  Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
+  A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
+  An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
+
+- Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.
+  It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  First-device enrollment records the asks already waiting on that person without sending them.
+  Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
+  The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
+  A delayed push never closes or replaces a newer notification.
+  The worker silently re-shows the newer one when the tags match.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
+
+### The NATS account layout
+
+- `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
+  It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
+
+- `natslayout/reviewed` holds the reviewed data that judges a declaration: the placements, the family table and its classification, the closed lists and the fixture writer grants.
+  It is written apart from the code it judges and imports nothing of `natslayout`, so a change to that code cannot move the expectation with it.
+
+- `natslayout/verify` derives each refusal of a declaration, naming its rule, from the declaration, its occupants' grants and its streams' captures.
+  It decides nothing at run time: `infra/core` runs it before it writes a step, and the layout's tests run it on the declaration.
+  At the containment step it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more.
+
+- `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
+
+- The hub's authorization assembly in `infra/gcp` owns the refusal of a static user whose rules admit a protected subject, a stream barrier or a flow-control form; `core`'s generic validation of an authorization, which `aws:NatsService` also takes, refuses no such user, and the ECS NATS service renders only the rules its deployment writes.
 
 ### The infrastructure module
 
@@ -113,6 +163,14 @@ The four share one module, which pins their dependency versions, and one image; 
 - Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
+
+- `core` imports `natslayout` and its verifier, since a layout ships at the envoy-infra pin that applies it.
+  The verifier brings `nats-server/v2/server` (`SubjectMatchesFilter`, `NewSubjectTransformStrict` and `IsValidPublishSubject`) into the plugin and `envoy-infra` alone, and `natslayout` brings `listenerwire/native` into the plugin's build.
+
+- `core` also imports nats-server's `conf` to parse the one input of the deny digest, a hub's `auth.conf`.
+  The digest holds each static user's name and nonempty deny set alone, the held marker riding its own pod-template annotation and the step the callout annotation, so a step or the held marker alone leaves it unchanged.
+  Custom static grants stay supported: a user passes with denies that cover what its allow admits.
+  The proof of effective flow-control protection after an apply is the writer hold's, never the pre-apply reads' or their digest's.
 
 - `infra/aws-provider/` builds a corrected Pulumi AWS plugin from pinned upstream sources.
   `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.
@@ -129,8 +187,12 @@ The four share one module, which pins their dependency versions, and one image; 
 - A session of a cohort that has not moved to the native path reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   A session of a moved cohort reads only through the native path: its mailbox copies in `ENVOY_MAILBOXES`, and the catch-up service's reads and frames (`cmd/catchup` with `internal/catchup`).
   Delivery is at least once, and topics are not ordered against each other.
-  The notification stream keeps non-CI messages for up to 72 hours, including while a session consumer is absent.
-  With interest retention enabled, the session listener's retention durable keeps every non-CI message to that age; a CI copy is stored only while a consumer covers it, and leaves once every consumer that covers it acknowledges it, or with the last deleted consumer that wanted it.
+  The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
+  With interest retention enabled, the session listener's retention durable keeps these messages to that age.
+  `ENVOY_CI_COPIES` stores full GitHub continuous integration bodies and oversize markers for up to 12 hours.
+  `ENVOY_CI_RECEIPTS` stores a body-free receipt for Dispatch for up to 72 hours.
+  Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
+  The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
@@ -144,6 +206,14 @@ The four share one module, which pins their dependency versions, and one image; 
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
 
+- A session's interest row is deleted only once the session is gone, save a row this build cannot decode, which a removal of every topic deletes: a removal that empties a row stores it with no topics.
+  Every registration stores the session's own agent subject, so a row with no topics is a session that follows nothing, which every reader that decides delivery takes as no row: it names no listener that owns the session's direct messages.
+  So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
+  The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
+
+- A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
+  A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
+
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
@@ -151,9 +221,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
+  A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
   A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it; both writes land only while the entry carries the admission token and registration time of the claim's own refresh.
+  A registration refused for a private project's topic while the leader confirms the session's interest row missing narrows the entry's projects to those its token names before it answers, so every relay withholds such a project while the hold keeps its topic in the consumer's filter, and an entry it leaves with none reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   Two Dispatch processes write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
 
@@ -163,44 +235,103 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
+- The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
+  For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.
+  `ENVOY_LEGION_KEY_POLICY` stages who may publish under that family: one decision allows only the daemon's own broker token, `observe` (the default) records it on the request record line and changes no outcome, and `enforce` refuses every other caller with a retryable `403`.
+  That refusal is a plain `APIError` naming `dedupe_key`, neither a capability refusal nor a publish-denied text, because the daemon's outbox finishes a row on those two and retries it under the same key on any other refusal.
+  Enforcement follows evidence from real traffic that every deployed daemon's credential is allowed, because a refused notice waits in the daemon's outbox until the listener accepts it.
+  A takeover copy and its withdrawal mark instead share an id containing the original frame's stream sequence, which remains readable across listener releases.
+  Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
+
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
 
 - The envelope, the shared constants, the Dispatch tool specs, the block schema, the project token, the words and bounds of native delivery and the catch-up wire's types and field tables are generated from `packages/contracts`.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames and receipt answers) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - `internal/contextstate` imports only the standard library, `listenerwire` and `listenerwire/native`: no package under `github.com/nats-io/`, no `internal/bus` and nothing of `infra`.
 
 - Every catch-up attempt that writes `envoy_context_records` makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
   A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
+  Confirmed requests on a non-reconnecting client share one healthy reply subscription for that physical connection, but register separate waiters before their publish-and-flush fence.
+  A reply queued before connection loss still answers its own waiter even when the dispatcher has not delivered it yet; cancellation removes only that request's waiter.
+  A later call replaces a refused reply subscription without moving or resending an existing request.
   Work that writes no context record and sends no message content stays on the reconnecting storage client, such as the queue's pull, the sender budget, the collector's scan, and the pull and acknowledgement of `catchup-retirements`.
-  The context-record attempts, the dead-letter records, the sender notices, the witnesses and the confirmation records go on the pinned connection.
+  The context-record attempts, the dead-letter records, the sender notices, the witnesses, the confirmation records and the writes of a predecessor's progress go on the pinned connection.
+  Predecessor dead-letter intake validates its progress revision on that same pinned connection before accepting first-letter work, and that validation is its acceptance point rather than cross-stream physical letter storage.
   The witnesses and the confirmation records are stored in ENVOY_CONTROL, beside the leading copies of the pass records.
+  A replica stores nothing while its hub check refuses or once it has read a confirmation record it cannot take: each connection checks admission under the caller's deadline, then checks in-memory permission again after readiness and immediately before handing each stored write to NATS (`bus.WithStoreGate`).
+  The hub check caches the build of an admitted socket, not a server ID, so a reconnect to the same server invalidates it without making another connection wait on the reconnect's handshake lock.
+  A bad confirmation also refuses each new sending socket and direct endpoint reply; cancelling a healthy drain alone still permits its admitted replies.
+  Frames, including inherited reads and replay, and stored-read and daemon-read answers go only on separate `catchup-answer` sending connections.
+  Each sending connection never reconnects and sends nothing until it has passed its own hub check, read a positive remaining user expiry no longer than `contracts.CatchupSendingLife`, and stored a newly acknowledged witness on its pinned connection.
+  Its user expires at most `contracts.CatchupSendingLife` after its server admitted it: Cipher signs a `catchup-answer` user to the earlier of its token's expiry and the authorization request's `iat` plus that life (`internal/cipher/natscallout`), while the replica's expiry read only checks the life that remains, and sets no limit of its own.
+  Its expiry inbox is unsubscribed and flushed before it sends.
+  Renewal starts at half `contracts.CatchupSendingLife`, unless the user's earlier expiry has already ended the connection.
+  A refused replacement leaves a still-usable sender serving.
+  Loss of the last usable sender removes endpoints, discovery answers and rate slots until admission succeeds again.
 
 - Catch-up applies a project's visibility from the leading copies of the pass records in ENVOY_CONTROL, where its witnesses and confirmation records live, never from the pass records of ENVOY_NOTIFICATIONS.
   A replica applies the copies in stream order under one identity of ENVOY_CONTROL, and starts again from the newest copy when that identity changes, so a witness or a confirmation record names only a copy that the replica has applied.
+  The confirmation writer observes a copy only after matching identity reads and application, and ages each read on the process-monotonic clock.
+  It stores the newest eligible copy after L + M on the pinned connection, independently of serving and renewals; an unreadable confirmation record permanently stops serving, sending and record stores.
+  The record states to Dispatch's switch to private that, once it exists, catch-up hands NATS no frame or stored-read answer that it decided under an earlier copy of the same identity: each sending connection that could have sent under one has ended, since its user expired within L of its admission and its server stopped reading it within M after that.
 
 - Catch-up admits stored reads only at the rate of the leased slots `q.0` to `q.71` of `envoy_context_records` that a replica holds inside their cutoffs, and every read and write of a slot goes on the pinned connection.
 
 - Context-history scans use positive source progress and a consistent recovery epoch to prove their end: a missing message alone authorizes no replacement or repeated change.
-  A mailbox read completes by reaching its captured tail or proving that no matching message remains through it, never from a consumer's pending count, which can lag the stream.
+  A frames read or operator replay ends at the newest item it found in the mailboxes it read, and its answer's `tail_seq` names that item, never below its start or above the captured stream tail.
+  After applying stream-replacement rules, a session read whose capture is below its start captures once more; a second low capture or an above-capture replay answers retryable unavailable without an ordered reader.
+  An older newest-item answer can only hold that cursor back; a consumer's pending count, which can lag the stream, never ends a read.
+  A `retention` or `stream_replaced` gap in an answer still names the captured stream tail plus one when no frame carries its first sequence.
+  A read that runs under the read bound D alone, a queued request's or the operator's replay's, asks again for each leader read that no leader answers until D (`bus.AskAgain`): a server that has lost a stream's leader can leave a request unanswered for good.
+  A write is never sent again so, and a pull that no server answers ends its reader, since its consumer may have counted lost copies as delivered.
   An empty subject index proves absence, not expiry; only the context's watermark decides whether to report a retention gap.
+  A registration keeps its captured triple while each answer recomputes the first watermark from current qualifying positions.
+  Without a usable own position, only that registration's qualified before-image can prove it had no earlier registration; an expired before-image supplies zero with no time.
+  A sibling without proof that it registered later contributes its current position conservatively, or zero with no time when no usable position exists.
+
+- A tail check names the newest item of the mailboxes the context's next read would read, capped at the stream tail captured with its identity, and zero when those mailboxes hold none.
+  The context's own mailbox is the whole set only when its position says activated under the current mailbox identity and resolved registration pair; otherwise the set is all the session's mailboxes.
+  A restore's `restored_through` is checked against the captured stream tail, not this mailbox-specific `tail_seq`, which may be lower.
+  An answer's gap number still uses the captured stream tail where no returned copy supplies its number.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
   It does not exempt other imports or members in the file.
   Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
   Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
-  Where the change from the run's base, other than a move, changes one of the inputs that `.github/scripts/dispatch-modules-mode.sh` lists, CI runs `check --exact`, which fails where the markers or the baseline differ from write's.
-  A build constraint that empties or fills a package while its directory keeps a non-test Go file gets plain `check`, which passes; the next pull request that gets `check --exact` fails on that marker.
+  Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
+
+- With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
+
+- Only the hold census's grant names a `$SYS` subject, beside the exact publish of `$SYS.REQ.USER.INFO` that `natsgrant.NamesSystemSubject` lets a grant hold, and only its user, `hold-census`, sits in `$SYS`, admitted only while the writer hold is held.
+
+- Every grant `natsgrant` builds refuses each of the three role-lease keys its publish allow overlaps, but the held operator's own held rows on a key under a hold.
+  `natsgrant.HeldAPI` does not take the rule: it keeps the denies of the grant it is given and adds none of the keys', so its held grant refuses a key only where that grant does.
+  The hub's render refuses no static user over them; `envoy-infra barrier-read --role-lease-keys` refuses one that admits a key.
+
+- No message reaches two service imports of one account, but those of a listed disjoint pair.
+  A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
+
+- The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
+  `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
+  The verifier judges those rows against the family table but reads only the captures the code declares.
+  Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
+  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none.
+  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
+
+- ENVOY_CONTROL, a store today's clients do not reach, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
+  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
+  No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
 
 ## Delegated credentials
 
@@ -225,7 +356,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; the Compose deployment runs no catch-up service.
   `infra/README.md` deploys the image with Pulumi, and its `ClusteredNatsHub` runs catch-up, the one way it runs, as the Deployment `<n>-catchup` of two or more replicas.

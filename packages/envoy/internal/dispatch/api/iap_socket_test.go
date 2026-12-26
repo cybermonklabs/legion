@@ -18,8 +18,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -50,7 +50,7 @@ func newIAPSocketKeys(t *testing.T, database *store.Store, judged clock.Clock) i
 	signing := oidctest.NewES256Key(t, "iap-key")
 	keys.Publish(signing)
 	return iapSocketKeys{keys: keys, signing: signing, clock: judged, identity: identity.IAPIdentity{
-		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
+		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), judged),
 		Rule:     identity.DomainRule{Domain: "example.com"},
 		People:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 	}}
@@ -100,7 +100,9 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 	long := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 
 	judged.Set(iap.pastExpiry(t, expiring))
-	next := driveHeartbeats(t, fake, opened.Add(check), 1, check, 2)
+	first := opened.Add(check)
+	awaitArmedCountAt(t, fake, "both sockets' first check", first, 2)
+	next := driveHeartbeats(t, fake, first, 1, check, 1)
 	closed := short.closeError(t)
 	if closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != liveSocketCredentialExpiredReason {
 		t.Fatalf("the socket whose upgrade's assertion expired closed with %d %q, want %d %q, which a page answers by reopening at once",
@@ -144,7 +146,7 @@ var iapChanges = []iapChange{
 		rotated := oidctest.New(t)
 		rotated.Publish(oidctest.NewES256Key(t, iap.signing.KeyID()))
 		changed := iap.identity
-		changed.Verifier = oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(rotated.URL()+"/keys"), iap.clock)
+		changed.Verifier = oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(rotated.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), iap.clock)
 		return changed
 	}},
 	{"the person no longer admitted", func(t *testing.T, iap iapSocketKeys) identity.IAPIdentity {
@@ -168,6 +170,7 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 			rig := newLiveSocketRig(t, testServerOptions{
 				store: database, credentialCheck: check, identity: switched, clock: fake, liveSocketClock: clocktest.Held(),
 			}, nil)
+			rig.served.socketCheckBound = runLeft(t)
 			expiring := iap.expiring(t, time.Second)
 			socket := rig.dialBuild(t, "dev", expiring)
 			judged.Set(iap.pastExpiry(t, expiring))
@@ -195,6 +198,7 @@ type iapDocumentRig struct {
 	database   *store.Store
 	artifactID string
 	check      time.Duration
+	served     *server
 }
 
 type servedDocuments struct {
@@ -211,11 +215,11 @@ func (d *servedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (d *servedDocuments) record(r *http.Request) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.first == nil {
 		d.first = r.Context()
 	}
 	d.count++
+	d.mu.Unlock()
 }
 
 func (d *servedDocuments) served(t *testing.T) context.Context {
@@ -255,8 +259,8 @@ func newIAPDocumentRig(t *testing.T, check time.Duration, clk, judged clock.Cloc
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	background := Register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { testwait.Returns(t, "the server's background work to end", background.Wait) })
+	rig.served = register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
 	testcleanup.Add(t, rig.server.Close)
@@ -324,6 +328,7 @@ func TestADocumentSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *tes
 			opened := fake.Now()
 			judged := clocktest.New(time.Now())
 			rig := newIAPDocumentRig(t, check, fake, judged)
+			rig.served.socketCheckBound = runLeft(t)
 			expiring := rig.iap.expiring(t, 2*time.Second)
 			peer := rig.openDocument(t, expiring)
 			judged.Set(rig.iap.pastExpiry(t, expiring))
@@ -427,7 +432,9 @@ func iapDocumentEnd(t *testing.T) iapDocumentEnded {
 	ended := rig.documents.served(t)
 	long := rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute)))
 	judged.Set(rig.iap.pastExpiry(t, expiring))
-	next := driveHeartbeats(t, fake, opened.Add(rig.check), 1, rig.check, 2)
+	first := opened.Add(rig.check)
+	awaitArmedCountAt(t, fake, "both document sockets' first check", first, 2)
+	next := driveHeartbeats(t, fake, first, 1, rig.check, 1)
 	testwait.Receive(t, "the API's end of the request of the document socket whose upgrade's assertion expired", ended.Done())
 	if cause := context.Cause(ended); !errors.Is(cause, errCredentialExpired) {
 		t.Fatalf("the request of the document socket whose upgrade's assertion expired ended with %v, want the API's %v", cause, errCredentialExpired)

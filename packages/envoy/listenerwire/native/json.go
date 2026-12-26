@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"unicode/utf8"
 )
 
@@ -29,6 +30,21 @@ func CheckJSONText(raw []byte) error {
 		default:
 			i += 5
 		}
+	}
+	return nil
+}
+
+// CheckJSONMembers checks one complete UTF-8 JSON value, including escaped surrogates, and
+// refuses any object member named twice at any depth, including names written with escapes.
+func CheckJSONMembers(raw []byte) error {
+	if err := CheckJSONText(raw); err != nil {
+		return err
+	}
+	if !json.Valid(raw) {
+		return errors.New("not one complete JSON value")
+	}
+	if _, name, found := scanJSONValue(raw, skipJSONSpace(raw, 0)); found {
+		return fmt.Errorf("repeated member %s", name)
 	}
 	return nil
 }

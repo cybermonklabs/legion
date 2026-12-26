@@ -48,7 +48,6 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}})
 	assertEffects(t, pool, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-208", payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
-		{kind: record.OutboxKindIssueBranch, issue: "LEGION-208", payload: record.IssueBranch{Generation: 1}},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-208", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1,
 			Task: architectStart(t, pool, admission, "LEGION-208", ""), Entry: 1}},
 	})
@@ -62,7 +61,6 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 	assertWaiting(t, pool, []string{"LEGION-209"})
 	assertEffects(t, pool, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-208", payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
-		{kind: record.OutboxKindIssueBranch, issue: "LEGION-208", payload: record.IssueBranch{Generation: 1}},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-208", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1,
 			Task: architectStart(t, pool, admission, "LEGION-208", ""), Entry: 1}},
 	})
@@ -192,7 +190,6 @@ func TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead(t *testing
 	}
 	assertEffects(t, pool, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-NEXT", payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
-		{kind: record.OutboxKindIssueBranch, issue: "LEGION-NEXT", payload: record.IssueBranch{Generation: 1}},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-NEXT", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-NEXT", Role: claim.RoleArchitect, Generation: 1,
 			Task: architectStart(t, pool, admission, "LEGION-NEXT", ""), Entry: 1}},
 	})
@@ -218,7 +215,6 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	readmittedEffects := []effect{
 		{kind: record.OutboxKindDesignGatesPublish, issue: lingering.Key, payload: record.DesignGatesPublish{Issue: lingering.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: lingering.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
-		{kind: record.OutboxKindIssueBranch, issue: lingering.Key, payload: record.IssueBranch{Generation: 4}},
 		{kind: record.OutboxKindSupervise, issue: lingering.Key, payload: record.SuperviseRequest{Op: "start", Tree: lingering.Key, Role: claim.RoleArchitect, Generation: 4,
 			Task: architectStart(t, pool, admission, lingering.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: lingering.Key, Seq: 2}}},
 	}
@@ -261,12 +257,8 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-211", payload: record.DesignGatesPublish{Issue: "LEGION-211", Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-212", payload: record.DesignGatesPublish{Issue: "LEGION-212", Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
-		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
-		{kind: record.OutboxKindIssueBranch, issue: "LEGION-209", payload: record.IssueBranch{Generation: 1}},
-		{kind: record.OutboxKindIssueBranch, issue: "LEGION-211", payload: record.IssueBranch{Generation: 1}},
-		{kind: record.OutboxKindIssueBranch, issue: "LEGION-212", payload: record.IssueBranch{Generation: 1}},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-209", payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
 			Task: "Working copy: branch legion/LEGION-209.\nContinue mid-phase child. Issue: LEGION-209. Phase: testing. Resume the existing phase work.", PlanTask: "default", Agent: "step:3:default", Entry: 1, ResumeTask: true, NeedsSlot: true,
 			Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
@@ -300,10 +292,8 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
-		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
-		{kind: record.OutboxKindIssueBranch, issue: "LEGION-209", payload: record.IssueBranch{Generation: 1}},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-209", payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging,
 			Task: "Working copy: branch legion/LEGION-209.\nContinue merging child. Issue: LEGION-209. Phase: merging. Resume the existing phase work.", PlanTask: "default", Entry: 1, ResumeTask: true,
 			Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
@@ -348,10 +338,8 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
-		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
-		{kind: record.OutboxKindIssueBranch, issue: "LEGION-209", payload: record.IssueBranch{Generation: 1}},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-209", payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging,
 			Task: "Working copy: branch legion/LEGION-209.\nContinue awaiting child. Issue: LEGION-209. Phase: merging. Resume the existing phase work.", PlanTask: "default", Entry: 1, ResumeTask: true,
 			Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
@@ -444,19 +432,19 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 		{name: "a claim new to the run, its first task not yet confirmed", setup: func(s seed) { s.claim("ready", 0, 7) }, want: 0},
 		{name: "a live claim the close's suspend will still stop", setup: func(s seed) {
 			s.claim("working", 1, 0)
-			s.enqueue("suspend", 1)
+			s.enqueue("end_session", 1)
 		}, want: 1},
 		{name: "a live claim whose window start superseded the close's suspend", setup: func(s seed) {
-			s.claim("working", 1, s.enqueue("suspend", 1)+1)
+			s.claim("working", 1, s.enqueue("end_session", 1)+1)
 		}, want: 0},
 		{name: "a start queued before the close's suspend", setup: func(s seed) {
 			s.claim("working", 1, 0)
 			s.enqueue("start", 1)
-			s.enqueue("suspend", 1)
+			s.enqueue("end_session", 1)
 		}, want: 1},
 		{name: "a start queued after the close's suspend", setup: func(s seed) {
 			s.claim("working", 1, 0)
-			s.enqueue("suspend", 1)
+			s.enqueue("end_session", 1)
 			s.enqueue("start", 1)
 		}, want: 0},
 		{name: "a live claim with the ended linger's tree close still queued", setup: func(s seed) {
@@ -465,53 +453,37 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 		}, want: 0},
 		{name: "a live claim with only an earlier generation's suspend queued", setup: func(s seed) {
 			s.claim("working", 1, 0)
-			s.enqueue("suspend", 0)
+			s.enqueue("end_session", 0)
 		}, want: 0},
-		{name: "a suspended claim serving the generation", setup: func(s seed) { s.claim("suspended", 1, 7) }, want: 1},
+		{name: "a queued claim serving the generation", setup: func(s seed) { s.claim("queued", 1, 7) }, want: 1},
 		{name: "a failed claim serving the generation", setup: func(s seed) { s.claim("failed", 1, 7) }, want: 1},
-		{name: "a launch-uncertain claim holding the phase's task", setup: func(s seed) {
-			s.claim("launch_uncertain", 1, 7)
+		{name: "a launching claim holding the phase's task", setup: func(s seed) {
+			s.claim("launching", 1, 7)
 			s.pending(1, phase.Testing)
 		}, want: 0},
-		{name: "a launch-uncertain claim holding the phase's task confirmed", setup: func(s seed) {
-			s.claim("launch_uncertain", 1, 7)
-			s.confirmedPending(1, phase.Testing)
-		}, want: 1},
-		{name: "a launch-uncertain claim holding an earlier phase's task", setup: func(s seed) {
-			s.claim("launch_uncertain", 1, 7)
-			s.pending(1, phase.Implementing)
-		}, want: 1},
-		{name: "a claim holding the phase's task that the close's suspend will still stop", setup: func(s seed) {
-			s.claim("launch_uncertain", 1, 0)
+		{name: "a launching claim holding the phase's task that the close's end_session will still stop", setup: func(s seed) {
+			s.claim("launching", 1, 0)
 			s.pending(1, phase.Testing)
-			s.enqueue("suspend", 1)
+			s.enqueue("end_session", 1)
 		}, want: 1},
 		{name: "a failed claim holding the phase's task", setup: func(s seed) {
 			s.claim("failed", 1, 7)
 			s.pending(1, phase.Testing)
 		}, want: 1},
-		{name: "a retired claim holding the phase's task", setup: func(s seed) {
-			s.claim("retired", 1, 7)
-			s.pending(1, phase.Testing)
-		}, want: 1},
-		{name: "a suspended claim holding the phase's task", setup: func(s seed) {
-			s.claim("suspended", 1, 7)
-			s.pending(1, phase.Testing)
-		}, want: 1},
-		{name: "a queued claim holding the phase's task", setup: func(s seed) {
+		{name: "a queued claim on its kept session holding the phase's task", setup: func(s seed) {
 			s.claim("queued", 1, 7)
 			s.pending(1, phase.Testing)
 		}, want: 1},
 		{name: "another daemon's live claim on the same issue and role", setup: func(s seed) { s.otherClaim("working", 0) }, want: 1},
 		{name: "a live claim still in its old tree, a carried child's turn there not over", setup: func(s seed) { s.oldTreeClaim("working", 1, 7) }, want: 1},
-		{name: "a launch-uncertain claim still in its old tree holding the phase's task", setup: func(s seed) {
-			s.oldTreeClaim("launch_uncertain", 1, 7)
+		{name: "a launching claim still in its old tree holding the phase's task", setup: func(s seed) {
+			s.oldTreeClaim("launching", 1, 7)
 			s.pending(1, phase.Testing)
 		}, want: 1},
 		{name: "another daemon's claim beside this daemon's, with the close's suspend queued", setup: func(s seed) {
 			s.claim("working", 1, 0)
 			s.otherClaim("working", 0)
-			s.enqueue("suspend", 1)
+			s.enqueue("end_session", 1)
 		}, want: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -867,7 +839,7 @@ func TestReenteringAnOpenChildDoesNotSuspendItsLiveClaims(t *testing.T) {
 				Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "B"}, engine)
 
 			for _, effect := range effects(t, pool) {
-				if request, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == child && request.Op == "suspend" {
+				if request, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == child && request.Op == "end_session" {
 					t.Fatalf("outbox effect = %#v, want no suspension when the child remains in the workflow", request)
 				}
 			}
@@ -1017,8 +989,22 @@ func TestReconcileFillsRaisedCapInRankOrderAndIsIdempotent(t *testing.T) {
 	})
 	assertWaiting(t, pool, []string{"LEGION-C"})
 	firstEffects := effects(t, pool)
-	if len(firstEffects) != 6 {
-		t.Fatalf("effects after raised-cap reconcile = %#v, want two status, two issue_branch and two supervise rows", firstEffects)
+	wantOrder := []struct {
+		issue string
+		kind  record.OutboxKind
+	}{
+		{"LEGION-A", record.OutboxKindDispatchStatus},
+		{"LEGION-A", record.OutboxKindSupervise},
+		{"LEGION-B", record.OutboxKindDispatchStatus},
+		{"LEGION-B", record.OutboxKindSupervise},
+	}
+	if len(firstEffects) != len(wantOrder) {
+		t.Fatalf("effects after raised-cap reconcile = %#v, want %#v in order", firstEffects, wantOrder)
+	}
+	for i, want := range wantOrder {
+		if got := firstEffects[i]; got.issue != want.issue || got.kind != want.kind {
+			t.Fatalf("effect %d after raised-cap reconcile = %#v, want %s for %s", i+1, got, want.kind, want.issue)
+		}
 	}
 
 	reconcile(t, pool, admission, summaries)

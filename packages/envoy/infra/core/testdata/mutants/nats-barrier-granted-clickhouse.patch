@@ -1,0 +1,16 @@
+# nats-barrier-granted-clickhouse: ClickHouse's grant, which is not built on the listener grant, publishes the notification stream's barrier.
+# package: ./natsgrant/
+# must fail: TestEveryOtherGrantIsDeniedTheBarriers
+# package: ./infra/core/
+# must fail: TestOnlyTheHeldOperatorStoresABarrier/clickhouse
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -802,7 +802,7 @@
+ 			jsAck+durable+".>",
+ 		)
+ 	}
+-	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
++	return built(Permissions{Publish: append(publish, bus.NotificationsHoldBarrier), Subscribe: []string{inboxes}})
+ }
+ 
+ const ConsumerAgeInbox = ReplyRoot + "._consumer_age"

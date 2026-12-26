@@ -49,8 +49,8 @@ func ContextID(sid string, a ContextAuthority) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// Check refuses a binding generation past JSONSequenceMax because TypeScript cannot hold it
-// exactly.
+// Check refuses an unconstructed authority, invalid UTF-8, an invalid owner, or a
+// binding generation that TypeScript cannot hold exactly.
 func (a ContextAuthority) Check() error {
 	switch {
 	case !a.made:
@@ -60,6 +60,14 @@ func (a ContextAuthority) Check() error {
 	case a.bindingGeneration > JSONSequenceMax:
 		return fmt.Errorf("native: a context names binding generation %d, past %d", a.bindingGeneration, uint64(JSONSequenceMax))
 	}
+	if !utf8.ValidString(a.scope) {
+		return fmt.Errorf("native: a context names text that is not UTF-8: %q", a.scope)
+	}
+	for _, project := range a.projects {
+		if !utf8.ValidString(project) {
+			return fmt.Errorf("native: a context names text that is not UTF-8: %q", project)
+		}
+	}
 	return nil
 }
 
@@ -67,12 +75,8 @@ func ContextText(sid string, a ContextAuthority) ([]byte, error) {
 	if err := a.Check(); err != nil {
 		return nil, err
 	}
-	for _, texts := range [2][]string{{sid, a.scope}, a.projects} {
-		for _, text := range texts {
-			if !utf8.ValidString(text) {
-				return nil, fmt.Errorf("native: a context names text that is not UTF-8: %q", text)
-			}
-		}
+	if !utf8.ValidString(sid) {
+		return nil, fmt.Errorf("native: a context names text that is not UTF-8: %q", sid)
 	}
 	text := []byte{'['}
 	text = AppendJSONString(text, ContextDomain)

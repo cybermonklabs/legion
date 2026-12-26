@@ -184,6 +184,16 @@ func (h *bucketHold) writing(ctx context.Context, subject string) {
 
 func (h *bucketHold) end() { h.ended.Do(func() { close(h.release) }) }
 
+// holdHooks are the hooks of a replica on member whose attempt hold holds across writerHold: the
+// hold at BucketWriting, and sending connections dialled straight to member, which no proxy carries
+// and writerHold does not cut. A replica whose last sending connection ends serves nothing, which
+// ends the context of each request it holds: with its sending connection cut, the held attempt
+// would end at the cut, before the restore, and answer while its answering connection reconnects,
+// which drops the answer.
+func holdHooks(r *rig, member int, hold *bucketHold) catchup.Hooks {
+	return catchup.Hooks{BucketWriting: hold.writing, SendingURLs: []string{r.cluster.Servers[member].URL()}}
+}
+
 // holdRun is one run of case (25k) on one replica: a context registered with alphaTopic, whose
 // confirmation has landed and is the bucket's last write, and an attempt on it held at one append.
 type holdRun struct {
@@ -209,7 +219,7 @@ func newHoldRun(t *testing.T) *holdRun {
 	r := newRig(t, rigConfig{})
 	logs := &logtest.Recorder{}
 	hold := newBucketHold()
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing}, logger: slog.New(logs)})
+	a := r.start("a", 0, replicaConfig{hooks: holdHooks(r, 0, hold), logger: slog.New(logs)})
 	t.Cleanup(hold.end)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
@@ -377,29 +387,10 @@ func refusedAfterTheHold(t *testing.T, what, word string, got asked[[]byte]) {
 
 // A writer hold and restore of envoy_context_records while an attempt holds one append on the
 // replica's pinned connection lands nothing the attempt held (case 25k): the hold falls between a
-// registration's step 2 read and its commit, between a follow's step 2 read and its commit, between a
-// catchup-retirements request's head read and its commit, before a store of a follow's step 1, and
-// before a store of a part request of a follow in parts. The restore ends one revision below the head
-// the attempt read and writes its loss mark at the reused revision, where the held append, sent on
-// any connection that outlived the hold, would land. The catchup-retirements request, delivered
-// again, commits a retirement over the loss mark that keeps it.
+// registration's step 2 read and its commit, and between a follow's step 2 read and its commit. The
+// restore ends one revision below the head the attempt read and writes its loss mark at the reused
+// revision, where the held append, sent on any connection that outlived the hold, would land.
 func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
-	text, err := listenerwire.EncodeCatchupTopicText(betaTopic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	digest, err := native.TopicDigest(betaTopic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	betaKey := func(c *contextClient) string {
-		subject, err := native.ContextTopicKeySubject(c.sid, c.ctx, digest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return subject
-	}
-
 	t.Run("a registration's step 2", func(t *testing.T) {
 		h := newHoldRun(t)
 		h.arm(catchuptest.HeadKey(t, h.c.sid, h.c.ctx))
@@ -430,27 +421,56 @@ func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
 		refusedAfterTheHold(t, "the follow's next attempt", native.ContextRefusalUnknown, testwait.Receive(t, "the next attempt's answer", askRawAsync(h.c, listenerwire.CatchupVerbFollow, encode(t, request))))
 		h.next()
 	})
+}
 
-	t.Run("a catchup-retirements request", func(t *testing.T) {
-		h := newHoldRun(t)
-		h.arm(catchuptest.HeadKey(t, h.c.sid, h.c.ctx))
-		request := listenerwire.CatchupOwnerRetirementRequest{SessionID: h.c.sid, ContextID: h.c.ctx, Term: 1, Revision: h.head.Revision}
-		seq := h.r.writer.OwnerRetirementRequest(0, encode(t, request))
-		h.writerHold()
-		consumer, err := h.r.js.Consumer(testnats.Context(t), bus.Stream, topology.CatchupRetirementsDurable)
+// A writer hold and restore of envoy_context_records while a catchup-retirements request holds its
+// commit on the replica's pinned connection lands nothing the request held (case 25k): the hold
+// falls between the request's head read and its commit. The restore ends one revision below the
+// head the request read and writes its loss mark at the reused revision, where the held commit,
+// sent on any connection that outlived the hold, would land. The request, delivered again, commits
+// a retirement over the loss mark that keeps it.
+func TestAWriterHoldOnThePinnedConnectionLandsNoHeldRetirement(t *testing.T) {
+	h := newHoldRun(t)
+	h.arm(catchuptest.HeadKey(t, h.c.sid, h.c.ctx))
+	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: h.c.sid, ContextID: h.c.ctx, Term: 1, Revision: h.head.Revision}
+	seq := h.r.writer.OwnerRetirementRequest(0, encode(t, request))
+	h.writerHold()
+	consumer, err := h.r.js.Consumer(testnats.Context(t), bus.Stream, topology.CatchupRetirementsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the redelivered retirement to be acknowledged", func() (uint64, bool) {
+		info, err := consumer.Info(testnats.Context(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		testwait.Until(t, "the redelivered retirement to be acknowledged", func() (uint64, bool) {
-			info, err := consumer.Info(testnats.Context(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return info.AckFloor.Stream, info.AckFloor.Stream >= seq
-		})
-		h.ended(1, true)
-		h.next()
+		return info.AckFloor.Stream, info.AckFloor.Stream >= seq
 	})
+	h.ended(1, true)
+	h.next()
+}
+
+// A writer hold and restore of envoy_context_records while an attempt holds one append on the
+// replica's pinned connection lands nothing the attempt held (case 25k): the hold falls before a
+// store of a follow's step 1, and before a store of a part request of a follow in parts. The
+// restore ends one revision below the head the attempt read and writes its loss mark at the reused
+// revision, where the held append, sent on any connection that outlived the hold, would land.
+func TestAWriterHoldOnThePinnedConnectionLandsNoHeldStore(t *testing.T) {
+	text, err := listenerwire.EncodeCatchupTopicText(betaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := native.TopicDigest(betaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	betaKey := func(c *contextClient) string {
+		subject, err := native.ContextTopicKeySubject(c.sid, c.ctx, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return subject
+	}
 
 	t.Run("a store of a follow's step 1", func(t *testing.T) {
 		h := newHoldRun(t)
@@ -519,7 +539,7 @@ func readerHold(t *testing.T, build func(t *testing.T, r *rig, c *contextClient)
 	r := newRig(t, rigConfig{})
 	logs := &logtest.Recorder{}
 	hold := newBucketHold()
-	hooks := catchup.Hooks{BucketWriting: hold.writing}
+	hooks := holdHooks(r, 0, hold)
 	parked := parkFollower(t, &hooks)
 	a := r.start("a", 0, replicaConfig{hooks: hooks, logger: slog.New(logs)})
 	parked()
@@ -539,9 +559,7 @@ func readerHold(t *testing.T, build func(t *testing.T, r *rig, c *contextClient)
 // connection. The bucket's new epoch has sourced nothing yet, so the next tail check meets a
 // wildcard with no current-epoch record, answers unavailable and puts its replica's sync; once that
 // sync lands, the tail check after it proves the lost head by the sync's record, classifies the lost
-// head on the replica's next pinned connection and answers the unknown challenge. A merged read and
-// a stored read on (24d)'s state, each held at its witness record's append, keep the loss mark the
-// same way, and after those tail checks the next read of each kind is refused unknown.
+// head on the replica's next pinned connection and answers the unknown challenge.
 func TestAReaderHeldBeforeItsWriteKeepsTheLossMark(t *testing.T) {
 	t.Run("tail check", func(t *testing.T) {
 		h := readerHold(t, func(t *testing.T, r *rig, c *contextClient) { unconfirmedRegistration(t, r, c) })
@@ -565,6 +583,16 @@ func TestAReaderHeldBeforeItsWriteKeepsTheLossMark(t *testing.T) {
 		tailChallenge(t, "the next tail check over the lost head", native.ContextChallengeUnknown, h.c.tailCheck())
 		h.next()
 	})
+}
+
+// A merged read and a stored read on (24d)'s state, each held at its witness record's append on
+// the replica's pinned connection across a writer hold, keep the loss mark as a held tail check does
+// (case 25k): the held read is refused unavailable, the head keeps its loss mark, the held subject
+// never crosses the reconnecting proxy and every read of the bucket's stream and
+// ENVOY_NOTIFICATIONS goes on the pinned connection; the next tail check answers unavailable before
+// its replica's sync lands and the unknown challenge after it, and the next read of each kind is
+// refused unknown.
+func TestAReadHeldBeforeItsWitnessWriteKeepsTheLossMark(t *testing.T) {
 	for i, name := range []string{"merged-view witness", "stored-read witness"} {
 		t.Run(name, func(t *testing.T) {
 			h := readerHold(t, func(t *testing.T, r *rig, c *contextClient) { testWrittenResolution(t, r, "24d") })

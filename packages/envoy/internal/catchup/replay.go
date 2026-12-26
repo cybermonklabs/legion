@@ -2,7 +2,9 @@ package catchup
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -10,17 +12,17 @@ import (
 )
 
 // serveReplay is the operator's replay, envoy.catchup.v1.replay.operator.<identity>, which the
-// session export does not cover, so only a store-account identity whose grant names that subject
+// session export does not cover, so only an identity whose grant names that subject
 // reaches it. It reads the request's context's own mailbox from just after after_seq to a captured
 // tail through the catch-up reader, on one of this replica's readers (replay), and publishes each
 // item as a catch-up frame of the replay's request id on the context's live subject, marked with
 // listenerwire.CatchupReplayHeader naming the operator identity of the subject, so the library gives
 // it to its host as a replay. It reads and writes no position, record or queued request, and
 // reports no gap, since the operator named the sequence. Once its frames are flushed to the server
-// it is answered the read's result: the identity and tail it captured with the service's time, its
-// last frame, and bound_ended when the read reached the read bound D first. A subject that names no
-// operator identity is refused bad_request; a replica with no free reader, and a read that fails,
-// answer unavailable.
+// it is answered the read's identity and time, the newest item it found in that mailbox bounded by
+// its start and captured stream tail, its last frame, and whether the read bound D ended it. A
+// subject that names no operator identity is refused bad_request; a replica with no free reader,
+// and a read that fails, answer unavailable.
 func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupReplayRequest) (listenerwire.CatchupReplayAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupReplayAnswer, bool) {
 		return listenerwire.CatchupReplayAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -39,7 +41,7 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 	s.activeReaders.Add(1)
 	defer s.activeReaders.Add(-1)
 	var opened []*bus.Reader
-	readCtx, cancel := context.WithTimeout(ctx, s.settings.ReadBound)
+	readCtx, cancel := context.WithTimeout(askingAgain(ctx), s.settings.ReadBound)
 	result, err := s.replay(readCtx, request, operator, &opened)
 	cancel()
 	s.closeReaders(ctx, opened)
@@ -47,9 +49,9 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 		s.logger.Warn("catch-up answered a replay unavailable: its read failed", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "error", err)
 		return refuse(unavailableRefusal())
 	}
-	flushCtx, cancel := context.WithTimeout(ctx, requestWait)
+	flushCtx, cancel := flushContext(ctx, time.Now().Add(requestWait))
 	defer cancel()
-	if err := s.store.Flush(flushCtx); err != nil {
+	if err := s.flushSending(flushCtx); err != nil {
 		s.logger.Warn("catch-up could not confirm a replay's frames before its answer", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "error", err)
 	}
 	s.logger.Info("catch-up replayed a context's mailbox to the operator", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "after_seq", request.AfterSeq, "last_frame_seq", result.LastFrameSeq)
@@ -77,6 +79,9 @@ func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplay
 		if err != nil {
 			return listenerwire.CatchupFramesResult{}, err
 		}
+		if after > taken.tail {
+			return listenerwire.CatchupFramesResult{}, fmt.Errorf("captured mailbox tail %d is below replay start %d", taken.tail, after)
+		}
 		sent, again, err := s.sendUnderIdentity(ctx, framing{
 			request: listenerwire.CatchupQueuedRequest{
 				SessionID: request.SessionID,
@@ -98,7 +103,7 @@ func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplay
 		}
 		return listenerwire.CatchupFramesResult{
 			MailboxStreamID: taken.identity,
-			TailSeq:         taken.tail,
+			TailSeq:         sent.tail,
 			TailAt:          taken.at,
 			LastFrameSeq:    sent.last,
 			BoundEnded:      sent.boundEnded,

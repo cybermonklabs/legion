@@ -82,6 +82,7 @@ export interface MarginSheetModel {
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
     issueError: boolean;
+    issueFetching: boolean;
     owner: MarginOwner | undefined;
     issuePending: boolean;
     keptDrafts: readonly AwayDraft[];
@@ -117,6 +118,7 @@ export interface MarginSheetModel {
     closedByReader: (dialog: MarginDialog) => boolean;
     closeThread: () => void;
     expanded: boolean;
+    reach: () => void;
     replySending: boolean;
     thread: Thread | undefined;
     toggle: (expanded?: boolean) => void;
@@ -135,6 +137,7 @@ const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
 
 interface MarginSheetProps {
   collapsed?: boolean;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   desktopControl?: ReactNode;
   drawer?: boolean;
   model: MarginSheetModel;
@@ -161,6 +164,7 @@ export function MarginSheet({
       marginRef,
       isClosed,
       issueError,
+      issueFetching,
       owner,
       issuePending,
       keptDrafts,
@@ -272,6 +276,7 @@ export function MarginSheet({
       {sheet.expanded && compactSheet ? (
         <div
           aria-hidden="true"
+          // biome-ignore lint/plugin: a numeric layer; the shared design's migration replaces it
           className={`fixed inset-0 z-[9] ${backdrop50}`}
           onClick={() => sheet.toggle(false)}
         />
@@ -282,8 +287,10 @@ export function MarginSheet({
         aria-modal={sheet.expanded && compactSheet ? true : undefined}
         className={
           drawer
-            ? "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8"
-            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_var(--color-sheet-shadow)] ${card} ${
+            ? // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
+              "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8"
+            : // biome-ignore lint/plugin: numeric layers; the shared design's migration replaces them
+              `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_var(--color-sheet-shadow)] ${card} ${
                 owner === undefined
                   ? "hidden"
                   : sheet.expanded
@@ -295,6 +302,9 @@ export function MarginSheet({
         data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
+        onFocusCapture={sheet.reach}
+        onPointerDownCapture={sheet.reach}
+        onWheelCapture={sheet.reach}
         ref={(element) => {
           dialog.containerRef.current = element;
           marginRef.current = element;
@@ -307,6 +317,7 @@ export function MarginSheet({
               aria-hidden="true"
               className={`mx-auto mb-1 h-1 w-10 rounded-full ${dragHandleBg}`}
             />
+            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
             <button
               aria-expanded={sheet.expanded}
               aria-label={reviewToggleLabel}
@@ -345,6 +356,7 @@ export function MarginSheet({
           {covered ? null : (
             <>
               <div className={`flex items-center justify-between border-b ${borderDefault}`}>
+                {/* biome-ignore lint/plugin: a native tab list; the shared design's migration replaces it */}
                 <div className="flex" role="tablist">
                   {(owner?.kind === "document"
                     ? (["comments"] as MarginTab[])
@@ -352,6 +364,7 @@ export function MarginSheet({
                       ? (["comments", "pinned"] as MarginTab[])
                       : []
                   ).map((name) => (
+                    // biome-ignore lint/plugin: a native tab button; the shared design's migration replaces it
                     <button
                       aria-selected={tab.value === name}
                       className={
@@ -386,6 +399,8 @@ export function MarginSheet({
                   <QueryError
                     message="Could not load this issue's margin."
                     onRetry={actions.onRetryIssue}
+                    retryLabel={issueFetching ? "Retrying…" : "Retry"}
+                    retrying={issueFetching}
                   />
                 </div>
               ) : null}
@@ -403,6 +418,7 @@ export function MarginSheet({
                   className={`mt-3 flex items-center justify-between gap-2 text-sm ${textMutedOnSurface}`}
                 >
                   <span>References for this block</span>
+                  {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
                   <button
                     className={`min-h-11 font-medium ${textPrimaryOnSurface}`}
                     onClick={filter.clear}
@@ -495,14 +511,17 @@ export function MarginSheet({
         phoneThread !== undefined &&
         owner !== undefined &&
         visibleArtifact !== undefined ? (
+          // biome-ignore lint/plugin: a native dialog section; the shared design's migration replaces it
           <section
             aria-label="Thread"
             aria-modal="true"
+            // biome-ignore lint/plugin: a numeric layer; the shared design's migration replaces it
             className={`fixed inset-0 z-20 flex flex-col ${card}`}
             role="dialog"
             ref={threadDialog.containerRef}
           >
             <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
+              {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
               <button
                 className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
                 disabled={sheet.replySending}
@@ -517,6 +536,7 @@ export function MarginSheet({
               <ThreadCard
                 actionFailure={actionFailure?.id === phoneThread.key ? actionFailure : undefined}
                 artifactSlug={visibleArtifact.slug}
+                // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
                 className="min-h-full pb-32"
                 composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
                 expanded

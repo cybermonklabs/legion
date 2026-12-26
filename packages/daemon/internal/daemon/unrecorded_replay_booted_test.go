@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha1"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -30,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -44,23 +47,26 @@ var replayNumbers atomic.Int64
 func init() { replayNumbers.Store(9065000) }
 
 type replayBoot struct {
-	t                    *testing.T
-	cfg                  config.Config
-	pool                 *store.Pool
-	board                *liveDispatch
-	js                   jetstream.JetStream
-	logs                 *syncBuffer
-	rt                   *fake.Runtime
-	built                *built
-	d                    *daemon
-	gh                   *replayGitHub
-	project              string
-	mu                   sync.Mutex
-	rows                 []*replayRow
-	shownLinks           map[string][]string
-	heldReads            map[string]string
-	apply                func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error)
-	logged               bool
+	t       *testing.T
+	cfg     config.Config
+	pool    *store.Pool
+	board   *liveDispatch
+	js      jetstream.JetStream
+	logs    *syncBuffer
+	rt      *fake.Runtime
+	built   *built
+	d       *daemon
+	gh      *replayGitHub
+	project string
+	mu      sync.Mutex
+	rows    []*replayRow
+
+	shownLinks map[string][]string
+
+	heldReads map[string]string
+	apply     func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error)
+	logged    bool
+
 	bootTook, secondBoot time.Duration
 }
 
@@ -181,11 +187,12 @@ type replayRow struct {
 	agent              *replayAgent
 	other              int
 	otherPull          *replayPull
-	run                *testing.T
-	startedAt          time.Time
-	took               time.Duration
-	onApplied          func(name string)
-	started            map[string]int
+
+	run       *testing.T
+	startedAt time.Time
+	took      time.Duration
+	onApplied func(name string)
+	started   map[string]int
 }
 
 func (r *replayRow) starts(eventID string) int {
@@ -331,20 +338,11 @@ func replaySHA(key, what string) string {
 func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Helper()
 	before := b.bootMarks()
-	b.gh.booting()
+	reads := len(loggedMessages(b.t, b.logs.String(), "boot_read_summary"))
 	started := b.start(tune)
 	testwait.WithinPolling(b.t, bootedReplayWait, 10*time.Millisecond, "the boot fact of this boot", func() bool { return b.bootMarks() > before })
-	b.mu.Lock()
-	rows := slices.Clone(b.rows)
-	b.mu.Unlock()
-	testwait.Until(b.t, "GitHub's answer to a list or a read by number of every row's pull requests (startRead)", func() ([]string, bool) {
-		var unread []string
-		for _, r := range rows {
-			if !r.startRead() {
-				unread = append(unread, r.key)
-			}
-		}
-		return unread, len(unread) == 0
+	testwait.WithinPolling(b.t, bootedReplayWait, 10*time.Millisecond, "completion of the startup reads", func() bool {
+		return len(loggedMessages(b.t, b.logs.String(), "boot_read_summary")) > reads
 	})
 	took := time.Since(started)
 	if b.bootTook == 0 {
@@ -353,6 +351,60 @@ func (b *replayBoot) boot(tune func(*overrides)) {
 		b.secondBoot = took
 	}
 	b.t.Logf("booted the daemon of %d rows in %s", len(b.rows), took.Round(time.Millisecond))
+}
+
+func TestAStartupPastTheGitHubConsumerGapReadsACurrentPullRequest(t *testing.T) {
+	t.Parallel()
+	b := newReplayBoot(t)
+	r := b.row(replayRowSpec{name: "github-gap", at: phase.Testing})
+	if err := store.Transact(t.Context(), b.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: r.key, Repo: r.repo, Number: r.number,
+			Branch: r.branch, Base: "main", HeadSHA: r.head, State: record.PullRequestOpen,
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, Failing: []string{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.pull.open()
+	r.pull.moveTold(r.moved)
+	b.boot(nil)
+	if got := r.record(); got.Head != "moved" {
+		t.Fatalf("a new GitHub durable left #%d at %q, want the head the startup read found", r.number, got.Head)
+	}
+	b.stop()
+	r.pull.moveTold(r.live)
+	b.boot(nil)
+	if got := r.record(); got.Head != "moved" {
+		t.Fatalf("normal restart with the existing durable read #%d at %q, want it left at moved", r.number, got.Head)
+	}
+
+	b.stop()
+	ctx := t.Context()
+	const stream = "ENVOY_NOTIFICATIONS"
+	durable := "legion-go-" + b.cfg.Project + "-github"
+	consumer, err := b.js.Consumer(ctx, stream, durable)
+	if err != nil {
+		t.Fatalf("find the GitHub durable left by the daemon: %v", err)
+	}
+	if _, err := b.js.Publish(ctx, "notifications.test.retained", []byte("retained")); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := b.js.Stream(ctx, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := retained.CachedInfo().State.FirstTime.Add(-100 * time.Hour)
+	if _, err := b.pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 1, $2)
+		on conflict (consumer) do update set stream_time = excluded.stream_time`, durable, old); err != nil {
+		t.Fatal(err)
+	}
+	b.boot(nil)
+	after, err := b.js.Consumer(ctx, stream, durable)
+	if err != nil || !after.CachedInfo().Created.Equal(consumer.CachedInfo().Created) {
+		t.Fatalf("startup did not keep the original GitHub durable: %v", err)
+	}
+	if got := r.record(); got.Head != "live" {
+		t.Fatalf("the existing durable had a position older than the retained stream, but startup left #%d at %q; want live", r.number, got.Head)
+	}
 }
 
 func (b *replayBoot) bootUnwaited(tune func(*overrides)) {
@@ -755,7 +807,6 @@ type replayRecord struct {
 	ReviewSeen      int64
 	Decision        string
 	MergeQueueReads int
-	MergeForwards   int
 	Kept            []string
 	row             string
 }
@@ -799,7 +850,6 @@ func (r *replayRow) record() replayRecord {
 		t.Fatalf("read %s's decision: %v", r.key, err)
 	}
 	rec.MergeQueueReads = outboxWrites(t, r.b.pool, r.key, record.OutboxKindMergeQueueRead)
-	rec.MergeForwards = outboxWrites(t, r.b.pool, r.key, record.OutboxKindMergeForward)
 	rec.Kept = r.kept()
 	if pr != nil {
 		whole, _ := json.Marshal(pr)
@@ -868,19 +918,22 @@ type replayGitHub struct {
 }
 
 type replayPull struct {
-	gh                         *replayGitHub
-	number                     int
-	repo                       string
-	spelled                    string
-	branch                     string
-	listed                     bool
-	published, told            replayPullState
+	gh      *replayGitHub
+	number  int
+	repo    string
+	spelled string
+	branch  string
+
+	listed bool
+
+	published, told replayPullState
+
 	permissionStatus           int
 	bodyReads, permissionReads int
 	asked                      time.Time
-	armed                      bool
-	readRelease                <-chan struct{}
-	readSinceBoot              bool
+
+	armed       bool
+	readRelease <-chan struct{}
 }
 
 type replayPullState struct {
@@ -917,20 +970,6 @@ func (p *replayPull) open() {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	p.listed = true
-}
-
-func (g *replayGitHub) booting() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, p := range g.pulls {
-		p.readSinceBoot = false
-	}
-}
-
-func (r *replayRow) startRead() bool {
-	r.b.gh.mu.Lock()
-	defer r.b.gh.mu.Unlock()
-	return r.pull.readSinceBoot || r.otherPull != nil && r.otherPull.readSinceBoot
 }
 
 func (p *replayPull) arm() {
@@ -1096,6 +1135,7 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	case req.Method != http.MethodGet:
 		g.miss(w, req)
 	case len(tail) == 0:
+
 		spelled := repo
 		for _, p := range pulls {
 			spelled = p.spelled
@@ -1105,8 +1145,6 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 		write(map[string]any{"full_name": spelled, "name": name, "default_branch": "main", "owner": map[string]string{"login": owner}})
 	case len(tail) == 2 && tail[0] == "branches":
 		write(map[string]any{"name": tail[1], "protected": false, "commit": map[string]string{"sha": liveBaseSHAOf(repo)}})
-	case len(tail) == 3 && tail[0] == "rules" && tail[1] == "branches":
-		write([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]string{"context": "pr-checks-result"}}}}})
 	case len(tail) >= 3 && tail[0] == "git" && tail[1] == "ref" && tail[2] == "heads":
 		branch := strings.Join(tail[3:], "/")
 		sha := liveBaseSHAOf(repo)
@@ -1133,9 +1171,7 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	case len(tail) >= 2 && tail[0] == "pulls":
 		number, err := strconv.Atoi(tail[1])
 		p := pulls[number]
-		if p != nil && len(tail) == 2 {
-			p.readSinceBoot = true
-		}
+
 		review := len(tail) == 4 && tail[2] == "reviews"
 		if err != nil || p == nil || (!p.listed && !review) {
 			g.miss(w, req)
@@ -1192,7 +1228,6 @@ func (g *replayGitHub) list(w http.ResponseWriter, req *http.Request, pulls map[
 	slices.Sort(numbers)
 	for _, number := range numbers {
 		p := pulls[number]
-		p.readSinceBoot = true
 		if !p.listed || p.branch != branch {
 			continue
 		}
@@ -1304,9 +1339,97 @@ func (r *replayRow) seedOther() {
 }
 
 type replayAgent struct {
-	*cutoverAgent
+	*streamAgent
 	session string
 	secret  string
+}
+
+type streamAgent struct {
+	conn   net.Conn
+	lines  *bufio.Reader
+	mu     sync.Mutex
+	writer *shimwire.Writer
+	tasks  []string
+}
+
+func dialStreamAgent(t *testing.T, address, bootToken string) *streamAgent {
+	t.Helper()
+	network, socket := "tcp", strings.TrimPrefix(address, "tcp://")
+	if path, isUnix := strings.CutPrefix(address, "unix://"); isUnix {
+		network, socket = "unix", path
+	}
+	conn, err := net.Dial(network, socket)
+	if err != nil {
+		t.Fatalf("dial the worker stream %s: %v", address, err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	a := &streamAgent{conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn)}
+	a.send(shimwire.Hello2{BootToken: bootToken})
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
+	}
+	line, err := a.lines.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read the daemon's answer to the hello: %v", err)
+	}
+	frame, err := shimwire.Decode(line)
+	if err != nil || frame.FrameType() != shimwire.TypeHelloAck {
+		t.Fatalf("the daemon answered the hello with %q (%v), want hello_ack", line, err)
+	}
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatalf("clear the read deadline: %v", err)
+	}
+	go a.serve()
+	return a
+}
+
+func (a *streamAgent) serve() {
+	for {
+		line, err := a.lines.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			continue
+		}
+		switch f := frame.(type) {
+		case shimwire.NegotiateProtocol:
+			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			streaming := false
+			data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+			if err != nil {
+				return
+			}
+			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+		case shimwire.Prompt:
+			if !(supervise.Delivery{ID: f.DeliveryID}).Relaunch() {
+				a.mu.Lock()
+				a.tasks = append(a.tasks, f.Message)
+				a.mu.Unlock()
+			}
+			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
+			a.send(shimwire.AgentStart{})
+			a.send(shimwire.AgentEnd{})
+			a.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
+		case shimwire.Shutdown:
+			_ = a.conn.Close()
+			return
+		}
+	}
+}
+
+func (a *streamAgent) send(frame shimwire.Frame) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_ = a.writer.WriteFrame(frame)
+}
+
+func (a *streamAgent) told() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.tasks)
 }
 
 func (r *replayRow) connectImplementer() {
@@ -1324,13 +1447,14 @@ func (r *replayRow) connectImplementer() {
 	r.b.built.mu.Lock()
 	address := r.b.built.address
 	r.b.built.mu.Unlock()
-	agent := dialCutoverAgent(t, address, launch.BootToken, nil)
+	agent := dialStreamAgent(t, address, launch.BootToken)
 	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the hello of "+r.key+"'s implementer to reach its machine", func() bool {
-		return r.b.d.claim(r.implementer).State == string(supervise.StateShimConnected)
+		return claimHeldIn(r.b.d.claim(r.implementer), supervise.StateShimConnected, r.b.d.stored(r.implementer))
 	})
 	held := r.b.d.claim(r.implementer)
 	session := held.Session
 	if session == "" {
+
 		session = "ses_impl_" + r.key
 	}
 	status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{BootToken: launch.BootToken, SessionID: session,
@@ -1346,7 +1470,7 @@ func (r *replayRow) connectImplementer() {
 		Secret: registered.Secret, Generation: registered.Generation}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s's implementer = %d %s", r.key, status, body)
 	}
-	r.agent = &replayAgent{cutoverAgent: agent, session: session, secret: registered.Secret}
+	r.agent = &replayAgent{streamAgent: agent, session: session, secret: registered.Secret}
 	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, r.key+"'s implementer to hold its implementing task", func() bool {
 		return len(agent.told()) > 0
 	})

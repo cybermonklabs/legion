@@ -17,7 +17,7 @@ import {
   useOwnerCaseRig,
 } from "./owner-cases-rig-fixtures";
 import { StagedCase } from "./rebuild-case";
-import { OWNER_CASES } from "./run-names";
+import { OWNER_CASES } from "./run-names/run-names";
 import { sha256 } from "./scored-run-fixtures";
 import { LaunchRequest } from "./scored-runs-contracts";
 import { rowWithLimit, SCRIPT_RUN } from "./test-limit";
@@ -290,6 +290,7 @@ describe("owner_cases_session", () => {
         "owner_cases_world",
         "batch_pg_url",
         "owner_cases_task",
+        "run_deadline",
         "owner_cases_session"
       ),
       "root=$1 here=$2 work=$3 R=$4 maps=$3/maps P=$3/profile co=$1 services_env=$5 profile=skills",

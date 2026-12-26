@@ -96,6 +96,18 @@ const (
 	RoleCopyMsgIDPrefix = "role-copy:"
 )
 
+// FanoutMaxPartitions is the largest partition count fan-out runs, above the 128 at which its
+// benchmark stops: a readiness entry whose partitions is above it, or whose owner_phases holds more
+// than FanoutMaxPartitions + 1 entries, the router's slot among them, shows no ownership.
+// Generated from FANOUT_MAX_PARTITIONS.
+const FanoutMaxPartitions = 256
+
+// The fan-out series that catch-up's alert rules read.
+const (
+	FanoutHoldSecondsSeries   = "envoy_fanout_hold_seconds"
+	FanoutHoldOldestAgeSeries = "envoy_fanout_hold_oldest_age_seconds"
+)
+
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
 // Generated from SESSION_CONTEXTS_SEPARATOR.
 const SessionContextsSeparator = ","
@@ -154,7 +166,7 @@ var (
 // (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
-// 83,154 bytes under its 4,608-byte header block, its subject not counted.
+// 83,183 bytes under its 4,608-byte header block, its subject not counted.
 // RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least
 // byte bound of an ordered role catch-up request.
 const (
@@ -172,12 +184,12 @@ const (
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
-	RoleServiceFrameMaxBytes           = 102386
+	RoleServiceFrameMaxBytes           = 102415
 	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
 	StoredReadMaxWaitMs                = 30000
-	NotificationsSourceLimitMinBytes   = 87762
+	NotificationsSourceLimitMinBytes   = 87791
 	MailboxPredecessorTimeMaxMs        = 9223372036854
 )
 
@@ -226,6 +238,7 @@ const (
 	ContextRefusalAuthorityMismatch = "authority_mismatch"
 	ContextRefusalRetired           = "retired"
 	ContextRefusalUnknown           = "unknown"
+	ContextRefusalRegistrationMoved = "registration_moved"
 	ContextChallengeRetired         = "retired"
 	ContextChallengeUnknown         = "unknown"
 	ContextPartTopicText            = "topic_text"
@@ -234,7 +247,7 @@ const (
 
 var (
 	contextChangeKinds      = []string{ContextChangeRegistration, ContextChangeFollow, ContextChangeUnfollow, ContextChangeRetirement}
-	contextRefusals         = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown}
+	contextRefusals         = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown, ContextRefusalRegistrationMoved}
 	contextChallengeReasons = []string{ContextChallengeRetired, ContextChallengeUnknown}
 	contextPartKinds        = []string{ContextPartTopicText, ContextPartStagedAuthorityPart}
 )
@@ -246,7 +259,7 @@ const (
 	ContextBindingMaxBytes      = 517
 	ContextChallengeMaxBytes    = 632
 	ContextPartRequestMaxBytes  = 524288
-	ContextManifestMaxBytes     = 43144
+	ContextManifestMaxBytes     = 43196
 	ContextManifestMaxTopics    = 512
 	ContextPartAnswerMaxBytes   = 81
 	ContextRefusalMaxBytes      = 120

@@ -12,7 +12,7 @@ body: |-
   authority an answer's context id binds. `CatchupRegisterRequest` and `CatchupContextRecord`
   carry `owner` and a required `binding_generation`, which `catchupAuthority` and
   `catchupRequestAuthority` turn to and from an authority; `CatchupContextRecord` takes protocol 2,
-  and `CATCHUP_REQUEST_MAX_BYTES` is 2,062,402 bytes.
+  and `CATCHUP_REQUEST_MAX_BYTES` is 2,062,454 bytes, including `expects_change`.
 time: 2026-12-23T00:17:03Z
 custom:
     Issue: INFRA-9513

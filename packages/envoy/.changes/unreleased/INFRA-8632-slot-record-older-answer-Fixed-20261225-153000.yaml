@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A collection pass of `envoy-catchup` no longer frees a live context's slot on an answer older
+  than the session's slot record, as a NATS server that lost its leadership can still give one. It
+  takes a listing of the session's head keys only at or above the revisions of the session's
+  read-fence key and slot record, reads an older one once more and otherwise leaves the session to
+  a later pass, and it takes a context that the slot record lists as gone only where its head's
+  delete marker is above that revision or no longer listed. Before, a context registered while a
+  pass cleared its session could lose its entry, so the session could hold one context more than
+  its cap. A pass also clears a session whose slot record still lists contexts while none of its
+  head keys holds a value. Before, it met only a session whose record was empty.
+time: 2026-12-25T15:30:00Z
+custom:
+    Issue: INFRA-8632

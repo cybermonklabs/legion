@@ -1,6 +1,7 @@
 import type {
   Actor,
   ArtifactVersionText,
+  Candidate,
   DocumentWriteAdvice,
   DuplicateCandidate,
   EditBlockPrecondition,
@@ -12,7 +13,6 @@ import type {
   TargetCandidate,
   WriteAdvice,
 } from "./dispatch-api.generated";
-import type { DisplayTree } from "./dispatch-api-core";
 import type { DispatchEvent } from "./dispatch-api-events";
 
 export type Advised<T> = T & { readonly advice?: WriteAdvice };
@@ -27,6 +27,7 @@ interface CreateArtifactOptions {
   readonly name: string;
   readonly summary?: string;
   readonly precondition?: UploadPrecondition;
+  readonly delete_count?: number;
   readonly actor?: Actor;
 }
 
@@ -50,17 +51,8 @@ export interface ArtifactVersionBlob {
 
 export type ArtifactVersionContent = ArtifactVersionText | ArtifactVersionBlob;
 
-export interface IDCandidate {
+export interface IDCandidate extends Candidate {
   readonly kind: "ask" | "comment" | "message" | "artifact" | "block";
-  readonly id: string;
-  readonly ref: string;
-  readonly issue_key?: string;
-  readonly document?: string;
-  readonly first_line?: string;
-  readonly first_line_tree?: DisplayTree;
-  readonly edited_at?: string;
-  readonly deleted_at?: string;
-  readonly deleted_by?: Actor;
 }
 
 export interface DispatchServiceErrorShape {
@@ -73,4 +65,5 @@ export interface DispatchServiceErrorShape {
   readonly hint?: string;
   readonly issues?: ParentStatusConflictIssue[] | null;
   readonly changed?: StatusChangeEntry[] | null;
+  readonly delete_count?: number;
 }

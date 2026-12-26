@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -208,9 +208,9 @@ func (f projectAccessFixture) asked(t *testing.T, login string) []going.Hit {
 	body := map[string]any{"words": projectAccessQuestion}
 	var response *httptest.ResponseRecorder
 	if login == "token" {
-		response = agentRequest(t, f.handler, http.MethodPost, "/api/v1/going/requests", body, f.token)
+		response = agentRequest(t, f.handler, http.MethodPost, "/api/v2/going-requests", body, f.token)
 	} else {
-		response = dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/going/requests", body, login)
+		response = dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/going-requests", body, login)
 	}
 	if response.Code != http.StatusCreated {
 		t.Fatalf("%s asks the answerer: status=%d body=%s", login, response.Code, response.Body.String())
@@ -338,7 +338,7 @@ func TestAnswererUsesCurrentProjectAccessBetweenSearches(t *testing.T) {
 	f := seedProjectAccessWithAnswerer(t, true, answerer)
 	setVaultVisibility(t, f, model.ProjectPublic)
 	defer close(answerer.resume)
-	response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": projectAccessQuestion}, "bob")
+	response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": projectAccessQuestion}, "bob")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("ask answerer: status=%d body=%s", response.Code, response.Body.String())
 	}

@@ -1,16 +1,28 @@
-"""Checks whose runfiles contain only the Go sources of one Envoy Bazel package."""
+"""Package-local inputs and source checks for Envoy."""
 
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _GOFMT_TAG = "envoy-gofmt"
 
 def envoy_source_checks():
-    """Register formatting for this package and a suite for its descendants."""
+    """Declare migration inputs and Go formatting checks for this package."""
     package = native.package_name()
-    if (package != "packages/envoy" and not package.startswith("packages/envoy/")) or native.existing_rule("envoy_gofmt_subtree"):
+    if (package != "packages/envoy" and not package.startswith("packages/envoy/")) or native.existing_rule("envoy_migration_up_sql"):
         return
+    migration_patterns = ["**/migrations/*.up.sql"]
+    if package.endswith("/migrations"):
+        migration_patterns.append("*.up.sql")
+    native.filegroup(
+        name = "envoy_migration_up_sql",
+        srcs = [] if "testdata" in package.split("/") else native.glob(
+            migration_patterns,
+            exclude = ["**/testdata/**"],
+            allow_empty = True,
+        ),
+        visibility = ["//packages/envoy:__pkg__"],
+    )
+
     go_files = native.glob(["**/*.go"], allow_empty = True)
-    checks = []
     if go_files:
         with_tools_test(
             name = "envoy_gofmt_test",
@@ -21,11 +33,3 @@ def envoy_source_checks():
             test = "//packages/envoy/checks/gofmt",
             tools = ["gofmt", "source_tree"],
         )
-        checks.append(":envoy_gofmt_test")
-
-    native.test_suite(
-        name = "envoy_gofmt_subtree",
-        tags = [_GOFMT_TAG],
-        tests = checks + ["//" + package + "/" + sub + ":envoy_gofmt_subtree" for sub in native.subpackages(include = ["**"], allow_empty = True)],
-        visibility = ["//packages/envoy:__subpackages__"],
-    )

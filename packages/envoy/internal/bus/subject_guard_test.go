@@ -111,7 +111,7 @@ func TestExpectEmptyGuardRefusesAnUnreadableLeaderBlock(t *testing.T) {
 	const bucket, damaged = "envoy_guard_leader", 2
 	stream, subject := "KV_"+bucket, "$KV."+bucket+".k1"
 	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
+	conn, js := guardMember(t, cluster)
 	kv := cluster.CreateKeyValue(t, conn, guardBucket(bucket, 3))
 	stored, err := kv.Put("k1", []byte("v1"))
 	if err != nil {
@@ -169,7 +169,7 @@ func lonelyBucket(t *testing.T, bucket string) (nats.JetStreamContext, nats.KeyV
 	t.Helper()
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	subject := func(key string) string { return "$KV." + bucket + "." + key }
 	server, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -328,10 +328,21 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	}
 }
 
+func guardMember(t *testing.T, cluster *testnats.Cluster) (*nats.Conn, nats.JetStreamContext) {
+	t.Helper()
+	conn := testnats.Connect(t, cluster.Servers[0].URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream on member %s: %v", cluster.Name(0), err)
+	}
+	return conn, js
+}
+
 func replicatedStream(t *testing.T, stream, subject string) (*nats.Conn, nats.JetStreamContext, uint64) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
+	conn, js := guardMember(t, cluster)
 	cluster.CreateStream(t, nats.StreamConfig{Name: stream, Subjects: []string{subject}, Replicas: 3, Storage: nats.FileStorage})
 	cluster.AwaitStream(t, stream, subject)
 	stored, err := js.Publish(subject, []byte("v1"))
@@ -542,18 +553,25 @@ func refusedCreate(t *testing.T, api JetStreamAPI, requests *scriptedRequests, r
 
 // A write that the stream refuses as wrong last sequence, by 10164 or by a 10071 that names a
 // sequence above 0, decides nothing about the subject: another writer's value, this writer's own
-// earlier attempt whose answer was lost and a write still in flight are each refused so. The guard
-// reads the subject once more before it answers: a value then is ErrSubjectExists naming its
-// sequence, a record the leader cannot read is ErrUnreadableSubject, and a subject holding no value
-// is the write's own refusal as ErrCreateUnknown, never a write done.
+// earlier attempt whose answer was lost and a write still in flight are each refused so, whether the
+// write was one message, an atomic batch or a key's put that expects the subject. The guard reads
+// the subject once more before it answers: a value then is ErrSubjectExists naming its sequence, a
+// record the leader cannot read is ErrUnreadableSubject, and a subject holding no value is the
+// write's own refusal, as its write names it, beside ErrCreateUnknown, never a write done.
 func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 	t.Parallel()
+	inFlight := &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequenceConstant, Description: "wrong last sequence"}
+	above := &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 7"}
 	for _, refusal := range []struct {
-		name string
-		err  error
+		name  string
+		err   error
+		named error
 	}{
-		{"10164", wrongLastSequence(jetstream.JSErrCodeStreamWrongLastSequenceConstant, "wrong last sequence")},
-		{"10071 at 7", wrongLastSequence(jetstream.JSErrCodeStreamWrongLastSequence, "wrong last sequence: 7")},
+		{"10164", wrongLastSequence(inFlight.ErrorCode, inFlight.Description), ErrWrongLastSequence},
+		{"10071 at 7", wrongLastSequence(above.ErrorCode, above.Description), ErrWrongLastSequence},
+		{"a batch's 10164", batchRefusal(refusedStream, inFlight), ErrBatchBusy},
+		{"a batch's 10071 at 7", batchRefusal(refusedStream, above), ErrBatchConflict},
+		{"a put's 10164", fmt.Errorf("%w: %w", ErrSubjectInFlight, inFlight), ErrSubjectInFlight},
 	} {
 		for _, reread := range []struct {
 			name    string
@@ -580,7 +598,7 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 				}
 			}},
 			{"nothing", []string{refusedNotListed}, []string{refusedInfo}, func(t *testing.T, err error, unreadable int64) {
-				if !errors.Is(err, ErrCreateUnknown) || !errors.Is(err, ErrWrongLastSequence) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrUnreadableSubject) || unreadable != 0 {
+				if !errors.Is(err, ErrCreateUnknown) || !errors.Is(err, refusal.named) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrUnreadableSubject) || unreadable != 0 {
 					t.Fatalf("answered %v with %d counted unreadable, want the write's refusal as ErrCreateUnknown, uncounted", err, unreadable)
 				}
 			}},
@@ -602,26 +620,49 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 	}
 }
 
-// A write at sequence 0 that the stream refuses with a 10071 naming sequence 0 was refused by a read
-// of the subject that failed at the leader, since a stored message names a sequence above 0. The
-// guard answers ErrUnreadableSubject naming the stream and the subject, and reads nothing after the
-// write.
-func TestExpectEmptyGuardAnswersA10071AtSequenceZeroAsUnreadable(t *testing.T) {
+// A batch the stream refuses at its limit of open batches was judged against no sequence, so the
+// guard answers it as the batch did, ErrBatchBusy, and reads nothing after it.
+func TestExpectEmptyGuardReadsNothingAgainAtTheOpenBatchLimit(t *testing.T) {
 	t.Parallel()
 	requests := &scriptedRequests{answers: []string{refusedNotListed}}
-	wrote, after, err := refusedCreate(t, JetStreamAPI{Requests: requests}, requests, wrongLastSequence(jetstream.JSErrCodeStreamWrongLastSequence, "wrong last sequence: 0"))
+	refusal := batchRefusal(refusedStream, &jetstream.APIError{Code: 429, ErrorCode: jsAtomicPublishTooManyInflight, Description: "atomic publish too many inflight"})
+	wrote, after, err := refusedCreate(t, JetStreamAPI{Requests: requests}, requests, refusal)
 	if !slices.Equal(wrote, []uint64{0}) {
 		t.Fatalf("wrote at expected sequences %v, want [0]", wrote)
 	}
-	var unreadable *UnreadableSubjectError
-	if !errors.As(err, &unreadable) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrCreateUnknown) {
-		t.Fatalf("a 10071 at sequence 0 answered %v, want ErrUnreadableSubject", err)
+	if !errors.Is(err, ErrBatchBusy) || errors.Is(err, ErrCreateUnknown) || len(after) > 0 {
+		t.Fatalf("the batch at the open-batch limit answered %v after the reads %v, want ErrBatchBusy alone and no read", err, after)
 	}
-	if unreadable.Stream != refusedStream || unreadable.Subject != refusedSubject {
-		t.Fatalf("ErrUnreadableSubject names stream %q and subject %q, want %q and %q", unreadable.Stream, unreadable.Subject, refusedStream, refusedSubject)
-	}
-	if len(after) > 0 {
-		t.Fatalf("after a 10071 at sequence 0 the guard sent %v, want no read", after)
+}
+
+// A write at sequence 0 that the stream refuses with a 10071 naming sequence 0 was refused by a read
+// of the subject that failed at the leader, since a stored message names a sequence above 0. The
+// guard answers ErrUnreadableSubject naming the stream and the subject, and reads nothing after the
+// write, whether the write was one message or an atomic batch.
+func TestExpectEmptyGuardAnswersA10071AtSequenceZeroAsUnreadable(t *testing.T) {
+	t.Parallel()
+	atZero := &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 0"}
+	for name, refusal := range map[string]error{
+		"message": wrongLastSequence(atZero.ErrorCode, atZero.Description),
+		"batch":   batchRefusal(refusedStream, atZero),
+	} {
+		t.Run(name, func(t *testing.T) {
+			requests := &scriptedRequests{answers: []string{refusedNotListed}}
+			wrote, after, err := refusedCreate(t, JetStreamAPI{Requests: requests}, requests, refusal)
+			if !slices.Equal(wrote, []uint64{0}) {
+				t.Fatalf("wrote at expected sequences %v, want [0]", wrote)
+			}
+			var unreadable *UnreadableSubjectError
+			if !errors.As(err, &unreadable) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrCreateUnknown) {
+				t.Fatalf("a 10071 at sequence 0 answered %v, want ErrUnreadableSubject", err)
+			}
+			if unreadable.Stream != refusedStream || unreadable.Subject != refusedSubject {
+				t.Fatalf("ErrUnreadableSubject names stream %q and subject %q, want %q and %q", unreadable.Stream, unreadable.Subject, refusedStream, refusedSubject)
+			}
+			if len(after) > 0 {
+				t.Fatalf("after a 10071 at sequence 0 the guard sent %v, want no read", after)
+			}
+		})
 	}
 }
 

@@ -19,26 +19,11 @@ import (
 )
 
 const (
-	retiredPromptLine = "retired-role-prompt-line: the deployment's own job text"
+	retiredPromptLine         = "retired-role-prompt-line: the deployment's own job text"
 	repositoryImplementerLine = "repository-implementer-line: this repository's own guidance"
 )
 
-// A deployment whose legion.yaml still sets role_prompt_files, whose files once replaced the job
-// text of Legion's step roles, boots on what the loader `legion start` runs (config.Load) makes of
-// the file, and its steps start with the role text of Legion, the plan and the repository alone.
-// The file names a prompt file for the implementer and one for the tester, each holding
-// retiredPromptLine, and the state directory holds the copy of each that the release before wrote
-// at boot (role-prompts/<role>.md). The issue's plan is `implementer fuzzer`, and its repository
-// holds .legion/roles/implementer.md, which adds to the implementer's text, and
-// .legion/roles/fuzzer.md, which defines the fuzzer. The implementer starts with its repository's
-// file, the fuzzer with its file's prompt and model, and the walk runs to the merge
-// (walkImplementerThen). No launch composes a retired file or holds its line, and inotify records
-// no open of any of the four.
-//
-// The fault: a launch that composes a role's retired prompt in place of its job text, as a daemon
-// that reads role_prompt_files does. Control (the check's own): the test opens each retired file
-// itself, one at a time, and the watch records each open, so no path went unwatched.
-func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *testing.T) {
+func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFilesAndRoles(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{planProberModel}
@@ -61,7 +46,8 @@ func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *t
 	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
 		servingRoleFile(planFuzzer, func() string { return planFuzzerFile }),
 		servingRoleFile(claim.RoleImplementer, func() string { return "# The implementer here\n\n" + repositoryImplementerLine + "\n" }),
-		bootingOnLegionYAML(map[string]any{"role_prompt_files": files}))
+		bootingOnLegionYAML(map[string]any{"role_prompt_files": files,
+			"roles": map[string]any{"prober": map[string]any{"type": "testing", "prompt_file": filepath.Join(named, "prober.md")}}}))
 
 	if status, body := r.registerPlan(r.document("plan.md", deploymentPlanOf("implementer", string(planFuzzer))), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan `implementer fuzzer` = %d %s, want 200", r.key, status, body)

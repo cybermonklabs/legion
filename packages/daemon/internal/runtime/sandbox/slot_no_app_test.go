@@ -40,12 +40,9 @@ func checkerSpec(t *testing.T, token claim.Token) runtime.SpawnSpec {
 	return spec
 }
 
-func droppedCheckerRig(t *testing.T, keyed bool) *rig {
+func droppedCheckerRig(t *testing.T, options ...rigOption) *rig {
 	t.Helper()
-	options := []rigOption{withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})}
-	if keyed {
-		options = append(options, keyedReviewerAtADroppedStep(t))
-	}
+	options = append([]rigOption{withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})}, options...)
 	return newRig(t, nil, options...)
 }
 
@@ -62,7 +59,7 @@ func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 		t.Fatalf("retained/fresh names = %s/%s, want reviewer/implementer-2", next[0].Agent, next[1].Agent)
 	}
 	check := next[0]
-	if err := st.PutClaim(ctx, supervise.Claim{Token: reviewer, Project: testProject, Tree: testTree, Issue: testTree,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: reviewer, Project: testProject, Tree: testTree, Issue: testTree,
 		Role: claim.Role(check.Role), Generation: 1, State: supervise.StateIdle, SessionAgent: check.PlanAgent().ID()}); err != nil {
 		t.Fatalf("store the reviewer's claim at the checker's step: %v", err)
 	}
@@ -74,8 +71,9 @@ func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 	if err != nil || len(claims) != 1 || claims[0].Token != reviewer || claims[0].Role != "checker" {
 		t.Fatalf("the stored claims of %s = %+v (%v), want the reviewer's alone, at the checker's step", testTree, claims, err)
 	}
-	source := &storedPlanSlots{plans: st}
-	return withOptions(func(o *Options) { source.Store, o.Store = o.Store, storedSlotHolders{source} })
+	return withOptions(func(o *Options) {
+		o.Store = storedSlotHolders{&storedPlanSlots{Store: o.Store, plans: st}}
+	})
 }
 
 type storedSlotHolders struct{ *storedPlanSlots }
@@ -209,7 +207,7 @@ func TestALauncherOfADroppedRoleCanReconnectAndStop(t *testing.T) {
 	}
 
 	launcher := redial(t, g, token, loc.Sandbox.Generation, false)
-	if err := restarted.Suspend(g.ctx, loc); err != nil {
+	if err := restarted.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := launcher.commands(), fmt.Sprintf("stop %d", loc.Sandbox.Generation); got != want {
@@ -239,40 +237,6 @@ func TestTheLauncherCredentialOfARoleTheTemplateNamesIsForgottenWithItsSandbox(t
 		if _, held := r.launcherAuth.lookup(roleSecretName(name, role), s.UID); held {
 			t.Errorf("the %s's launcher credential is still held after its Sandbox %s was forgotten", role, name)
 		}
-	}
-}
-
-func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfASlotThePlanDropped(t *testing.T) {
-	t.Parallel()
-	planned := func(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
-		if issue == childIssue && role == "coder" {
-			return appauth.Planned{Defines: true, Type: plan.TypeImplementation}, nil
-		}
-		return appauth.Planned{}, nil
-	}
-	g := newRig(t, nil,
-		withOptions(keptVolumes(SandboxMicroVM)),
-		withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planned),
-		func(_ *rig, o *Options) {
-			o.Store.(*fakeStore).plan(childIssue, map[claim.Agent]claim.Role{"coder": "coder"})
-		})
-	g.spawn(childSpec(t))
-	name := SandboxName(childToken)
-	coder := roleSecretName(name, "coder")
-	if g.secret(coder) == nil {
-		t.Fatalf("the running pod's Sandbox has no Secret %s", coder)
-	}
-	g.store.plan(childIssue, nil)
-
-	if released, err := g.r.ReleaseIssue(g.ctx, childIssue, testTree, authorized, nil); err != nil || !released {
-		t.Fatalf("ReleaseIssue = %t, %v; want the running kept Sandbox released", released, err)
-	}
-
-	if s := g.sandbox(name); s == nil || !ownsKeptVolume(s) {
-		t.Fatalf("after the release the issue's Sandbox is %+v, want it kept with its volume", s)
-	}
-	if g.secret(coder) != nil {
-		t.Errorf("the release left the Secret %s of the coder, a slot the pod was built with, want it deleted", coder)
 	}
 }
 
@@ -349,7 +313,11 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			g := droppedCheckerRig(t, keyed)
+			var options []rigOption
+			if keyed {
+				options = append(options, keyedReviewerAtADroppedStep(t))
+			}
+			g := droppedCheckerRig(t, options...)
 			g.launcher(reviewer)
 			_, err = g.r.Spawn(g.ctx, testSpec(t, reviewer, checker, testTree))
 			if want := "write the github credential for reviewer: the role checker is none of Legion's"; err == nil || !strings.Contains(err.Error(), want) {
@@ -431,6 +399,7 @@ func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *t
 func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
+	keyedPlan := keyedReviewerAtADroppedStep(t)
 	for _, keyed := range []bool{false, true} {
 		name := "a pod built while no plan defined the checker lacks the role"
 		if keyed {
@@ -441,7 +410,11 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			g := droppedCheckerRig(t, keyed)
+			var options []rigOption
+			if keyed {
+				options = append(options, keyedPlan)
+			}
+			g := droppedCheckerRig(t, options...)
 			kept := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 			g.launcher(reviewer)
 			_, err = g.r.Spawn(g.ctx, testSpec(t, reviewer, checker, testTree))
@@ -484,7 +457,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 				options := []rigOption{withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, p.planned)}
 				if keyed {
 					agent = claim.RoleReviewer
-					options = append(options, keyedReviewerAtADroppedStep(t))
+					options = append(options, keyedPlan)
 				} else {
 					options = append(options, withPlanAgents(map[claim.Agent]claim.Role{"checker": checker}))
 				}

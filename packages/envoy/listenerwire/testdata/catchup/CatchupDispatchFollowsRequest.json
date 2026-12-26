@@ -1,5 +1,5 @@
 {
-  "description": "Dispatch's read of a topic's native followers, envoy.catchup.v1.follows.dispatch.<identity>: the topic's forms, one or two, each once, and after the first page the cursor of the page before, the last sid it listed.",
+  "description": "Dispatch's read of a topic's native followers, envoy.catchup.v1.follows.dispatch.<identity>: the forms of one topic as contracts.TopicForms gives them, one or two, each once, the second a form TopicForms gives the first, and after the first page the cursor of the page before, the last sid it listed. A field it does not know is refused. The rule that the forms are of one topic is the TypeScript decoder's and, in Go, that of listenerwire.DecodeCatchupDispatchFollowsRequest given contracts.TopicOfForms, which its caller hands it since listenerwire cannot import it.",
   "type": "CatchupDispatchFollowsRequest",
   "valid": [
     {
@@ -15,15 +15,26 @@
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"],\"cursor\":\"ses_a\"}"
     },
     {
-      "name": "a field it does not know",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"],\"topic\":\"notifications.dispatch.issue.VLX.VLX-4423\"}",
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"]}"
+      "name": "the first page of a topic of two forms, its old form first",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.INFRA-8632\",\"notifications.dispatch.issue.INFRA.INFRA-8632\"]}"
     }
   ],
   "refused": [
     {
       "name": "not JSON",
       "value": "{"
+    },
+    {
+      "name": "a field it does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"],\"topic\":\"notifications.dispatch.issue.VLX.VLX-4423\"}"
+    },
+    {
+      "name": "the forms of two topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.INFRA.INFRA-8632\",\"notifications.dispatch.issue.VLX.VLX-4423\"]}"
+    },
+    {
+      "name": "a topic's old form and another topic's new form",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.INFRA-8632\",\"notifications.dispatch.issue.INFRA.INFRA-8633\"]}"
     },
     {
       "name": "null",

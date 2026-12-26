@@ -251,6 +251,44 @@ func TestUserDataRefusesAPersonWhoseAddressCouldLeaveThePrefix(t *testing.T) {
 	}
 }
 
+func TestUserDataMetadataRefusesAsMintDoesAndAsksGoogleNothing(t *testing.T) {
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
+	rig := newUserDataRig(t, answerAccountToken("2026-12-18T13:00:00Z"), answerUserDataToken(3600))
+	minter := rig.minter(nil, time.Now())
+	minter.Source = nil
+	unbound := userDataRequest("ada@example.com")
+	unbound.Name, unbound.Source = "OTHER_DATA", "OTHER_DATA"
+	otherAccount := userDataRequest("ada@example.com")
+	otherAccount.Value = strings.Replace(userDataValue, userDataAccount, "someone-else@example-project.iam.gserviceaccount.com", 1)
+	unboundable := userDataRequest("ada@example.com")
+	unboundable.Value = `{"service_account":"` + userDataAccount + `","bucket":"example'user","domain":"example.com"}`
+	for _, tc := range []struct {
+		name    string
+		request secrets.MintRequest
+		want    error
+	}{
+		{"an unbound secret", unbound, secrets.ErrMintNotBound},
+		{"a value naming another account", otherAccount, secrets.ErrMintNotBound},
+		{"a value it cannot bound", unboundable, secrets.ErrMintStoredValue},
+		{"a session with no person", userDataRequest(""), secrets.ErrMintRefused},
+		{"a person of another domain", userDataRequest("ada@example.org"), secrets.ErrMintRefused},
+	} {
+		got, err := minter.Metadata(testwait.Context(t), tc.request)
+		if !errors.Is(err, tc.want) || !reflect.DeepEqual(got, secrets.Metadata{}) {
+			t.Fatalf("Metadata of %s = %+v, %v; want nothing and %v", tc.name, got, err, tc.want)
+		}
+		if _, mintErr := minter.Mint(testwait.Context(t), tc.request); mintErr == nil || mintErr.Error() != err.Error() {
+			t.Fatalf("Metadata of %s refused with %v, but Mint with %v; want the one refusal", tc.name, err, mintErr)
+		}
+	}
+	got, err := minter.Metadata(testwait.Context(t), userDataRequest("ada@example.com"))
+	if err != nil || !reflect.DeepEqual(got, secrets.Metadata{}) {
+		t.Fatalf("Metadata of a request Mint mints = %+v, %v; want metadata that names nothing", got, err)
+	}
+	if iam, sts := rig.calls(); iam != 0 || sts != 0 {
+		t.Fatalf("Metadata and the refused mints made %d IAM and %d exchange calls, want none", iam, sts)
+	}
+}
 func TestUserDataBoundaryNamesThePersonsPrefixAlone(t *testing.T) {
 	for _, person := range []string{"ada@example.com", "adam@example.com", "a@example.com"} {
 		got := decodeBoundary(t, secrets.UserDataBoundary(userDataBucket, person))

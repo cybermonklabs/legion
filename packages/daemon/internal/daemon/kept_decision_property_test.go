@@ -284,7 +284,9 @@ func (s *keptForgetStore) tellingFailed(row int64) bool {
 type keptClaimStore struct{ *store.Store }
 
 func (s keptClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	over, err := s.PutClaim(ctx, c)
+	c.Over = over
+	return c, err
 }
 
 func (keptClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
@@ -357,6 +359,10 @@ type keptGate struct {
 const keptBusyRefusal = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 
 var keptBusy = &keptRefusal{reason: keptBusyRefusal, code: shimwire.CodeSessionBusy}
+
+func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
+	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
+}
 
 const keptSendBound = 5 * time.Second
 
@@ -531,6 +537,7 @@ type keptRun struct {
 	told                             map[string][]keptTelling
 	rowGen                           map[int64]uint64
 	refIssue                         map[string]string
+	decoded                          map[int64]record.OutboxPayload
 	sent                             map[string]bool
 	keys                             map[string]bool
 	applied                          map[string]bool
@@ -651,6 +658,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		closeLog:   closeLog,
 		closed:     map[uint64]bool{},
 		rowGen:     map[int64]uint64{},
+		decoded:    map[int64]record.OutboxPayload{},
 		refIssue:   map[string]string{},
 		sent:       map[string]bool{},
 		keys:       map[string]bool{},
@@ -727,7 +735,7 @@ func (r *keptRun) restart() {
 		r.sup.stop()
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
-	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
+	sup := newSupervisor(r.ctx, r.claims.Store, "legion", "LEGION", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
 		RootHears:      answers.rootHears,
@@ -846,7 +854,7 @@ func (r *keptRun) enabled() []func() {
 	if len(due) > 1 {
 		ops = append(ops, r.runTogether)
 	}
-	if len(r.keptCatchUps(due)) > 0 && len(r.raceOps(0)) > 0 {
+	if len(r.keptCatchUps(due)) > 0 && len(r.raceOps(0, due)) > 0 {
 		ops = append(ops, r.raceRow)
 	}
 	overs := r.handOvers()
@@ -1092,7 +1100,7 @@ func (r *keptRun) park() {
 	if !lingers {
 		r.closeTreeLifecycle(keptRoot)
 	}
-	r.enqueue(keptRoot, record.SuperviseRequest{Op: "suspend", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
+	r.enqueue(keptRoot, record.SuperviseRequest{Op: "end_session", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
 		Generation: r.root.issue.Generation, Reason: "the tree left the workflow"})
 	r.tracef("park status=%s lingers=%t merge-ready-child=%t generation=%d suspend-row=%d", r.root.issue.Status, lingers,
 		mode == keptParkOverAMergeReadyChild, r.root.issue.Generation, r.lastRow())
@@ -1598,7 +1606,8 @@ func (r *keptRun) runTogether() {
 }
 
 func (r *keptRun) raceRow() {
-	catchUps := r.keptCatchUps(r.claimable())
+	due := r.claimable()
+	catchUps := r.keptCatchUps(due)
 	pick := r.soughtRace(catchUps)
 	if pick < 0 {
 		pick = r.rng.IntN(len(catchUps))
@@ -1608,7 +1617,7 @@ func (r *keptRun) raceRow() {
 	if err != nil {
 		r.fatalf("decode outbox row %d: %v", row.ID, err)
 	}
-	ops := r.raceOps(row.ID)
+	ops := r.raceOps(row.ID, due)
 	if len(ops) == 0 {
 		r.fatalf("no operation to interleave with the publish of outbox row %d", row.ID)
 	}
@@ -1674,7 +1683,7 @@ type keptRaceOp struct {
 	over   keptHandOver
 }
 
-func (r *keptRun) raceOps(publishing int64) []keptRaceOp {
+func (r *keptRun) raceOps(publishing int64, due []record.OutboxRow) []keptRaceOp {
 	var ops []keptRaceOp
 	for _, tree := range r.roots {
 		key, launch, told := r.readyFactEnabled(tree)
@@ -1684,11 +1693,11 @@ func (r *keptRun) raceOps(publishing int64) []keptRaceOp {
 		ops = append(ops, keptRaceOp{kind: "ready", tree: tree, key: key, launch: launch,
 			what: fmt.Sprintf("the ready fact of %s's architect at launch %d", tree.key, launch)})
 	}
-	for _, row := range r.claimable() {
+	for _, row := range due {
 		if row.ID == publishing || row.Kind != record.OutboxKindSupervise {
 			continue
 		}
-		payload, err := record.DecodeOutboxPayload(row)
+		payload, err := r.snapshotPayload(row)
 		if err != nil {
 			continue
 		}
@@ -2120,21 +2129,44 @@ func (r *keptRun) turn(tree *keptTree) {
 		r.fatalf("the architect claim of %s is gone", tree.key)
 	}
 	if machine.Claim().State != supervise.StateWorking {
-		r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
+		if !r.turnEvent(tree, machine, supervise.StreamTurnStart{Claim: tree.token}) {
+			return
+		}
 		r.waitMachines()
 	}
 	tree.conn.SetStreaming(false)
-	r.endTurn(tree, machine)
+	if !r.endTurn(tree, machine) {
+		return
+	}
 	r.waitMachines()
 	r.tracef("turn tree=%s state=%s pending=%t", tree.key, machine.Claim().State, machine.Claim().Pending != nil)
 }
 
-func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) {
+func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) bool {
 	pending := machine.Claim().Pending
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	if pending != nil && !pending.ConfirmedAt.IsZero() {
-		r.handle(machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
+	if !r.turnEvent(tree, machine, supervise.StreamTurnEnd{Claim: tree.token}) {
+		return false
 	}
+	if pending != nil && !pending.ConfirmedAt.IsZero() {
+		return r.turnEvent(tree, machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
+	}
+	return true
+}
+
+func (r *keptRun) turnEvent(tree *keptTree, machine *supervise.Machine, ev supervise.Event) bool {
+	r.t.Helper()
+	err := machine.Handle(r.ctx, ev)
+	if !errors.Is(err, supervise.ErrEvicted) {
+		if err != nil {
+			r.fatalf("handle %T: %v", ev, err)
+		}
+		return true
+	}
+	if held := machine.Published(); !supervise.ClaimOver(&held) {
+		r.fatalf("handle %T: %v, and the claim %s is not over (state %s)", ev, err, tree.token, held.State)
+	}
+	r.tracef("turn tree=%s: the claim is over, and its machine left the supervisor; the %T reached nothing", tree.key, ev)
+	return false
 }
 
 func (r *keptRun) awaitingConfirmation(tree *keptTree) bool {
@@ -2704,8 +2736,11 @@ func keptRefs(decisions []record.ParkedDecision) string {
 
 func (r *keptRun) observe() {
 	for _, tree := range r.roots {
-		generation := r.storedGeneration(tree.key)
 		prompts := tree.conn.Prompts()
+		if tree.prompts == len(prompts) {
+			continue
+		}
+		generation := r.storedGeneration(tree.key)
 		for ; tree.prompts < len(prompts); tree.prompts++ {
 			prompt := prompts[tree.prompts]
 			if r.sent[prompt.DeliveryID] {
@@ -2855,13 +2890,22 @@ func keptRowOfKey(key string) int64 {
 
 func (r *keptRun) rows(dueOnly bool) []record.OutboxRow {
 	r.t.Helper()
-	query := `select id, kind, issue, payload from outbox where issue = any($1) and kind = any($2)`
-	args := []any{r.rootKeys(), []string{string(record.OutboxKindSupervise), string(record.OutboxKindNotice)}}
+	query := keptDrivenRows
+	args := []any{r.rootKeys(), keptDrivenKinds}
 	if dueOnly {
 		query += " and next_at <= $3"
 		args = append(args, time.Now())
 	}
-	rows, err := r.pool.Query(r.ctx, query+" order by id", args...)
+	return r.listRows(query+" order by id", args...)
+}
+
+const keptDrivenRows = `select id, kind, issue, payload from outbox where issue = any($1) and kind = any($2)`
+
+var keptDrivenKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindNotice)}
+
+func (r *keptRun) listRows(query string, args ...any) []record.OutboxRow {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, query, args...)
 	if err != nil {
 		r.fatalf("list the outbox rows: %v", err)
 	}
@@ -2870,7 +2914,7 @@ func (r *keptRun) rows(dueOnly bool) []record.OutboxRow {
 	for rows.Next() {
 		var row record.OutboxRow
 		var kind string
-		if err := rows.Scan(&row.ID, &kind, &row.Issue, &row.Payload); err != nil {
+		if err := rows.Scan(&row.ID, &kind, &row.Issue, (*[]byte)(&row.Payload)); err != nil {
 			r.fatalf("scan an outbox row: %v", err)
 		}
 		row.Kind = record.OutboxKind(kind)
@@ -2905,7 +2949,7 @@ func (r *keptRun) keptCatchUps(rows []record.OutboxRow) []record.OutboxRow {
 		if row.Kind != record.OutboxKindNotice {
 			continue
 		}
-		payload, err := record.DecodeOutboxPayload(row)
+		payload, err := r.snapshotPayload(row)
 		if err != nil {
 			continue
 		}
@@ -2917,11 +2961,16 @@ func (r *keptRun) keptCatchUps(rows []record.OutboxRow) []record.OutboxRow {
 }
 
 func (r *keptRun) snapshotRows() {
-	for _, row := range r.rows(false) {
+	known := make([]int64, 0, len(r.decoded))
+	for id := range r.decoded {
+		known = append(known, id)
+	}
+	for _, row := range r.listRows(keptDrivenRows+" and id <> all($3) order by id", r.rootKeys(), keptDrivenKinds, known) {
 		payload, err := record.DecodeOutboxPayload(row)
 		if err != nil {
 			continue
 		}
+		r.decoded[row.ID] = payload
 		switch value := payload.(type) {
 		case record.SuperviseRequest:
 			r.rowGen[row.ID] = value.Generation
@@ -2931,6 +2980,13 @@ func (r *keptRun) snapshotRows() {
 			}
 		}
 	}
+}
+
+func (r *keptRun) snapshotPayload(row record.OutboxRow) (record.OutboxPayload, error) {
+	if payload, ok := r.decoded[row.ID]; ok {
+		return payload, nil
+	}
+	return record.DecodeOutboxPayload(row)
 }
 
 func (r *keptRun) deliverRowsTheRunDoesNotDrive() {

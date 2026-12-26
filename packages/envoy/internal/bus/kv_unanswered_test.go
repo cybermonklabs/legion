@@ -11,8 +11,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -164,14 +164,21 @@ func lookupsUntilTheGuard(t *testing.T, fake *clocktest.Fake, relay *testnats.Un
 	sentAt, limit := start, firstReadLimit
 	for sends := 1; ; sends++ {
 		end := sentAt.Add(limit)
+		if !end.Before(guard) {
+			// A read limit no earlier than the guard arms no timer of its own on the fake: the
+			// guard's timer ends the lookup.
+			if !untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops and the hang guard ends", sends), opened.ended, func() bool {
+				return relay.Sent() >= sends
+			}) {
+				return
+			}
+			break
+		}
 		sent := untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops, with its read limit armed %s after it was sent", sends, limit), opened.ended, func() bool {
 			return relay.Sent() >= sends && slices.ContainsFunc(fake.Armed(), end.Equal)
 		})
 		if !sent {
 			return
-		}
-		if !end.Before(guard) {
-			break
 		}
 		fake.Set(end)
 		sentAt, limit = end, min(2*limit, RequestTimeout)

@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -46,14 +47,15 @@ func (l *refusalLog) Handle(_ context.Context, r slog.Record) error {
 func (l *refusalLog) WithAttrs([]slog.Attr) slog.Handler { return l }
 func (l *refusalLog) WithGroup(string) slog.Handler      { return l }
 
-// names reports whether a record names ENVOY_MAILBOXES as its stream, seq as its sequence and an
-// error, the builder's refusal.
-func (l *refusalLog) names(seq uint64) bool {
+// names reports whether a record names ENVOY_MAILBOXES as its stream, seq as its sequence and, as its
+// error, the builder's refusal for the item's header.
+func (l *refusalLog) names(seq uint64, header, reason string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.ContainsFunc(l.records, func(attrs map[string]any) bool {
-		_, refused := attrs["error"].(error)
-		return attrs["stream"] == native.MailboxStream && attrs["seq"] == seq && refused
+		err, _ := attrs["error"].(error)
+		var refusal *native.FrameError
+		return attrs["stream"] == native.MailboxStream && attrs["seq"] == seq && errors.As(err, &refusal) && refusal.Header == header && refusal.Reason == reason
 	})
 }
 
@@ -79,7 +81,8 @@ func (l *refusalLog) headerValues(seq uint64, name string) []string {
 // out as frames, the read answers unavailable with its retry interval, no frame or answer passes
 // the item, envoy_catchup_read_misses_total{reader="mailbox",outcome="persisting"} counts it, so
 // the alert on the first persisting miss fires, and the replica logs the stream, the item's
-// sequence and the builder's refusal.
+// sequence, the builder's refusal and the item's Envoy-Marker, the header that the refusal names.
+// The next read answers the same, so no read passes the item before a build that frames it.
 func TestAnOwnMailboxItemTheBuilderRefusesEndsTheReadBeforeIt(t *testing.T) {
 	log := &refusalLog{}
 	lr := newLinkRig(t, replicaConfig{logger: slog.New(log)})
@@ -94,9 +97,15 @@ func TestAnOwnMailboxItemTheBuilderRefusesEndsTheReadBeforeIt(t *testing.T) {
 	what := fmt.Sprintf("the read of copies %v, the unknown marker at %d and a copy after it", copies, refused)
 	lc.own(0).refused(t, what, copies)
 	requireMisses(t, what, lr.a.service, before, linkMisses{persisting: 1})
-	if !log.names(refused) {
-		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal", what, native.MailboxStream, refused)
+	if !log.names(refused, native.HeaderMarker, native.RefusalInvalidHeader) {
+		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's %s refusal for %s", what, native.MailboxStream, refused, native.RefusalInvalidHeader, native.HeaderMarker)
 	}
+	if got, want := log.headerValues(refused, native.HeaderMarker), []string{unknownMarker}; !slices.Equal(got, want) {
+		t.Errorf("%s logged %s as %q, want %q", what, native.HeaderMarker, got, want)
+	}
+	next := "the read after " + what
+	lc.own(0).refused(t, next, copies)
+	requireMisses(t, next, lr.a.service, before, linkMisses{persisting: 2})
 }
 
 // An item of a predecessor P's mailbox that the frame builder refuses ends the successor's
@@ -140,8 +149,8 @@ func TestAnInheritedItemTheBuilderRefusesEndsTheReadBeforeIt(t *testing.T) {
 		t.Errorf("%s left the successor's progress through %s at %d, sent through %d, want neither past %d", what, predecessor, progress.Progress, progress.SentThrough, last)
 	}
 	requireMisses(t, what, lr.a.service, misses, linkMisses{persisting: 1})
-	if !log.names(refused) {
-		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal", what, native.MailboxStream, refused)
+	if !log.names(refused, native.HeaderMarker, native.RefusalInvalidHeader) {
+		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's %s refusal for %s", what, native.MailboxStream, refused, native.RefusalInvalidHeader, native.HeaderMarker)
 	}
 }
 
@@ -191,8 +200,8 @@ func TestAnInheritedItemNotForTheSuccessorWithAHeaderTwiceEndsTheReadBeforeIt(t 
 		t.Errorf("%s left the successor's progress through %s at %d, sent through %d, want neither past %d", what, predecessor, progress.Progress, progress.SentThrough, last)
 	}
 	requireMisses(t, what, lr.a.service, misses, linkMisses{persisting: 1})
-	if !log.names(refused) {
-		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal", what, native.MailboxStream, refused)
+	if !log.names(refused, native.HeaderOriginSubject, native.RefusalDuplicateHeader) {
+		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's %s refusal for %s", what, native.MailboxStream, refused, native.RefusalDuplicateHeader, native.HeaderOriginSubject)
 	}
 	if got := log.headerValues(refused, native.HeaderOriginSubject); !slices.Equal(got, values) {
 		t.Errorf("%s logged %s as %q, want both its values, %q", what, native.HeaderOriginSubject, got, values)
@@ -361,11 +370,17 @@ func TestEachContextOfAPredecessorIsJudgedByItsOwnFloor(t *testing.T) {
 // predecessor pred.
 func (r *rig) putPredecessorProgress(sid, cid, pred string, progress listenerwire.CatchupPredecessorProgress) {
 	r.t.Helper()
-	key, err := native.PredecessorProgressKey(sid, cid, pred)
+	raw, err := listenerwire.EncodeCatchup(progress)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	raw, err := listenerwire.EncodeCatchup(progress)
+	r.putProgressBytes(sid, cid, pred, raw)
+}
+
+// putProgressBytes stores raw as the value of that key.
+func (r *rig) putProgressBytes(sid, cid, pred string, raw []byte) {
+	r.t.Helper()
+	key, err := native.PredecessorProgressKey(sid, cid, pred)
 	if err != nil {
 		r.t.Fatal(err)
 	}

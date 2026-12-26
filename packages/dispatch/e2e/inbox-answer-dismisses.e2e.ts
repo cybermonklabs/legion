@@ -321,8 +321,6 @@ async function selectWithKeys(page: Page, id: string): Promise<void> {
   const ids = await inboxList(page)
     .locator("[data-inbox-row]")
     .evaluateAll((rows) => rows.map((drawn) => drawn.getAttribute("data-inbox-row")));
-  // The selection was read settled on one row by the line above, and the keys move it only
-  // after this read, so one instant's answer is the row the moves start from.
   const from = ids.indexOf(await selectedRow(page).getAttribute("data-inbox-row"));
   const to = ids.indexOf(id);
   expect(to, `${id} among the rows ${ids.join(", ")}`).toBeGreaterThanOrEqual(0);
@@ -504,6 +502,8 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await expect(paneScroller(page)).toBeFocused();
     const box = pane.getByRole("textbox", { name: "Reply" });
     await expect(box).toBeVisible();
+    await expect(box).toBeEditable();
+    await expect(paneScroller(page)).toBeFocused();
     await tabWalk(page, 40)(box, "Tab reaches the reply box");
     await page.keyboard.type("Then I take it from six.");
     const replySend = pane.getByRole("button", { name: /^(Send|Sending…)$/ });

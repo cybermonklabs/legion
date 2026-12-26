@@ -360,7 +360,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if err != nil {
 		r.fatalf("read the tree of catch-up row %d for a seek: %v", c.row.ID, err)
 	}
-	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.holdsItsRole)
+	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.ownerRuns(tree.coming))
 	if err != nil {
 		return false, 0
 	}
@@ -368,14 +368,10 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Lingers(), held) {
 		return false, 0
 	}
-	wake, err := r.runner.claimWakeOf(r.ctx, architect)
-	if err != nil {
-		r.fatalf("read the wake of %s for a seek: %v", architect, err)
-	}
-	if wake.resume || wake.parked {
+	if r.runner.claimLaunchOf(architect).parked {
 		return false, 0
 	}
-	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole); earlier != 0 {
+	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.ownerRuns(tree.coming)); earlier != 0 {
 		return false, earlier
 	}
 	return true, 0
@@ -619,7 +615,7 @@ func (r *keptRun) seekTheDrop() keptSeekPlan {
 			return plan
 		}
 		reaches, _ := r.reachesItsPublish(armed)
-		if !reaches || !due.lists(armed.row.ID) || !r.dropRaceable(armed) {
+		if !reaches || !due.lists(armed.row.ID) || !r.dropRaceable(armed, due) {
 			return plan
 		}
 		plan.steps, plan.race = []func(){r.raceRow}, armed.row.ID
@@ -636,7 +632,7 @@ func (r *keptRun) seekTheDrop() keptSeekPlan {
 		if !runs {
 			continue
 		}
-		if !r.dropRaceable(c) {
+		if !r.dropRaceable(c, due) {
 			if tree := c.tree; r.launchComing(tree) && r.runner.supervisedClaim(tree.token).Claim.Generation == c.notice.CatchUp.Launch {
 				return keptSeekPlan{steps: []func(){func() { r.ready(tree) }}}
 			}
@@ -659,8 +655,8 @@ func (r *keptRun) armedDrop() (keptSoughtCatchUp, bool) {
 	return keptSoughtCatchUp{}, false
 }
 
-func (r *keptRun) dropRaceable(c keptSoughtCatchUp) bool {
-	return slices.ContainsFunc(r.raceOps(c.row.ID), func(op keptRaceOp) bool { return r.dropOpRank(c.tree, op) >= 0 })
+func (r *keptRun) dropRaceable(c keptSoughtCatchUp, due *keptPlanRows) bool {
+	return slices.ContainsFunc(r.raceOps(c.row.ID, due.claimable()), func(op keptRaceOp) bool { return r.dropOpRank(c.tree, op) >= 0 })
 }
 
 func (r *keptRun) dropOpRank(tree *keptTree, op keptRaceOp) int {
@@ -722,7 +718,7 @@ func (r *keptRun) seekTheSpentRehold() keptSeekPlan {
 		if fence != nil {
 			return *fence
 		}
-		if !reaches || c.leased(now) || !slices.ContainsFunc(r.raceOps(c.row.ID), func(op keptRaceOp) bool { return r.spentReholdOpRank(c.tree, op) >= 0 }) {
+		if !reaches || c.leased(now) || !slices.ContainsFunc(r.raceOps(c.row.ID, due.claimable()), func(op keptRaceOp) bool { return r.spentReholdOpRank(c.tree, op) >= 0 }) {
 			continue
 		}
 		id := c.row.ID

@@ -29,7 +29,7 @@ func TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=3s"}})
-			cid := newContext()
+			cid := r.ownContext()
 			var copies []uint64
 			for range 20 {
 				copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid}))
@@ -58,8 +58,8 @@ func TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading(t *testing.T)
 			for _, frame := range c.framesOf(id, end) {
 				got = append(got, frame.frame.Sequence)
 			}
-			if !slices.Equal(got, copies) || result.LastFrameSeq != copies[len(copies)-1] || result.TailSeq != tail || result.BoundEnded {
-				t.Errorf("stale pending zero: frames %v, answer %s; want copies %v, tail %d, and a completed read without the unrelated tail's frame", got, encoded(answer), copies, tail)
+			if !slices.Equal(got, copies) || result.LastFrameSeq != copies[len(copies)-1] || result.TailSeq != copies[len(copies)-1] || result.BoundEnded {
+				t.Errorf("stale pending zero: frames %v, answer %s; want copies %v, mailbox tail %d below unrelated stream tail %d, and a completed read", got, encoded(answer), copies, copies[len(copies)-1], tail)
 			}
 			if !stale.Load() {
 				t.Fatal("the reader never met the stale pending answer")
@@ -71,7 +71,7 @@ func TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading(t *testing.T)
 func TestAReaderWhosePendingStaysZeroAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
-	cid := newContext()
+	cid := r.ownContext()
 	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	var pulls atomic.Uint64
 	restore := catchup.AnswerReaderReadsForTest(a.service, func(_ bus.ReaderRead, _ func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
@@ -98,6 +98,46 @@ func TestAReaderWhosePendingStaysZeroAnswersBoundEnded(t *testing.T) {
 	}
 }
 
+// Catch-up's mailbox reader asks the server for no pending count after a pull that takes no copy
+// (bus.WithoutEmptyPullCount), since its captured tail, not a count, ends its read, and its grant
+// reads no reader's state: a pull that the reader makes once it has taken the read's one copy, and
+// that takes none, sends no CONSUMER.INFO of ENVOY_MAILBOXES on the replica's storage connection,
+// and the read answers that copy.
+func TestAnEmptyMailboxPullAsksTheServerNoPendingCount(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	cid := r.ownContext()
+	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
+	var emptied atomic.Bool
+	restore := catchup.AnswerReaderReadsForTest(a.service, func(_ bus.ReaderRead, consumer func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
+		batch, pending, err := consumer()
+		if err == nil && len(batch) > 0 && emptied.CompareAndSwap(false, true) {
+			if again, _, againErr := consumer(); againErr != nil || len(again) != 0 {
+				t.Errorf("the pull after the read's one copy took %d copies, %v; want an empty pull", len(again), againErr)
+			}
+		}
+		return batch, pending, err
+	})
+	defer restore()
+	before := len(a.subjects(t))
+	c := r.client(1, cid)
+	id := newRequestID()
+	c.send(own(id, 0))
+	answer, end := c.answerOf(id)
+	result := resultOf(t, "the read whose reader pulled once more", id, answer)
+	if frames := c.framesOf(id, end); result.LastFrameSeq != tail || len(frames) != 1 || frames[0].frame.Sequence != tail {
+		t.Errorf("the read was answered %s with %d frames; want the one copy %d", encoded(answer), len(frames), tail)
+	}
+	if !emptied.Load() {
+		t.Fatal("the reader made no empty pull")
+	}
+	for _, subject := range a.subjects(t)[before:] {
+		if strings.HasPrefix(subject, "$JS.API.CONSUMER.INFO."+native.MailboxStream+".") {
+			t.Errorf("the replica sent %s after an empty pull of its mailbox reader, want no pending-count read", subject)
+		}
+	}
+}
+
 func TestAReaderWithNoMatchingCopyEndsAtAnUnrelatedTailWithoutAFrame(t *testing.T) {
 	v := newViewCase(t, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
 	tail := v.r.writer.Marker("ses_tail_witness", newContext(), native.MarkerRebuildComplete, "", "")
@@ -105,8 +145,8 @@ func TestAReaderWithNoMatchingCopyEndsAtAnUnrelatedTailWithoutAFrame(t *testing.
 		v.c.send(request)
 		answer, end := v.c.answerOf(request.RequestID)
 		result := resultOf(t, "the read of an empty view", request.RequestID, answer)
-		if result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != 0 || len(v.c.framesOf(request.RequestID, end)) != 0 {
-			t.Errorf("an empty view was answered %s; want completed through %d without a frame of the unrelated subject", encoded(answer), tail)
+		if result.BoundEnded || result.TailSeq != 0 || result.LastFrameSeq != 0 || len(v.c.framesOf(request.RequestID, end)) != 0 {
+			t.Errorf("an empty view was answered %s; want mailbox tail 0 below unrelated stream tail %d and no frame", encoded(answer), tail)
 		}
 		v.r.idle(v.n)
 	}
@@ -174,7 +214,7 @@ func TestAReaderWhoseNewestItemAnswersNoMessageIsUnavailable(t *testing.T) {
 				v.c.send(q)
 				answer, end = v.c.answerOf(q.RequestID)
 				result := resultOf(t, "the read after every candidate through the tail left", q.RequestID, answer)
-				if result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != 0 || len(v.c.framesOf(q.RequestID, end)) != 0 || result.Gap == nil || result.Gap.Kind != native.GapKindRetention || result.Gap.FirstSeq != tail+1 {
+				if result.BoundEnded || result.TailSeq != 0 || result.LastFrameSeq != 0 || len(v.c.framesOf(q.RequestID, end)) != 0 || result.Gap == nil || result.Gap.Kind != native.GapKindRetention || result.Gap.FirstSeq != tail+1 {
 					t.Errorf("the read after every candidate through tail %d left was answered %s; want a completed read with no frame and the watermark's retention gap", tail, encoded(answer))
 				}
 			})
@@ -241,8 +281,8 @@ func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing
 			v.c.send(q)
 			answer, end := v.c.answerOf(q.RequestID)
 			result := resultOf(t, "the complete index under its captured identity", q.RequestID, answer)
-			if result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != 0 || len(v.c.framesOf(q.RequestID, end)) != 0 {
-				t.Fatalf("the anchored empty index was answered %s; want completion through %d with no frame", encoded(answer), tail)
+			if result.BoundEnded || result.TailSeq != 0 || result.LastFrameSeq != 0 || len(v.c.framesOf(q.RequestID, end)) != 0 {
+				t.Fatalf("the anchored empty index was answered %s; want mailbox tail 0 below stream tail %d with no frame", encoded(answer), tail)
 			}
 		})
 	}
@@ -251,7 +291,7 @@ func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing
 func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
-	cid := newContext()
+	cid := r.ownContext()
 	copy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	newest := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: "ses_tail_witness", ContextID: newContext()})
@@ -275,8 +315,8 @@ func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing
 	answer, end := c.answerOf(id)
 	result := resultOf(t, "the read whose completion witness disappeared", id, answer)
 	frames := c.framesOf(id, end)
-	if !result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != copy || len(frames) != 1 || frames[0].frame.Sequence != copy || !removed.Load() {
-		t.Errorf("the read whose newest item %d disappeared was answered %s with %d frames; want copy %d and bound_ended below %d", newest, encoded(answer), len(frames), copy, tail)
+	if !result.BoundEnded || result.TailSeq != newest || result.LastFrameSeq != copy || len(frames) != 1 || frames[0].frame.Sequence != copy || !removed.Load() {
+		t.Errorf("the read whose newest item %d disappeared was answered %s with %d frames; want copy %d and bound_ended below mailbox tail %d, not unrelated stream tail %d", newest, encoded(answer), len(frames), copy, newest, tail)
 	}
 }
 

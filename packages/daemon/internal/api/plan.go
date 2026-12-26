@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -107,7 +108,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute)
+	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute, req.Version)
 	if !ok {
 		return
 	}
@@ -131,7 +132,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	unreadJudged := s.deployment
 	unreadJudged.Unread = unread
-	if refusals := plan.Refusals(given, unreadJudged); len(refusals) > 0 {
+	if refusals := plan.RefusalsBeforePlanComparison(given, unreadJudged); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
@@ -144,7 +145,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		readJudged := s.deployment
 		readJudged.Unread = unresolved
-		if refusals := plan.Refusals(given, readJudged, roleFiles...); len(refusals) > 0 {
+		if refusals := plan.RefusalsBeforePlanComparison(given, readJudged, roleFiles...); len(refusals) > 0 {
 			s.writeRefusal(w, r, intake.PlanRefused(refusals))
 			return
 		}
@@ -409,7 +410,8 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 			version, artifactID))
 		return plan.Plan{}, false
 	case err != nil:
-		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
+		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute, err,
+			slog.String("artifact", artifactID), slog.Int("version", version))
 		return plan.Plan{}, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))

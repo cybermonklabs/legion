@@ -278,3 +278,50 @@ func TestManyTailChecksShareOneSync(t *testing.T) {
 		}
 	})
 }
+
+func TestTailChecksDoNotRetryAnUnacknowledgedSharedSync(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		name := "dropped_before_commit"
+		if committed {
+			name = "lost_acknowledgement"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			a := r.start("a", 0, tailLandingConfig(catchup.Hooks{}))
+			c := r.contextOf(1, rigSession, 0)
+			c.registered(alphaTopic)
+			ageOutThrough(t, r, r.streamInfo(bus.Stream).State.LastSeq)
+			pauseHeadSource(t, r, 1)
+			var sent atomic.Int64
+			restore := catchup.PinnedClientForTest(a.service).AnswerStoresForTest(func(write bus.StoredWrite, stream func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+				if write.Subject != native.ContextSyncKeySubject {
+					return stream()
+				}
+				n := sent.Add(1)
+				if n <= 2 {
+					if committed {
+						if _, err := stream(); err != nil {
+							return bus.StoredAck{}, err
+						}
+					}
+					return bus.StoredAck{}, bus.ErrUnacknowledged
+				}
+				return stream()
+			})
+			defer restore()
+			puts := syncPuts(t, a)
+			tailUnavailable(t, "the tail check whose shared sync got no acknowledgement", c.tailCheck())
+			tailUnavailable(t, "the next tail check in the same shared window", c.tailCheck())
+			if n := sent.Load(); n != 1 {
+				t.Errorf("the shared landing window sent %d syncs after a lost acknowledgement, want one", n)
+			}
+			want := 0
+			if committed {
+				want = 1
+			}
+			if n := syncPuts(t, a) - puts; n != want {
+				t.Errorf("the proxy recorded %d shared sync sends, want %d", n, want)
+			}
+		})
+	}
+}

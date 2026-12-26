@@ -1,0 +1,14 @@
+# nats-catchup-threshold-dropped: the render alone writes catch-up's session export with no response threshold; the declaration and its verifier keep R.
+# package: ./infra/core/
+# must fail: TestTheCatchupSessionExportAnswersThroughCLIENTS
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -101,7 +101,7 @@
+ 			if e.Response.Type != 0 {
+ 				export = append(export, Field{"response_type", responseTypes[e.Response.Type]})
+ 			}
+-			if e.Response.Threshold != 0 {
++			if e.Response.Threshold != 0 && e.Subject != bus.CatchupSessionSubjects {
+ 				export = append(export, Field{"response_threshold", e.Response.Threshold.String()})
+ 			}
+ 			exports = append(exports, export)

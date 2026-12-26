@@ -81,7 +81,7 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 		t.Fatalf("gate = latest %d approved %v, want version 4 open", latest, approved)
 	}
 
-	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "plan_record", "notice", "supervise"})
 }
 
 func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) {
@@ -107,15 +107,8 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	if tree != "LEGION-208" || gotPhase != string(phase.Planning) {
 		t.Fatalf("child tree/phase = %q/%q, want LEGION-208/planning", tree, gotPhase)
 	}
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
-	var branchIssue string
-	var generation int
-	if err := pool.QueryRow(ctx, "select issue, (payload->>'generation')::int from outbox where kind = 'issue_branch'").Scan(&branchIssue, &generation); err != nil {
-		t.Fatalf("read the branch row: %v", err)
-	}
-	if branchIssue != "LEGION-209" || generation != 4 {
-		t.Fatalf("branch row = %s at generation %d, want the child's at the generation it entered, 4", branchIssue, generation)
-	}
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertPlannerStart(t, pool, "LEGION-209", 4)
 }
 
 func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
@@ -365,7 +358,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 			everyClaim[issue+"/"+string(role)]++
 		}
 	}
-	suspended := superviseRequests(t, pool, "suspend")
+	suspended := superviseRequests(t, pool, "end_session")
 	if !sameCounts(suspended, everyClaim) {
 		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
@@ -522,7 +515,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				t.Fatalf("phase/status = %q/%q, want %q/%q", gotPhase, gotStatus, tc.wantPhase, tc.wantStatus)
 			}
 			assertOutboxKinds(t, pool, tc.wantOutbox)
-			if suspended := superviseRequests(t, pool, "suspend"); len(suspended) != 0 {
+			if suspended := superviseRequests(t, pool, "end_session"); len(suspended) != 0 {
 				t.Fatalf("the %s suspended %v, want no worker stopped by a phase change", tc.name, suspended)
 			}
 			assertStartTasksNamePhase(t, pool, tc.wantPhase)
@@ -571,7 +564,7 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 				if got, pass := issuePhase(t, pool), implementerPass(t, pool); got != to || pass != 1 {
 					t.Fatalf("phase = %q, pass %d; want %q and one pass", got, pass, to)
 				}
-				if suspended := superviseRequests(t, pool, "suspend"); len(suspended) != 0 {
+				if suspended := superviseRequests(t, pool, "end_session"); len(suspended) != 0 {
 					t.Fatalf("the move back from %s to %s suspended %v, want the requesting %s left running", from, to, suspended, role)
 				}
 				started := superviseRequests(t, pool, "start")

@@ -67,6 +67,7 @@ describe("one registration", () => {
     const refusedNow = () => refusal(403, projectRefusal([denied]));
     const registration = (answer: (topics: readonly string[]) => Promise<string>) =>
       registerWithRelay({
+        counts: () => true,
         relay,
         ownAgentSubject: AGENT,
         followed: () => followed,
@@ -104,6 +105,7 @@ describe("one registration", () => {
     const sent: { topics: readonly string[]; epoch: string }[] = [];
 
     const result = await registerWithRelay({
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [TEAM, UNCAPTURED, "notifications.agent.ses_b"],
@@ -127,6 +129,7 @@ describe("one registration", () => {
   test("a session whose relay could not be opened says why in the refusal and in the one outage notice", async () => {
     const told: string[] = [];
     const refusal = await registerWithRelay({
+      counts: () => true,
       relay: undefined,
       relayMissing: "Authentication Timeout",
       ownAgentSubject: AGENT,
@@ -155,6 +158,7 @@ describe("one registration", () => {
 
     await expect(
       registerWithRelay({
+        counts: () => true,
         relay,
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -179,6 +183,7 @@ describe("one registration", () => {
     let refuse = true;
     const register = () =>
       registerWithRelay({
+        counts: () => true,
         relay: fakeRelay(),
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -219,6 +224,7 @@ describe("one registration", () => {
       const refused = refusal(status, body);
 
       const outcome = await registerWithRelay({
+        counts: () => true,
         relay: fakeRelay(),
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -255,6 +261,7 @@ describe("one registration", () => {
     );
 
     const outcome = await registerWithRelay({
+      counts: () => true,
       relay: fakeRelay(),
       ownAgentSubject: AGENT,
       followed: () => [TEAM],
@@ -283,6 +290,7 @@ describe("one registration", () => {
     const relay = fakeRelay();
 
     const result = await registerWithRelay({
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [ISSUE_TOPIC, SLACK],
@@ -355,7 +363,6 @@ describe("one registration", () => {
     });
     await until(
       () => receipts.includes("done"),
-      5_000,
       () => `the frame was never answered done; receipts ${JSON.stringify(receipts)}`
     );
     expect(handed).toEqual(["notifications.dispatch.issue.DSP-3.comment"]);
@@ -390,6 +397,7 @@ describe("one registration", () => {
     const refused = refusal(403, projectRefusal([SLACK], "topic_not_in_project"));
     const firstAnswer = Promise.withResolvers<string>();
     const registering = registerWithRelay({
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [ISSUE_TOPIC, SLACK],
@@ -451,6 +459,7 @@ describe("one registration", () => {
     const logs: string[] = [];
 
     const outcome = await registerWithRelay({
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [TEAM],
@@ -482,6 +491,7 @@ describe("one registration", () => {
     const reported: unknown[][] = [];
     const sent: (readonly string[])[] = [];
     const outcome = await registerWithRelay({
+      counts: () => true,
       relay: undefined,
       relayMissing: "Authentication Timeout",
       ownAgentSubject: AGENT,
@@ -555,7 +565,6 @@ describe("a relay socket", () => {
     server.close(4401, "credential_expired");
     await until(
       () => opens(server).length === 2,
-      10_000,
       () => `no reopen after the 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     expect(tradeFails.count).toBe(0);
@@ -573,14 +582,12 @@ describe("a relay socket", () => {
     server.close(4401, "credential_expired");
     await until(
       () => told.length > 0,
-      10_000,
       () => `the failed trade was never told; upgrades ${JSON.stringify(server.upgrades)}`
     );
     expect(told).toEqual([expect.stringContaining("the secrets broker refused the trade")]);
     await registerOnce(outage, () => true);
     await until(
       () => opens(server).length === 2,
-      10_000,
       () => `no reopen after the failed trade; upgrades ${JSON.stringify(server.upgrades)}`
     );
     await relay.flush();
@@ -648,6 +655,7 @@ describe("a relay socket", () => {
     });
     const heartbeat = () =>
       registerWithRelay({
+        counts: () => true,
         relay: delivery,
         ownAgentSubject: "notifications.agent.ses_a",
         followed: () => followed,
@@ -705,7 +713,6 @@ describe("a relay socket", () => {
     if (reply === undefined) throw new Error("the stand-in holds no relay subscription of ses_a");
     await until(
       () => server.receipts.some((receipt) => receipt.reply === reply && receipt.body === "done"),
-      5_000,
       () =>
         `the frame on the kept topic was never answered done; the host was handed ${JSON.stringify(handed)}`
     );

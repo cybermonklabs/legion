@@ -1,0 +1,14 @@
+# nats-role-lease-held-denied: the held operator's grant takes the role-lease rule with no exception, so a deny overrides each held row on a key.
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/operator-held
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1516,7 +1516,7 @@
+ func operatorGrant(phase OperatorPhase, publish []string) Permissions {
+ 	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
+ 	if phase == OperatorPhaseHeld {
+-		return withRoleLeaseKeyDeny(grant, RoleLeaseKeys())
++		return WithRoleLeaseKeyDeny(grant)
+ 	}
+ 	return WithRoleLeaseKeyDeny(grant)
+ }

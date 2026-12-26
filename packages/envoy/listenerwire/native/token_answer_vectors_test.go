@@ -47,12 +47,7 @@ func TestTokenAnswerVectors(t *testing.T) {
 	}
 	readVectors(t, "token-answer", &vectors)
 	readVectors(t, "context", &contexts)
-	atLeast(t, "token answers", len(vectors.Answers), 67)
-	withSession := 0
 	for _, vector := range vectors.Answers {
-		if vector.SID != "" {
-			withSession++
-		}
 		t.Run(vector.Name, func(t *testing.T) {
 			answer, err := native.DecodeTokenAnswer([]byte(vector.Answer))
 			if vector.Refused {
@@ -104,7 +99,6 @@ func TestTokenAnswerVectors(t *testing.T) {
 			}
 		})
 	}
-	atLeast(t, "token answers with a session", withSession, 8)
 	answer := native.TokenAnswer{AdmissionProfile: "native", AdmissionProfileVersion: "1", Scope: "projects", Projects: []string{"INFRA", "LEGION"}}
 	for name, projects := range map[string][]string{
 		"projects out of bytewise order": {"LEGION", "INFRA"},

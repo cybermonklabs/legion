@@ -11,11 +11,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -27,9 +26,6 @@ const (
 	// partition 0's five-minute puts, so one missed put does not read as not owned, plus the bound on
 	// the skew between the reader's clock and the server's that stored it.
 	Freshness = 10*time.Minute + contracts.ClockSkewBound
-	// maxPartitions is the largest partition count fan-out runs: an entry that carries more names a
-	// layout no fan-out runs, so its list proves no ownership.
-	maxPartitions = 256
 )
 
 // Ownership is a read's answer: whether fan-out owns its partitions, and where it does not, why.
@@ -38,43 +34,45 @@ type Ownership struct {
 	Reason string
 }
 
-// Read reads only Key through its subject-form direct get. Any replica may answer, so an older
-// answer must meet the same freshness and ownership checks as every other entry. An entry is owned
-// only while its stored time is within Freshness and its health body names fan-out and lists each
-// partition once, with every listed owner, the router included, active. Missing, refused or
-// malformed answers are not owned with a reason. A connection failure is returned as an error.
+// Read reads only Key through its subject-form direct get (bus.Client.DirectLastBySubject). Any
+// replica may answer, so an older answer must meet the same freshness and ownership checks as every
+// other entry. An entry is owned only while its stored time is within Freshness and its health body
+// names fan-out and lists each partition once, with every listed owner, the router included,
+// active. Missing, refused or malformed answers are not owned with a reason. A connection failure
+// is returned as an error. Read keeps nothing from one call to the next; a caller that reads again
+// until the entry is owned reads through one Reader.
 func Read(ctx context.Context, conn *bus.Client, now time.Time) (Ownership, error) {
+	return new(Reader).Read(ctx, conn, now)
+}
+
+// Reader is Read across a caller's retries: it keeps the highest sequence of an entry any of its
+// reads answered, and answers an entry stored below it as an older entry, not owned, since only a
+// copy of the bucket's stream that is behind answers one. So a retry that such a copy answers never
+// passes on an entry older than one an earlier read refused. The zero Reader has seen no entry. A
+// Reader serves one caller's reads in turn, not reads at once.
+type Reader struct {
+	seen uint64
+}
+
+// Read is the package's Read, judging the entry also against the highest sequence the reader has
+// seen, which an entry above it raises before any other check.
+func (r *Reader) Read(ctx context.Context, conn *bus.Client, now time.Time) (Ownership, error) {
 	subject := "$KV." + Bucket + "." + Key
-	answer, err := bus.RequestConfirmedOnConn(ctx, conn.Connection(), "$JS.API.DIRECT.GET.KV_"+Bucket+"."+subject, nil)
+	entry, err := conn.DirectLastBySubject(ctx, "KV_"+Bucket, subject)
 	switch {
-	case errors.Is(err, bus.ErrPublishDenied), errors.Is(err, nats.ErrPermissionViolation), errors.Is(err, nats.ErrNoResponders):
+	case errors.Is(err, bus.ErrNoMessage):
+		return notOwned("fan-out's readiness entry %s answered no entry: %v", subject, err)
+	case errors.Is(err, bus.ErrDirectGetRefused):
 		return notOwned("the read of fan-out's readiness entry %s was refused: %v", subject, err)
+	case errors.Is(err, bus.ErrBadDirectGet):
+		return notOwned("fan-out's readiness entry %s answered no stored entry: %v", subject, err)
 	case err != nil:
 		return Ownership{}, err
 	}
-	if status := answer.Header.Get("Status"); status != "" {
-		return notOwned("the read of fan-out's readiness entry %s answered status %s: %s", subject, status, answer.Header.Get("Description"))
+	if entry.Sequence < r.seen {
+		return notOwned("fan-out's readiness entry answered at %d is older than the entry at %d an earlier read answered", entry.Sequence, r.seen)
 	}
-	for _, header := range [...]struct{ name, want string }{
-		{nats.JSStream, "KV_" + Bucket},
-		{nats.JSSubject, subject},
-		{nats.JSSequence, ""},
-		{nats.JSTimeStamp, ""},
-	} {
-		values := answer.Header.Values(header.name)
-		if len(values) != 1 || values[0] == "" || header.want != "" && values[0] != header.want {
-			return notOwned("fan-out's readiness entry answered invalid %s: %q", header.name, values)
-		}
-	}
-	sequence, err := strconv.ParseUint(answer.Header.Get(nats.JSSequence), 10, 64)
-	if err != nil || sequence == 0 {
-		return notOwned("fan-out's readiness entry answered invalid sequence %q", answer.Header.Get(nats.JSSequence))
-	}
-	stored, err := time.Parse(time.RFC3339Nano, answer.Header.Get(nats.JSTimeStamp))
-	if err != nil {
-		return notOwned("fan-out's readiness entry answered invalid stored time: %v", err)
-	}
-	entry := bus.SubjectMessage{Data: answer.Data, Sequence: sequence, Time: stored}
+	r.seen = entry.Sequence
 	if age := now.Sub(entry.Time); age > Freshness {
 		return notOwned("fan-out's readiness entry was stored at %s, %s before %s, older than %s", entry.Time.UTC().Format(time.RFC3339), age, now.UTC().Format(time.RFC3339), Freshness)
 	}
@@ -88,11 +86,14 @@ func Read(ctx context.Context, conn *bus.Client, now time.Time) (Ownership, erro
 	if body.Partitions < 1 {
 		return notOwned("fan-out's readiness entry at %d carries no partition count", entry.Sequence)
 	}
-	if body.Partitions > maxPartitions {
-		return notOwned("fan-out's readiness entry at %d carries %d partitions, above the %d fan-out runs", entry.Sequence, body.Partitions, maxPartitions)
+	if body.Partitions > native.FanoutMaxPartitions {
+		return notOwned("fan-out's readiness entry at %d carries %d partitions, above the %d of native.FanoutMaxPartitions", entry.Sequence, body.Partitions, native.FanoutMaxPartitions)
 	}
 	if len(body.OwnerPhases) == 0 {
 		return notOwned("fan-out's readiness entry at %d lists no slot's owner phase", entry.Sequence)
+	}
+	if len(body.OwnerPhases) > native.FanoutMaxPartitions+1 {
+		return notOwned("fan-out's readiness entry at %d lists %d owner phases, above the %d of native.FanoutMaxPartitions partitions and %s", entry.Sequence, len(body.OwnerPhases), native.FanoutMaxPartitions+1, listenerwire.FanoutRouterSlot)
 	}
 	listed := make(map[string]bool, len(body.OwnerPhases))
 	partitions := 0

@@ -138,13 +138,13 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 			t.Fatalf("watch the receipts: %v", err)
 		}
 		t.Cleanup(func() { _ = answers.Unsubscribe() })
-		if err := client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the watch: %v", err)
 		}
 		for range 2 {
 			socket.forward(1, &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: honest, Data: altered})
 			answer, err := answers.NextMsgWithContext(testwait.Context(t))
-			if err != nil || string(answer.Data) != relayReplyNak {
+			if err != nil || string(answer.Data) != bus.RelayReplyNak {
 				t.Fatalf("the socket answered a held notice %v (%v), want nak", answer, err)
 			}
 		}

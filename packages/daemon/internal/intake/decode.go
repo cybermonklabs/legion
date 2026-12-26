@@ -214,7 +214,6 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
 	}
 	switch report.Kind {
-	case ListenerWakeReady:
 	case ListenerWakeRole:
 		role, ok := roleOfProject(report.Role, project)
 		if !ok {
@@ -750,6 +749,7 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		Roles           []string `json:"roles"`
 		Results         []string `json:"results"`
 		CICase          string   `json:"ci_case"`
+		FailedCIRunIDs  []int64  `json:"failed_ci_run_ids"`
 		Serial          int64    `json:"serial"`
 	}
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
@@ -769,7 +769,7 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 	}
 	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
 		PullRequests: payload.PullRequests, Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles,
-		Results: payload.Results, CICase: payload.CICase, Serial: payload.Serial}
+		Results: payload.Results, CICase: payload.CICase, FailedCIRunIDs: payload.FailedCIRunIDs, Serial: payload.Serial}
 	if payload.CheckArtifactID != nil {
 		fact.CheckArtifactID = *payload.CheckArtifactID
 	}
@@ -1183,6 +1183,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		sender, _ := rawString(raw, "sender")
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
 			UpdatedAt: updatedAt, Draft: draft}, nil
+	case "edited":
+		state, _ := rawString(raw, "state")
+		if state != "open" || base == "" || sha == "" || updatedAt.IsZero() {
+			return nil, nil
+		}
+		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base,
+			UpdatedAt: updatedAt, BaseOnly: true}, nil
 	case "closed":
 		if merged, _ := rawString(raw, "merged"); merged == "true" {
 			return mergedFact(repo, number, sha, base, raw), nil

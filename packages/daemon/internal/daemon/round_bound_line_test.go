@@ -11,7 +11,7 @@ import (
 func TestALaunchsReplacementAtTheBoundWritesTheBoundsLineOnceThoughItsFinishIsRefused(t *testing.T) {
 	t.Parallel()
 	launching := releasedUnasked(claim.RoleTester)
-	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
+	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	launching.reasons, heldAsk.reasons = roundBreakingDrift, roundBreakingDrift
 	rig := newPodUpdateRig(t, launching, heldAsk)
 	rig.drifts(roundBreakingDrift)
@@ -19,7 +19,7 @@ func TestALaunchsReplacementAtTheBoundWritesTheBoundsLineOnceThoughItsFinishIsRe
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	rig.clockAt(podUpdateBound.Add(time.Minute))
 	lift := rig.refuseWorkspaceTaken()
-	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleTester], podUpdatePod); err != nil || !ends {
+	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleTester], podUpdatePod, roundTestRepository); err != nil || !ends {
 		t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 	}
 	rig.rt.ScriptIssuePod(podUpdateIssue, "")

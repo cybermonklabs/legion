@@ -2,7 +2,8 @@
 // (budgetRig.startProcess): it serves the endpoints on the settings of its environment and on the
 // clock in the file its one argument names, prints a line once it serves them, and stops once its
 // standard input ends. It imports no test helper of the module: catchuptest links testcontainers
-// through testnats, and no binary a test starts may (.github/scripts/testcontainers_links.py).
+// through testnats, whose package init reads every process on the machine at each start of a
+// binary that links it, which would add seconds to each start of the replica.
 package main
 
 import (
@@ -60,7 +61,7 @@ func run() error {
 }
 
 // createdNative answers every session as one created native, as catchuptest.Histories answers a
-// session no test set: a reservation reads its sender's verified history.
+// session no test set: a charge reads its sender's verified history.
 type createdNative struct{}
 
 func (createdNative) ReadProfile(context.Context, string) (catchup.ProfileReading, error) {

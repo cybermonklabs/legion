@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up frames answers and operator replay name the newest item found in the mailboxes they
+  read as `tail_seq`, bounded by the read's start and captured stream tail. An older newest-item
+  answer no longer advances a merged cursor past an unread copy. Retention and stream-replaced
+  gaps with no frame still name the captured stream tail plus one.
+time: 2026-12-25T17:30:00Z
+custom:
+    Issue: INFRA-8632

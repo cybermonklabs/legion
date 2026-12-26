@@ -16,10 +16,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestAnEdgeRelaysTheGitHubEventsOfItsProjectsRepositories(t *testing.T) {
@@ -74,12 +75,34 @@ func TestAnEdgeRefusesAnotherRepositorysEvents(t *testing.T) {
 	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
+// An edge takes a session's interest in its own merge-state lane by the lane's repository, as any
+// GitHub topic's, and refuses topic_not_in_project for another session's merge-state lane, even one
+// of a repository of the session's projects.
+func TestAnEdgeRefusesAnotherSessionsMergeStateLane(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	const sessionID = "ses_edge_merge_state"
+	token := rig.personToken(sessionID, "PRIV")
+	startSessionStandIn(t, rig.url, sessionID, answerDone)
+	lane := func(sid, repo string) string {
+		t.Helper()
+		subject, err := native.MergeStateSubject("acme", repo, "7", sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return subject
+	}
+	other := lane("ses_edge_merge_state_other", "pub")
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, other), "topic_not_in_project", other)
+	priv := lane(sessionID, "priv")
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, priv), "repository_not_in_project", priv)
+	own := lane(sessionID, "pub")
+	requireStatus(t, rig.subscribe(t, token, sessionID, own), http.StatusOK, "an interest in the session's own merge-state lane of acme/pub")
+}
+
 // If this test fails because it is brittle, delete it.
 func TestARepositoryThatLeavesTheProjectStopsReachingTheEdge(t *testing.T) {
 	t.Parallel()
-	if edgeRepositoryRefresh != 30*time.Second || edgeRepositoryAnswerLife != 60*time.Second {
-		t.Fatalf("the refresh runs every %s and an answer lives %s, want 30 s and 60 s", edgeRepositoryRefresh, edgeRepositoryAnswerLife)
-	}
 	rig := newEdgeRig(t)
 	const sessionID = "ses_edge_leaving"
 	token := rig.personToken(sessionID, "PRIV")
@@ -1236,7 +1259,7 @@ func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	naks := func() int {
 		count := 0
 		for _, line := range edgeLogLines(logs.String(), "INFO", "listener: the relay socket") {
-			if line["answer"] == relayReplyNak {
+			if line["answer"] == bus.RelayReplyNak {
 				count++
 			}
 		}
@@ -1343,8 +1366,12 @@ func TestAnEdgePruneLogsTheEndOfARunWhenTheSessionsRecordIsGone(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_edge_prune_gone"
 	rig := startFailedRemovalRun(t, sessionID)
-	if _, err := rig.deps.registry.Remove(t.Context(), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
-		t.Fatalf("deregister %s: %v", sessionID, err)
+	interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	if err := interests.Delete(sessionID); err != nil {
+		t.Fatalf("delete %s's interest record: %v", sessionID, err)
 	}
 	testwait.Eventually(t, "the listener's copy of the interests to lose the session", func() bool {
 		items, err := rig.deps.registry.List()

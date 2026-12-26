@@ -1,6 +1,6 @@
 // search_as_of_oracle_test.go holds a search at a past time to main's, the frozen oracle
 // (cutMainMeaningQuery), on newCutReadsCorpus's fixture, whose tied, positive vectors give real
-// responses: TestASearchAtACutKeepsMainsWindowsAndAnswers holds each meaning arm's walk, every
+// responses: the TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold each meaning arm's walk, every
 // stage after it, every routed page and each arm's reads to main's by the rules of the walk's
 // acceptance (search_as_of_walk_rules_test.go), and
 // TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail holds each arm's walk and its reads to
@@ -39,6 +39,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func cutMainMeaningQuery(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope) string {
@@ -206,20 +208,21 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
 	raw := cutWalkRawCounts(t, database, cut, live)
+	sampler := cutReadsSampler{database: database}
 	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
 		label := c.label()
 		kinds := searchKindsAsked(searchMeaningUnindexedKinds)
 		cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
-		headReads, mainReads := cutReadsHold(t, database, live, main, label)
+		headReads, mainReads := cutReadsHold(t, sampler, live, main, label)
 		if c.every == 0 && !c.few {
-			cutControlReadsMainAsHead(t, database, main, mainReads, label)
-			cutControlReadsExtraScan(t, database, live, mainReads, label)
+			cutControlReadsMainAsHead(t, sampler, main, mainReads, label)
+			cutControlReadsExtraScan(t, sampler, live, mainReads, label)
 		}
-		cutControlReadsDoubledCheck(t, database, live, headReads, label)
+		cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
 	})
 }
 
-// TestASearchAtACutKeepsMainsWindowsAndAnswers holds a search at a past time to main's, the frozen
+// The TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold a search at a past time to main's, the frozen
 // oracle (cutMainMeaningQuery), on the same database by the six rules of the walk's acceptance:
 // rules 1 to 4 for each meaning arm's walk (cutWalkRules), rule 5 for every stage after it
 // (cutStageProblems) and rule 6 for each arm's reads, no more blocks under the head's statement
@@ -292,18 +295,46 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
 // lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
 // If this test fails because it is brittle, delete it.
-func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
 	t.Parallel()
-	for _, crossing := range []bool{false, true} {
-		t.Run(cutScenarioName(crossing), func(t *testing.T) {
-			t.Parallel()
-			for _, c := range cutReadsCases() {
-				t.Run(c.name(), func(t *testing.T) {
-					holdCutCase(t, crossing, c)
-				})
-			}
-		})
-	}
+	holdCutScenario(t, false, 0)
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, 20)
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, 2)
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, 0)
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, 20)
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, 2)
+}
+
+func holdCutScenario(t *testing.T, crossing bool, every int) {
+	t.Helper()
+	t.Run(cutScenarioName(crossing), func(t *testing.T) {
+		rawByProject := make(map[string]map[string]map[string]int, 2)
+		for _, c := range cutReadsCasesOf(every) {
+			t.Run(c.name(), func(t *testing.T) {
+				holdCutCase(t, crossing, c, rawByProject)
+			})
+		}
+	})
 }
 
 func cutScenarioName(crossing bool) string {
@@ -313,7 +344,7 @@ func cutScenarioName(crossing bool) string {
 	return "original"
 }
 
-func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
+func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
 	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
@@ -335,31 +366,46 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
 	controls := c.every == 0 && !c.few
-	scoped := cutSearchAt(t, database, cut, identity, "",
+	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
 		searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+	if controls {
+		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
+			var windows int
+			for _, count := range scoped.raw[kind] {
+				windows += count
+			}
+			if limit := cutWalkLimit(kind); windows <= limit {
+				t.Fatalf("the %s walk has %d input windows, want more than its limit %d", kind, windows, limit)
+			}
+		}
+	}
 	scoped.routes = newRoutes()
 	var others, filtered []cutSearch
 	var beforeFill cutSearch
 	if !crossing {
 		status, since := cutReadsFilters(t, database, project, cut)
-		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since",
+		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since", rawByProject,
 			searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
 		filtered = []cutSearch{
-			cutSearchAt(t, database, cut, identity, "status_"+status,
+			cutSearchAt(t, database, cut, identity, "status_"+status, rawByProject,
 				searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true),
 			writtenSince,
 		}
-		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project",
+		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project", rawByProject,
 			searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)}, filtered...)
 		for at := range others {
 			others[at].routes = newRoutes()
 		}
 		if controls {
-			beforeFill = cutSearchAt(t, database, cut, identity, "before_fill",
+			beforeFill = cutSearchAt(t, database, cut, identity, "before_fill", rawByProject,
 				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 		}
 	}
 	cutReadsCaseChanges(t, database, c)
+	sampler := cutReadsSampler{database: database}
+	if !crossing {
+		sampler = holdCutPlannerInputs(t, database)
+	}
 	label := cutScenarioName(crossing) + " " + c.label()
 	holdScoped := func(t *testing.T) {
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
@@ -382,13 +428,13 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 			beforeFillAsk := cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
 			cutControlBeforeFill(t, database, beforeFill, beforeFillAsk, eventless, label)
 		}
-		headReads, mainReads := cutReadsHold(t, database, scoped.live, scoped.main, label)
+		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.main, label)
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
-			cutControlReadsMainAsHead(t, database, scoped.main, mainReads, label)
-			cutControlReadsExtraScan(t, database, scoped.live, mainReads, label)
+			cutControlReadsMainAsHead(t, sampler, scoped.main, mainReads, label)
+			cutControlReadsExtraScan(t, sampler, scoped.live, mainReads, label)
 		}
-		cutControlReadsDoubledCheck(t, database, scoped.live, headReads, label)
+		cutControlReadsDoubledCheck(t, sampler, scoped.live, headReads, label)
 	}
 	if crossing {
 		holdScoped(t)
@@ -408,9 +454,9 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 				cutControlPostFilters(t, database, other, arms, cut, caseLabel)
 			}
 			if controls && statusFiltered {
-				cutControlReadsVersion(t, database, other.live, cut, caseLabel)
+				cutControlReadsVersion(t, sampler, other.live, cut, caseLabel)
 			}
-			headReads, _ := cutReadsHold(t, database, other.live, other.main, caseLabel)
+			headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel)
 			if statusFiltered {
 				cutReadsVersionHolds(t, headReads, "issue", caseLabel)
 			}
@@ -419,7 +465,11 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 }
 
 func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
-	corpus := cutReadsCorpusFilled(t, cutReadsCounts, true)
+	counts := cutReadsCounts
+	counts.issues, counts.issueWindows = 700, 700
+	counts.documents, counts.issueComments = 400, 600
+	counts.documentWindows, counts.commentWindows = 320, 320
+	corpus := cutReadsCorpusFilled(t, counts, true)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
 			project := readCutReadsCorpus(t, database).project
@@ -566,7 +616,8 @@ func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 	return scanned[0].response
 }
 
-func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string, parameters searchParameters, filled bool) cutSearch {
+func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string,
+	rawByProject map[string]map[string]map[string]int, parameters searchParameters, filled bool) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
 	parameters.versions = &versions
@@ -595,12 +646,19 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
 	search := cutSearch{name: name, query: query,
 		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
-	walked := args
+	project := parameters.project
 	if scope == meaningEveryProject {
-		walked = slices.Clone(args)
-		walked[cutArgProject] = ""
+		project = ""
 	}
-	search.raw = cutWalkRawCounts(t, database, cut, explaintest.Statement{SQL: live, Args: walked})
+	if _, found := rawByProject[project]; !found {
+		walked := args
+		if project != parameters.project {
+			walked = slices.Clone(args)
+			walked[cutArgProject] = project
+		}
+		rawByProject[project] = cutWalkRawCounts(t, database, cut, explaintest.Statement{SQL: live, Args: walked})
+	}
+	search.raw = rawByProject[project]
 	return search
 }
 
@@ -716,14 +774,6 @@ func cutReadsCasesOf(every int) []cutReadsCase {
 	return []cutReadsCase{{every: every}, {every: every, few: true}}
 }
 
-func cutReadsCases() []cutReadsCase {
-	var cases []cutReadsCase
-	for _, every := range cutReadsChangeEveries {
-		cases = append(cases, cutReadsCasesOf(every)...)
-	}
-	return cases
-}
-
 func (c cutReadsCase) reader() string {
 	if c.few {
 		return "few"
@@ -786,7 +836,7 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int) {
 		where hashtext(id) % $1 = 0 and body not like '% (then)'`, every); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public.search_text_versions"); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -813,7 +863,7 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 			}
 		}
 	}
-	if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public.graph_nodes"); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1308,17 +1358,35 @@ func cutIdentities(response displaymodel.SearchResponse) []string {
 
 func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.SearchResult, actor any, label string) {
 	t.Helper()
+	byKind := make(map[string][]string)
 	for _, result := range results {
-		kind, address := result.Kind, "$1"
+		byKind[result.Kind] = append(byKind[result.Kind], result.ID)
+	}
+	for _, resultKind := range slices.Sorted(maps.Keys(byKind)) {
+		kind, address := resultKind, "hit.id"
 		if kind == "document" {
-			kind, address = "artifact", "(select ref_key from public.artifacts where id = $1::uuid)"
+			kind, address = "artifact", "(select ref_key from public.artifacts where id = hit.id::uuid)"
 		}
+		ids := byKind[resultKind]
+		sql := "select hit.id, " + refs.VisibleKind(kind, address, "$2") +
+			" from unnest($1::text[]) with ordinality as hit(id, n) order by hit.n"
+		rows, err := database.Pool.Query(t.Context(), sql, ids, actor)
+		if err != nil {
+			t.Fatalf("read visibility of %s hits: %v", resultKind, err)
+		}
+		var id string
 		var visible bool
-		if err := database.Pool.QueryRow(t.Context(), "select "+refs.VisibleKind(kind, address, "$2"), result.ID, actor).Scan(&visible); err != nil {
-			t.Fatalf("read whether %s %s is visible: %v", result.Kind, result.ID, err)
+		count, err := pgx.ForEachRow(rows, []any{&id, &visible}, func() error {
+			if !visible {
+				t.Errorf("%s: returned the hidden %s %s", label, resultKind, id)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("read visibility of %s hits: %v", resultKind, err)
 		}
-		if !visible {
-			t.Errorf("%s: returned the hidden %s %s", label, result.Kind, result.ID)
+		if count.RowsAffected() != int64(len(ids)) {
+			t.Fatalf("read visibility of %d %s hits, want %d", count.RowsAffected(), resultKind, len(ids))
 		}
 	}
 }
@@ -1359,11 +1427,16 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 		t.Fatalf("message %s of two paragraphs has %d blocks, want 2: its windows cover real blocks", message.ID, len(blocks))
 	}
 	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(message.ID), project,
-		searchWindowCandidates+3, angledVector(0.999, 2))
-	if _, err := database.Pool.Exec(ctx, `update public.embeddings
-		set covers = array[case when substring(id from '#c([0-9]+)$')::int % 2 = 0 then $2::text else $3::text end]
-		where kind = 'message_block' and id like $1`, "message/"+message.ID+"#c%", blocks[0], blocks[1]); err != nil {
-		t.Fatalf("cover the windows of message %s with its blocks: %v", message.ID, err)
+		searchWindowCandidates+3, angledVector(0.999, 2), blocks[:2]...)
+	var rows, exact int
+	if err := database.Pool.QueryRow(ctx, `select count(*),
+		count(*) filter (where covers = array[case when substring(id from '#c([0-9]+)$')::int % 2 = 0 then $2::text else $3::text end])
+		from public.embeddings where kind = 'message_block' and id like $1`,
+		"message/"+message.ID+"#c%", blocks[0], blocks[1]).Scan(&rows, &exact); err != nil {
+		t.Fatalf("check the windows of message %s: %v", message.ID, err)
+	}
+	if rows != searchWindowCandidates+3 || exact != rows {
+		t.Fatalf("message %s has %d windows, %d with the original alternating block covers; want %d", message.ID, rows, exact, searchWindowCandidates+3)
 	}
 	cut := cutReadsCutNow(t, database)
 	t.Logf("one_message_crosses_cap: message %s holds %d windows at a cosine of 0.999, against the window limit of %d, covering its blocks %q; the cut is %s",
@@ -1620,7 +1693,7 @@ func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
 	}
 	cut := asof.CutAt(now)
 	fillTextVersionsPast(t, database, cut)
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatal(err)
 	}
 	return cut
@@ -1667,10 +1740,41 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 	}
 }
 
-func cutReadsHold(t *testing.T, database *store.Store, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
+// Each reader keeps its own transaction but shares the same statistics fence.
+// SHARE UPDATE EXCLUSIVE keeps maintenance out without blocking routed writes.
+func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	t.Helper()
-	mainReads = cutReadsArmBlocks(t, database, main)
-	headReads = cutReadsArmBlocks(t, database, live)
+	ctx := t.Context()
+	connection, err := database.Pool.Dedicated(ctx, "test-cut-planner-inputs")
+	if err != nil {
+		t.Fatalf("open the connection that keeps the planner inputs stable: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := connection.Close(cleanup); err != nil {
+			t.Errorf("close the planner input connection: %v", err)
+		}
+	})
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that keeps the planner inputs stable: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := tx.Rollback(cleanup); err != nil {
+			t.Errorf("release the planner input locks: %v", err)
+		}
+	})
+	explainHoldPlannerInputs(t, tx, "historical search case")
+	return cutReadsSampler{database: database, inputsHeld: true}
+}
+
+func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
+	t.Helper()
+	mainReads = sampler.armBlocks(t, main)
+	headReads = sampler.armBlocks(t, live)
 	problems := cutReadsCostProblems(t, headReads, mainReads, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		if problem, found := problems[kind]; found {
@@ -1680,10 +1784,10 @@ func cutReadsHold(t *testing.T, database *store.Store, live, main explaintest.St
 	return headReads, mainReads
 }
 
-func cutControlReadsMainAsHead(t *testing.T, database *store.Store, main explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
+func cutControlReadsMainAsHead(t *testing.T, sampler cutReadsSampler, main explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of rule 6 with main's statement as the head's"
-	again := cutReadsArmBlocks(t, database, main)
+	again := sampler.armBlocks(t, main)
 	problems := cutReadsCostProblems(t, again, mainReads, label)
 	unequal := cutReadsUnequalArms(again, mainReads)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
@@ -1694,7 +1798,7 @@ func cutControlReadsMainAsHead(t *testing.T, database *store.Store, main explain
 			t.Errorf("%s: %s", label, problem)
 		}
 	}
-	cutControlReadsPlantedRead(t, database, main, mainReads, label)
+	cutControlReadsPlantedRead(t, sampler, main, mainReads, label)
 }
 
 func cutReadsUnequalArms(reads, mainReads map[string]cutReadsArm) map[string]string {
@@ -1711,7 +1815,7 @@ func cutReadsUnequalArms(reads, mainReads map[string]cutReadsArm) map[string]str
 
 const cutReadsPlantedRead = "(select count(*) from public.projects planted) >= 0"
 
-func cutControlReadsPlantedRead(t *testing.T, database *store.Store, main explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
+func cutControlReadsPlantedRead(t *testing.T, sampler cutReadsSampler, main explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += ", with a read of projects planted in each arm's walk"
 	planted := main
@@ -1722,7 +1826,7 @@ func cutControlReadsPlantedRead(t *testing.T, database *store.Store, main explai
 		}
 		planted.SQL = strings.Replace(planted.SQL, walk, walk+" and "+cutReadsPlantedRead, 1)
 	}
-	reads := cutReadsArmBlocks(t, database, planted)
+	reads := sampler.armBlocks(t, planted)
 	unequal := cutReadsUnequalArms(reads, mainReads)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		copied, mainArm := reads[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]
@@ -1737,7 +1841,7 @@ func cutControlReadsPlantedRead(t *testing.T, database *store.Store, main explai
 
 const cutReadsPlantedScan = "(select count(*) from public.embeddings planted where vector_dims(planted.embedding) > 0) >= 0"
 
-func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
+func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of rule 6 with an extra scan of embeddings in each arm's walk"
 	planted := head
@@ -1748,14 +1852,14 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 		}
 		planted.SQL = strings.Replace(planted.SQL, walk, walk+" and "+cutReadsPlantedScan, 1)
 	}
-	reads := cutReadsArmBlocks(t, database, planted)
+	reads := sampler.armBlocks(t, planted)
 	problems := cutReadsCostProblems(t, reads, mainReads, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		cutControlReadsFound(t, label, kind, "planted an extra scan of embeddings in the "+kind+" arm's walk", reads, mainReads, problems)
 	}
 }
 
-func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, headReads map[string]cutReadsArm, label string) {
+func cutControlReadsDoubledCheck(t *testing.T, sampler cutReadsSampler, head explaintest.Statement, headReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of the read count with the issue arm's check made twice for each window"
 	visibility := searchAsOfVisibleItem("issue", "e.id", searchMeaningSeenParam)
@@ -1767,7 +1871,7 @@ func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head expla
 		t.Fatalf("%s: the issue arm's walk holds no check, a scalar subquery, between its test of a window's visibility and the end of kept: the control has nothing to plant on", label)
 	}
 	arm := searchMeaningArmKinds["issue"]
-	copied, own := cutReadsArmBlocks(t, database, planted)[arm], headReads[arm]
+	copied, own := sampler.armBlocks(t, planted)[arm], headReads[arm]
 	t.Logf("READ COST %s arm=issue head=%.0f copy=%.0f rows=%.0f head_walk=%.0f copy_walk=%.0f",
 		label, own.blocks, copied.blocks, own.rows, own.walk, copied.walk)
 	if own.rows <= 0 || copied.walk != own.walk || copied.blocks-own.blocks < own.rows {
@@ -1776,14 +1880,14 @@ func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head expla
 	}
 }
 
-func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintest.Statement, cut asof.Cut, label string) {
+func cutControlReadsVersion(t *testing.T, sampler cutReadsSampler, head explaintest.Statement, cut asof.Cut, label string) {
 	t.Helper()
 	label += " control with the issue's version read before the row filters"
 	visibility := searchAsOfVisibleItem("issue", "e.id", searchMeaningSeenParam)
 	probe := searchAsOfVersionAt("issue", "e.id", "n.body", cut.Literal())
 	planted := head
 	planted.SQL = cutReadsPlantBeforeCheck(t, head.SQL, visibility, probe, label)
-	reads := cutReadsArmBlocks(t, database, planted)
+	reads := sampler.armBlocks(t, planted)
 	problem := cutReadsVersionProblem(t, reads, "issue", label)
 	arm := reads[searchMeaningArmKinds["issue"]]
 	if problem != "" && arm.checked > 0 && arm.versionReads >= arm.checked {

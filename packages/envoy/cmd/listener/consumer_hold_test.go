@@ -137,10 +137,11 @@ func (r *holdRig) end(t *testing.T, taken bool) {
 	if err := r.harness.sessions.Delete(ctx, r.target); err != nil {
 		t.Fatalf("delete the record of %s: %v", r.target, err)
 	}
-	floor, err := r.consumers.Delete(ctx, r.target, nil)
+	deleted, err := r.consumers.Delete(ctx, r.target, nil)
 	if err != nil {
 		t.Fatalf("delete the consumer of %s: %v", r.target, err)
 	}
+	floor := deleted.Floor
 	if took := floor >= r.seq; took != taken {
 		t.Fatalf("the delete of %s's consumer recorded floor %d against the copy at %d, want it taken %v", r.target, floor, r.seq, taken)
 	}
@@ -163,7 +164,7 @@ func (r *holdRig) requireWake(t *testing.T) {
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
 			t.Fatalf("decode the wake report of %s: %v", r.target, err)
 		}
-		if want := agentWakeID(r.target, r.item.DedupeKey); item.DedupeKey != want {
+		if want := agentWakeID(r.target, bus.MsgIDKey(r.item)); item.DedupeKey != want {
 			t.Fatalf("the wake report of %s is keyed %q, want the copy's own key %q", r.target, item.DedupeKey, want)
 		}
 		break

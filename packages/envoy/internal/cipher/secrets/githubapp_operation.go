@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 
@@ -66,7 +65,7 @@ func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppR
 	}
 	renewed, err := token.again(ctx)
 	if err != nil {
-		slog.Warn(AppOperationUnrenewedMessage, "app", appID, "method", request.Method, "path", request.Path, "error", err)
+		m.logger().Warn(AppOperationUnrenewedMessage, "app", appID, "method", request.Method, "path", request.Path, "error", err)
 		return response, nil
 	}
 	response.Body.Close()
@@ -111,7 +110,7 @@ func (m GitHubApp) sendAsApp(ctx context.Context, client *http.Client, request A
 	if len(request.Query) > 0 {
 		target += "?" + request.Query.Encode()
 	}
-	attempt, cancel := context.WithTimeout(ctx, mintAttemptTimeout)
+	attempt, cancel := m.Retry.attemptContext(ctx)
 	outbound, err := githubRequest(attempt, request.Method, target, jwt, nil)
 	if err != nil {
 		cancel()

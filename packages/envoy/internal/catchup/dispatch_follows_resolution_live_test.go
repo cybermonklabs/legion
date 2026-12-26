@@ -113,7 +113,7 @@ func TestAFollowsWitnessHeldAcrossARestoreKeepsLost(t *testing.T) {
 	logs := &logtest.Recorder{}
 	hold := newBucketHold()
 	t.Cleanup(hold.end)
-	a := r.start("reader", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing}, logger: slog.New(logs)})
+	a := r.start("reader", 0, replicaConfig{hooks: holdHooks(r, 0, hold), logger: slog.New(logs)})
 	d := &dispatchCase{t: t, r: r, a: a, dispatch: r.cluster.Connect(t, 2, r.cluster.Dispatch(t, dispatchIdentity))}
 	head := r.writer.Head(state.c.sid, state.c.ctx)
 	h := &holdRun{t: t, r: r, a: a, c: state.c, logs: logs, hold: hold, head: head}

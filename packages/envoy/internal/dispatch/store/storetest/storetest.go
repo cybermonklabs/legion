@@ -51,15 +51,31 @@
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
 // to the whole server DatabaseURLEnv names, which can hold other databases (the one
 // packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
-// outlives the run. It sets one setting of each database it makes, which goes with the database:
-// JIT is off (testdb.WithoutJIT), as on production's database. Open's template also turns
-// autovacuum off for two tables, embeddings and search_items, which each clone copies
+// outlives the run. It sets two settings of each database it makes, a template included, which go
+// with the database: JIT is off (testdb.WithoutJIT), as on production's database, and the login's
+// role starts each session there at store.RoleStatementTimeout
+// (testdb.WithRoleStatementTimeout), the default that migration
+// 20261224031500_role_statement_timeout gives the server's role in production's database, which a
+// copy of a database does not keep. So each test runs under production's statement bound, and a
+// statement path that outlasts it fails the test as it would fail its caller. Open's template also
+// turns autovacuum off for two tables, embeddings and search_items, which each clone copies
 // (embeddingsStatistics, searchItemsStatistics).
 //
 // A test's database is dropped in the background once the test ends, and Main waits for the
 // drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
 // package testing against the same server queues on its one checkpointer: a test that waited for
 // its own drop spent that queue's time on its clock.
+//
+// Each private test database (dispatch_test_run_<run>_<suffix>) and each template of the binary's
+// own (dispatch_template_run_<run>_<suffix>: OpenFrom's, each Filled's and each Built's) carries
+// the binary's 16-hex run, and the binary's owner connection holds the run's session advisory lock
+// in the server's postgres database from before the first of them exists until the binary ends
+// (claimRun). A database a binary leaves on the server, because it was killed or its teardown
+// stopped waiting for a drop (Run), is dropped by the next storetest binary on that server that
+// takes the lock (startSweep, sweepOrphans), whatever machine or temporary directory it runs in. A
+// run whose lock a session holds keeps its databases, and so does a database a session still uses:
+// each drop is plain. Shared Open templates (dispatch_shared_v1_…) belong to the server and are
+// never selected by this sweep.
 //
 // Run reports the number of per-test databases made, the time spent acquiring admin connections,
 // creating databases and opening pools, and the wall time with at least one database being made.
@@ -82,6 +98,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +135,14 @@ var shared struct {
 	err    error
 	server url.URL
 	admin  *pgxpool.Pool
+	// run names this binary's private test databases and templates of its own
+	// (runDatabaseName), and owner is the connection that holds the run's lock while the binary
+	// runs (claimRun).
+	run   string
+	owner *pgx.Conn
+	// sweeping counts this binary's sweeps not yet ended (startSweep), which Run reads once the
+	// drops' wait is over.
+	sweeping atomic.Int32
 
 	drops     sync.WaitGroup
 	dropMu    sync.Mutex
@@ -153,7 +178,9 @@ func Open(t testing.TB) *store.Store {
 // left them, and the later Migrate a test runs over one builds and drops none either. It closes
 // its pool before it returns, so the build is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
-	if err := migrateWith(databaseURL, store.Migrations()); err != nil {
+	if err := migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.Migrate(ctx)
+	}); err != nil {
 		return err
 	}
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
@@ -167,15 +194,15 @@ func migrateWithThisTree(databaseURL string) error {
 	})
 }
 
-// migrateWith migrates the database databaseURL names with this tree's runner over set, a
-// directory laid out as the embedded one (store.Store.MigrateSet), and then runs each of
-// templateSteps on it, in order: a build of Open's template, over the embedded set
-// (migrateWithThisTree), OpenAtSendRequestKeyColumn's template, and the question revision
-// templates, over the sets of their database histories. It closes its pool before it returns, so
-// the database is left with no connection.
 func migrateWith(databaseURL string, set fs.FS) error {
+	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.MigrateSet(ctx, set)
+	})
+}
+
+func migrateThen(databaseURL string, migrate func(ctx context.Context, database *store.Store) error) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.MigrateSet(ctx, set); err != nil {
+		if err := migrate(ctx, database); err != nil {
 			return err
 		}
 		for _, step := range templateSteps {
@@ -197,7 +224,7 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
-	withBuildDeadline(database)
+	WithBuildDeadline(database)
 	defer database.Pool.Close()
 	return write(ctx, database)
 }
@@ -266,7 +293,7 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		if err != nil {
 			return fmt.Errorf("open the Fill's pool: %w", err)
 		}
-		database := withBuildDeadline(&store.Store{Pool: store.NewPool(pool)})
+		database := WithBuildDeadline(&store.Store{Pool: store.NewPool(pool)})
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
 			open, takenOut := held.split()
@@ -497,7 +524,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
-	name := randomName(t, testDatabasePrefix)
+	name := newPrivateDatabaseName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	began := time.Now()
@@ -563,21 +590,27 @@ func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 		select {
 		case <-closed:
 		case <-guard.C:
-			t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, testwait.Margin-hangGuardMargin)
+			t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
 		}
 	})
 }
 
-// hangGuardMargin is what a hang guard leaves before go test's alarm (the binary's deadline), for
-// the failure it reports and the cleanups after it.
+// hangGuardMargin is the most a hang guard leaves before go test's alarm (the binary's deadline),
+// for the failure it reports and the cleanups after it: hangGuardMargin, or half of testwait's
+// Margin where that is shorter, so the guard is always past the connect end.
 const hangGuardMargin = 5 * time.Second
+
+// hangGuardPastEnd is how long past the connect end (testdb.ConnectEnd) the hang guard is.
+func hangGuardPastEnd() time.Duration {
+	return testwait.Margin() - min(hangGuardMargin, testwait.Margin()/2)
+}
 
 // hangGuardAt is the moment a wait past the connect end (end, testdb.ConnectEnd) gives up: past
 // that end the shared wait cannot serve, since it gives up there itself, so such a wait runs until
-// the binary's deadline less hangGuardMargin. Only a call that never returns reaches it: a guard
-// against a hang, never a bound a row proves.
+// the binary's deadline less what the hang guard leaves (hangGuardMargin). Only a call that never
+// returns reaches it: a guard against a hang, never a bound a row proves.
 func hangGuardAt(end time.Time) time.Time {
-	return end.Add(testwait.Margin - hangGuardMargin)
+	return end.Add(hangGuardPastEnd())
 }
 
 // AwaitStopped waits, in a cleanup, for done, closed when a goroutine the test started has
@@ -598,7 +631,7 @@ func AwaitStopped(t testing.TB, what string, done <-chan struct{}) {
 	select {
 	case <-done:
 	case <-guard.C:
-		t.Fatalf("storetest: waiting for %s, it had not happened at the hang guard, %s past the connect end", what, testwait.Margin-hangGuardMargin)
+		t.Fatalf("storetest: waiting for %s, it had not happened at the hang guard, %s past the connect end", what, hangGuardPastEnd())
 	}
 }
 
@@ -616,7 +649,7 @@ func Empty(t testing.TB) string {
 // its own ready.
 func newTestDatabase(t testing.TB, template string) string {
 	t.Helper()
-	name := randomName(t, testDatabasePrefix)
+	name := newPrivateDatabaseName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	createTestDatabase(t, name, template, nil, &timing)
@@ -654,11 +687,13 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 		t.Fatalf("clone isolated database from template %s: %v", template, err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name), timing); err != nil {
-		if template == emptyTemplate {
-			t.Fatalf("turn JIT off on %s: %v", name, err)
-		}
-		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
+	what := "the clone " + name
+	if template == emptyTemplate {
+		what = name
+	}
+	end, bounded := testdb.ConnectEnd(t)
+	if err := productionSettings(end, bounded, name, what, timing); err != nil {
+		t.Fatal(err)
 	}
 	return template
 }
@@ -1131,12 +1166,11 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		// (t.Fatal) leaves a template no later test clones.
 		entry.err = fmt.Errorf("the test that made it ended before its %s returned", step)
 		began := time.Now()
-		suffix, err := randomSuffix()
+		name, err := runDatabaseName("dispatch_template_")
 		if err != nil {
 			entry.err = err
 			return
 		}
-		name := "dispatch_template_" + suffix
 		// The template is a file copy of from, for the reason each clone of it is one.
 		if _, err := createFrom(from, again, func(from string) error {
 			return adminExecUntil(end, bounded, cloneStatement(name, from), nil)
@@ -1146,8 +1180,8 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		}
 		// Named once it exists, so Run drops exactly the templates that were made.
 		entry.name = name
-		if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), nil); err != nil {
-			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
+		if err := productionSettings(end, bounded, name, "the template database", nil); err != nil {
+			entry.err = err
 			return
 		}
 		connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)
@@ -1176,6 +1210,16 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 // than a copy through the write-ahead log (the package comment says why).
 func cloneStatement(name, template string) string {
 	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
+}
+
+func productionSettings(end time.Time, bounded bool, name, what string, timing *cloneTiming) error {
+	if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), timing); err != nil {
+		return fmt.Errorf("turn JIT off on %s: %w", what, err)
+	}
+	if err := adminExecUntil(end, bounded, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout), timing); err != nil {
+		return fmt.Errorf("give the role its statement_timeout on %s: %w", what, err)
+	}
+	return nil
 }
 
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of
@@ -1345,7 +1389,12 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 // (testdb.WaitingOn), and returns the tests' exit code with the failures of the drops that ended,
 // since every test has reported by then. It leaves the admin pool open, because closing it waits
 // for the connections those drops hold; the process's exit closes them, and a database whose drop
-// the server never read stays on the server under the name Run printed.
+// the server never read stays on the server under the name Run printed until a sweep of a later
+// binary drops it, once this binary's owner connection has ended (sweepOrphans). Where every drop
+// ended, Run closes the owner connection, and so lets the run's lock go. Where this binary's sweep
+// of the databases that ended runs left has not ended once the drops' wait is over, Run writes a
+// line that says so, and waits for it no longer: what that sweep did not reach is the next
+// sweep's, and the exit code stays the tests'.
 //
 // Where every drop ended and the process opened a template connection, it then writes one more
 // line, read on that connection under the same bound (listSharedTemplates): `storetest: shared
@@ -1470,7 +1519,11 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 		}
 		if ended = awaitDrops(started, bound); ended {
 			shared.admin.Close()
+			closeWithin(shared.owner)
 		}
+	}
+	if shared.sweeping.Load() != 0 {
+		fmt.Fprintln(os.Stderr, "storetest: this binary's sweep of the databases that ended runs left had not ended when its teardown did: what it did not reach is the next sweep's")
 	}
 	if ended {
 		listSharedTemplates(bound)
@@ -1696,15 +1749,18 @@ func dropThenForce(name, what string) string {
 	return fmt.Sprintf("drop %s %s: %v, after the plain drop answered: %v", what, name, forced, err)
 }
 
-// openAdmin opens the admin pool, on the server raw names, that every test's database and every
-// template of the binary's own is created and dropped through, and keeps raw as the server's URL
-// (shared.server), with no bound of this package's; Open's template, the server's, is made on the
-// template connection instead (templateConn). The pool outlives whoever opens it, the first test
-// that asks (ready), RunEager where it makes Filled templates, or RunEagerBuilt where it makes
-// Built templates, and makes connections for later tests, so a connection's connect timeout is
-// not one fixed when the pool opened: each new connection a test's statement asks for takes the
-// seconds left until end, the opener's connect end, as it is made (testdb.TimeoutUntil), so one
-// made late ends on pgx's own error with testwait's margin left, not after go test's alarm.
+// openAdmin claims this binary's run (claimRun), opens the admin pool, on the server raw names,
+// that every test's database and every template of the binary's own is created and dropped
+// through, starts the sweep of the databases that ended runs left (startSweep), and keeps raw as
+// the server's URL (shared.server), with no bound of this package's; Open's template, the
+// server's, is made on the template connection instead (templateConn). The run is claimed first,
+// under the opener's connect end, so its lock is held before any database of the run exists. The
+// pool outlives whoever opens it, the first test that asks (ready), RunEager where it makes Filled
+// templates, or RunEagerBuilt where it makes Built templates, and makes connections for later
+// tests, so a connection's connect timeout is not one fixed when the pool opened: each new
+// connection a test's statement asks for takes the seconds left until end, the opener's connect
+// end, as it is made (testdb.TimeoutUntil), so one made late ends on pgx's own error with
+// testwait's margin left, not after go test's alarm.
 // A connection a drop asks for (teardown) takes testdb.NoDeadlineConnectTimeout instead, as at
 // main: Run waits for the drops after the tests, when go test's alarm has stopped, and once end
 // has passed the tests' bound is a second (TimeoutUntil's floor), which a loaded server's login
@@ -1725,8 +1781,13 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	}
 	shared.server = *server
 	ctx := context.Background()
+	owner, run, err := claimRun(shared.server, end, bounded)
+	if err != nil {
+		return err
+	}
 	config, err := pgxpool.ParseConfig(databaseURL(shared.server, "postgres"))
 	if err != nil {
+		closeWithin(owner)
 		return fmt.Errorf("parse admin database URL: %w", err)
 	}
 	// The name each admin connection gives the server, this binary's alone, so a row can hold
@@ -1747,10 +1808,49 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	}
 	admin, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
+		closeWithin(owner)
 		return fmt.Errorf("open admin pool: %w", err)
 	}
-	shared.admin = admin
+	shared.owner, shared.run, shared.admin = owner, run, admin
+	startSweep(shared.server, run, end, bounded)
 	return nil
+}
+
+// connectPostgres opens a dedicated connection to server's postgres database named application,
+// its connect bounded by end (testdb.WithConnectEnd), or by testdb.NoDeadlineConnectTimeout
+// without bounded. what names the connection in any error ("sweep", "template").
+func connectPostgres(server url.URL, application, what string, end time.Time, bounded bool) (*pgx.Conn, error) {
+	config, err := postgresConfig(server, application, what, end, bounded)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := pgx.ConnectConfig(context.Background(), config)
+	if err != nil {
+		return nil, fmt.Errorf("open the %s connection: %w", what, err)
+	}
+	return conn, nil
+}
+
+// postgresConfig is the configuration of a connection connectPostgres opens, for a caller that
+// adds to it.
+func postgresConfig(server url.URL, application, what string, end time.Time, bounded bool) (*pgx.ConnConfig, error) {
+	connect, err := testdb.WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
+	if err != nil {
+		return nil, err
+	}
+	config, err := pgx.ParseConfig(connect)
+	if err != nil {
+		return nil, fmt.Errorf("parse the %s connection's URL: %w", what, err)
+	}
+	config.RuntimeParams["application_name"] = application
+	return config, nil
+}
+
+// closeWithin closes conn, waiting no more than a second for a server that no longer answers.
+func closeWithin(conn *pgx.Conn) {
+	closing, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = conn.Close(closing)
 }
 
 // adminApplicationName is the application_name of this test binary's admin connections:
@@ -1762,15 +1862,6 @@ func adminApplicationName() string {
 func databaseURL(server url.URL, database string) string {
 	server.Path = "/" + database
 	return server.String()
-}
-
-func randomName(t testing.TB, prefix string) string {
-	t.Helper()
-	suffix, err := randomSuffix()
-	if err != nil {
-		t.Fatalf("%v", err)
-	}
-	return prefix + suffix
 }
 
 func randomSuffix() (string, error) {

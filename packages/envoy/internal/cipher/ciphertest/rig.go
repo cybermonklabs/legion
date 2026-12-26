@@ -20,8 +20,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -39,8 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -119,17 +120,20 @@ type Rig struct {
 type Option func(*rigConfig)
 
 type rigConfig struct {
-	lease                time.Duration
-	maxConns             int
-	minters              map[string]requests.Minter
-	accessLifetime       time.Duration
-	personPods           []personPod
-	exchangeAccounts     string
-	exchangeJobAccounts  string
-	podRegistrars        api.PodRegistrars
-	projectAccess        *projectaccess.Client
-	projectAccessNow     func() time.Time
-	projects             projectaccess.Access
+	lease               time.Duration
+	maxConns            int
+	minters             map[string]requests.TypeMinter
+	accessLifetime      time.Duration
+	personPods          []personPod
+	exchangeAccounts    string
+	exchangeJobAccounts string
+	podRegistrars       api.PodRegistrars
+	projectAccess       *projectaccess.Client
+
+	projectAccessNow func() time.Time
+
+	projects projectaccess.Access
+
 	holdRequiresDeadline bool
 	profiles             string
 	startAirlock         func(*requests.Machine)
@@ -180,6 +184,7 @@ type providerConfig struct {
 	google         *oidctest.Issuer
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
+	actorPilot     *exchange.ActorPilot
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -194,6 +199,12 @@ func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
 }
 
+// WithActorPilot sets the provider's BROKER_ACTOR_PILOT. Beside WithGoogleIssuer the Google
+// provider also boots the setting, so the pilot's Google token trades at GoogleMachineAudience.
+func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
+	return func(c *providerConfig) { c.actorPilot = &pilot }
+}
+
 func WithLease(lease time.Duration) Option {
 	return func(c *rigConfig) { c.lease = lease }
 }
@@ -202,7 +213,7 @@ func WithPoolMaxConns(n int) Option {
 	return func(c *rigConfig) { c.maxConns = n }
 }
 
-func WithMinters(minters map[string]requests.Minter) Option {
+func WithMinters(minters map[string]requests.TypeMinter) Option {
 	return func(c *rigConfig) { c.minters = minters }
 }
 
@@ -609,6 +620,9 @@ func ClusterAccount(t testing.TB, subject string) identity.Account {
 
 const DeviceLifetime = 15 * time.Minute
 
+// one, a daemon's fixed session, a second project's, and an unlisted one to be refused as. Its
+// BROKER_PANE_REGISTRARS lists DaemonExchangeAccount and ExchangeAccount, so the daemon's machine
+// identity registers its tmux panes' sessions at POST /v1/oauth/exchange/pane-sessions. Given
 func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, opts ...ProviderOption) *oauth.Provider {
 	t.Helper()
 	config := providerConfig{keysWaitArm: testwait.BoundArm(t)}
@@ -624,7 +638,13 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm).Registry
+		var pilot map[string]string
+		if config.google != nil && config.actorPilot != nil {
+			p := config.actorPilot
+			pilot = map[string]string{"BROKER_ACTOR_PILOT": strings.Join([]string{p.Account, p.Subject, p.ActorUID, p.Registrar,
+				p.Owner, p.Project, p.Person, p.Session, GoogleMachineAudience}, "=")}
+		}
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {
@@ -632,22 +652,30 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	oauthStore := oauthstore.New(st.Pool)
 	oauthStore.Reused = enrollments.RevokeReusedCredential
-	secret, err := oauthStore.Secret(context.Background())
+	_, err = oauthStore.Secret(context.Background())
 	if err != nil {
 		t.Fatalf("OAuth secret: %v", err)
 	}
+	// BROKER_PANE_REGISTRARS: DaemonExchangeAccount, the Legion daemon's own machine identity, so
+	// a daemon of a test registers its panes' sessions as a box's daemon does, and ExchangeAccount,
+	// a second machine, so a test reaches a session name another machine holds.
+	pods := identities.Pods().Kind()
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry:    identities,
 		Projects:    config.projectAccess,
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
+		ActorPilot:  config.actorPilot,
+		PaneRegistrars: []identity.Account{
+			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
+		},
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()
 		exchangeConfig.PersonSignIns = enrollments.PersonSignIns(true)
 	}
 	provider, err := oauth.New(oauth.Config{
-		Secret: secret, DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
+		DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
 		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
 	}, oauthStore)
@@ -758,6 +786,15 @@ func InsertSession(t *testing.T, db Execer, operator string) (enrollmentID strin
 		t.Fatalf("insert enrollments: %v", err)
 	}
 	return enrollmentID, key
+}
+
+func Principal(t testing.TB, m *requests.Machine, enrollmentID string) requests.SessionPrincipal {
+	t.Helper()
+	row, _, err := (&enroll.Service{Store: m.Store}).Lookup(t.Context(), enrollmentID)
+	if err != nil {
+		t.Fatalf("read enrollment %s: %v", enrollmentID, err)
+	}
+	return m.ProvedSession(proof.Subject{EnrollmentID: enrollmentID, Enrollment: row})
 }
 
 const RereaderOperator = "rereader@example.com"

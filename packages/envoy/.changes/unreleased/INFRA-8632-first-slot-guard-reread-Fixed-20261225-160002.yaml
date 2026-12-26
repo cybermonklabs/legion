@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `bus.CreateIfAbsent` reads its subject again through the guard after every refusal of its write by
+  10164 or by 10071 above 0. Before, it did so only where the write named the refusal
+  `ErrWrongLastSequence`, so a session's first slot record, which an atomic batch writes, and a read
+  fence refused by 10164 were decided without that read. A slot record the leader cannot read then
+  counts in `envoy_unreadable_subject_total`. A batch refused at the stream's limit of open batches
+  is no such refusal and is answered as before.
+time: 2026-12-25T16:00:02Z
+custom:
+    Issue: INFRA-8632

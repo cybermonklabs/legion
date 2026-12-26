@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -75,6 +76,22 @@ func retroBesideMergeHolds(t *testing.T, store *Store) map[string]string {
 		from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation order by i.key`)
 }
 
+func seedChildrenHold(ctx context.Context, tx pgx.Tx, key string, generation uint64) error {
+	tasks, err := tx.Exec(ctx, `update plan_tasks set hold_reason = 'children' where issue = $1 and generation = $2 and state = 'held'`, key, int64(generation))
+	if err != nil {
+		return fmt.Errorf("hold the tasks of %s at generation %d for their children: %w", key, generation, err)
+	}
+	issue, err := tx.Exec(ctx, `update issues set hold_reason = 'children' where key = $1 and generation = $2 and phase = 'held'`, key, int64(generation))
+	if err != nil {
+		return fmt.Errorf("hold %s at generation %d for its children: %w", key, generation, err)
+	}
+	if tasks.RowsAffected() == 0 || issue.RowsAffected() != 1 {
+		return fmt.Errorf("hold %s at generation %d for its children: %d held tasks and %d held issues, want the seed's held task and issue",
+			key, generation, tasks.RowsAffected(), issue.RowsAffected())
+	}
+	return nil
+}
+
 func TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -140,20 +157,28 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 			if err != nil {
 				return err
 			}
-			switch seed.hold.Reason {
+			hold := seed.hold
+			switch hold.Reason {
 			case record.HoldTaskStopped:
 				if err := records.StopTask(ctx, tx, id, "The owner stopped the merge."); err != nil {
 					return err
 				}
 			default:
-				if err := records.HoldTask(ctx, tx, id, seed.hold.Reason); err != nil {
+				if hold.Reason == record.HoldForChildren {
+					hold.Reason = ""
+				}
+				if err := recordtest.SeedHeldTask(ctx, tx, id, hold.Reason); err != nil {
 					return err
 				}
 			}
-			hold := seed.hold
 			if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key, Hold: &hold,
 				Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}, phase.Held); err != nil {
 				return err
+			}
+			if seed.hold.Reason == record.HoldForChildren {
+				if err := seedChildrenHold(ctx, tx, seed.key, seed.generation); err != nil {
+					return err
+				}
 			}
 			if err := records.MarkRunStarted(ctx, tx, seed.key, seed.generation, seed.key, given, true); err != nil {
 				return err
@@ -253,13 +278,23 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		if err != nil {
 			return err
 		}
-		if err := records.HoldTask(ctx, tx, held, record.HoldForChildren); err != nil {
+		if err := recordtest.SeedHeldTask(ctx, tx, held, ""); err != nil {
 			return err
 		}
 		for _, seed := range seeds {
 			key := seed.issue.Key
-			if _, err := recordtest.SeedAt(ctx, tx, records, seed.issue, seed.issue.Phase); err != nil {
+			seeded := seed.issue
+			children := seeded.Hold != nil && seeded.Hold.Reason == record.HoldForChildren
+			if children {
+				seeded.Hold = &record.Hold{From: seeded.Hold.From}
+			}
+			if _, err := recordtest.SeedAt(ctx, tx, records, seeded, seeded.Phase); err != nil {
 				return err
+			}
+			if children {
+				if err := seedChildrenHold(ctx, tx, key, seeded.Generation); err != nil {
+					return err
+				}
 			}
 			if err := records.MarkRunStarted(ctx, tx, key, 1, key, given, true); err != nil {
 				return err
@@ -317,26 +352,26 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 				return err
 			}
 		}
-		if err := store.PutClaimTx(ctx, tx, implementer("LEGION-214", 1)); err != nil {
+		if _, err := store.putClaim(ctx, tx, implementer("LEGION-214", 1)); err != nil {
 			return err
 		}
-		released := implementer("LEGION-215", 0)
-		released.State, released.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-		if err := store.PutClaimAndDeliveryTx(ctx, tx, released, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
+		ended := implementer("LEGION-215", 0)
+		ended.State = supervise.StateQueued
+		if _, err := store.PutClaimAndDeliveryTx(ctx, tx, ended, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
 			Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)}); err != nil {
 			return err
 		}
 		merger := tmuxClaim("legion-LEGION-212-merger")
 		merger.Tree, merger.Issue, merger.Role = "LEGION-212", "LEGION-212", claim.RoleMerger
-		if err := store.PutClaimAndDeliveryTx(ctx, tx, merger, supervise.Delivery{ID: "delivery-2", Task: "Merge LEGION-212.", Phase: phase.Merging,
+		if _, err := store.PutClaimAndDeliveryTx(ctx, tx, merger, supervise.Delivery{ID: "delivery-2", Task: "Merge LEGION-212.", Phase: phase.Merging,
 			Generation: 1, QueuedAt: given.Add(2 * time.Hour)}); err != nil {
 			return err
 		}
-		if err := store.PutClaimTx(ctx, tx, implementer("LEGION-216", 1)); err != nil {
+		if _, err := store.putClaim(ctx, tx, implementer("LEGION-216", 1)); err != nil {
 			return err
 		}
-		return store.PutClaimAndDeliveryTx(ctx, tx, implementer("LEGION-217", 1), supervise.Delivery{ID: "delivery-3",
-			Task: "The retro after the close of LEGION-217's first run.", Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)})
+		return claimWritten(store.PutClaimAndDeliveryTx(ctx, tx, implementer("LEGION-217", 1), supervise.Delivery{ID: "delivery-3",
+			Task: "The retro after the close of LEGION-217's first run.", Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)}))
 	}); err != nil {
 		t.Fatalf("seed the retros of no phase: %v", err)
 	}

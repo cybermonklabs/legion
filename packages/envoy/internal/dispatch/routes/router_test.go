@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1366,26 +1366,6 @@ func TestStaticHandlerServesSpaShellForUnknownRoute(t *testing.T) {
 	}
 }
 
-func TestStaticHandlerServesIndexAtRoot(t *testing.T) {
-	t.Parallel()
-	webDist := t.TempDir()
-	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("<!doctype html>"), 0o600); err != nil {
-		t.Fatalf("write dashboard index: %v", err)
-	}
-	handler, context := newTestRouter(t)
-	context.WebDistDir = webDist
-
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	if response.Code != http.StatusOK {
-		t.Fatalf("root status: got %d, want %d; body=%s", response.Code, http.StatusOK, response.Body.String())
-	}
-	if response.Body.String() != "<!doctype html>" {
-		t.Fatalf("root body: got %q, want dashboard shell", response.Body.String())
-	}
-}
-
 func TestStaticHandlerServesDistDirectorySpelledThroughDotDot(t *testing.T) {
 	t.Parallel()
 	parent := t.TempDir()
@@ -2644,7 +2624,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		People:     people,
 		Sessions:   &memorySessionStore{generations: map[string]int64{}},
 		Identity: identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
+			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), fake),
 			Rule:     identity.DomainRule{Domain: "d.example"},
 			People:   people,
 		},

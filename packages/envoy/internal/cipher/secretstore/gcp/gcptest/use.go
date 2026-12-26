@@ -20,9 +20,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
@@ -207,6 +208,9 @@ func recordGcloudCommand(dir string) string {
 	return `printf '%s\n' "$*" >>` + shellword.Word(filepath.Join(dir, gcloudCommandsFile))
 }
 
+// UseGcloud puts a stub gcloud that holds accounts on the test's PATH for o. Unless o already has a
+// clock, o's gcloud settings read ends at the test's give-up rather than at its own settings
+// deadline, so a loaded machine does not cut it short.
 func UseGcloud(t *testing.T, o *gcp.Options, accounts ...string) GcloudStub {
 	t.Helper()
 	dir := t.TempDir()
@@ -240,6 +244,9 @@ func UseGcloud(t *testing.T, o *gcp.Options, accounts ...string) GcloudStub {
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "")
 	useEmptyGcloudConfigDir(t)
+	if o.Clock == nil {
+		o.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	}
 	UsePathGcloud(o)
 	return GcloudStub{dir}
 }

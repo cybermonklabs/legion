@@ -278,3 +278,34 @@ func TestACopyDecidesOnlyUnderBothIdentitiesAndByItsCoveredTime(t *testing.T) {
 		}
 	}
 }
+
+// A replica's applied copy decides only as its newest read of the copies found ENVOY_CONTROL: a
+// fresh copy under both current identities, applied at 12 under applyAfter, decides where that read
+// found it, or found 11 below it under the same identity; it decides nothing, control_empty, where
+// that read found no copy, under its identity or under the identity of ENVOY_CONTROL restored
+// empty; identity where that read found a copy under another identity; and stale where that read
+// found 13 above it, which the replica holds until it reads the copies between.
+func TestACopyDecidesOnlyAsTheNewestReadOfTheCopiesFoundIt(t *testing.T) {
+	newest := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	applied := mustApply(t, catchup.PassState{}, applyAfter, 12, covering(applyAfter, decideNotifications, newest, applyLine(applyP, native.ProjectVisibilityPublic, 20)), 9, catchup.PassRestarted)
+	for _, row := range []struct {
+		name     string
+		identity string
+		tip      uint64
+		decides  bool
+		cause    catchup.WaitCause
+	}{
+		{"the copy the newest read found decides", applyAfter, 12, true, ""},
+		{"a copy above the one the newest read found decides", applyAfter, 11, true, ""},
+		{"a newest read that found no copy decides nothing", applyAfter, 0, false, catchup.CauseControlEmpty},
+		{"a newest read of ENVOY_CONTROL restored empty decides nothing", applyBefore, 0, false, catchup.CauseControlEmpty},
+		{"a newest read under another identity of ENVOY_CONTROL decides nothing", applyBefore, 12, false, catchup.CauseIdentity},
+		{"a copy below a held copy that the newest read found decides nothing", applyAfter, 13, false, catchup.CauseStale},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if decides, cause := applied.DecidesAfterRead(row.identity, row.tip, decideNotifications, newest, decideFreshness); decides != row.decides || cause != row.cause {
+				t.Errorf("after a read that found %d of %s, the copy decides %t with cause %q, want %t with cause %q", row.tip, row.identity, decides, cause, row.decides, row.cause)
+			}
+		})
+	}
+}

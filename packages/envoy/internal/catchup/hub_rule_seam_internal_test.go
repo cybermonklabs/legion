@@ -54,8 +54,9 @@ func TestTheInPackageTestServiceSetsItsHubRule(t *testing.T) {
 	settings := Values{
 		NATSURLs: []string{url}, Identity: "catchup-test", NATSTokenFile: "token",
 		HealthPort: 8080, ContextCap: 2, ReadBound: time.Minute, MaxQueueAge: time.Minute,
-		ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
+		ResponseThreshold: time.Hour, DrainLimit: 45 * time.Second, LandingWait: time.Second,
 		FollowsRate: 40,
+		RequestTime: 40 * time.Second,
 	}
 	for _, row := range []struct {
 		name   string
@@ -69,7 +70,7 @@ func TestTheInPackageTestServiceSetsItsHubRule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: make the service: %v", row.name, err)
 		}
-		err = service.hubGate(natsversion.ServiceCatchUp, client.Connection).Serving(testwait.Context(t))
+		err = service.hubGate(natsversion.ServiceCatchUp, client).Serving(testwait.Context(t))
 		if (err == nil) != row.passes {
 			t.Errorf("%s: the service's hub check of an in-process server answers %v, want it to pass: %t", row.name, err, row.passes)
 		}

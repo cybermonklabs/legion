@@ -707,7 +707,7 @@ func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) 
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
 	wrapper.insert = func() {
 		peer.appendParagraph(t, ":::ask{#peer-decision urgency=\"low\" multiple=\"false\"}\nWritten during the close?\n:::\n")
-		peer.barrier(t)
+		waitForLiveText(t, documentService, issue.PrimaryArtifactID, "Written during the close?")
 	}
 	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
 	if closed.Code != http.StatusOK {

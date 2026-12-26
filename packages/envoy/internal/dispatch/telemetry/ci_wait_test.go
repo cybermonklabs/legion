@@ -20,8 +20,13 @@ func TestIssueCIWaits(t *testing.T) {
 		storeCase{"TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps", issueCIWaitsIncludeEveryHeadAndUnionOverlaps},
 		storeCase{"TestIssueCIWaitsKeepMissingQueueTimeUnknown", issueCIWaitsKeepMissingQueueTimeUnknown},
 		storeCase{"TestIssueCIWaitPublicTotalHidesPrivateJobs", issueCIWaitPublicTotalHidesPrivateJobs},
-		storeCase{"TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime", issueCIWaitUnknownAttemptDoesNotInventJoblessTime},
 	)
+}
+
+func TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	issueCIWaitUnknownAttemptDoesNotInventJoblessTime(t, store)
 }
 
 func TestIssueCIWaitIntervals(t *testing.T) {
@@ -32,6 +37,16 @@ func TestIssueCIWaitIntervals(t *testing.T) {
 		storeCase{"TestIssueCIWaitClassifiesOpenParentAttempt", issueCIWaitClassifiesOpenParentAttempt},
 		storeCase{"TestIssueCIWaitClassifiesNonRunningAndInvalid", issueCIWaitClassifiesNonRunningAndInvalid},
 		storeCase{"TestIssueCIWaitTracksQueuedStatus", issueCIWaitTracksQueuedStatus},
+	)
+}
+
+func TestIssueCIWaitReceipts(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	runStoreCases(t, store,
+		storeCase{"TestIssueCIWaitUnionsManyJobs", issueCIWaitUnionsManyJobs},
+		storeCase{"TestIssueCIWaitReconcilesRunAttemptByStart", issueCIWaitReconcilesRunAttemptByStart},
+		storeCase{"TestIssueCIWaitUnknownParentAttemptStaysUnknown", issueCIWaitUnknownParentAttemptStaysUnknown},
 	)
 }
 
@@ -471,9 +486,13 @@ SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,'completed
 // An oversize later delivery makes an open end unknown, even when its marker
 // has neither a head SHA nor a workflow attempt. An earlier marker must not.
 func TestIssueCIWaitTreatsLaterMarkerAsUnknown(t *testing.T) {
-	for _, kind := range []string{"job", "run"} {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	for i, kind := range []string{"job", "run"} {
 		t.Run(kind, func(t *testing.T) {
-			store := migratedStore(t)
+			if i != 0 {
+				resetEventRows(t, store)
+			}
 			f := newTimelineFixture(t)
 			f.issue("TL-95", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 			f.dispatch("TL-95", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 95, "to": "TL-95"})
@@ -592,8 +611,7 @@ SELECT 'acme/widgets','%s','%s',%d,'%s','',1,'oversize',%s,'',now64(3)`, id, eve
 
 // Thousands of distinct boundaries must still produce a union within the
 // dispatch reader's time and memory limits.
-func TestIssueCIWaitUnionsManyJobs(t *testing.T) {
-	store := migratedStore(t)
+func issueCIWaitUnionsManyJobs(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	f.issue("TL-97", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-97", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 97, "to": "TL-97"})
@@ -841,20 +859,25 @@ func issueCIWaitClassifiesNonRunningAndInvalid(t *testing.T, store *telemetrytes
 func addCIAttemptFixture(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	f := newTimelineFixture(t)
-	f.issue("TL-120", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
-	f.dispatch("TL-120", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 120, "to": "TL-120"})
-	f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
-		"action": "opened", "number": 120,
-		"pull_request": map[string]any{"number": 120, "state": "open", "head": map[string]any{"sha": "1111111111111111111111111111111111111111", "ref": "work"}},
+	recordCIAttemptFixture(f, 120, "1111111111111111111111111111111111111111")
+	f.send(store)
+}
+
+func recordCIAttemptFixture(f *timelineFixture, number int, head string) {
+	const when = "2026-12-10T09:00:00Z"
+	issue := fmt.Sprintf("TL-%d", number)
+	f.issue(issue, "issue.created", when, when, "in_progress", []string{"type:proof"}, nil, "")
+	f.dispatch(issue, "issue.pull_request_attribution_changed", when, daemon, map[string]any{"repo": "a/target", "number": number, "to": issue})
+	f.github("pull_request", when, map[string]any{
+		"action": "opened", "number": number,
+		"pull_request": map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": "work"}},
 		"repository":   map[string]any{"full_name": "a/target"}, "sender": map[string]any{"login": "octo"},
 	})
-	f.send(store)
 }
 
 // An unknown attempt is not proof that a workflow has no jobs.
 func issueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T, store *telemetrytest.Store) {
-	addCIAttemptFixture(t, store)
-	for i, tc := range []struct {
+	cases := []struct {
 		name                   string
 		jobAttempt, runAttempt int
 		want                   string
@@ -863,27 +886,29 @@ func issueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T, store *tele
 		{"unknown run", 1, 0, "1\t0\t5\t5\t0\t0\t0"},
 		{"both unknown", 0, 0, "1\t0\t5\t5\t0\t0\t0"},
 		{"different known attempts", 2, 1, "1\t1\t0\t5\t5\t1\t1"},
-	} {
+	}
+	const jobs = `INSERT INTO events.ci_jobs (repository,head_sha,job_id,run_id,run_attempt,action,action_rank,status,created_at,started_at,completed_at,received_at,written_at) VALUES `
+	const runs = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at) VALUES `
+	f := newTimelineFixture(t)
+	jobRows, runRows := make([]string, 0, len(cases)), make([]string, 0, len(cases))
+	for i, tc := range cases {
+		id := 120 + i
+		head := fmt.Sprintf("%040x", id)
+		recordCIAttemptFixture(f, id, head)
+		jobRows = append(jobRows, fmt.Sprintf(`('a/target','%s',%d,%d,%d,'completed',4,'completed','2026-12-10 09:00:00','2026-12-10 09:00:05','2026-12-10 09:00:10','2026-12-10 09:00:10','2026-12-10 09:00:10')`, head, id, id, tc.jobAttempt))
+		runRows = append(runRows, fmt.Sprintf(`('a/target','%s',%d,%d,'completed',3,'completed','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:10','2026-12-10 09:00:10','2026-12-10 09:00:10')`, head, id, tc.runAttempt))
+	}
+	f.send(store)
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range []string{jobs + strings.Join(jobRows, ","), runs + strings.Join(runRows, ",")} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if i != 0 {
-				for _, table := range []string{"ci_jobs", "ci_jobs_by_head", "ci_runs", "ci_runs_by_head"} {
-					if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			admin := store.Client(telemetrytest.Admin)
-			job := fmt.Sprintf(`INSERT INTO events.ci_jobs (repository,head_sha,job_id,run_id,run_attempt,action,action_rank,status,created_at,started_at,completed_at,received_at,written_at)
-VALUES ('a/target','1111111111111111111111111111111111111111',1,10,%d,'completed',4,'completed','2026-12-10 09:00:00','2026-12-10 09:00:05','2026-12-10 09:00:10','2026-12-10 09:00:10','2026-12-10 09:00:10')`, tc.jobAttempt)
-			run := fmt.Sprintf(`INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
-VALUES ('a/target','1111111111111111111111111111111111111111',10,%d,'completed',3,'completed','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:10','2026-12-10 09:00:10','2026-12-10 09:00:10')`, tc.runAttempt)
-			for _, statement := range []string{job, run} {
-				if err := admin.Exec(t.Context(), statement); err != nil {
-					t.Fatal(err)
-				}
-			}
-			const query = "SELECT job_count, run_only_count, observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds, queue_missing_count, run_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-120')"
-			if got := timelineRows(t, store, query); got != tc.want {
+			const query = "SELECT job_count, run_only_count, observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds, queue_missing_count, run_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-%d')"
+			if got := timelineRows(t, store, fmt.Sprintf(query, 120+i)); got != tc.want {
 				t.Errorf("CI totals = %q, want %q", got, tc.want)
 			}
 		})
@@ -891,8 +916,7 @@ VALUES ('a/target','1111111111111111111111111111111111111111',10,%d,'completed',
 }
 
 // A run delivery without an attempt and a completion for the same start are one attempt.
-func TestIssueCIWaitReconcilesRunAttemptByStart(t *testing.T) {
-	store := migratedStore(t)
+func issueCIWaitReconcilesRunAttemptByStart(t *testing.T, store *telemetrytest.Store) {
 	addCIAttemptFixture(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	const runs = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at) VALUES
@@ -942,9 +966,12 @@ func TestIssueCIWaitReconcilesRunAttemptByStart(t *testing.T) {
 }
 
 // Two absent attempt numbers do not identify a job's workflow attempt.
-func TestIssueCIWaitUnknownParentAttemptStaysUnknown(t *testing.T) {
-	store := migratedStore(t)
+func issueCIWaitUnknownParentAttemptStaysUnknown(t *testing.T, store *telemetrytest.Store) {
 	addCIAttemptFixture(t, store)
+	const priorRuns = "SELECT count() FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-120')"
+	if got := timelineRows(t, store, priorRuns); got != "0" {
+		t.Fatalf("a credited head with no run deliveries has %s workflow attempts, want none", got)
+	}
 	admin := store.Client(telemetrytest.Admin)
 	const runs = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
 SELECT 'a/target','1111111111111111111111111111111111111111',run_id,attempt,'completed',3,'completed',

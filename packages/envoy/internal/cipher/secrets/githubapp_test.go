@@ -319,6 +319,9 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 	primary := answer(http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{"message":"API rate limit exceeded for installation."}`)
 	tooMany := answer(http.StatusTooManyRequests, nil, "no")
 	secondary := answer(http.StatusForbidden, nil, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+	named := answer(http.StatusForbidden, http.Header{"Retry-After": {"120"}}, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+	forbiddenWaits := answer(http.StatusForbidden, http.Header{"Retry-After": {"120"}}, "no")
+	unprocessableWaits := answer(http.StatusUnprocessableEntity, http.Header{"Retry-After": {"120"}}, "no")
 	github := func(server *httptest.Server) secrets.GitHubApp {
 		return secrets.GitHubApp{Base: server.URL, HTTP: server.Client()}
 	}
@@ -328,19 +331,22 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 		app       secrets.GitHubApp
 		value     string
 		class     string
-		rateLimit bool
+		rateLimit string
 		attempts  int
 	}{
-		"stored value is not JSON":           {secrets.GitHubApp{}, "not json", "stored-value", false, 0},
-		"stored key is corrupt":              {secrets.GitHubApp{}, `{"app_id":"1","private_key":"x"}`, "stored-value", false, 0},
-		"GitHub answers 401":                 {github(refused), value, "refused", false, 1},
-		"GitHub answers 403":                 {github(forbidden), value, "refused", false, 1},
-		"GitHub answers 502":                 {github(down), value, "upstream", false, 3},
-		"GitHub answers 408":                 {github(timedOut), value, "upstream", false, 3},
-		"GitHub cannot be reached":           {secrets.GitHubApp{Base: unreached}, value, "upstream", false, 3},
-		"GitHub's primary rate limit, 403":   {github(primary), value, "upstream", true, 1},
-		"GitHub answers 429":                 {github(tooMany), value, "upstream", true, 1},
-		"GitHub's secondary rate limit, 403": {github(secondary), value, "upstream", true, 1},
+		"stored value is not JSON":                      {secrets.GitHubApp{}, "not json", "stored-value", "", 0},
+		"stored key is corrupt":                         {secrets.GitHubApp{}, `{"app_id":"1","private_key":"x"}`, "stored-value", "", 0},
+		"GitHub answers 401":                            {github(refused), value, "refused", "", 1},
+		"GitHub answers 403":                            {github(forbidden), value, "refused", "", 1},
+		"GitHub answers 502":                            {github(down), value, "upstream", "", 3},
+		"GitHub answers 408":                            {github(timedOut), value, "upstream", "", 3},
+		"GitHub cannot be reached":                      {secrets.GitHubApp{Base: unreached}, value, "upstream", "", 3},
+		"GitHub's primary rate limit, 403":              {github(primary), value, "upstream", "a rate limit; retry after 60s", 1},
+		"GitHub answers 429":                            {github(tooMany), value, "upstream", "a rate limit; retry after 60s", 1},
+		"GitHub's secondary rate limit, 403":            {github(secondary), value, "upstream", "a rate limit; retry after 60s", 1},
+		"GitHub's secondary rate limit naming its wait": {github(named), value, "upstream", "a rate limit; retry after 120s", 1},
+		"GitHub's 403 naming only its wait":             {github(forbiddenWaits), value, "upstream", "a rate limit; retry after 120s", 1},
+		"GitHub's 422 naming only its wait":             {github(unprocessableWaits), value, "upstream", "a rate limit; retry after 120s", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			app := tc.app
@@ -349,8 +355,8 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 			if got := secrets.MintErrorClass(err); err == nil || got != tc.class {
 				t.Fatalf("Mint = %v (class %s); want class %s", err, got, tc.class)
 			}
-			if said := strings.Contains(err.Error(), "a rate limit"); said != tc.rateLimit {
-				t.Fatalf("Mint = %v; saying a rate limit is %t, want %t", err, said, tc.rateLimit)
+			if said := strings.Contains(err.Error(), "a rate limit"); said != (tc.rateLimit != "") || !strings.Contains(err.Error(), tc.rateLimit) {
+				t.Fatalf("Mint = %v; want it to say %q", err, tc.rateLimit)
 			}
 			if strings.Contains(err.Error(), "few minutes") || strings.Contains(err.Error(), "for installation") {
 				t.Fatalf("Mint = %v quotes GitHub's own text", err)

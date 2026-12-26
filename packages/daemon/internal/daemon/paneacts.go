@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,15 +13,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error)
 	PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error
-	Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
 	WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error
@@ -102,10 +104,6 @@ func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review revi
 		fetch = workspace.OriginWithToken(origin.URL, tokenOf(ctx, origin.Token), a.credentialDir(stateDir)).Trusting(origin.Git)
 	}
 	return workspace.PrepareReviewObjects(ctx, a.runnerOf(map[string]string{"git": review.git}), review.located.Dir, review.base, review.head, fetch)
-}
-
-func (a ownActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
-	return workspace.Remove(ctx, a.runner(), working, store)
 }
 
 func (a ownActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
@@ -199,13 +197,6 @@ func paneGitCA(origin workspace.GitOrigin) (string, error) {
 	return readGitOriginCA(origin.CAFile)
 }
 
-func (a paneUserActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
-	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
-		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
-		PaneAnswers{Store: store, Log: log})
-	return err
-}
-
 func (a paneUserActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
 	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
 		paneuser.WorkspaceRequest{Act: paneuser.ActRemoveIssue, Tools: a.tools, Workspace: WorkspaceAt(working)},
@@ -297,13 +288,13 @@ func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, 
 	})
 	switch {
 	case err != nil:
-		return paneuser.ActLine{}, err
+		return paneuser.ActLine{}, act.interrupted(err)
 	case !act.answered:
-		return paneuser.ActLine{}, fmt.Errorf("the %s helper ended before it answered", op)
+		return paneuser.ActLine{}, act.interrupted(fmt.Errorf("the %s helper ended before it answered", op))
 	case act.answer.Error != "" && boundPassed(ctx):
-		return act.answer, fmt.Errorf("%w: %s", context.Cause(ctx), paneuser.CutText(act.answer.Error))
+		return act.answer, act.failed(fmt.Errorf("%w: %s", context.Cause(ctx), paneuser.CutText(act.answer.Error)))
 	case act.answer.Error != "":
-		return act.answer, paneuser.CutError(act.answer.Error)
+		return act.answer, act.failed(paneuser.CutError(act.answer.Error))
 	}
 	return act.answer, nil
 }
@@ -325,7 +316,30 @@ type paneActRun struct {
 	release       func()
 	answered      bool
 	answer        paneuser.ActLine
+	tokenErr      error
 }
+
+func (a *paneActRun) failed(err error) error {
+	if a.tokenErr == nil {
+		return err
+	}
+	return &actTokenError{act: err, token: a.tokenErr}
+}
+
+func (a *paneActRun) interrupted(err error) error {
+	if a.tokenErr != nil {
+		mint := appauth.LaunchFailure(a.tokenErr)
+		if errors.As(mint, new(*runtime.CredentialRefused)) || errors.As(mint, new(*runtime.CredentialWaits)) {
+			return fmt.Errorf("%w: %w", mint, err)
+		}
+	}
+	return err
+}
+
+type actTokenError struct{ act, token error }
+
+func (e *actTokenError) Error() string   { return e.act.Error() }
+func (e *actTokenError) Unwrap() []error { return []error{e.act, e.token} }
 
 func (a *paneActRun) endLogs() {
 	a.relay.End()
@@ -392,6 +406,7 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 				Error: "this act was given no GitHub source to mint a token from, so it reaches GitHub as nobody"})
 		}
 		token, err := a.answers.Token(ctx)
+		a.tokenErr = err
 		if err != nil {
 			return a.replies.Send(paneuser.ActReply{Kind: line.Kind, Error: err.Error()})
 		}

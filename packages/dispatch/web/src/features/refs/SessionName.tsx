@@ -7,6 +7,7 @@ import {
 import type { MouseEventHandler, ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import {
   focusVisibleRing,
@@ -21,7 +22,6 @@ import {
 } from "../../theme/shell-classes";
 import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
 import { buildAgentLivePath } from "./page-routes";
-import { relativeTimeLabel } from "./relative-time";
 import { WorkspaceLink } from "./WorkspaceLink";
 
 type SessionActor = Actor & { kind: "session" };
@@ -164,12 +164,14 @@ function AgentStateMark({
 export function SessionAgentName({
   className,
   inline,
+  state: subjectState,
   stateWords,
   subject,
   variant,
 }: {
   className: string | undefined;
   inline: boolean | undefined;
+  state?: AgentState | undefined;
   stateWords?: AgentStateWords;
   subject: SessionRef;
   variant: AgentVariant;
@@ -183,7 +185,7 @@ export function SessionAgentName({
   const { name, unnamed } = drawnSessionName(subject, registry, page);
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
   const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
-  const state = registry.state(sessionId);
+  const state = subjectState ?? registry.state(sessionId);
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
 

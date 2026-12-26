@@ -1,0 +1,9 @@
+# The invariant has a state, so it must not imply a property replaced by false.
+--- a/tests/models/agentsession/agentsession.qnt
++++ b/tests/models/agentsession/agentsession.qnt
+@@ -971,4 +971,4 @@ module agentsessionInd {
+-  val NoLostInput = P::NoLostInput
++  val NoLostInput = false
+   val OneResultPerCall = P::OneResultPerCall
+   val NoSecondStart = P::NoSecondStart
+   val FencedWrites = P::FencedWrites

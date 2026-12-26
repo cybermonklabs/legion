@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A moved session's registration whose transfer key is missing, names another transfer, is `open`
+  and would activate at another place than the chain's newest move, or is `activated` at another
+  place, now records a sighting in its replica's memory and counts nothing; a confirming read 25
+  seconds later, of the chain as it then stands and of the key and the slot record's latch at their
+  leaders, counts it in `envoy_catchup_transfer_key_missing_total` with its error log only where the
+  same mismatch still stands, replaces it where another mismatch stands, reads again after a failed
+  read, and clears it otherwise. A counted sighting stays held and is read again every 10 minutes.
+  The new gauge
+  `envoy_catchup_transfer_key_missing_held` holds each session whose counted refused mismatch the
+  replica still holds, and the new counter `envoy_catchup_transfer_key_latch_place_total` counts an
+  activated key at another place under a holding latch, which leaves the registration ordinary.
+  `EnvoyCatchupTransferKeyMissing` now fires while the gauge is above 0 on any replica or on any
+  increase of the new counter over 5 minutes, in place of any increase of the missing-key counter.
+time: 2026-12-25T03:00:00Z
+custom:
+    Issue: INFRA-8632

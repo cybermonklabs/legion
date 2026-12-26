@@ -25,10 +25,11 @@ func PositionForTest(ctx context.Context, s *Service, sid, cid string) (native.N
 	return s.position(ctx, conn, sid, cid)
 }
 
-// AdmitTransferForTest is the transfer gate of a registration of session sid moved by transferID
-// (admitTransfer), on the session's slot record as the leader holds it: the subjects an activation
-// follows, nil for an ordinary registration.
-func AdmitTransferForTest(ctx context.Context, s *Service, sid, transferID string) ([]string, error) {
+// AdmitTransferForTest is the transfer gate of a registration of session sid moved by transferID,
+// whose move stands at place in the session's transition chain (admitTransfer), on the session's
+// slot record as the leader holds it: the subjects an activation follows, nil for an ordinary
+// registration.
+func AdmitTransferForTest(ctx context.Context, s *Service, sid, transferID string, place uint64) ([]string, error) {
 	conn, err := s.pinned()
 	if err != nil {
 		return nil, err
@@ -37,7 +38,7 @@ func AdmitTransferForTest(ctx context.Context, s *Service, sid, transferID strin
 	if err != nil {
 		return nil, err
 	}
-	activation, err := s.admitTransfer(ctx, conn, sid, profileGate{moved: true, transferID: transferID}, slots)
+	activation, err := s.admitTransfer(ctx, conn, sid, profileGate{moved: true, transferID: transferID, place: place}, slots)
 	if err != nil || activation == nil {
 		return nil, err
 	}
@@ -111,6 +112,8 @@ func ReadHeadForTest(ctx context.Context, s *Service, sid, cid string) (uint64, 
 // EnsureKeyForTest stores value under key of context cid of session sid where the key holds none
 // or an old value, fenced on the head its read finds (ensureKey).
 func EnsureKeyForTest(ctx context.Context, s *Service, sid, cid, key string, value []byte) error {
+	ctx, request, _ := s.beginContextBudgetRequest(ctx, sid, cid)
+	defer func() { request.finish(time.Now()) }()
 	conn, err := s.pinned()
 	if err != nil {
 		return err

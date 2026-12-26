@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The callout's live expiry test declares its pinned hub image and Docker requirement,
+  and starts the image by the tag its Bazel loader provides instead of pulling it again.
+time: 2026-12-25T23:23:02Z
+custom:
+    Issue: INFRA-8632

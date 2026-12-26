@@ -129,6 +129,10 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 	unread := map[string]any{"note": nulText}
 	noString := nulRow{unread, `json: unknown field "note"`}
 	noBody := nulRow{unread, ""}
+	taskReads := nulRow{
+		map[string]any{"claimToken": "legion-legion-1-implementer", "sessionId": nulText, "secret": "secret"},
+		nulError("sessionId", 2),
+	}
 	rows := map[string]nulRow{
 		"/":                                  noBody,
 		"GET /legion/v1/state":               noBody,
@@ -143,7 +147,8 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/claims/turn-outcome":                    reads("message"),
 		"POST /legion/v1/claims/activity":                        reads("sessionId"),
 		"POST /legion/v1/claims/owed":                            reads("sessionId"),
-		"POST /legion/v1/claims/release-records":                 reads("since"),
+		"POST /legion/v1/claims/task":                            taskReads,
+		"POST /legion/v1/claims/release-records":                 noBody,
 		"POST /legion/v1/claims/wait":                            reads("waitingOn"),
 		"POST /legion/v1/claims/wait-news":                       reads("waitId"),
 		"POST /legion/v1/repositories/visibility":                reads("bootToken"),
@@ -158,8 +163,8 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/claims/compact":                         reads("issue"),
 		"POST /legion/v1/agents/stop":                            reads("issue"),
 		"POST /legion/v1/agents/retry":                           reads("issue"),
-		"POST /legion/v1/agents/suspend":                         reads("issue"),
-		"POST /legion/v1/agents/resume":                          reads("issue"),
+		"POST /legion/v1/agents/suspend":                         noBody,
+		"POST /legion/v1/agents/resume":                          noBody,
 		"POST /legion/v1/issues/pod-update":                      reads("issue"),
 		"POST /legion/v1/project/pause":                          reads("reason"),
 		"POST /legion/v1/project/resume":                         reads("grantId"),
@@ -170,7 +175,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/tasks/stop":                             reads("task"),
 		"POST /legion/v1/waves/release":                          {map[string]any{"issues": []string{nulText}}, nulError("issues[0]", 2)},
 		"POST /legion/v1/phase/backward":                         reads("reason"),
-		"POST /legion/v1/phase/retry":                            reads("issue"),
+		"POST /legion/v1/phase/retry":                            noBody,
 		"POST /legion/v1/escalations":                            reads("reason"),
 		"POST /legion/v1/stall/stopped":                          reads("tool"),
 		"POST /legion/v1/signoff":                                reads("issue"),
@@ -190,7 +195,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/claims/{token}/stop":           noBody,
 		"POST /legion/v1/operator/claims/{token}/retry":          noString,
 		"POST /legion/v1/operator/claims/{token}/compact":        noBody,
-		"POST /legion/v1/operator/claims/{token}/forget-session": reads("session"),
+		"POST /legion/v1/operator/claims/{token}/forget-session": noBody,
 		"POST /legion/v1/operator/claims/{token}/release-names":  noBody,
 		"POST /legion/v1/operator/claims/{token}/close":          noBody,
 		"POST /legion/v1/operator/intake/replay":                 reads("consumer"),

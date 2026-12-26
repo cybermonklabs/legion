@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Catch-up's confirmation writer no longer counts a read made before a writer hold ended. It drops a
+  read of the pass copies that began before its last restart, and it restarts once more just before
+  the replica installs a pinned connection that replaces one that dropped. Across a planned
+  replacement it keeps its reads only where the storage connection stood from before the old pinned
+  connection ended until the new one is installed. Before, the replica's follower could read an older
+  copy on a storage connection that the hold had not ended yet, and the record could name that copy
+  too early.
+time: 2026-12-25T16:01:00Z
+custom:
+    Issue: INFRA-8632

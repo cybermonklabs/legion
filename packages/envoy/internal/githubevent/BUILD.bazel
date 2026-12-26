@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "githubevent_test",
+    size = "small",
     srcs = [
         "reader_test.go",
         "repository_test.go",

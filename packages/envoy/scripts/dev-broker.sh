@@ -5,6 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/await.sh
+. "$SCRIPT_DIR/lib/await.sh"
+await_as dev-broker ' (see %s)'
 
 POSTGRES_CONTAINER="dispatch-pg"
 
@@ -113,6 +116,7 @@ EXCHANGE_SESSION="example-worker-session"
 READ_ACCOUNT="system:serviceaccount:example-ns:example-reader"
 READ_SERVICE="example-reader"
 READ_SESSION="example-reader-session"
+JUDGE_EXCHANGE_ACCOUNT="system:serviceaccount:example-ns:dispatch-judge"
 JOB_ACCOUNT="system:serviceaccount:example-ns:example-job"
 JOB_SESSION="example-job-session"
 JOB_REPOSITORY="example-org/example-repo"
@@ -125,6 +129,7 @@ ACCOUNT_TOKEN_FILE="$WORK_DIR/account-token"
 LISTENER_TOKEN_FILE="$WORK_DIR/listener-token"
 EXCHANGE_TOKEN_FILE="$WORK_DIR/exchange-token"
 READ_TOKEN_FILE="$WORK_DIR/read-token"
+JUDGE_EXCHANGE_TOKEN_FILE="$WORK_DIR/judge-exchange-token"
 JOB_TOKEN_FILE="$WORK_DIR/job-token"
 ACTIONS_REQUEST_TOKEN_FILE="$WORK_DIR/actions-request-token"
 REGISTRAR_TOKEN_FILE="$WORK_DIR/registrar-token"
@@ -151,6 +156,7 @@ API_FRONT_PID=""
 CREATED_DB=false
 cleanup() {
   local pid
+  await_stop_line
   for pid in "$BROKER_PID" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$ISSUER_PID" "$STANDS_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
@@ -174,16 +180,21 @@ if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   echo "dev-broker: Postgres via dev-postgres.sh..." >&2
   "$SCRIPT_DIR/dev-postgres.sh" >&2
   pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
-  for _ in $(seq 1 30); do
-    if "${pg_ready[@]}" >/dev/null 2>&1; then
-      break
+  awaiting "$POSTGRES_CONTAINER to accept connections over TCP"
+  until "${pg_ready[@]}" >/dev/null 2>&1; do
+    if ! running="$(docker container inspect -f '{{.State.Running}}' "$POSTGRES_CONTAINER" 2>"$WORK_DIR/postgres-inspect.err")"; then
+      awaited
+      echo "dev-broker: docker container inspect $POSTGRES_CONTAINER failed while waiting for it to accept connections: $(cat "$WORK_DIR/postgres-inspect.err")" >&2
+      exit 1
+    fi
+    if [ "$running" != true ]; then
+      awaited
+      echo "dev-broker: $POSTGRES_CONTAINER stopped before it accepted connections" >&2
+      exit 1
     fi
     sleep 1
   done
-  if ! "${pg_ready[@]}" >/dev/null 2>&1; then
-    echo "dev-broker: $POSTGRES_CONTAINER never became ready" >&2
-    exit 1
-  fi
+  awaited
 fi
 
 admin_psql -c "create database ${DB_NAME};"
@@ -207,7 +218,6 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
     continue
   fi
-  # Follow the module's toolchain, even when CI's environment sets GOTOOLCHAIN=local.
   ( cd "$ENVOY_DIR" && GOTOOLCHAIN=auto go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
 if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
@@ -215,23 +225,6 @@ if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
 else
   echo "dev-broker: built all six into $BIN_DIR" >&2
 fi
-
-await() {
-  local what="$1" seconds="$2" file="$3" pattern="$4" watch="${5:-}" waited=0
-  while [ "$waited" -lt "$((seconds * 2))" ]; do
-    if grep -qE "$pattern" "$file" 2>/dev/null; then
-      return 0
-    fi
-    if [ -n "$watch" ] && ! kill -0 "$watch" 2>/dev/null; then
-      echo "dev-broker: $what exited during startup (see $file)" >&2
-      exit 1
-    fi
-    sleep 0.5
-    waited=$((waited + 1))
-  done
-  echo "dev-broker: $what did not happen within ${seconds}s (see $file)" >&2
-  exit 1
-}
 
 STANDS_ARGS=(--dir "$STANDS_DIR"
   --installation "$GITHUB_OWNER=$GITHUB_INSTALLATION"
@@ -250,7 +243,7 @@ echo "dev-broker: starting dev-airlock-stands (its GitHub stand mints the github
 "$STANDS_BIN" "${STANDS_ARGS[@]}" \
   >"$STANDS_JSON" 2> >(trap '' TERM INT; exec tee -a "$STANDS_LOG" >&2) &
 STANDS_PID=$!
-await "dev-airlock-stands" 30 "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
+await "dev-airlock-stands" "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
 stand() { jq -r "$1" "$STANDS_JSON"; }
 GITHUB_URL="$(stand '.stands.github.url')"
 GITHUB_RECORDS_URL="$(stand '.stands.github.records_url')"
@@ -338,6 +331,7 @@ echo "dev-broker: starting dev-oidc-issuer..." >&2
   --token "$BROKER_AUDIENCE=$LISTENER_ACCOUNT=$LISTENER_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$EXCHANGE_ACCOUNT=$EXCHANGE_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$READ_ACCOUNT=$READ_TOKEN_FILE" \
+  --token "$EXCHANGE_AUDIENCE=$JUDGE_EXCHANGE_ACCOUNT=$JUDGE_EXCHANGE_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$JOB_ACCOUNT=$JOB_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$EXCHANGE_ACCOUNT=$POD_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$REGISTRAR_ACCOUNT=$REGISTRAR_TOKEN_FILE" \
@@ -346,23 +340,8 @@ echo "dev-broker: starting dev-oidc-issuer..." >&2
   --actions-token "$JOB_REPOSITORY=$JOB_WORKFLOW=$JOB_REF=$ACTIONS_REQUEST_TOKEN_FILE" \
   > >(trap '' TERM INT; exec tee -a "$ISSUER_LOG" >&2) 2>&1 &
 ISSUER_PID=$!
-ISSUER_URL=""
-for _ in $(seq 1 30); do
-  if ! kill -0 "$ISSUER_PID" 2>/dev/null; then
-    echo "dev-broker: dev-oidc-issuer exited during startup" >&2
-    wait "$ISSUER_PID" || true
-    exit 1
-  fi
-  ISSUER_URL="$(grep -o 'issuer listening url=[^ ]*' "$ISSUER_LOG" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
-  if [ -n "$ISSUER_URL" ]; then
-    break
-  fi
-  sleep 0.5
-done
-if [ -z "$ISSUER_URL" ]; then
-  echo "dev-broker: dev-oidc-issuer never logged its URL within 15s" >&2
-  exit 1
-fi
+await "dev-oidc-issuer" "$ISSUER_LOG" 'issuer listening url=[^ ]' "$ISSUER_PID"
+ISSUER_URL="$(grep -om1 'issuer listening url=[^ ]*' "$ISSUER_LOG" | cut -d= -f2-)"
 
 issuer_value() {
   ISSUER_FILE="$1" ISSUER_MARKER="$2" awk '
@@ -397,7 +376,7 @@ echo "dev-broker: starting the proxy's front..." >&2
 "$STANDS_BIN" front --listen 127.0.0.1:0 --backends-file "$PROXY_BACKENDS" \
   >"$PROXY_FRONT_JSON" 2> >(trap '' TERM INT; exec tee -a "$PROXY_FRONT_LOG" >&2) &
 PROXY_FRONT_PID=$!
-await "the proxy's front" 30 "$PROXY_FRONT_LOG" 'front listening addr=' "$PROXY_FRONT_PID"
+await "the proxy's front" "$PROXY_FRONT_LOG" 'front listening addr=' "$PROXY_FRONT_PID"
 PROXY_URL="$(jq -r .url "$PROXY_FRONT_JSON")"
 API_FRONT_URL=""
 if [ "$SECRETS_STORE" != "memory" ]; then
@@ -406,7 +385,7 @@ if [ "$SECRETS_STORE" != "memory" ]; then
   "$STANDS_BIN" front --listen 127.0.0.1:0 --backends-file "$API_BACKENDS" \
     >"$API_FRONT_JSON" 2> >(trap '' TERM INT; exec tee -a "$API_FRONT_LOG" >&2) &
   API_FRONT_PID=$!
-  await "the broker's front" 30 "$API_FRONT_LOG" 'front listening addr=' "$API_FRONT_PID"
+  await "the broker's front" "$API_FRONT_LOG" 'front listening addr=' "$API_FRONT_PID"
   API_FRONT_URL="$(jq -r .url "$API_FRONT_JSON")"
   PUBLIC_URL="$API_FRONT_URL"
 fi
@@ -466,6 +445,9 @@ BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
 BROKER_AIRLOCK_PROXY_URL="$PROXY_URL" \
 BROKER_AIRLOCK_CA_CERT_FILE="$CA_CERT_FILE" \
 BROKER_AIRLOCK_CA_KEY_FILE="$CA_KEY_FILE" \
+BROKER_PROXY_CA_POOL='' \
+BROKER_PROXY_TEST_CA_URL='' \
+BROKER_PROXY_TEST_RENEWAL_MARGIN='' \
 BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="$TEST_CA_FILE" \
 BROKER_AIRLOCK_TEST_RESOLVE="$GITHUB_RESOLVE" \
 BROKER_AIRLOCK_TEST_DIAL_ALLOW="$GITHUB_DIAL_ALLOW" \
@@ -473,30 +455,15 @@ KUBERNETES_SERVICE_HOST='' \
 "$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
 BROKER_PID=$!
 
-die_if_broker_exited() {
-  if ! kill -0 "$BROKER_PID" 2>/dev/null; then
-    echo "dev-broker: broker exited during startup" >&2
-    wait "$BROKER_PID" || true
+await_logged_addr() {
+  await_until "$1" broker "$BROKER_PID" "$BROKER_LOG" -- log_record "$BROKER_LOG" message "$2"
+  LOGGED_ADDR="$(logged_addr "$2" "$BROKER_LOG")"
+  if [ -z "$LOGGED_ADDR" ]; then
+    echo "dev-broker: $1 logged no address (see $BROKER_LOG)" >&2
     exit 1
   fi
 }
-
-await_logged_addr() {
-  LOGGED_ADDR=""
-  for _ in $(seq 1 30); do
-    die_if_broker_exited
-    LOGGED_ADDR="$(jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$BROKER_LOG" 2>/dev/null || true)"
-    if [ -n "$LOGGED_ADDR" ]; then
-      return 0
-    fi
-    sleep 0.5
-  done
-  return 1
-}
-if ! await_logged_addr 'broker listening'; then
-  echo "dev-broker: broker never logged its bound address within 15s" >&2
-  exit 1
-fi
+await_logged_addr "broker" 'broker listening'
 BOUND_ADDR="$LOGGED_ADDR"
 PUBLIC_URL="http://${BOUND_ADDR}"
 LISTEN_ADDR="$BOUND_ADDR"
@@ -504,35 +471,24 @@ if [ -n "$API_FRONT_URL" ]; then
   printf '%s\n' "$BOUND_ADDR" >"$API_BACKENDS"
   PUBLIC_URL="$API_FRONT_URL"
 fi
-if ! await_logged_addr 'broker metrics listening'; then
-  echo "dev-broker: broker never logged its metrics address within 15s" >&2
-  exit 1
-fi
+await_logged_addr "broker's metrics port" 'broker metrics listening'
 METRICS_URL="http://${LOGGED_ADDR}/metrics"
 PROXY_BANNER="none  (the profiles file declares no kind and holds no dpop block, so the broker binds no proxy port)"
 if jq -e '(.kinds // []) != [] or any(.profiles[]; .proxy | type == "object" and .kind == "dpop")' "$PROFILES_FILE" >/dev/null; then
-  if ! await_logged_addr 'airlock proxy listening'; then
-    echo "dev-broker: broker never logged its proxy's address within 15s" >&2
+  PROXY_ADDR="$(logged_addr 'airlock proxy listening' "$BROKER_LOG")"
+  if [ -z "$PROXY_ADDR" ]; then
+    echo "dev-broker: the broker logged its metrics address and no proxy address before it (see $BROKER_LOG)" >&2
     exit 1
   fi
-  PROXY_ADDR="$LOGGED_ADDR"
   printf '%s\n' "$PROXY_ADDR" >"$PROXY_BACKENDS"
   PROXY_BANNER="$PROXY_URL  (BROKER_AIRLOCK_PROXY_URL, a front over the broker's own proxy port $PROXY_ADDR)"
 fi
 
-ready=false
-for _ in $(seq 1 30); do
-  die_if_broker_exited
-  if curl -sf "${PUBLIC_URL}/healthz" >/dev/null 2>&1; then
-    ready=true
-    break
-  fi
-  sleep 0.5
-done
-if [ "$ready" != true ]; then
-  echo "dev-broker: broker did not become healthy within 15s" >&2
-  exit 1
+HEALTHZ_WATCHED=(broker "$BROKER_PID" "$BROKER_LOG")
+if [ -n "$API_FRONT_PID" ]; then
+  HEALTHZ_WATCHED+=("the broker's front" "$API_FRONT_PID" "$API_FRONT_LOG")
 fi
+await_until "the broker to answer /healthz at $PUBLIC_URL" "${HEALTHZ_WATCHED[@]}" -- answers_healthz "$PUBLIC_URL" "$BROKER_PID" ${API_FRONT_PID:+"$API_FRONT_PID"}
 
 registration=$(printf '{"pod_token": "%s", "session": "%s"}' "$(cat "$POD_TOKEN_FILE")" "$EXCHANGE_SESSION")
 if ! curl -sf -X POST "${PUBLIC_URL}/v1/oauth/exchange/pod-sessions" \
@@ -670,8 +626,9 @@ dev-broker: ready.
 
   The broker lists two callers (BROKER_API_ACCOUNTS) and trusts dev-oidc-issuer's ServiceAccount
   tokens (BROKER_K8S_OIDC_ISSUER); the issuer rewrites each token file before its token lapses.
-  The caller "dispatch" reaches every named-caller route; the caller "listener" reaches
-  POST /v1/oauth/introspect alone, so the listener token on an approval or revocation route is
+  The caller "dispatch" reaches every named-caller route; the caller "listener" reaches only the
+  two routes that read tokens back, POST /v1/oauth/introspect and POST
+  /v1/oauth/introspect/batch, so the listener token on an approval or revocation route is
   403 ACCOUNT_LACKS_POWER naming that caller and that route. agent-secrets-devrelay presents the
   caller token (AGENT_SECRETS_ACCOUNT_TOKEN_FILE) to approve or deny a machine login by its code
   (machine-approve) as Dispatch's server does. The RFC 8693 token exchange (POST

@@ -194,7 +194,7 @@ function renderPage(url = DELIVERY_URL, { inMain = false }: { inMain?: boolean }
     <MemoryRouter initialEntries={[url]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          {/* The shell draws Delivery inside main. */}
+          {}
           {inMain ? (
             <main>
               <DeliveryPage />
@@ -1105,7 +1105,7 @@ test("a group's Parent agent value reads as its name, and Edit groups opens the 
     ...RELEASE_CREW_SESSIONS,
   });
 
-  await user.click(screen.getByRole("button", { name: "Filter Parent agent" }));
+  await user.click(await screen.findByRole("button", { name: "Filter Parent agent" }));
   expect(optionNames("Parent agent options")).toEqual(["Release crew, 3 PRs", "Reviewer, 1 PR"]);
   await user.keyboard("{Escape}");
 

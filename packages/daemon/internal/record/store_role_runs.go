@@ -130,17 +130,18 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
-		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,
+		c.tree, c.last_start_row, c.role, c.given_entry, c.role_entries,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_background_since, c.activity_next_reminder_at,
 		c.serving_retro_run, c.serving_check_look, c.serving_check_opened_at,
 		c.session, c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
-		c.work_revision, c.completed_phase_revision,
+		c.work_revision, c.completed_phase_revision, c.release_stopped,
 		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0),
 		coalesce(d.role, ''), d.queued_at, d.confirmed_at,
 		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, ''),
-		coalesce(d.retro_run, 0)
+		coalesce(d.retro_run, 0), coalesce(d.task <> '', false), coalesce(d.plan_task, ''), coalesce(d.branch, ''),
+		coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), d.owner_step
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = any($1)`, tokens)
 	if err != nil {
 		return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
@@ -153,20 +154,23 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		var pending bool
 		var task supervise.Delivery
 		var queued, confirmed, lookOpened *time.Time
+		var ownerStep []byte
 		var ready *time.Time
 		var handshakeQueued, handshakeConfirmed *time.Time
 		var stepped, turnStarted *time.Time
 		var reported, reminder, backgroundSince *time.Time
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
-		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
+		var assignmentID string
+		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.LastStartRow,
 			&held.Role, &held.GivenEntry, &roleEntries, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &backgroundSince, &reminder,
 			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,
 			&held.Session, &held.CompletedPhase.Session, &held.CompletedPhase.Generation, &held.CompletedPhase.Phase, &held.CompletedPhase.PlanTask, &held.CompletedPhase.Entry,
-			&held.WorkRevision, &held.CompletedPhase.Revision,
+			&held.WorkRevision, &held.CompletedPhase.Revision, &held.ProjectReleaseStopped,
 			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &task.Role, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
-			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro); err != nil {
+			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro,
+			&held.PendingHasText, &task.PlanTask, &task.Branch, &assignmentID, &task.PhaseAssignmentEntry, &ownerStep); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 		}
 		roles, err := supervise.DecodeRoleEntries(roleEntries)
@@ -213,6 +217,10 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 				task.CheckLook.OpenedAt = *lookOpened
 			}
 			task.RetroRun = supervise.RetroRun(taskRetro)
+			task.PhaseAssignment = assignmentID != "" && assignmentID == task.ID
+			if task.OwnerStep, err = supervise.OwnerStepOf(ownerStep, task.ID); err != nil {
+				return fmt.Errorf("read the claim %s of a role run: %w", token, err)
+			}
 			held.Pending = &task
 		}
 		found(claim.Token(token), &held)

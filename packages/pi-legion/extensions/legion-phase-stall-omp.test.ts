@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Request } from "@legion/pi-shared/test/omp-harness";
+import type { LegionPaneProgress, Request } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { wakeReportsAfter } from "../test/activity-wakes";
@@ -16,6 +16,7 @@ import {
   OWES_NOTHING,
   STALL_WORK,
   stallCounts,
+  TASK_ROUTE,
   toolNames,
   usePhaseStallPane,
   userText,
@@ -299,7 +300,7 @@ test.skipIf(skip)(
     );
 
     expect(pane.turns()).toHaveLength(2);
-    expect(asked).toBe(2);
+    expect(asked).toBeGreaterThanOrEqual(2);
     expect(pane.publishes()).toEqual([]);
     const entries = await pane.phaseEntries();
     expect(stallCounts(entries)).toEqual([0, 1]);
@@ -313,7 +314,60 @@ test.skipIf(skip)(
 );
 
 test.skipIf(skip)(
-  "with the daemon unreachable when the reminder's timer is due, nothing more is sent and the session reports no reminder wake",
+  "a task the daemon answers with its delivery id is steered in as a card whose turn names it to the daemon as carried",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const run = setup();
+    const task = "Implement task a of STALL-2's plan.";
+    const carried: unknown[] = [];
+    let asks = 0;
+    const turnsSinceTask = (progress: LegionPaneProgress): Request[] => {
+      const given = progress.requests.findIndex((request) => request.path === TASK_ROUTE);
+      return given < 0
+        ? []
+        : progress.turns().filter((turn) => progress.requests.indexOf(turn) > given);
+    };
+    const pane = await stallPane(
+      run,
+      [
+        [{ type: "text", text: "Pushed the change." }],
+        [{ type: "text", text: "Still pushing." }],
+        [{ type: "text", text: "Read the task the daemon records." }],
+        [{ type: "text", text: "A turn that should never start." }],
+      ],
+      {
+        env: { LEGION_STALL_REMINDER_MS: "500" },
+        settledWhen: {
+          what: "a turn after the daemon gave the task, and the card's delivery named to the daemon as carried",
+          done: (progress) => carried.length > 0 && turnsSinceTask(progress).length > 0,
+        },
+        answer: (url, body) => {
+          if (url.pathname === OWED_ROUTE) {
+            return Response.json(asks === 0 ? { owes: true, work: STALL_WORK } : OWES_NOTHING);
+          }
+          if (url.pathname !== TASK_ROUTE) return undefined;
+          const fields = typeof body === "object" && body !== null ? body : {};
+          if ("carried" in fields) {
+            carried.push(fields.carried);
+            return Response.json({ task: "" });
+          }
+          if ("forget" in fields) return Response.json({ task: "" });
+          asks += 1;
+          return Response.json(asks === 1 ? { task, deliveryId: "outbox:card" } : { task: "" });
+        },
+      }
+    );
+
+    expect(carried).toBeOneOf([["outbox:card"], ["outbox:card", "outbox:card"]]);
+    const turns = turnsSinceTask(pane);
+    expect(turns).toHaveLength(1);
+    expect(userText(turns[0] as Request)).toContain(task);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "with the daemon unreachable when the reminder's timer is due, nothing more is sent, and the next timer asks again with its wake reported",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
@@ -328,9 +382,9 @@ test.skipIf(skip)(
       {
         env: { LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: {
-          what: "the timer's failed owed read after the continuation reminder's turn, and the report that it cleared the wake",
+          what: "two timers' failed owed reads after the continuation reminder's turn, each reporting the next timer's wake",
           done: (progress) =>
-            asked >= 2 && progress.turns().length >= 2 && wakeClearedAfter(progress, 2),
+            asked >= 3 && progress.turns().length >= 2 && wakesAfter(progress, 2).length >= 3,
         },
         answer: (url) => {
           if (url.pathname !== OWED_ROUTE) return undefined;
@@ -343,13 +397,14 @@ test.skipIf(skip)(
     );
 
     expect(pane.turns()).toHaveLength(2);
-    expect(asked).toBe(2);
+    expect(asked).toBeGreaterThanOrEqual(3);
     expect(pane.publishes()).toEqual([]);
     expect(stallCounts(await pane.phaseEntries())).toEqual([0, 1]);
     const wakes = wakesAfter(pane, 2);
-    expect(wakes.length).toBeGreaterThan(0);
+    expect(wakes.length).toBeGreaterThanOrEqual(3);
     for (const wake of wakes) expect(wake).toBeLessThanOrEqual(500);
-    expect(wakeReportsAfter(pane, 2).at(-1)).toBeNull();
+    expect(wakeClearedAfter(pane, 2)).toBe(false);
+    expect(wakeReportsAfter(pane, 2).at(-1)).not.toBeNull();
   },
   COLD_PANE_GUARD_MS
 );

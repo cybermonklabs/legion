@@ -71,7 +71,7 @@ const (
 	dispatchStopGraceSeconds = 30
 )
 
-const dispatchConnectionsPerPod = 130
+const dispatchConnectionsPerPod = 138
 
 var (
 	autopilotPodMinCPU              = big.NewRat(1, 2)
@@ -125,6 +125,7 @@ type DispatchArgs struct {
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
+	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
 	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
 
@@ -206,6 +207,8 @@ type DispatchArgs struct {
 	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
 	MigrateDeadlineSeconds        *int `pulumi:"migrateDeadlineSeconds,optional"`
+
+	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
 	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
 	NatsReplicas            *int   `pulumi:"natsReplicas,optional"`
@@ -293,6 +296,32 @@ type DispatchClusterArgs struct {
 // Annotate names the type gcp:DispatchCluster in the schema, for the reason NATSUserArgs's
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
+
+// DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
+// role's budget, and the other processes that hold some of the instance's connections.
+type DispatchConnectionBudgetArgs struct {
+	MaxConnections int                   `pulumi:"maxConnections"`
+	OtherDatabases int                   `pulumi:"otherDatabases"`
+	Roles          map[string]int        `pulumi:"roles"`
+	OtherProcesses []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+}
+
+// Annotate names the type gcp:DispatchConnectionBudget in the schema, for the reason
+// NATSUserArgs's gives.
+func (b *DispatchConnectionBudgetArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchConnectionBudget")
+}
+
+// DispatchProcessArgs are one kind of Dispatch process outside the roles that connectionBudget
+// counts against the instance.
+type DispatchProcessArgs struct {
+	Kind        string `pulumi:"kind"`
+	Count       int    `pulumi:"count"`
+	Connections int    `pulumi:"connections"`
+}
+
+// Annotate names the type gcp:DispatchProcess in the schema, for the reason NATSUserArgs's gives.
+func (p *DispatchProcessArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchProcess") }
 
 // DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
 type DispatchLegionStateTokenArgs struct {
@@ -428,6 +457,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("mergeBotStacks[%d]", i), true
 		}
 	}
+	for i, repo := range args.MergeWindowCIGateRepos {
+		if bus.HoldsSeed(repo) {
+			return fmt.Sprintf("mergeWindowCIGateRepos[%d]", i), true
+		}
+	}
 	for i, entry := range args.MergeGroupCancels {
 		if bus.HoldsSeed(entry) {
 			return fmt.Sprintf("mergeGroupCancels[%d]", i), true
@@ -537,6 +571,18 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "existingCluster.location", true
 		}
 	}
+	if b := args.ConnectionBudget; b != nil {
+		for role := range b.Roles {
+			if bus.HoldsSeed(role) {
+				return "connectionBudget.roles", true
+			}
+		}
+		for i, process := range b.OtherProcesses {
+			if bus.HoldsSeed(process.Kind) {
+				return fmt.Sprintf("connectionBudget.otherProcesses[%d].kind", i), true
+			}
+		}
+	}
 	for _, value := range []struct {
 		input string
 		value *string
@@ -619,6 +665,7 @@ type dispatchSettings struct {
 	pprofPort                                   int
 	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
+	connectionBudget                            dispatchConnectionBudget
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
 	eventStore                                  bool
@@ -893,6 +940,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
@@ -933,6 +981,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"listenerReplicas", args.ListenerReplicas != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
 		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
+		{"connectionBudget", args.ConnectionBudget != nil},
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
@@ -1659,7 +1708,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
-	if err := refuseDispatchMergeBotStacks(args.MergeBotStacks, args.MergeWindowRepos); err != nil {
+	if err := refuseDispatchRepositoryList("mergeBotStacks", args.MergeBotStacks, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchRepositoryList("mergeWindowCIGateRepos", args.MergeWindowCIGateRepos, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
@@ -1958,6 +2010,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if s.connectionBudget, err = newDispatchConnectionBudget(args, s.replicas, s.replaceUnderHold, s.migrateJobConnections); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.disruption, err = newDispatchDisruption(args, s.replicas, s.frontDoorReplicas, s.listenerReplicas); err != nil {

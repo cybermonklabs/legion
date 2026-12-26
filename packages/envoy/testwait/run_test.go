@@ -1,8 +1,10 @@
 package testwait
 
 import (
+	"io"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,6 +60,27 @@ func TestOuterDeadlinePanicsOnAValueThatIsNotEpochSeconds(t *testing.T) {
 	OuterDeadline()
 }
 
+func TestOuterBudgetIsTheWholeTimeOfWhateverBoundsTheRun(t *testing.T) {
+	t.Setenv(deadlineEndVariable, "1766246400")
+	t.Setenv(deadlineBudgetVariable, "265")
+	t.Setenv("TEST_TIMEOUT", "40")
+	if budget, set := OuterBudget(); !set || budget != 265*time.Second {
+		t.Fatalf("OuterBudget() = %s, %t under deadline.sh; want its 265 s, true", budget, set)
+	}
+	if err := os.Unsetenv(deadlineEndVariable); err != nil {
+		t.Fatal(err)
+	}
+	if budget, set := OuterBudget(); !set || budget != 40*time.Second {
+		t.Fatalf("OuterBudget() = %s, %t with no deadline.sh; want TEST_TIMEOUT's 40 s, true", budget, set)
+	}
+	if err := os.Unsetenv("TEST_TIMEOUT"); err != nil {
+		t.Fatal(err)
+	}
+	if budget, set := OuterBudget(); set {
+		t.Fatalf("OuterBudget() = %s, true in a plain go test; want none", budget)
+	}
+}
+
 func TestByOuterDeadlineTakesTheSoonerOfTheTwo(t *testing.T) {
 	outer := time.Unix(1766246400, 0)
 	term := outer.Add(5 * time.Second)
@@ -89,3 +112,22 @@ func TestByOuterDeadlineTakesTheSoonerOfTheTwo(t *testing.T) {
 		t.Fatal("ByOuterDeadline with no flag deadline and no outer deadline is bounded; want none")
 	}
 }
+
+func TestDiagnoseReportsStacksWithoutEndingTheTest(t *testing.T) {
+	recorder := &diagnosticOutput{TB: t}
+	began := time.Now()
+	Diagnose(recorder, Wait{What: "a blocked shutdown", Began: began, End: began.Add(time.Minute)})
+	if t.Failed() {
+		t.Fatal("reporting the wait's diagnostics failed the test")
+	}
+	if want := "github.com/sjawhar/envoy/testwait.TestDiagnoseReportsStacksWithoutEndingTheTest("; !strings.Contains(recorder.output.String(), want) {
+		t.Errorf("the wait's diagnostics do not contain the caller's frame %q:\n%s", want, &recorder.output)
+	}
+}
+
+type diagnosticOutput struct {
+	testing.TB
+	output strings.Builder
+}
+
+func (d *diagnosticOutput) Output() io.Writer { return &d.output }

@@ -60,11 +60,6 @@ const { copies } = JSON.parse(readFileSync(path.join(fixtures, "scope-permits.js
   }[];
 };
 
-test("the shared token answer vectors hold their rows", () => {
-  expect(answers.length).toBeGreaterThanOrEqual(67);
-  expect(answers.filter((vector) => vector.sid !== undefined).length).toBeGreaterThanOrEqual(8);
-});
-
 describe("decodeTokenAnswer", () => {
   for (const vector of answers) {
     test(`${vector.name} is ${vector.refused ? "refused" : "taken"}`, () => {

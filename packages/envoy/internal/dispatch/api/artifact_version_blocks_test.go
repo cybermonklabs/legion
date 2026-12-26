@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -123,7 +124,7 @@ func TestAVersionReadListsATaskThatMerges(t *testing.T) {
 	if block.ID != "b" {
 		t.Fatalf("version 1 lists task %q, want b", block.ID)
 	}
-	if !slices.ContainsFunc(block.Attributes, func(attribute model.BlockAttributeValue) bool {
+	if !slices.ContainsFunc(block.Attributes, func(attribute blockwire.BlockAttributeValue) bool {
 		return attribute.Name == "merges" && attribute.Value == "true"
 	}) {
 		t.Fatalf("version 1 lists task b with attributes %+v, want merges=\"true\"", block.Attributes)
@@ -317,6 +318,50 @@ func TestAV2VersionReadCarriesThatVersionsBlocksWithIncludeBlocks(t *testing.T) 
 	if code := responseCode(t, spelledAsV1); spelledAsV1.Code != http.StatusBadRequest || code != "QUERY_KEY_UNKNOWN" {
 		t.Fatalf("GET /api/v2 version 1?blocks=true: status=%d code=%s, want 400 QUERY_KEY_UNKNOWN", spelledAsV1.Code, code)
 	}
+}
+
+func TestAPlanVersionWriteRecordsTaskRunStarts(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createArtifactIssue(t, handler)
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md",
+		":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n")
+	check := func(version int, want string) {
+		t.Helper()
+		var held string
+		err := database.Pool.QueryRow(testwait.Context(t), `
+			select coalesce((to_jsonb(f)->'task_run_starts')::text, 'missing')
+			from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+			where v.artifact_id = $1 and v.number = $2`, plan.ID, version).Scan(&held)
+		if err != nil {
+			t.Fatalf("read the stored run starts of version %d: %v", version, err)
+		}
+		if held != want {
+			t.Errorf("version %d stored task run starts %s, want %s", version, held, want)
+		}
+	}
+	check(1, `{"review": 1}`)
+	editToVersion(t, handler, plan.ID, 2, map[string]any{
+		"op": "replace", "find": "Review the change.", "with": "Review both changes.",
+	})
+	check(2, `{"review": 1}`)
+	editToVersion(t, handler, plan.ID, 3, map[string]any{"op": "delete", "block": "review"})
+	check(3, `{}`)
+	editToVersion(t, handler, plan.ID, 4, map[string]any{
+		"op": "insert", "after": "end", "markdown": ":::plan_task{#review steps=\"tester\"}\nReview the new change.\n:::\n",
+	})
+	check(4, `{"review": 4}`)
+	editToVersion(t, handler, plan.ID, 5, map[string]any{
+		"op": "replace", "find": "Review the new change.", "with": "Review the previous publisher's draft.",
+	})
+	check(5, `{"review": 4}`)
+	seedExec(t, database, "leave version 5 with only the text available to the earlier publisher", `
+		delete from artifact_version_forms f using artifact_versions v
+		where v.artifact_id = $1 and v.number = 5 and f.version_id = v.id`, plan.ID)
+	editToVersion(t, handler, plan.ID, 6, map[string]any{
+		"op": "replace", "find": "Review the previous publisher's draft.", "with": "Review the final draft.",
+	})
+	check(6, `{"review": 4}`)
 }
 
 func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {

@@ -5,6 +5,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/activity.e2e.ts",
+            "e2e/ask-card-rewrite-instructions.e2e.ts",
             "e2e/reference-picker.e2e.ts",
         ],
     },
@@ -700,9 +701,9 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 8,
         "specs": [
-            "e2e/scroll-box-names.e2e.ts",
+            "e2e/push-replay.e2e.ts",
         ],
     },
     {
@@ -999,6 +1000,27 @@ BROWSER_SPLIT_SPECS = {
             2137,
             2138,
             2139,
+        ],
+    },
+    "e2e/push-device.e2e.ts": {
+        "seconds": 45,
+        "size": "small",
+        "shards": [
+            2188,
+            2189,
+            2190,
+        ],
+    },
+    "e2e/scroll-box-names.e2e.ts": {
+        "seconds": 110,
+        "size": "small",
+        "shards": [
+            2186,
+            2187,
+            2191,
+            2192,
+            2193,
+            2194,
         ],
     },
     "e2e/table-controls-interactions.e2e.ts": {

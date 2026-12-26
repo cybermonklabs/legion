@@ -1,0 +1,10 @@
+{
+  "subjects": [
+    "$KV.envoy_retirements.legacy-relay",
+    "notifications.envoy.catchup.visibility",
+    "notifications.envoy.catchup.witness",
+    "notifications.envoy.control.catchup.>",
+    "notifications.envoy.hold.barrier",
+    "notifications.envoy.mailbox.hold.barrier"
+  ]
+}

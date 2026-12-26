@@ -6,12 +6,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -49,32 +47,6 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	if _, err := st.OpenTreeLifecycle(ctx, "acme", runRoot, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", runRoot, err)
 	}
-	if _, err := st.Pool().Exec(ctx, `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('acme', $1, 1, 5, 6, 10, 0, 'architect', '{}', now())`, runMember); err != nil {
-		t.Fatalf("mark the release of %s: %v", runMember, err)
-	}
-	token, err := claim.NewToken("acme", runMember, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: runRoot, Issue: runMember, Role: claim.RoleArchitect,
-		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}); err != nil {
-		t.Fatal(err)
-	}
-	release := func() store.ReleaseDecision {
-		t.Helper()
-		decision, err := st.IssueRelease(ctx, "acme", store.IssueReleased{Issue: runMember, Tree: runRoot, IssueGeneration: 1, TreeGeneration: 1, Row: 10},
-			OutOfWorkflow)
-		if err != nil {
-			t.Fatalf("decide the release of %s: %v", runMember, err)
-		}
-		return decision
-	}
-	if decision := release(); decision.Act != store.ReleaseActs {
-		t.Fatalf("the member's release before the rerun = %s (%s), want it to tear the pod down", decision.Act, decision.Cause)
-	}
-
 	root.Generation = 2
 	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, root)) })
 	if got := runGenerationOf(t, st, runRoot); got != 1 {
@@ -86,9 +58,6 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	})
 	if got := runGenerationOf(t, st, runRoot); got != 2 {
 		t.Fatalf("the root's tree generation after the clear of its tree = %d, want 2, the root's new generation", got)
-	}
-	if decision := release(); decision.Act != store.ReleaseCancel || decision.Cause != store.ReleaseCauseUnauthorized {
-		t.Fatalf("the member's release after the rerun = %s (%s), want it cancelled as unauthorized: its tree's run is over", decision.Act, decision.Cause)
 	}
 }
 

@@ -18,8 +18,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
@@ -118,9 +118,9 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 			require.NoError(t, err)
 			defer conn.Close()
-			deadline, ok := ctx.Deadline()
-			require.True(t, ok)
-			require.NoError(t, conn.SetDeadline(deadline))
+			if deadline, bounded := testwait.GiveUpAt(t); bounded {
+				require.NoError(t, conn.SetDeadline(deadline))
+			}
 			upload := fmt.Sprintf("POST /webhook/github HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s",
 				row.size, strings.Repeat("x", 512<<10))
 			_, err = io.WriteString(conn, upload)

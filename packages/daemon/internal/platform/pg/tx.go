@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -17,6 +19,7 @@ type Tx interface {
 	CopyFrom(ctx context.Context, table Identifier, columns []string, src CopyFromSource) (int64, error)
 	Savepoint(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error
 	ReadOnly() bool
+	Xid() string
 }
 
 type Isolation uint8
@@ -53,9 +56,33 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 }
 
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
-	return TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: raw, readOnly: options.AccessMode == pgx.ReadOnly})
+	track := options.AccessMode != pgx.ReadOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx))
+	var tracked *storeTx
+	err := TransactRaw(ctx, typedBegins{begins{p}}, options, func(ctx context.Context, raw pgx.Tx) error {
+		tx := wrapTyped(raw)
+		if track && tx.raw != nil {
+			tracked = tx.raw
+			tracked.writeTracker = &tracked.wrote
+		}
+		return fn(ctx, tx)
 	})
+	if err == nil && tracked != nil && !tracked.wrote {
+		p.noteWroteNothing(ClassOf(ctx))
+	}
+	return err
+}
+
+func declaresWrite(statements []Statement) bool {
+	return slices.ContainsFunc(statements, func(s Statement) bool { return s.kind == KindWrite })
+}
+
+func (p *Pool) noteWroteNothing(class Class) {
+	counter, name := p.counts.of(class)
+	counter.wroteNothing.Add(1)
+	if p.wroteNothing.unseen() {
+		p.logger().Warn("legion: a write transaction committed with no write statement; open it read-only",
+			"class", name, "stack", string(debug.Stack()))
+	}
 }
 
 type begins struct{ pool *Pool }
@@ -66,33 +93,33 @@ func (b begins) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 
 func (b begins) PG() *Pool { return b.pool }
 
+type typedBegins struct{ begins }
+
 var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not opened by this layer")
 
-func FromRaw(tx pgx.Tx, class Class) Tx {
-	own, ok := tx.(*storeTx)
-	if !ok || own == nil {
-		return &typedTx{unrecognized: true}
-	}
-	return &typedTx{raw: tx, readOnly: own.readOnly}
+func FromRaw(tx pgx.Tx, class Class) Tx { return wrapTyped(tx) }
+
+func wrapTyped(tx pgx.Tx) *typedTx {
+	own, _ := tx.(*storeTx)
+	return &typedTx{raw: own}
 }
 
-type typedTx struct {
-	raw          pgx.Tx
-	readOnly     bool
-	unrecognized bool
-}
+type typedTx struct{ raw *storeTx }
 
 func (t *typedTx) admit(kind Kind, refused error, what string) error {
+	writes := kind == KindWrite || kind == KindCopy
 	switch {
-	case t.unrecognized:
+	case t.raw == nil:
 		return ErrUnrecognizedRawTx
 	case refused != nil:
 		return refused
-	case t.readOnly && (kind == KindWrite || kind == KindCopy):
+	case t.raw.readOnly && writes:
 		return fmt.Errorf("%w: %s", ErrStatementClass, what)
-	default:
-		return nil
 	}
+	if writes && t.raw.writeTracker != nil {
+		*t.raw.writeTracker = true
+	}
+	return nil
 }
 
 func (t *typedTx) admitStatement(s Statement) error {
@@ -136,15 +163,22 @@ func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []stri
 }
 
 func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
-	if t.unrecognized {
+	if t.raw == nil {
 		return ErrUnrecognizedRawTx
 	}
 	return Savepoint(ctx, t.raw, func(ctx context.Context, savepoint pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: savepoint, readOnly: t.readOnly})
+		return fn(ctx, wrapTyped(savepoint))
 	})
 }
 
-func (t *typedTx) ReadOnly() bool { return t.readOnly }
+func (t *typedTx) ReadOnly() bool { return t.raw != nil && t.raw.readOnly }
+
+func (t *typedTx) Xid() string {
+	if t.raw != nil {
+		return t.raw.xid
+	}
+	return ""
+}
 
 type typedRows struct{ rows pgx.Rows }
 

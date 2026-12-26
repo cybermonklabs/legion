@@ -126,30 +126,19 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		assertStartAgent(t, pool, "LEGION-209", claim.RoleTester, "step:3:a")
 	})
 
-	t.Run("the boot's resume of a suspended owner", func(t *testing.T) {
+	t.Run("the boot's start of a queued owner", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
 		seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		seedRunningPlan(t, pool, "LEGION-208", 1, 1, "implementer", "reviewer", "tester")
-		seedSuspendedClaim(t, pool, "LEGION-208", claim.RoleImplementer)
+		seedQueuedClaim(t, pool, "LEGION-208", claim.RoleImplementer)
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
 		}
 		assertStartAgent(t, pool, "LEGION-208", claim.RoleImplementer, "step:1:a")
-	})
-
-	t.Run("the silence repair", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		seedSilence(t, pool, aSilentTester())
-		seedRunningPlan(t, pool, silenceIssue, 1, 3, "implementer", "reviewer", "tester")
-		if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(claim.RoleTester, 1)); err != nil {
-			t.Fatalf("apply the silence: %v", err)
-		}
-		assertStartAgent(t, pool, silenceIssue, claim.RoleTester, "step:3:a")
 	})
 
 	for _, join := range []struct {
@@ -161,23 +150,21 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		{words: "reviewer+tester", at: phase.Reviewing, roles: []claim.Role{claim.RoleReviewer, claim.RoleTester}},
 	} {
 		for i, role := range join.roles {
-			for _, path := range []string{"owed entry", "ready", "boot resume", "silence repair"} {
+			for _, path := range []string{"owed entry", "ready", "boot resume"} {
 				t.Run(join.words+"/"+string(role)+"/"+path, func(t *testing.T) {
 					t.Parallel()
 					pool := migratedPool(t)
 					engine := testEngine(config.DesignGateRootIssues, nil)
-					issue := record.Issue{Key: silenceIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-						Tree: silenceIssue, Project: "LEGION", Title: "a joined task", Phase: join.at, Generation: 1,
+					issue := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+						Tree: "LEGION-209", Project: "LEGION", Title: "a joined task", Phase: join.at, Generation: 1,
 						Status: "in_progress", Rank: "U", HandedOver: true}
 					seedIssue(t, pool, issue)
 					seedRunningPlan(t, pool, issue.Key, issue.Generation, 2, "implementer", join.words)
 					token := claim.Token(treeRoleToken(t, issue.Key, role))
 					switch path {
-					case "silence repair":
-						seedSilentWorker(t, pool, issue, role)
 					case "boot resume":
 						seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0})
-						seedSuspendedClaim(t, pool, issue.Key, role)
+						seedQueuedClaim(t, pool, issue.Key, role)
 					default:
 						seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0})
 						seedPhaseWorker(t, pool, issue.Key, role, "")
@@ -195,8 +182,6 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 						seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token, StepTask: "a", StepPlace: i + 2})
 						seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 2}, token,
 							record.RunEntry{Entry: entry, Task: "Continue the current step."}, stepClock, true)
-					case "silence repair":
-						entry = silenceEntry
 					}
 					switch path {
 					case "owed entry", "ready":
@@ -208,10 +193,6 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 						if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1",
 							intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 							t.Fatalf("apply the boot: %v", err)
-						}
-					case "silence repair":
-						if err := applySilence(t, pool, engine, aSilenceOf(role, issue.Generation)); err != nil {
-							t.Fatalf("apply the silence: %v", err)
 						}
 					}
 					starts := roleStartsOf(t, pool, issue.Key, role)
@@ -275,7 +256,7 @@ func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	standAsRows(t, pool, key)
 }
 
-func seedSuspendedClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) {
+func seedQueuedClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
 	if err != nil {
@@ -286,9 +267,9 @@ func seedSuspendedClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0)`,
 		string(token), project, key, string(role)); err != nil {
-		t.Fatalf("seed the suspended %s of %s: %v", role, key, err)
+		t.Fatalf("seed the queued %s of %s: %v", role, key, err)
 	}
 }

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Catch-up's dead-letter request, `CatchupDeadLetterRequest`, requires `stored_at`: the refused
+  frame's `Nats-Time-Stamp`, to the nanosecond. The intake refuses to take another copy at the same
+  sequence for the refused one. A request without it is refused `bad_request`.
+time: 2026-12-25T16:20:00Z
+custom:
+    Issue: INFRA-8632

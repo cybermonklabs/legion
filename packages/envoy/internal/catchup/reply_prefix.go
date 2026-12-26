@@ -61,7 +61,7 @@ func (s *Service) watchReplyPrefix(ctx context.Context, answer *bus.Client) {
 // take an answer, and a replica that counted only itself would take a single replica's share of
 // the rate slots. It logs the refusal with the identity it tried.
 func (s *Service) refuseReplyPrefix(err error) {
-	reason := fmt.Sprintf("the hub refused the answering connection's reply prefix %s of %s %q: %v", catchupReplyPrefix(s.settings.Identity), IdentitySetting, s.settings.Identity, err)
-	s.logger.Error("catch-up serves nothing: the hub refuses the reply prefix of its catch-up identity", "identity", s.settings.Identity, "reply_prefix", catchupReplyPrefix(s.settings.Identity), "error", err.Error())
+	reason := fmt.Sprintf("the hub refused the answering connection's reply prefix %s of %s %q: %v", s.replyPrefix, IdentitySetting, s.settings.Identity, err)
+	s.logger.Error("catch-up serves nothing: the hub refuses the reply prefix of its catch-up identity", "identity", s.settings.Identity, "reply_prefix", s.replyPrefix, "error", err.Error())
 	s.setServing(servingReplyPrefix, false, reason)
 }

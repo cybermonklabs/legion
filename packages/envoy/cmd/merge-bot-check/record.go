@@ -124,6 +124,7 @@ type stagingRecord struct {
 	LatestAttempt int                     `json:"latest_attempt"`
 	Jobs          []job                   `json:"jobs"`
 	Caches        map[string]stagingCache `json:"caches"`
+	Window        *stagingWindowRecord    `json:"-"`
 }
 
 type pullRequest struct {
@@ -170,16 +171,26 @@ type stagingDay struct {
 	Stagings []stagingRead `json:"stagings"`
 }
 type stagingRead struct {
-	ID        string       `json:"id"`
-	SHA       string       `json:"sha"`
-	Tree      string       `json:"tree"`
-	StartedAt time.Time    `json:"started_at"`
-	EndedAt   *time.Time   `json:"ended_at"`
-	Members   []goalMember `json:"members"`
-	Pushes    []struct {
-		N   int   `json:"n"`
-		Run int64 `json:"run"`
-	} `json:"pushes"`
+	ID        string            `json:"id"`
+	BaseSHA   string            `json:"base_sha,omitempty"`
+	SHA       string            `json:"sha"`
+	Tree      string            `json:"tree"`
+	StartedAt time.Time         `json:"started_at"`
+	EndedAt   *time.Time        `json:"ended_at"`
+	Verdict   string            `json:"verdict,omitempty"`
+	Tester    string            `json:"tester,omitempty"`
+	Members   []goalMember      `json:"members"`
+	Pushes    []stagingPushRead `json:"pushes"`
+}
+
+type stagingPushRead struct {
+	N          int                `json:"n"`
+	Ref        string             `json:"ref,omitempty"`
+	Reason     string             `json:"reason,omitempty"`
+	IntendedAt time.Time          `json:"intended_at,omitzero"`
+	SentAt     *time.Time         `json:"sent_at,omitempty"`
+	Run        int64              `json:"run"`
+	BaseRuns   []mergebot.BaseRun `json:"base_runs,omitempty"`
 }
 
 type goalJournalRow struct {
@@ -227,6 +238,7 @@ type landedRecord struct {
 	MergedAt     time.Time           `json:"merged_at"`
 	Staging      string              `json:"staging"`
 	Evidence     runEvidence         `json:"evidence"`
+	BaseEvidence []archivedBaseFile  `json:"base_evidence,omitempty"`
 	EvidenceTree string              `json:"evidence_tree"`
 	Publications []recordPublication `json:"publications"`
 	ReadError    string              `json:"read_error,omitempty"`

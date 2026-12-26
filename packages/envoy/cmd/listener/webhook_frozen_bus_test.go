@@ -17,11 +17,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -150,7 +151,7 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	gate := newStartingGate("v1", logger)
 	gate.open(http.NewServeMux())
 	open := func(client *bus.Client) (*listenerDeps, http.Handler, http.Handler) {
-		store, err := cistore.Open(testwait.Context(t), client.Conn, logger)
+		store, err := cistore.Open(testwait.Context(t), client.Conn, logger, cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 		if err != nil {
 			t.Fatalf("open the CI store: %v", err)
 		}
@@ -192,7 +193,7 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	defer cancel()
 	bound := make(chan bindOutcome, 1)
 	go func() {
-		bind, err := bindStartupListenerDurable(ctx, clk, replacement, func(msg *nats.Msg) { _ = msg.Ack() }, logger)
+		bind, err := bindStartupListenerDurable(ctx, clk, replacement, func(msg *nats.Msg) { _ = msg.Ack() }, logger, nil)
 		bound <- bindOutcome{bind: bind, err: err}
 	}()
 	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "the first retry while the cache is cold")

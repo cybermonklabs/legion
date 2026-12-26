@@ -5,7 +5,6 @@ import { type LegionRole, type LegionStepRole, roleToken } from "@legion/contrac
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
-  LEGION_POD_RELEASE_WARNING_HEADER,
   LEGION_WORKFLOW_PHASES,
   type LegionPhase,
   LegionPodReleaseConfirmationRequest,
@@ -122,7 +121,6 @@ function recordingDaemon(options: {
     "gateRegister",
     "waveRelease",
     "phaseBackward",
-    "phaseRetry",
     "signOff",
     "reportDefect",
     "withdrawDefect",
@@ -136,13 +134,10 @@ function recordingDaemon(options: {
     "compact",
     "stopAgent",
     "retryAgent",
-    "suspendAgent",
-    "resumeAgent",
     "issuePodUpdate",
     "intakeReplay",
     "intakeDiscard",
     "handoffComplete",
-    "releaseRecords",
     "reviewSubmit",
   ];
   const daemon = {
@@ -191,16 +186,7 @@ function daemonFixture(name: string): Record<string, unknown> {
 
 function goldenDaemon(
   answers: Readonly<
-    Record<
-      string,
-      | string
-      | readonly string[]
-      | {
-          readonly status: number;
-          readonly body: unknown;
-          readonly headers?: Readonly<Record<string, string>>;
-        }
-    >
+    Record<string, string | readonly string[] | { readonly status: number; readonly body: unknown }>
   >,
   status = 200
 ) {
@@ -213,7 +199,7 @@ function goldenDaemon(
     calls.set(route, call + 1);
     const answer = answers[route];
     if (answer !== undefined && typeof answer === "object" && "body" in answer) {
-      return Response.json(answer.body, { status: answer.status, headers: answer.headers ?? {} });
+      return Response.json(answer.body, { status: answer.status });
     }
     const golden = typeof answer === "string" ? answer : answer?.[call];
     return golden === undefined
@@ -503,13 +489,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     run(architect, { op: "release_children", issues: ["LEGION-209"] })
   ).resolves.toMatchObject({ details: {} });
   expect(calls.at(-1)).toEqual(["waveRelease", { grantId: "grant-208", issues: ["LEGION-209"] }]);
-  await expect(
-    run(architect, { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-  ]);
   await expect(run(architect, { op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
     details: {},
   });
@@ -541,12 +520,30 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "reviewAssign",
     { grantId: "grant-208", issue: "LEGION-209", repo: "acme/widgets", pullRequest: 42, head },
   ]);
+  const sha256Head = `51de${"0".repeat(58)}46`;
+  await expect(run(architect, { ...assignment, head: sha256Head })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual([
+    "reviewAssign",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-209",
+      repo: "acme/widgets",
+      pullRequest: 42,
+      head: sha256Head,
+    },
+  ]);
   const beforeRefusedAssignments = calls.length;
   for (const [refused, words] of [
     [{ pull_request: 0 }, "assign_review's pull_request is the pull request's number"],
     [{ pull_request: "42" }, "assign_review's pull_request is the pull request's number"],
-    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's full 40-character"],
-    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's full 40-character"],
+    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's whole head commit"],
+    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's whole head commit"],
+    [
+      { head: sha256Head.slice(0, 63) },
+      "assign_review's head is the pull request's whole head commit",
+    ],
     [{ repo: " " }, "assign_review requires repo"],
   ] as const) {
     await expect(run(architect, { ...assignment, ...refused })).resolves.toMatchObject({
@@ -591,58 +588,54 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   });
 });
 
-test("retry_or_escalate takes a reason", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const architect = claimSession("architect");
-  const run = async (parameters: Record<string, unknown>) =>
-    createLegionTool({
-      pi,
-      daemon,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => architect,
-    }).execute("", parameters, undefined, undefined, context());
-
-  await expect(
-    run({
-      op: "retry_or_escalate",
-      issue: "LEGION-208",
-      decision: "retry",
-      reason: "the pod ran out of disk; its node is drained",
-    })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    {
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      decision: "retry",
-      reason: "the pod ran out of disk; its node is drained",
-    },
-  ]);
-
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "escalate" },
-  ]);
-
-  const before = calls.length;
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", reason: "" })
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: "retry_or_escalate requires reason" }],
+test("architect legion refuses retry_or_escalate without contacting the daemon", async () => {
+  const accepted = { status: 200, body: {} };
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/escalations": accepted,
+    "/legion/v1/phase/retry": accepted,
   });
-  expect(calls).toHaveLength(before);
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  const ctx = context();
+
+  const reason = "The worker reached its restart limit.";
+  await expect(
+    tool.execute("", { op: "escalate", reason }, undefined, undefined, ctx)
+  ).resolves.toMatchObject({ details: {} });
+  expect(posted).toEqual([
+    [
+      "/legion/v1/grants",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
+    ],
+    [
+      "/legion/v1/escalations",
+      { grantId: "grant-for-one-command", requestId: expect.any(String), reason },
+    ],
+  ]);
+
+  const before = posted.length;
+  const retired = await tool.execute(
+    "",
+    { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" },
+    undefined,
+    undefined,
+    ctx
+  );
+  expect(posted.slice(before).map(([route]) => route)).toEqual([]);
+  expect(retired.isError).toBe(true);
 });
+
 // If this test fails because it is brittle, delete it.
-test("sign_off, retry_or_escalate and request_backward_move send the task they name", async () => {
+test("sign_off and request_backward_move send the task they name", async () => {
   const { calls, daemon } = recordingDaemon({});
   const run = async (parameters: Record<string, unknown>) =>
     createLegionTool({
@@ -662,13 +655,6 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls.at(-1)).toEqual([
     "signOff",
     { grantId: "grant-208", issue: "LEGION-208", task: "a" },
-  ]);
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "retry", task: "b" },
   ]);
   await expect(
     run({
@@ -695,18 +681,10 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
 
   const before = calls.length;
-  for (const [parameters, text] of [
-    [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
-    [
-      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", task: "" },
-      "retry_or_escalate requires task",
-    ],
-  ] as const) {
-    await expect(run(parameters)).resolves.toMatchObject({
-      isError: true,
-      content: [{ type: "text", text }],
-    });
-  }
+  await expect(run({ op: "sign_off", issue: "LEGION-208", task: " " })).resolves.toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: "sign_off requires task" }],
+  });
   expect(calls).toHaveLength(before);
 });
 
@@ -756,107 +734,6 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     });
   }
   expect(calls).toEqual([]);
-});
-// If this test fails because it is brittle, delete it.
-test("read_release_records reads the window with this session's claim, and reports a refusal as read_record does", async () => {
-  const records = {
-    releases: [
-      {
-        id: 1,
-        issue: "LEGION-208",
-        generation: 2,
-        roles: ["tester"],
-        at: "2026-11-01T12:00:00Z",
-        bundleBytes: 64,
-      },
-    ],
-    resumes: [
-      {
-        id: 1,
-        release: 1,
-        issue: "LEGION-208",
-        role: "tester",
-        kind: "task",
-        at: "2026-11-01T12:30:00Z",
-        podReadyAt: "2026-11-01T12:31:00Z",
-        firstTurnAt: "2026-11-01T12:32:00Z",
-        stuck: false,
-      },
-    ],
-    holds: [],
-  };
-  const { calls, daemon } = recordingDaemon({ answers: { releaseRecords: records } });
-  const toolFor = (session: LegionToolSession, answering = daemon) =>
-    createLegionTool({
-      pi,
-      daemon: answering,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => session,
-    });
-  const window = { op: "read_release_records", since: "2026-11-01T00:00:00Z" };
-
-  for (const session of [claimSession("tester"), claimSession("architect")]) {
-    await expect(
-      toolFor(session).execute("", window, undefined, undefined, context())
-    ).resolves.toMatchObject({
-      details: {
-        counts: { releases: 1, resumes: 1, resumesByKind: { task: 1 }, holds: 0 },
-        wokenWithinTenMinutes: { releases: 0, share: 0 },
-        wakeToFirstTurnSeconds: { measured: 1, median: 120, p90: 120, max: 120 },
-      },
-    });
-    expect(calls.at(-1)).toEqual([
-      "releaseRecords",
-      {
-        claimToken: roleToken(
-          "omp",
-          "LEGION-208",
-          session.kind === "architect" ? "architect" : "tester"
-        ),
-        secret: CLAIM_SECRET,
-        since: "2026-11-01T00:00:00Z",
-      },
-    ]);
-  }
-
-  const before = calls.length;
-  await expect(
-    toolFor(claimSession("tester")).execute(
-      "",
-      { op: "read_release_records", since: "yesterday" },
-      undefined,
-      undefined,
-      context()
-    )
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [
-      {
-        type: "text",
-        text: "read_release_records' since is an RFC 3339 time, as 2026-11-02T09:00:00Z is",
-      },
-    ],
-  });
-  expect(calls).toHaveLength(before);
-  const refusing = recordingDaemon({
-    answers: { releaseRecords: new Error("the daemon keeps no release records") },
-  });
-  await expect(
-    toolFor(claimSession("tester"), refusing.daemon).execute(
-      "",
-      window,
-      undefined,
-      undefined,
-      context()
-    )
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: "the daemon keeps no release records" }],
-  });
 });
 
 test("a workflow refusal tells the agent both its code and message", async () => {
@@ -2290,7 +2167,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
     [
       paneJj(),
       undefined,
-      "the implementer's completion of implementing carries its implement report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give",
+      "the implementer's completion of implementing carries its implement report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the commit the work it reports was done against, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository, and the fields your role's instructions give",
     ],
     [
       paneJj(STANDING, false),
@@ -2305,7 +2182,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
     [
       paneJj(),
       reportNaming(),
-      'your implement report names no head: complete again with the report\'s `head` set to the 40-character lower-case commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded',
+      'your implement report names no head: complete again with the report\'s `head` set to the commit you pushed as `@-`, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded',
     ],
   ] as const;
   for (const [jj, report, message] of reportRefusals) {
@@ -2964,7 +2841,6 @@ function legionState(overrides: Record<string, unknown> = {}): LegionState {
     issues: {},
     pendingStatusWrites: [],
     heldOutboxRows: [],
-    strandedClaims: [],
     capabilities: [],
     repositories: { live: [], withoutWebhookApp: [], caches: [] },
     consumers: [],
@@ -3116,7 +2992,7 @@ test("the controller reads the state without a grant and sets an issue's status 
   const notRestarted = {
     phaseNotRestarted:
       "legion-omp-legion-209-implementer is back in a new session owing no task, and nothing restarted its phase: " +
-      "LEGION-209 is still held after the retry of its phase implementing",
+      "the tree LEGION-208 is lingering after it left the workflow, so the operator's restart of the implementer of LEGION-209 changed nothing",
   };
   const { calls, daemon } = recordingDaemon({ state, answers: { freshSession: notRestarted } });
   const tool = controllerTool(daemon, minted);
@@ -3194,10 +3070,6 @@ test("the controller reads the state without a grant and sets an issue's status 
       'read_state does not accept field "to"; it takes issue, issues, phase, settings',
     ],
     [{ op: "read_record", issue: "LEGION-208" }, "not available to a controller session"],
-    [
-      { op: "read_release_records", since: "2026-11-01T00:00:00Z" },
-      "not available to a controller session",
-    ],
     [{ op: "handoff_complete", summary: "Done." }, "not available to a controller session"],
     [{ op: "sign_off", issue: "LEGION-208" }, "not available to a controller session"],
   ] as const;
@@ -3287,10 +3159,11 @@ test("read_state's summary names every claim of the same role", async () => {
   }
 });
 
-test("read_state omits retired claims under done and unrecorded issues", async () => {
-  const retired = "legion-legion-legion-201-implementer";
+test("read_state omits over claims under done and unrecorded issues", async () => {
+  const ended = "legion-legion-legion-201-implementer";
   const live = "legion-legion-legion-202-implementer-2";
   const waiting = "legion-legion-legion-203-implementer";
+  const queued = "legion-legion-legion-205-implementer";
   const claim = (state: string) => ({ role: "implementer", claim: { session: "", state } });
   const state = legionState({
     issues: {
@@ -3301,7 +3174,7 @@ test("read_state omits retired claims under done and unrecorded issues", async (
         status: "done",
         workers: {},
         designGate: { artifactId: "spec-201", currentVersion: 1, approvedVersion: 1 },
-        claims: { [retired]: claim("retired") },
+        claims: { [ended]: claim("queued") },
       },
       "LEGION-202": {
         key: "LEGION-202",
@@ -3311,7 +3184,7 @@ test("read_state omits retired claims under done and unrecorded issues", async (
         workers: {},
         designGate: { artifactId: "spec-202", currentVersion: 2, approvedVersion: 2 },
         claims: {
-          "legion-legion-legion-202-implementer": claim("retired"),
+          "legion-legion-legion-202-implementer": claim("queued"),
           [live]: claim("working"),
         },
       },
@@ -3331,33 +3204,46 @@ test("read_state omits retired claims under done and unrecorded issues", async (
         workers: {},
         claims: { "legion-legion-legion-204-implementer": claim("retired") },
       },
+      "LEGION-205": {
+        key: "LEGION-205",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { [queued]: claim("queued") },
+      },
     },
   });
   const { daemon } = recordingDaemon({ state });
   const lines = await summaryLinesOf(daemon);
-  const retiredOnly = lines.indexOf("LEGION-201 done done");
-  expect(retiredOnly).toBeGreaterThan(-1);
-  expect(lines[retiredOnly + 1]).toBe("LEGION-202 done done");
+  const endedOnly = lines.indexOf("LEGION-201 done done");
+  expect(endedOnly).toBeGreaterThan(-1);
+  expect(lines[endedOnly + 1]).toBe("LEGION-202 done done");
   const mixed = lines.indexOf("LEGION-202 done done");
   expect(lines.slice(mixed + 1, mixed + 3)).toEqual([
     "  gate 2 approved 2",
     `  implementer ${live} working - -`,
   ]);
+  const retired = lines.indexOf("LEGION-204 unrecorded unrecorded");
+  expect(retired).toBeGreaterThan(-1);
+  expect(lines.slice(retired + 1, retired + 3)).toEqual([
+    "LEGION-205 unrecorded unrecorded",
+    `  implementer ${queued} queued - -`,
+  ]);
   expect(lines.filter((line) => line.startsWith("  implementer "))).toEqual([
     `  implementer ${live} working - -`,
     `  implementer ${waiting} ready - -`,
+    `  implementer ${queued} queued - -`,
   ]);
 });
 
 // If this test fails because it is brittle, delete it.
-test("the controller stops, retries, suspends and resumes an agent it names by claim", async () => {
+test("the controller stops and retries an agent it names by claim", async () => {
   const minted: string[] = [];
   const claim = "legion-omp-legion-209-tester";
   const answers = {
     stopAgent: { claim, state: "retired" },
     retryAgent: { state: "launching" },
-    suspendAgent: { state: "suspended", suspendedBy: "controller" },
-    resumeAgent: { state: "launching" },
   };
   const { calls, daemon } = recordingDaemon({ answers });
   const tool = controllerTool(daemon, minted);
@@ -3367,8 +3253,6 @@ test("the controller stops, retries, suspends and resumes an agent it names by c
   for (const [op, route] of [
     ["stop", "stopAgent"],
     ["retry", "retryAgent"],
-    ["suspend", "suspendAgent"],
-    ["resume_agent", "resumeAgent"],
   ] as const) {
     const answer = answers[route];
     await expect(run({ op, claim })).resolves.toEqual({
@@ -3377,33 +3261,30 @@ test("the controller stops, retries, suspends and resumes an agent it names by c
     });
     expect(calls.at(-1)).toEqual([route, { grantId: "controller-grant-1", claim }]);
   }
-  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
+  expect(minted).toEqual(["ses_controller", "ses_controller"]);
 
   const before = calls.length;
   for (const [parameters, message] of [
     [{ op: "stop" }, "stop requires claim"],
     [{ op: "retry", claim: "" }, "retry requires claim"],
-    [{ op: "suspend", claim: 42 }, "suspend requires claim"],
-    [
-      { op: "resume_agent", claim, reason: "why" },
-      'resume_agent does not accept field "reason"; it takes claim',
-    ],
+    [{ op: "stop", claim: 42 }, "stop requires claim"],
+    [{ op: "retry", claim, reason: "why" }, 'retry does not accept field "reason"; it takes claim'],
   ] as const) {
     const result = await run(parameters);
     expect(result.isError).toBe(true);
     expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(message) }]);
   }
   expect(calls).toHaveLength(before);
-  expect(minted).toHaveLength(4);
+  expect(minted).toHaveLength(2);
 
   const refusing = recordingDaemon({
     answers: {
-      resumeAgent: new LegionDaemonApiError(
+      retryAgent: new LegionDaemonApiError(
         "POST",
-        "/legion/v1/agents/resume",
+        "/legion/v1/agents/retry",
         409,
-        "SUSPENDED_BY_OPERATOR",
-        "legion-omp-legion-209-tester is held by the operator's own suspension, which only the operator lifts",
+        "CLAIM_IN_A_TURN",
+        "legion-omp-legion-209-tester is stored working, and a retry reaches no agent in a turn",
         true,
         0
       ),
@@ -3411,22 +3292,20 @@ test("the controller stops, retries, suspends and resumes an agent it names by c
   });
   const refused = await controllerTool(refusing.daemon, []).execute(
     "",
-    { op: "resume_agent", claim },
+    { op: "retry", claim },
     undefined,
     undefined,
     context("ses_controller")
   );
   expect(refused.isError).toBe(true);
   expect(refused.content).toEqual([
-    { type: "text", text: expect.stringContaining("SUSPENDED_BY_OPERATOR") },
+    { type: "text", text: expect.stringContaining("CLAIM_IN_A_TURN") },
   ]);
 });
 
 test.each([
-  ["resume_agent", "/legion/v1/agents/resume", "agent-resume.json"],
   ["stop", "/legion/v1/agents/stop", "agent-stop.json"],
   ["retry", "/legion/v1/agents/retry", "agent-retry.json"],
-  ["suspend", "/legion/v1/agents/suspend", "agent-suspend.json"],
   ["compact", "/legion/v1/claims/compact", "compact.json"],
   ["fresh_session", "/legion/v1/claims/fresh-session", "fresh-session.json"],
 ] as const)("%s targets an agent by claim alone", async (op, route, fixture) => {
@@ -3549,9 +3428,6 @@ test("confirm pod release uses the controller identity", async () => {
   const confirmed = await run({ op: "confirm_pod_release", ...confirmation });
   expect(confirmed.isError).toBeUndefined();
   expect(confirmed.details).toEqual(daemonFixture("pod-release-confirmation.json"));
-  expect(confirmed.content).toEqual([
-    { type: "text", text: JSON.stringify(daemonFixture("pod-release-confirmation.json")) },
-  ]);
   expect(posted).toEqual([
     [
       route,
@@ -3610,9 +3486,6 @@ test("confirm pod release uses the controller identity", async () => {
   const refusing = goldenDaemon({
     [route]: {
       status: 409,
-      headers: {
-        [LEGION_POD_RELEASE_WARNING_HEADER]: "This warning must not replace the refusal.",
-      },
       body: {
         code: "POD_NOT_NO_READER",
         error:
@@ -3631,45 +3504,6 @@ test("confirm pod release uses the controller identity", async () => {
   expect(refused.content).toEqual([
     { type: "text", text: expect.stringContaining("POD_NOT_NO_READER") },
   ]);
-  expect(refused.content).not.toEqual([
-    { type: "text", text: expect.stringContaining("This warning must not replace the refusal.") },
-  ]);
-  expect(refusing.posted).toHaveLength(1);
-});
-
-test("confirm pod release succeeds with the original records and a visible pause-stop warning on repeats", async () => {
-  const route = "/legion/v1/issues/pod-release-confirmation";
-  const records = daemonFixture("pod-release-confirmation.json");
-  const warning =
-    "A recorded pause stop covers the pod pod-a of LEGION-208 while the workflow or a retro keeps it live. " +
-    "Idle release, an update round and a launch cannot use this confirmation. " +
-    "Only a later left-pod close may use it once LEGION-208 has left the workflow and no retro holds the pod. " +
-    'To preserve work on the disk, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md, "Carrying unpushed work out of an issue\'s pod".';
-  const { posted, daemon } = goldenDaemon({
-    [route]: {
-      status: 200,
-      body: records,
-      headers: { [LEGION_POD_RELEASE_WARNING_HEADER]: warning },
-    },
-  });
-  const tool = controllerTool(daemon, []);
-  const input = {
-    op: "confirm_pod_release",
-    issue: "LEGION-208",
-    pod_uid: "pod-a",
-    reason: "The person answered the ask and lets the workspace go.",
-    confirmed_by: "a person",
-    source: "dispatch://ACME-1115/ask/7",
-  };
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const result = await tool.execute("", input, undefined, undefined, context("ses_controller"));
-    expect(result.isError).toBeUndefined();
-    expect(result.details).toEqual(records);
-    expect(result.content).toEqual([
-      { type: "text", text: `Warning: ${warning}\n\n${JSON.stringify(records)}` },
-    ]);
-    expect(posted).toHaveLength(attempt + 1);
-  }
 });
 
 // If this test fails because it is brittle, delete it.
@@ -3694,7 +3528,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "stop_task",
       "release_children",
       "request_backward_move",
-      "retry_or_escalate",
       "escalate",
       "sign_off",
       "report_defect",
@@ -3704,7 +3537,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "rerun_child",
       "assign_review",
       "read_record",
-      "read_release_records",
       "handoff_complete",
       "ready_for_update",
       "declare_wait",
@@ -3737,8 +3569,6 @@ test("an architect's operation set is the tree's operations and none of the agen
     "compact",
     "stop",
     "retry",
-    "suspend",
-    "resume_agent",
     "pause",
     "resume",
     "set_p0_bound",
@@ -3761,7 +3591,7 @@ test("an architect's agent action is refused as unavailable before any grant", a
       dispatch: noDispatch,
       session: () => architect,
     });
-    for (const op of ["fresh_session", "compact", "stop", "retry", "suspend", "resume_agent"]) {
+    for (const op of ["fresh_session", "compact", "stop", "retry"]) {
       await expect(
         tool.execute(
           "",
@@ -4029,12 +3859,6 @@ test("a refused pause and a refused resume tell the controller the daemon's code
       "PROJECT_ALREADY_PAUSED",
     ],
     [
-      { op: "pause", reason: "a pause under tmux" },
-      "/legion/v1/project/pause",
-      "project-pause-unavailable.json",
-      "PAUSE_UNAVAILABLE",
-    ],
-    [
       { op: "pause", reason: "a pause while a release runs" },
       "/legion/v1/project/pause",
       "project-pause-releasing.json",
@@ -4102,66 +3926,6 @@ test("pause and resume are offered to no architect and no phase worker", async (
     }
   }
   expect(posted).toEqual([]);
-});
-
-test("resume_agent targets one claim, and the paused project's refusal names resume", async () => {
-  const { calls, daemon } = recordingDaemon({ answers: { resumeAgent: { state: "launching" } } });
-  const tool = controllerTool(daemon, []);
-  const claim = "legion-legion-legion-209-tester";
-  await tool.execute(
-    "",
-    { op: "resume_agent", claim },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(calls.at(-1)).toEqual(["resumeAgent", { grantId: "controller-grant-1", claim }]);
-  const asProject = await tool.execute(
-    "",
-    { op: "resume", claim },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(asProject.content).toEqual([
-    {
-      type: "text",
-      text: 'resume does not accept field "claim"; it takes none',
-    },
-  ]);
-
-  const sentence =
-    "resume of legion-legion-legion-209-tester refused: the project is paused (pause 7), and a paused project " +
-    "starts no turn of a role but the controller's; nothing of legion-legion-legion-209-tester changed. The " +
-    "pause lifts only at the project's resume: the controller's resume operation of its legion tool, which " +
-    "names no issue, or the operator's legion project resume. Ask again once the project runs";
-  const refusing = recordingDaemon({
-    answers: {
-      resumeAgent: new LegionDaemonApiError(
-        "POST",
-        "/legion/v1/agents/resume",
-        409,
-        "PROJECT_PAUSED",
-        sentence,
-        true,
-        0
-      ),
-    },
-  });
-  const refused = await controllerTool(refusing.daemon, []).execute(
-    "",
-    { op: "resume_agent", claim },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(refused.isError).toBe(true);
-  expect(refused.content).toEqual([
-    { type: "text", text: expect.stringContaining("PROJECT_PAUSED") },
-  ]);
-  expect(refused.content).toEqual([
-    { type: "text", text: expect.stringContaining("the controller's resume operation") },
-  ]);
 });
 
 test("the controller's replay_give_up sends one record id to the daemon's controller route and returns its answer", async () => {

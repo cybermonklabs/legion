@@ -21,6 +21,7 @@ import (
 // answer hands the oldest-owed gauge's reads to observeOwedAfter, which the answer does not wait
 // for.
 func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupTailRequest) (listenerwire.CatchupTailAnswer, bool) {
+	ctx = s.headWriteBound(ctx)
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupTailAnswer, bool) {
 		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
@@ -28,16 +29,28 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 	if !ok {
 		return refuse(badRequest())
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestWait)
+	ctx, cancel := context.WithTimeout(ctx, s.settings.RequestTime)
 	defer cancel()
 	conn, err := s.pinned()
 	if err != nil {
+		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+	}
+	if err := s.refuseContextHold(ctx, conn, sid, cid); err != nil {
 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 	}
 	for {
 		chain, err := s.readChain(ctx, sid)
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		if request.Progress != nil && len(*request.Progress) > 0 {
+			taken, err := s.captureTail(ctx, conn)
+			if err != nil {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
+			if err := s.storeProgress(ctx, conn, sid, cid, taken.identity, chain, native.ProgressReport(*request.Progress)); err != nil {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
 		}
 		c, err := s.tailClass(ctx, conn, sid, cid)
 		if err != nil {
@@ -53,7 +66,13 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 			if err != nil {
 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 			}
-			return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Challenge: &challenge}, true
+			answer := listenerwire.CatchupTailChallenge{ContextChallenge: challenge}
+			if request.RegistrationSet != nil && *request.RegistrationSet {
+				if err := s.tailChallengeSet(ctx, conn, c, &answer); err != nil {
+					return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+				}
+			}
+			return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Challenge: &answer}, true
 		}
 		accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, c.head.revision, c.class.Pair.Seq, c.head.value.Registration)
 		if err != nil {
@@ -63,13 +82,10 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
-		if request.Progress != nil {
-			if err := s.storeProgress(ctx, conn, sid, cid, taken.identity, chain, native.ProgressReport(*request.Progress)); err != nil {
-				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
-			}
+		tail, err := s.tailSequence(ctx, conn, c, taken)
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
-		// Only a predecessor's copies are judged by the context's scope, so a chain of live sessions
-		// costs no read of the authority parts.
 		var scope contextScope
 		if slices.ContainsFunc(chain, func(row ChainRow) bool { return row.State != PredecessorLive }) {
 			if scope, err = s.authorityScope(ctx, conn, c.head); err != nil {
@@ -86,11 +102,32 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
 		result := &listenerwire.CatchupTailResult{
-			MailboxStreamID: taken.identity, TailSeq: taken.tail, TailAt: taken.at, PredecessorMail: listenerwire.CatchupPredecessorMail(held),
+			MailboxStreamID: taken.identity, TailSeq: tail, TailAt: taken.at, PredecessorMail: listenerwire.CatchupPredecessorMail(held),
 			Registration: listenerwire.CatchupTailRegistration{
 				Change: c.class.Change, ContextRetirementPair: c.class.Pair, Watermark: c.class.Watermark,
 				AccountedSeq: accountedSeq, AccountedAt: accountedAt,
 			},
+		}
+		if request.RegistrationSet != nil && *request.RegistrationSet {
+			result.Registration.RegistrationSet = new(true)
+			result.Registration.NewestChange = c.head.change()
+			reg := c.head.value.Registration
+			if reg.Transfer != nil {
+				result.Registration.Transfer, result.Registration.Place = reg.Transfer, reg.Place
+				result.Registration.Accepted = sortedDigests(reg.Accepted)
+			}
+			slots, _, err := s.readSlots(ctx, conn, sid)
+			if err != nil {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
+			if slots.Latch != nil {
+				result.Registration.SessionTransfer, result.Registration.SessionPlace = slots.Latch.Transfer, &slots.Latch.Place
+			}
+			if result.Registration.Transfer != nil || result.Registration.SessionTransfer != "" {
+				follows := append(make([]string, 0, len(c.head.value.Follows)), c.head.value.Follows...)
+				slices.Sort(follows)
+				result.Registration.Follows = follows
+			}
 		}
 		if restore, ok := recoveries.Restore(); ok {
 			result.RestoredThrough, err = native.DecodeRestoredThrough(taken.identity, taken.tail, strconv.AppendUint(nil, restore.RestoredThrough, 10))
@@ -108,6 +145,25 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 		s.observeOwedAfter(conn, request.RequestID, c, taken)
 		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Result: result}, true
 	}
+}
+
+func (s *Service) tailSequence(ctx context.Context, conn *bus.Client, c classification, taken capture) (uint64, error) {
+	if taken.tail == 0 {
+		return 0, nil
+	}
+	position, held, err := s.position(ctx, conn, c.head.sid, c.head.cid)
+	if err != nil {
+		return 0, err
+	}
+	filter := native.SessionMailboxPrefix + c.head.sid + ".*"
+	if held && position.MailboxStreamID == taken.identity && position.RegistrationSeq == c.class.Pair.Seq &&
+		position.RegistrationStream == c.class.Pair.Stream && position.Activated {
+		filter, err = native.SessionMailboxSubject(c.head.sid, c.head.cid)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return s.mailboxEnd(ctx, conn, taken.identity, filter, taken.tail)
 }
 
 // tailClass classifies context cid of session sid for the tail check on conn, its landing wait
@@ -137,4 +193,43 @@ func (s *Service) tailClass(ctx context.Context, conn *bus.Client, sid, cid stri
 			return classification{}, err
 		}
 	}
+}
+
+func (s *Service) tailChallengeSet(ctx context.Context, conn *bus.Client, c classification, answer *listenerwire.CatchupTailChallenge) error {
+	answer.RegistrationSet = new(true)
+	key, held, err := s.transferKey(ctx, conn, c.head.sid)
+	if err != nil {
+		return err
+	}
+	slots, _, err := s.readSlots(ctx, conn, c.head.sid)
+	if err != nil {
+		return err
+	}
+	held = held && key.SessionID == c.head.sid
+	if slots.Latch != nil {
+		answer.SessionTransfer, answer.SessionPlace = slots.Latch.Transfer, &slots.Latch.Place
+	}
+	if held && restoresLatch(key, slots.Latch) {
+		answer.SessionTransfer, answer.SessionPlace, answer.Restored = key.TransferID, &key.Commit.Transition.Place, new(true)
+	}
+	if c.head.value != nil && servesTexts(c) && c.head.value.Registration.Transfer != nil {
+		reg := c.head.value.Registration
+		answer.Transfer, answer.Place, answer.Accepted = reg.Transfer, reg.Place, sortedDigests(reg.Accepted)
+	}
+	if answer.SessionTransfer == "" || answer.Transfer != nil {
+		return nil
+	}
+	if held && key.TransferID == answer.SessionTransfer && key.Commit != nil &&
+		(key.State == native.TransferCommitted || key.State == native.TransferOpen || key.State == native.TransferActivated) {
+		answer.TransferTopics = slices.Clone(key.Commit.Topics)
+		slices.Sort(answer.TransferTopics)
+	}
+	return nil
+}
+
+func restoresLatch(key native.Transfer, latch *listenerwire.CatchupSlotLatch) bool {
+	if key.State != native.TransferActivated || key.Commit == nil {
+		return false
+	}
+	return latch == nil || latch.Transfer != key.TransferID && latch.Place < key.Commit.Transition.Place
 }

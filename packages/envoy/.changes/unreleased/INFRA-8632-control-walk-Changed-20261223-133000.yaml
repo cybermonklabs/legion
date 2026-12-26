@@ -3,6 +3,19 @@ body: |-
   `envoy-catchup` takes visibility from the leading copies of the pass record in ENVOY_CONTROL,
   `native.ControlPassSubject`, in order and under ENVOY_CONTROL's identity, and no longer reads
   ENVOY_NOTIFICATIONS's pass subject; a restore of ENVOY_NOTIFICATIONS restarts no walk.
+  Own-mailbox reads wait for undecided visibility or repository authority and replace withheld
+  copies with empty gap items. GitHub copies use the event payload's repository and the applied
+  pass's authority index without requiring a fresh Cipher read. Notice, wake and merge-state
+  lanes are direct mail only for the session they name; ordinary GitHub copies from another
+  mailbox stay outside the merged view. Stored merge-state reads enforce the caller's session
+  and filter each event by its payload repository. Frames, replay and stored-read answers recheck
+  the applied pass immediately before sending; an inherited copy that becomes undecidable does
+  not advance its reported sequence or sent bound. An inherited read raises each predecessor's
+  sent bound only to the last frame it sent, and a dead letter of an inheritable predecessor copy
+  above that bound answers `unavailable` until the bound is stored.
+  The oldest-owed gauge skips withheld own copies but keeps undecided copies. Visibility-wait
+  gauges retain each context and copy's start across retries and report its latest wait length
+  under the current cause, dropping samples after 15 minutes without a meeting read.
 time: 2026-12-23T13:30:00Z
 custom:
     Issue: INFRA-8632

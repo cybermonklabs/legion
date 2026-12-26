@@ -121,7 +121,11 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 						}
 					case ompsessions.StoreCloudSQLIAM:
 						mount := mountHolding(podLauncher, held)
-						if mount == nil || mount.Name != roleVolume(claim.SlotVolumePrivate, spec.Role) || mount.ReadOnly {
+						volume := roleRuntimeVolume
+						if spec.Role == claim.RoleController {
+							volume = roleVolume(claim.SlotVolumePrivate, spec.Role)
+						}
+						if mount == nil || mount.Name != volume || mount.ReadOnly {
 							t.Errorf("%s is held by %+v, want the role's writable private volume: its launcher writes the URL there", held, mount)
 						}
 					}
@@ -152,6 +156,34 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSessionDatabasePassesTheOperatorsTableCreationSetting(t *testing.T) {
+	t.Parallel()
+	for _, store := range []ompsessions.Store{postgresStore, cloudSQLStore} {
+		for _, off := range []bool{true, false} {
+			opts := testOptions()
+			opts.SessionStore = store
+			if off {
+				opts.Pod.Env = map[string]string{ompsessions.CreateTableVariable: "0"}
+			}
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatalf("%s table creation off %t: %v", store.Kind, off, err)
+			}
+			for name, spec := range map[string]runtime.SpawnSpec{
+				"workflow role": workerSpec(t),
+				"controller":    controllerSpec(t),
+			} {
+				env := envOf(workerOf(t, r, spec))
+				got, present := env[ompsessions.CreateTableVariable]
+				if env[ompsessions.StorageVariable] != ompsessions.SQLStorage || present != off || (off && got != "0") {
+					t.Errorf("%s %s table creation off %t: storage %q, setting %q (present %t)",
+						store.Kind, name, off, env[ompsessions.StorageVariable], got, present)
+				}
+			}
+		}
 	}
 }
 

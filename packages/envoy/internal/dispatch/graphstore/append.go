@@ -33,6 +33,7 @@ func queueAppend(b *store.WriteBatch, write appending) {
 		nodes = nil
 	}
 	own := statedAttributes(write.tuples, write.tuple)
+	restore := b.QueueStatementTimeout(appendStatementTimeout)
 	for _, segment := range appendSegments(len(order), before, len(nodes)) {
 		queueAppendStatement(b, order[segment.tuplesFrom:segment.tuplesTo], majors[segment.tuplesFrom:segment.tuplesTo],
 			nodes[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
@@ -40,7 +41,10 @@ func queueAppend(b *store.WriteBatch, write appending) {
 	if len(write.changes) > 0 {
 		queueChangedByRun(b, write.changes, write.run, write.appended)
 	}
+	restore()
 }
+
+const appendStatementTimeout = 140 * time.Second
 
 const appendRows = 8192
 
@@ -147,14 +151,18 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 			from unnest(`+arrayList(at, "text", "text", "text", "text", "text", "text", "timestamptz", "jsonb", "bigint", "integer")+`)
 				with ordinality as node(kind, id, visibility, state, project, parties, made_at, made_by, cause, skip, position)
 		),
-		marked as (
-			select written.*, `+markAttributes("held")+` & ~written.skip as attributes
+		held as materialized (
+			select written.*, prior.source_event
 			from written
 			cross join lateral (
 				select g.source_event from graph_nodes g
 				where g.kind = written.kind and g.id = written.id
 				offset 0
-			) held
+			) prior
+		),
+		marked as (
+			select held.*, `+markAttributes("held")+` & ~held.skip as attributes
+			from held
 			where `+markedBy("held", markParam)+`
 		),
 		based as (
@@ -171,16 +179,11 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 		settled as (
 			update graph_nodes set source_event = `+causeOf("moved.cause")+`
 			from (
-				select written.kind, written.id, written.cause
-				from written
-				cross join lateral (
-					select g.source_event from graph_nodes g
-					where g.kind = written.kind and g.id = written.id
-					offset 0
-				) held
+				select held.kind, held.id, held.cause
+				from held
 				where `+markedBy("held", markParam)+`
 				   or `+sentinelParam+`::boolean and held.source_event = `+strconv.FormatInt(NoEvent, 10)+`
-				      and written.cause <> `+strconv.FormatInt(NoEvent, 10)+`
+				      and held.cause <> `+strconv.FormatInt(NoEvent, 10)+`
 			) moved
 			where graph_nodes.kind = moved.kind and graph_nodes.id = moved.id
 		)

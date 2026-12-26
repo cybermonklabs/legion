@@ -42,7 +42,6 @@ type projectionStore struct {
 	assignments    map[string][]record.Assignment
 	planTasks      []record.PlanTask
 	taskActs       map[string]map[string]record.RunningStep
-	branchRefusals []record.BranchRefusal
 	runs           storedRunSet
 }
 
@@ -56,10 +55,6 @@ func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.
 
 func (s projectionStore) TaskActsOf(context.Context, pgx.Tx, string) (map[string]map[string]record.RunningStep, error) {
 	return s.taskActs, nil
-}
-
-func (s projectionStore) BranchRefusals(context.Context, pgx.Tx, string) ([]record.BranchRefusal, error) {
-	return s.branchRefusals, nil
 }
 
 func (s projectionStore) Assignments(context.Context, pgx.Tx, string) (map[string][]record.Assignment, error) {
@@ -239,7 +234,7 @@ func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string
 func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
 	var resting []record.DesignGate
 	for _, issue := range slices.Sorted(maps.Keys(s.gates)) {
-		for _, step := range record.DesignSteps {
+		for _, step := range record.DesignSteps() {
 			gate, held := s.gates[issue][step]
 			if held && slices.ContainsFunc(ancestors, gate.RestsOnIssue) {
 				resting = append(resting, gate)
@@ -350,11 +345,13 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 	if view.Key != issue {
 		t.Fatalf("operator-spawned issue key = %q, want %q", view.Key, issue)
 	}
-	architectView := api.ClaimView{Session: "session-1", State: string(supervise.StateReady), UpdateState: api.UpdateStateNone}
+	architectView := api.ClaimViewOf(supervise.Claim{Session: "session-1", State: supervise.StateReady})
+	architectView.State, architectView.InTurn, architectView.UpdateState = string(api.ClaimRunning), new(false), api.UpdateStateNone
 	if !reflect.DeepEqual(view.Architect, &architectView) {
 		t.Fatalf("operator-spawned architect = %#v, want %#v", view.Architect, &architectView)
 	}
-	implementerView := api.ClaimView{Session: "session-2", State: string(supervise.StateIdle), UpdateState: api.UpdateStateNone}
+	implementerView := api.ClaimViewOf(supervise.Claim{Session: "session-2", State: supervise.StateIdle})
+	implementerView.State, implementerView.InTurn, implementerView.UpdateState = string(api.ClaimRunning), new(false), api.UpdateStateNone
 	if got, want := view.Workers[claim.RoleImplementer], (api.PhaseView{Claim: implementerView}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("operator-spawned implementer = %#v, want %#v", got, want)
 	}
@@ -443,9 +440,13 @@ func TestOnlyFullStateProjectsClaimsByToken(t *testing.T) {
 	}
 	for _, c := range claims[:2] {
 		got := view.Claims[c.Token]
-		if got.Role != c.Role || got.Claim.Session != c.Session || got.Claim.State != string(c.State) {
-			t.Errorf("claim %s = %+v, want role %s, session %s and state %s", c.Token, got, c.Role, c.Session, c.State)
+		word, inTurn := string(api.ClaimWordOf(c.State)), api.InTurn(c.State)
+		if got.Role != c.Role || got.Claim.Session != c.Session || got.Claim.State != word || got.Claim.InTurn == nil || *got.Claim.InTurn != inTurn {
+			t.Errorf("claim %s = %+v, want role %s, session %s, state %s and inTurn %t", c.Token, got, c.Role, c.Session, word, inTurn)
 		}
+	}
+	if !api.InTurn(claims[1].State) {
+		t.Fatalf("premise: the second claim %s is in no turn, so nothing pins inTurn true", claims[1].State)
 	}
 }
 
@@ -549,7 +550,7 @@ func TestProjectNamesALaunchHeldForItsFailedLaunchesOnItsClaimAlone(t *testing.T
 	}
 }
 
-func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
+func TestProjectShowsALaunchWithNoProcessWithoutALocator(t *testing.T) {
 	token := claim.Token("legion-208-architect")
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "todo", Rank: "00042U"}},
@@ -558,17 +559,19 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 		},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{{
-		Token: token, Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateLaunchUncertain,
+		Token: token, Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateLaunching,
 	}}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
 	view := got.Issues["LEGION-208"].Architect
 	if view == nil {
-		t.Fatal("launch_uncertain architect is absent from the projected state")
+		t.Fatal("the architect launching with no process is absent from the projected state")
 	}
-	if view.State != string(supervise.StateLaunchUncertain) || view.Locator != nil {
-		t.Fatalf("launch_uncertain architect = %#v, want its state with no locator", view)
+	want := api.ClaimViewOf(supervise.Claim{State: supervise.StateLaunching})
+	want.State, want.InTurn, want.UpdateState = string(api.ClaimStarting), new(false), api.UpdateStateNone
+	if !reflect.DeepEqual(view, &want) {
+		t.Fatalf("the architect launching with no process = %#v, want it starting, in no turn and stored launching with no locator, %#v", view, &want)
 	}
 }
 
@@ -1310,7 +1313,7 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 		FailedAt: failedAt, Budgets: supervise.Budgets{LaunchFailures: 3, Deaths: 1},
 	}
 	retired := supervise.Claim{
-		Token: lingering, Issue: "LEGION-221", Role: claim.RoleImplementer, State: supervise.StateRetired,
+		Token: lingering, Issue: "LEGION-221", Role: claim.RoleImplementer, State: supervise.StateQueued,
 		Session: "ses_implementer_221", Failure: "prompt retirements ran out",
 		FailureCause: supervise.CausePromptRetiresExhausted, FailedAt: failedAt,
 		Budgets: supervise.Budgets{PromptFailures: 3, PromptRetires: 2},
@@ -1360,28 +1363,31 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	approved := func() *record.ReviewDecision {
 		return &record.ReviewDecision{State: "approved", Body: "ship it", Head: "h2"}
 	}
-	behind := func(key string, number int) *record.PullRequest {
+	draftHead := func(key string, number int) *record.PullRequest {
 		return &record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, HeadSHA: "h2",
-			State: record.PullRequestOpen, MergeState: record.MergeStateBehind, StateReadAt: read, HeadUpdatedAt: updated,
+			State: record.PullRequestOpen, MergeState: record.MergeStateDraft, StateReadAt: read, HeadUpdatedAt: updated,
 			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 11, Head: "h2"}, {Name: "lint", ID: 12, Head: "h2"},
 				{Name: "e2e", ID: 13, Head: "h1"}}}
 	}
 	told := approved()
-	told.ToldStuckHead, told.ToldStuckState = "h2", record.MergeStateBehind
-	merged := behind("LEGION-213", 47)
+	told.ToldStuckHead, told.ToldStuckState = "h2", record.MergeStateDraft
+	merged := draftHead("LEGION-213", 47)
 	merged.State = record.PullRequestMerged
-	mergeable := behind("LEGION-212", 46)
-	mergeable.MergeState = record.MergeStateClean
-	concluded := behind("LEGION-215", 49)
+	mergeable := draftHead("LEGION-212", 46)
+	mergeable.MergeState = record.MergeStateBehind
+	concluded := draftHead("LEGION-215", 49)
 	concluded.Mergeability, concluded.MergeState = record.MergeabilityMergeable, record.MergeStateBlocked
 	concluded.ReviewsRequested, concluded.HeadChecks, concluded.EvidenceReadAt = new(0), record.HeadChecksConcluded, concluded.StateReadAt
-	premigration := behind("LEGION-214", 48)
+	premigration := draftHead("LEGION-214", 48)
 	premigration.StateReadAt = time.Time{}
+	invalidated := draftHead("LEGION-216", 50)
+	invalidated.MergeState = record.MergeStateUnread
+	invalidated.MergeReadFence, invalidated.StateReadAt = read, time.Time{}
 	store := projectionStore{
 		issues: []record.Issue{
 			issue("LEGION-208", phase.Reviewing), issue("LEGION-209", phase.Reviewing), issue("LEGION-210", phase.Testing),
 			issue("LEGION-211", phase.Reviewing), issue("LEGION-212", phase.Reviewing), issue("LEGION-213", phase.Reviewing),
-			issue("LEGION-214", phase.Reviewing), issue("LEGION-215", phase.Reviewing),
+			issue("LEGION-214", phase.Reviewing), issue("LEGION-215", phase.Reviewing), issue("LEGION-216", phase.Reviewing),
 		},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-208": reviewer("LEGION-208", approved()),
@@ -1392,18 +1398,20 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			"LEGION-213": reviewer("LEGION-213", approved()),
 			"LEGION-214": reviewer("LEGION-214", approved()),
 			"LEGION-215": reviewer("LEGION-215", approved()),
+			"LEGION-216": reviewer("LEGION-216", approved()),
 		},
 		pullRequests: map[string]*record.PullRequest{
 			"LEGION-208": {Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, HeadSHA: "h2",
 				State: record.PullRequestOpen, MergeState: record.MergeStateUnread, HeadUpdatedAt: updated,
 				CheckRuns: []record.AttemptRun{{Name: "unit", ID: 9, Head: "h1"}}},
-			"LEGION-209": behind("LEGION-209", 43),
-			"LEGION-210": behind("LEGION-210", 44),
-			"LEGION-211": behind("LEGION-211", 45),
+			"LEGION-209": draftHead("LEGION-209", 43),
+			"LEGION-210": draftHead("LEGION-210", 44),
+			"LEGION-211": draftHead("LEGION-211", 45),
 			"LEGION-212": mergeable,
 			"LEGION-213": merged,
 			"LEGION-214": premigration,
 			"LEGION-215": concluded,
+			"LEGION-216": invalidated,
 		},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
@@ -1415,16 +1423,19 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 		t.Fatalf("LEGION-208's mergeWait = %+v, want %+v: the round waits for GitHub's first answer about the head, which no read has given and no CI settlement has brought a run for",
 			wait, waiting)
 	}
-	stuck := &api.MergeWaitView{WaitsOn: "h2", MergeState: "behind", StateReadAt: &read, HeadUpdatedAt: &updated,
-		CheckRuns: 2, ToldHead: "h2", ToldState: "behind"}
+	stuck := &api.MergeWaitView{WaitsOn: "h2", MergeState: "draft", StateReadAt: &read, HeadUpdatedAt: &updated,
+		CheckRuns: 2, ToldHead: "h2", ToldState: "draft"}
 	if wait := got.Issues["LEGION-209"].MergeWait; !reflect.DeepEqual(wait, stuck) {
 		t.Fatalf("LEGION-209's mergeWait = %+v, want %+v: the stuck round carries the state read, when it was read, the head's own two check runs and the marks it was told by",
 			wait, stuck)
 	}
-	unstamped := &api.MergeWaitView{WaitsOn: "h2", MergeState: "behind", HeadUpdatedAt: &updated, CheckRuns: 2}
+	unstamped := &api.MergeWaitView{WaitsOn: "h2", MergeState: "draft", HeadUpdatedAt: &updated, CheckRuns: 2}
 	if wait := got.Issues["LEGION-214"].MergeWait; !reflect.DeepEqual(wait, unstamped) {
 		t.Fatalf("LEGION-214's mergeWait = %+v, want %+v: a row written before the migration holds the state GitHub gave with no moment of the read, and the view carries that state without a stateReadAt",
 			wait, unstamped)
+	}
+	if wait := got.Issues["LEGION-216"].MergeWait; wait == nil || wait.MergeState != "" || wait.StateReadAt != nil {
+		t.Fatalf("LEGION-216's mergeWait = %+v, want a wait with no merge state or read time after invalidation", wait)
 	}
 	for _, tc := range []struct{ key, why string }{
 		{"LEGION-210", "the issue is not reviewing"},
@@ -1452,14 +1463,14 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const key = "LEGION-216"
-			draft := behind(key, 52)
+			draft := draftHead(key, 52)
 			draft.Repo, draft.HeadSHA, draft.Linked, draft.Draft = "acme/deploy", "draft-head", true, true
 			draft.HeadUpdatedAt = updated.Add(2 * time.Hour)
 			draft.ReviewDecision = &record.ReviewDecision{State: "approved", Head: draft.HeadSHA}
 			rows := []record.PullRequest{*draft}
 			var own *record.PullRequest
 			if tc.own {
-				own = behind(key, 50)
+				own = draftHead(key, 50)
 				own.Draft, own.Linked = tc.ownDraft, tc.ownDraft
 				if tc.ready {
 					own.MergeState = record.MergeStateClean
@@ -1469,7 +1480,7 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 				rows = append(rows, setOwn)
 			}
 			if tc.ready {
-				ready := behind(key, 51)
+				ready := draftHead(key, 51)
 				ready.Repo, ready.HeadSHA, ready.Linked = "acme/deploy", "ready-head", true
 				ready.HeadUpdatedAt = updated.Add(time.Hour)
 				ready.ReviewDecision = &record.ReviewDecision{State: "approved", Head: ready.HeadSHA}
@@ -1608,9 +1619,9 @@ func TestTheServedStateNamesTheRunningPlanRole(t *testing.T) {
 	claims := []supervise.Claim{
 		{Token: realToken("LEGION-70", claim.RoleImplementer), Issue: "LEGION-70", Role: claim.RoleImplementer, State: supervise.StateIdle,
 			Session: "ses_implementer_70", GivenEntry: 2},
-		{Token: realToken("LEGION-70", checker), Issue: "LEGION-70", Role: checker, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-70", checker), Issue: "LEGION-70", Role: checker, State: supervise.StateQueued,
 			Session: "ses_checker_70", GivenEntry: 1},
-		{Token: realToken("LEGION-71", checker), Issue: "LEGION-71", Role: checker, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-71", checker), Issue: "LEGION-71", Role: checker, State: supervise.StateQueued,
 			Session: "ses_checker_71", GivenEntry: 1},
 		{Token: realToken("LEGION-72", claim.RoleTester), Issue: "LEGION-72", Role: claim.RoleTester, State: supervise.StateWorking,
 			Session: "ses_tester_72", GivenEntry: 2},

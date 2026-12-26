@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up's dead-letter `stored_at` must be a canonical native `Nats-Time-Stamp`, from the Unix
+  epoch through 2262-04-11T23:47:16.854775807Z, inclusive. TypeScript and Go codecs refuse times
+  outside that range without changing other time fields. Predecessor progress documentation
+  allows merged `unsent` ranges to cover copies sent by earlier reads.
+time: 2026-12-25T20:23:29Z
+custom:
+    Issue: INFRA-8632

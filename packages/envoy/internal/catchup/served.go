@@ -3,7 +3,6 @@ package catchup
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -28,12 +27,22 @@ const (
 // servedSubject is the subject of the served key in envoy_context_records.
 var servedSubject = keyPrefix() + listenerwire.CatchupServedKey
 
-// storeServed stores the served marker (writeServed) once the hub check passes, and tries again
-// every servedRetry while a store is refused or its outcome is unknown, until one stands or ctx
-// ends. A replica serves nothing meanwhile: the caller serves once it returns nil. wait has the
-// first try wait servedRetry too, for a caller whose own try just failed.
+// storeServed stores the served marker (writeServed) once the replica has read the confirmation
+// record in a form it takes and its hub check passes, and tries again every servedRetry while a
+// store is refused or its outcome is unknown, until one stands or ctx ends. A replica serves nothing
+// meanwhile: the caller serves once it returns nil. wait has the first try wait servedRetry too, for
+// a caller whose own store just failed.
 func (s *Service) storeServed(ctx context.Context, wait bool) error {
 	for {
+		if ready, held := s.causesHold(servingRecordForm); !ready {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-held:
+			}
+			wait = false
+			continue
+		}
 		if wait {
 			timer := time.NewTimer(servedRetry)
 			select {
@@ -43,26 +52,24 @@ func (s *Service) storeServed(ctx context.Context, wait bool) error {
 			case <-timer.C:
 			}
 		}
-		wait = true
-		if s.servedStored(ctx) {
+		if s.servedStored(ctx) == nil {
 			return nil
 		}
+		wait = true
 	}
 }
 
-// servedStored is one try of storeServed: whether the hub check passes and the marker then stands
-// on the served key.
-func (s *Service) servedStored(ctx context.Context) bool {
-	if !s.checkHub(ctx) {
-		return false
+// servedStored is one try of storeServed: nil once the marker stands on the served key,
+// errStoresHeld while the replica may store nothing, and otherwise why its store failed.
+func (s *Service) servedStored(ctx context.Context) error {
+	if err := s.holdStores(ctx); err != nil {
+		return err
 	}
-	if err := s.writeServed(ctx); err != nil {
-		if ctx.Err() == nil {
-			s.logger.Warn("catch-up's store of its served marker failed; it tries again", "error", err)
-		}
-		return false
+	err := s.writeServed(ctx)
+	if err != nil && ctx.Err() == nil {
+		s.logger.Warn("catch-up's store of its served marker failed; it tries again", "error", err)
 	}
-	return true
+	return err
 }
 
 // keepServed reads the served key again at each due, a timer of servedEvery, while the replica
@@ -104,8 +111,11 @@ func (s *Service) writeServed(ctx context.Context) error {
 		return err
 	}
 	write := func(ctx context.Context, expected uint64) (uint64, error) {
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
+		if err := s.hooks.conditional(attempt, kindServed, servedSubject, expected); err != nil {
+			return 0, err
+		}
 		stored, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, listenerwire.CatchupServedKey, body, expected)
 		if err == nil {
 			s.logger.Info(servedStoredLine, "sequence", stored, "replaced", expected)
@@ -116,11 +126,7 @@ func (s *Service) writeServed(ctx context.Context) error {
 	if found := (*bus.SubjectExistsError)(nil); !errors.As(err, &found) {
 		return err
 	}
-	kv, err := bus.OpenKeyValue(ctx, conn.Connection(), conn.JS(), native.ContextRecordsBucket)
-	if err != nil {
-		return fmt.Errorf("open %s to read the served key: %w", native.ContextRecordsBucket, err)
-	}
-	read, err := kv.ReadFromLeader(ctx, listenerwire.CatchupServedKey)
+	read, err := conn.ReadKeyFromLeader(ctx, native.ContextRecordsBucket, listenerwire.CatchupServedKey)
 	if err != nil {
 		return err
 	}
@@ -139,7 +145,7 @@ func (s *Service) writeServed(ctx context.Context) error {
 // the server stores as its own lacks or follows with headers of its own, and whose body decodes
 // strictly as the marker.
 func isServedMarker(read bus.LeaderEntry) bool {
-	if read.Kind != bus.LeaderPut || read.WrittenByServer() || len(read.Header.Values(expectedLastSubjectSequence)) == 0 {
+	if read.Kind != bus.LeaderPut || read.WrittenByServer() || len(read.Header[expectedLastSubjectSequence]) == 0 {
 		return false
 	}
 	_, err := listenerwire.DecodeCatchupServedMarker(read.Value)

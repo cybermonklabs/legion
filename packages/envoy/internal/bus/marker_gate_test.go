@@ -22,15 +22,13 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
-		gate      bool
 		cutOff    func(t *testing.T, conn *natsgo.Conn)
 		created   bool
 		converted bool
 	}{
-		{name: "control: today's check, the sentinel replaced by a STREAM.INFO answer", cutOff: storeStreamInfoOverTheSentinel, created: true},
-		{name: "the sentinel replaced by a STREAM.INFO answer", gate: true, cutOff: storeStreamInfoOverTheSentinel},
-		{name: "the cutover's done marker", gate: true, cutOff: markTheCutoverDone, converted: true},
-		{name: "liveness: a sentinel that still says not converted", gate: true, cutOff: func(*testing.T, *natsgo.Conn) {}, created: true},
+		{name: "the sentinel replaced by a STREAM.INFO answer", cutOff: storeStreamInfoOverTheSentinel},
+		{name: "the cutover's done marker", cutOff: markTheCutoverDone, converted: true},
+		{name: "liveness: a sentinel that still says not converted", cutOff: func(*testing.T, *natsgo.Conn) {}, created: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -52,11 +50,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			}
 			t.Cleanup(consumers.Close)
 			converted := make(chan error, 16)
-			if tc.gate {
-				consumers.GateOnMarker(func(err error) { converted <- err })
-			} else {
-				todaysReconnectCheck(consumers, func(err error) { converted <- err })
-			}
+			consumers.GateOnMarker(func(err error) { converted <- err })
 			if err := madeAgainOnceBack(ctx, func() error { return consumers.ReadMarker(ctx) }); err != nil {
 				t.Fatalf("the start's read of a store the cutover has not converted = %v", err)
 			}
@@ -121,7 +115,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			if held := infoErr == nil; held != tc.created {
 				t.Fatalf("after the reconnect the server holds %s%s: %t (%v); want %t", sessionConsumerPrefix, probe, held, infoErr, tc.created)
 			}
-			if tc.gate && !tc.created && !refusedUnread {
+			if !tc.created && !refusedUnread {
 				t.Fatal("no call after the reconnect was refused by the marker gate")
 			}
 			if tc.converted {
@@ -135,7 +129,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 				default:
 				}
 			}
-			if tc.gate && !tc.created && !tc.converted {
+			if !tc.created && !tc.converted {
 				if _, hookErr := consumers.client.HookStall(); hookErr == nil || !errors.Is(hookErr, consumernames.ErrMalformedSentinel) {
 					t.Fatalf("the reconnect's marker read = %v; want it failed on the malformed sentinel, and retried", hookErr)
 				}
@@ -303,7 +297,7 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			if err != nil {
 				t.Fatalf("observe the create on the server side of the cut: %v", err)
 			}
-			if err := check.FlushWithContext(ctx); err != nil {
+			if err := check.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the create observer: %v", err)
 			}
 			proxy.Cut()
@@ -342,20 +336,6 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			}
 		})
 	}
-}
-
-func todaysReconnectCheck(s *SessionConsumers, converted func(error)) {
-	s.client.AddReconnectHook(func(ctx context.Context, _ *natsgo.Conn) error {
-		err := s.ReadMarker(ctx)
-		switch {
-		case err == nil, errors.Is(err, ErrPublishDenied):
-			return nil
-		case errors.Is(err, ErrConvertedStore):
-			converted(err)
-			return nil
-		}
-		return err
-	})
 }
 
 func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {

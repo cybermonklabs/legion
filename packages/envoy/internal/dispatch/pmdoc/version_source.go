@@ -7,7 +7,8 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type SourceBlock struct {
@@ -19,7 +20,7 @@ type SourceBlock struct {
 
 type TypedSource struct {
 	From, To   int
-	Attributes []model.BlockAttributeValue
+	Attributes []blockwire.BlockAttributeValue
 }
 
 func VersionSource(markdown string) ([]SourceBlock, error) {
@@ -32,6 +33,27 @@ func VersionSource(markdown string) ([]SourceBlock, error) {
 		return nil, err
 	}
 	return blocks, nil
+}
+
+func StoredVersionHasTypedBlock(markdown, blockType string) (found bool, err error) {
+	defer recoverPanic(&found, &err, "finding typed blocks in stored markdown")
+	unmarked, _ := text.WithoutLeadingMark(LineFeeds(markdown))
+	source := []byte(nulAsReplacement(unmarked))
+	_, rest, unclosed := parseFrontmatterBlock(source)
+	root, _, _, err := storedVersionReader.read(source[rest:], unclosed, readBackBudget(), 0)
+	if err != nil {
+		return false, err
+	}
+	err = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering {
+			if directive, ok := node.(*typedDirective); ok && directive.Name == blockType {
+				found = true
+				return ast.WalkStop, nil
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return found, err
 }
 
 var storedVersionReader = markdownReader{md: blockReader.md, stored: true}
@@ -120,12 +142,12 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 	return blocks
 }
 
-func heldAttributes(span typedSpan, node *Node) []model.BlockAttributeValue {
+func heldAttributes(span typedSpan, node *Node) []blockwire.BlockAttributeValue {
 	typ, _ := typedBlock(span.name)
-	var held []model.BlockAttributeValue
+	var held []blockwire.BlockAttributeValue
 	for _, attribute := range typ.Attributes {
 		if value, ok := span.attrs[attribute.Name].(string); ok {
-			listed := model.BlockAttributeValue{Name: attribute.Name, Value: value, Kind: string(attribute.Kind)}
+			listed := blockwire.BlockAttributeValue{Name: attribute.Name, Value: value, Kind: string(attribute.Kind)}
 			if attribute.Kind == BlockAttributeMinutes {
 				listed.Minutes = minutesDigits(node.Attrs.Block[attribute.Name])
 			}

@@ -259,6 +259,7 @@ func (b *BlockIndexing) planBlockParents(
 	refKey := b.refKey
 	b.placedIDs = make([]string, len(placed))
 	b.placedParents = make([]*string, len(placed))
+	b.placedPositions = make([]int32, len(placed))
 	wanted := make([]blockFarEnd, len(placed))
 	var asks []*string
 	if len(askParents) > 0 {
@@ -266,6 +267,7 @@ func (b *BlockIndexing) planBlockParents(
 	}
 	for position, block := range placed {
 		b.placedIDs[position] = nodes[block].ID
+		b.placedPositions[position] = int32(block)
 		wanted[position] = blockFarEnd{kind: "artifact", id: refKey}
 		if parents[position] >= 0 {
 			b.placedParents[position] = &nodes[parents[position]].ID
@@ -321,19 +323,57 @@ func (b *BlockIndexing) planBlockParents(
 	return tuples, placement, nil
 }
 
+func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {
+	if len(b.ids) == 0 || len(b.placedIDs) == 0 {
+		return nil, nil
+	}
+	parents := make([]*string, len(b.ids))
+	positions := make([]*int32, len(b.ids))
+	var remainingIDs []string
+	var remainingParents []*string
+	var remainingPositions []int32
+	placed := 0
+	for i, id := range b.ids {
+		if placed == len(b.placedIDs) {
+			break
+		}
+		if b.placedIDs[placed] != id && b.held.blocks[id].node == "" {
+			continue
+		}
+		for b.placedIDs[placed] != id {
+			remainingIDs = append(remainingIDs, b.placedIDs[placed])
+			remainingParents = append(remainingParents, b.placedParents[placed])
+			remainingPositions = append(remainingPositions, b.placedPositions[placed])
+			placed++
+		}
+		parents[i], positions[i] = b.placedParents[placed], &b.placedPositions[placed]
+		placed++
+	}
+	b.placedIDs = b.placedIDs[placed:]
+	b.placedParents = b.placedParents[placed:]
+	b.placedPositions = b.placedPositions[placed:]
+	if len(remainingIDs) > 0 {
+		b.placedIDs = append(remainingIDs, b.placedIDs...)
+		b.placedParents = append(remainingParents, b.placedParents...)
+		b.placedPositions = append(remainingPositions, b.placedPositions...)
+	}
+	return parents, positions
+}
+
 func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	if len(b.placedIDs) == 0 {
 		return
 	}
 	batch.Queue(fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
 		update document_blocks d
-		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent
-		from unnest($2::text[], $5::text[]) as p (block_id, parent)
+		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent, position = p.position
+		from unnest($2::text[], $5::text[], $6::integer[]) as p (block_id, parent, position)
 		where d.artifact_id = $1::uuid and d.block_id = p.block_id
 		  and (d.parent_block_id is distinct from p.parent
+		       or d.position is distinct from p.position
 		       or d.node_kind is distinct from $3
 		       or d.node_address is distinct from $4 || '#' || p.block_id)
-	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents)
+	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
 }
 
 func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
@@ -399,7 +439,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			if link.sourceSeq != nil && *link.sourceSeq > 0 {
 				b.copied = append(b.copied, link)
 			}
-			if link.sourceSeq == nil && *b.publicationSeq != graphstore.NoEvent {
+			if link.sourceSeq == nil {
 				link.sourceSeq = b.publicationSeq
 				if link.named && asserted {
 					reasserted := b.assertedLink(link, writer)
@@ -432,7 +472,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			}
 			link.sourceSeq = ref.sourceSeq
 		}
-		if link.sourceSeq == nil && b.publicationSeq != nil && *b.publicationSeq != graphstore.NoEvent {
+		if link.sourceSeq == nil && b.publicationSeq != nil {
 			link.sourceSeq = b.publicationSeq
 		}
 		links = append(links, link)

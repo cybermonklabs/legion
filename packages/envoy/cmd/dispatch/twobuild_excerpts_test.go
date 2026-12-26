@@ -31,7 +31,8 @@ import (
 
 const (
 	excerptLeaseNamespace   int32 = 0x4C4F4F50
-	previousRefsFormsLease        = "refs-forms-store"
+	previousRefsFormsLease        = "refs-forms-result"
+	storeRefsFormsLease           = "refs-forms-store"
 	decisionsRefsFormsLease       = "refs-forms-decisions"
 	legacyRefsFormsLease          = "refs-forms"
 
@@ -180,7 +181,7 @@ func (o processOutputs) String() string {
 
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
+var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
@@ -868,6 +869,14 @@ func largeListTail(items int) string {
 	return b.String()
 }
 
+func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
+	t.Helper()
+	prev.launch(t)
+	curr.launch(t)
+	waitTwoBuildHealthy(t, prev.process)
+	waitTwoBuildHealthy(t, curr.process)
+}
+
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -879,8 +888,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", currBinary, "")
 	dispatchSlots.reserve(t, 2)
-	prev.start(t)
-	curr.start(t)
+	startExcerptPair(t, prev, curr)
 
 	targetProject := uniqueProjectKey(t, "EXT")
 	holderProject := uniqueProjectKey(t, "EXH")
@@ -1331,6 +1339,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			"refs_store_forms_owed",
 			// kept for one release: result-forms-ref-repair
 			"refs_result_forms_owed",
+			// kept for one release: one-source-ref-repair
+			"refs_one_source_owed",
 		} {
 			if hasTable(t, side.database, queue) {
 				owedQueues = append(owedQueues, queue)
@@ -1401,12 +1411,10 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantBlockID:     true,
 	})
 
-	prev.stop(t)
-	curr.stop(t)
+	stop(t, prev.process, curr.process)
 	writeBackoffOneHour(t, prev.name, prev.database, behindPrev.ID, 2)
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
-	prev.start(t)
-	curr.start(t)
+	startExcerptPair(t, prev, curr)
 	prev.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	curr.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 

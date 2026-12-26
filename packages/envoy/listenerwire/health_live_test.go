@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The readiness body fan-out stores is Health with status healthy, its service, its partition
@@ -118,7 +119,7 @@ func TestEachReadinessVectorRoundTripsAsAHealthBody(t *testing.T) {
 // tokens.
 func TestTheLargestReadinessHealthBodyEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
-	for _, partitions := range []int{1, 9, 10, 99, 100, 1000, 4096} {
+	for _, partitions := range []int{1, 9, 10, 99, 100, native.FanoutMaxPartitions, 1000, 4096} {
 		for _, router := range []bool{false, true} {
 			body := listenerwire.Health{Partitions: partitions, Service: listenerwire.FanoutReadinessService, Status: listenerwire.HealthHealthy}
 			for p := range partitions {

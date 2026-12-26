@@ -12,11 +12,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 func (c *Client) callbacks() connectCallbacks {
 	return connectCallbacks{
+		dialGate:     c.dialGate,
 		reconnected:  c.queueReconnect,
 		disconnected: c.onDisconnect,
 		closed:       c.onClosed,

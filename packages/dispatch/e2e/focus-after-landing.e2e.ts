@@ -12,6 +12,7 @@ import {
   dismissInbox,
   getAsk,
   getIssue,
+  mintAgentToken,
   patchIssue,
   requestApproval,
   snoozeAsk,
@@ -163,6 +164,175 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
   expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
   await expect(otherRow).toHaveAttribute("data-inbox-selected", "true");
   await expectHandoff(paneScroller(page), "the next item's reading pane scroller");
+});
+
+test("Edit token Save returns focus to its Edit opener once saving lands", async ({ page }) => {
+  const label = "Landing reader";
+  await mintAgentToken(label, "alice");
+  await page.goto("/settings");
+  const opener = page.getByRole("button", { exact: true, name: `Edit ${label}` });
+  await opener.press("Enter");
+  const edit = page.getByRole("dialog", { name: `Edit ${label}` });
+  await expect(edit).toBeVisible();
+  const approve = edit.getByRole("checkbox", {
+    exact: true,
+    name: `Approve and control credentials (${label})`,
+  });
+  await expect(approve, "the minted token holds Approve").toBeChecked();
+  await approve.uncheck();
+  await pressAndRelease(
+    edit.getByRole("button", { exact: true, name: "Save" }),
+    "PATCH",
+    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+  );
+
+  await expect(edit).toHaveCount(0);
+  await expect(
+    page.getByRole("list", { exact: true, name: `Scopes of ${label}` }).getByRole("listitem")
+  ).toHaveText(["Act as you"]);
+  await expectHandoff(opener, `Edit ${label}`);
+});
+
+// SLOW(>=2s): The issue's first read must fail three times, 500 ms apart, before Retry shows.
+test("Margin issue Retry of a first failed read hands focus on when its error disappears", async ({
+  page,
+}) => {
+  await seedProject();
+  const issue = await createIssue({ project: "CORE", title: "Margin read refused" });
+  const read = new RegExp(`/api/v1/issues/${issue.key}(?:\\?.*)?$`);
+  const refuse = async (route: Route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    await route.fulfill({ json: { code: "UNAVAILABLE", error: "Dispatch is down." }, status: 503 });
+  };
+  await page.route(read, refuse);
+  await page.goto(`/issues/${issue.key}`);
+  const sheet = page.getByTestId("margin-sheet");
+  await expect(
+    sheet.getByText("Could not load this issue's margin."),
+    "the margin's first read of the issue failed"
+  ).toBeVisible();
+  await page.unroute(read, refuse);
+  const retry = sheet.getByRole("button", { exact: true, name: "Retry" });
+  const pressed = await captureControl(retry, "Margin issue Retry");
+  const held = await holdRequests(page, "GET", read);
+  try {
+    await pressed.focus();
+    await expect(retry).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(held.count, { message: "Retry sends one read" }).toBe(1);
+    await expect(retry, "the read Retry starts takes the error away").toHaveCount(0);
+    await afterPress(page);
+    const focused = await page.evaluate(() => {
+      const at = document.activeElement;
+      if (at === null || at === document.body) return "BODY";
+      return `${at.tagName} ${at.getAttribute("aria-label") ?? at.textContent?.trim() ?? ""}`;
+    });
+    expect(focused, "the focus Retry had goes to a control that stays, not BODY").not.toBe("BODY");
+  } finally {
+    await held.release();
+  }
+});
+
+async function openBoardPages(page: Page, cards: number) {
+  await createProject({ key: "PAGE", name: "Board pages" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
+           lpad(n::text, 7, '0')
+      from generate_series(1, ${cards}) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.goto("/projects/PAGE/issues");
+  const todo = page
+    .getByRole("region", { name: "Project board", exact: true })
+    .getByRole("region", { name: "Todo", exact: true });
+  await expect(todo.getByRole("article"), "the Board draws its first page").toHaveCount(50);
+  const more = todo.getByRole("button", { name: /Load(?:ing)? more Todo cards/ });
+  const holdPageAt = (offset: number) =>
+    holdRequests(
+      page,
+      "GET",
+      /\/api\/v2\/projects\/PAGE\/issues\?/,
+      (request) => new URL(request.url()).searchParams.get("offset") === String(offset)
+    );
+  return { holdPageAt, more, todo };
+}
+
+async function tabFromLastCardToLoadMore(page: Page, todo: Locator, more: Locator) {
+  const last = todo.getByRole("article").last();
+  await last.getByRole("link").first().focus();
+  await page.keyboard.press("Tab");
+  await expect(
+    last.getByRole("button", { name: /^Priority of PAGE-50\b/ }),
+    "Tab from the last card's link reaches its Priority"
+  ).toBeFocused();
+  await expect(more, "Load more says it is busy before the Tab reaches it").toHaveAccessibleName(
+    "Loading more Todo cards…"
+  );
+  await page.keyboard.press("Tab");
+  await afterPress(page);
+  await expect(more, "the next Tab reaches Load more while its read runs").toBeFocused();
+}
+
+async function expectFocusOnACardOf(page: Page, todo: Locator) {
+  await afterPress(page);
+  await expect(
+    todo.getByRole("article").locator(":focus"),
+    "the focus Load more had goes to a card's control in its column, not BODY"
+  ).toHaveCount(1);
+}
+
+test("Board Load more reached from the keyboard hands the focus on once its last page lands", async ({
+  page,
+}) => {
+  const { holdPageAt, more, todo } = await openBoardPages(page, 52);
+  const held = await holdPageAt(50);
+  try {
+    await tabFromLastCardToLoadMore(page, todo, more);
+    expect(held.count(), "the Tab that brings Load more into view reads the next page").toBe(1);
+  } finally {
+    await held.release();
+  }
+  await expect(todo.getByRole("article"), "the last page lands").toHaveCount(52);
+  await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
+  await expectFocusOnACardOf(page, todo);
+});
+
+test("Board Load more pressed with Enter hands the focus on once its last page lands", async ({
+  page,
+}) => {
+  const { holdPageAt, more, todo } = await openBoardPages(page, 102);
+  const second = await holdPageAt(50);
+  try {
+    await tabFromLastCardToLoadMore(page, todo, more);
+  } finally {
+    await second.release();
+  }
+  await expect(todo.getByRole("article"), "the second page lands").toHaveCount(100);
+  await expect(more, "Load more stays, idle, with the focus").toHaveAccessibleName(
+    "Load more Todo cards"
+  );
+  await expect(more).toBeFocused();
+  const last = await holdPageAt(100);
+  try {
+    await afterPress(page);
+    expect(last.count(), "no read of the last page starts before Enter").toBe(0);
+    await expect(more, "Load more is idle before Enter").toHaveAccessibleName(
+      "Load more Todo cards"
+    );
+    await page.keyboard.press("Enter");
+    await expect.poll(last.count, { message: "Enter reads the last page once" }).toBe(1);
+    await afterPress(page);
+    await expect(more, "Load more keeps the focus while its read runs").toBeFocused();
+    await expect(more).toHaveAccessibleName("Loading more Todo cards…");
+  } finally {
+    await last.release();
+  }
+  await expect(todo.getByRole("article"), "the last page lands").toHaveCount(102);
+  await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
+  await expectFocusOnACardOf(page, todo);
 });
 
 const inboxWrites = [
@@ -685,7 +855,6 @@ test("Cancel of Change answer pressed from the keyboard in a listed Done row who
 });
 
 // SLOW(>=2s): seed an answered ask, open its change in Done, move its thread back and wait for the
-// real Save and redraw.
 test("Save answer of Change answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once its write lands", async ({
   page,
 }) => {
@@ -697,7 +866,6 @@ test("Save answer of Change answer pressed from the keyboard in a Done row the c
 });
 
 // SLOW(>=2s): seed an answered ask's thread beside an open ask, open its change, dismiss the thread
-// elsewhere and wait for the real Save and redraw.
 test("Save answer of Change answer pressed from the keyboard in an Inbox thread row the column keeps after the list dropped it hands the focus on once its write lands", async ({
   page,
 }) => {
@@ -710,7 +878,6 @@ test("Save answer of Change answer pressed from the keyboard in an Inbox thread 
 for (const saveFocused of ["listed", "kept"] as const) {
   const when = saveFocused === "listed" ? "while its row was listed" : "once the row is kept";
   // SLOW(>=2s): seed two open asks, answer one elsewhere under a held Inbox read, open its change,
-  // let the read drop the row and wait for the real Save and redraw.
   test(`Save answer of Change answer focused ${when} and pressed from the keyboard in an Inbox ask row the column keeps after the list dropped it hands the focus on once its write lands`, async ({
     page,
   }) => {
@@ -722,7 +889,6 @@ for (const saveFocused of ["listed", "kept"] as const) {
 }
 
 // SLOW(>=2s): seed two open asks, type into one, answer it elsewhere, open its change and wait for
-// the real Save and redraw.
 test("Save answer of Change answer pressed from the keyboard in an Inbox ask row the column keeps for its unsent answer after the list dropped it hands the focus to the row's scroller once its write lands", async ({
   page,
 }) => {
@@ -746,7 +912,6 @@ test("Save answer of Change answer pressed from the keyboard in an Inbox ask row
 });
 
 // SLOW(>=2s): seed an answered ask, open its change in Done, move its thread back, change the
-// answer elsewhere and wait for the real refusal and redraw.
 test("Save answer of Change answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once Dispatch refuses it for an answer changed elsewhere", async ({
   page,
 }) => {
@@ -772,7 +937,6 @@ test("Save answer of Change answer pressed from the keyboard in a Done row the c
 });
 
 // SLOW(>=2s): a Save the network loses, run past the resume window on the page's clock, a reload,
-// the change opened and kept again, and the real Retry and redraw.
 test("Retry of a kept Save answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once its write lands", async ({
   page,
 }) => {
@@ -807,7 +971,6 @@ test("Retry of a kept Save answer pressed from the keyboard in a Done row the co
 for (const end of ["Cancel", "Save answer"] as const) {
   const lands = end === "Cancel" ? "" : " once its write lands";
   // SLOW(>=2s): seed an answered ask, open its change in Done's reading view, move its thread back
-  // and redraw.
   test(`below 1280 px ${end} of Change answer pressed from the keyboard in a Done row the reading view keeps after the list dropped it moves the view to the next row and hands the focus to its scroller${lands}`, async ({
     page,
   }) => {
@@ -867,7 +1030,6 @@ test("below 1280 px the reader's own Priority pick that takes the open row out o
 });
 
 // SLOW(>=2s): seed an ask on a P1 issue, open it under the P1 filter, hold and land the real pick,
-// then move the pointer off.
 test("at 1280 px the reader's own Priority pick that takes the open last row out of the priority filter while the pointer rests on it hands the focus to the Inbox list once the pointer leaves after the pick landed", async ({
   page,
 }) => {
@@ -907,7 +1069,6 @@ test("at 1280 px the reader's own Priority pick that takes the open last row out
 });
 
 // SLOW(>=2s): seed a comment thread, refuse its reply on the page's clock until the send stops, and
-// discard it.
 test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbox comment thread at 1280 px hands the focus to the thread box's field", async ({
   page,
 }) => {

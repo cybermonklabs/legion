@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Catch-up's inherited read keeps sending when a predecessor's progress holds every unsent range it
+  can. Only direct mail that the session could still inherit opens a range, a copy past the link's
+  effective end among it, so topic copies no longer end a page, and each range starts right after the
+  last copy sent, so the ranges of two pages join. Where a page's first frame, or a frame that tells
+  a retention gap the page passed, has no room, the read merges two neighbouring stored ranges,
+  never over a copy the page sends, and logs the merge. A gap that no merge makes room for is logged
+  as untold, and a page that would lose one at its sends is answered `unavailable`. A page goes at
+  most one copy, or one recovered batch, past its byte budget to tell a gap.
+time: 2026-12-25T16:00:00Z
+custom:
+    Issue: INFRA-8632

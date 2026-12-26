@@ -2,6 +2,10 @@ import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
+import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
+} from "@legion/contracts/dispatch-tools-constants";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { staleGitLockNote } from "./git-lock";
 
@@ -179,6 +183,9 @@ function taskDir(
       `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
     );
   }
+  if (stateDir === "/vws") {
+    return path.join("/legion", "workspaces", owner, repository, `${name}.${part}`);
+  }
   return `${workspace}.${part}`;
 }
 
@@ -204,7 +211,9 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
-export const RECORD_HEAD = /^[0-9a-f]{40}$/;
+/** The words a refusal names a report's `head` in: the whole commit id, in the contracts' rule
+ * for either object format (COMMIT_ID_PATTERN): a SHA-256 repository's commits are 64 digits. */
+const HEAD_WORDS = `its whole id of ${COMMIT_ID_RULE_WORDS}`;
 
 function reportHead(report: string): string | undefined {
   let parsed: unknown;
@@ -215,7 +224,7 @@ function reportHead(report: string): string | undefined {
   }
   if (parsed === null || typeof parsed !== "object" || !("head" in parsed)) return undefined;
   const head = parsed.head;
-  return typeof head === "string" && RECORD_HEAD.test(head) ? head : undefined;
+  return typeof head === "string" && COMMIT_ID_PATTERN.test(head) ? head : undefined;
 }
 
 export async function findPushedBranchHead(input: {
@@ -248,6 +257,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
+  if (of === "step" && input.step?.phase === "step" && report !== undefined) {
+    const head = reportHead(report);
+    if (head === undefined) {
+      throw new Error("Set report.head to the commit you checked.");
+    }
+    return { commit: head };
+  }
   if (handoff === undefined || handoff.role !== role) {
     return { ...(await standingReport(input, jj)), ...(report === undefined ? {} : { report }) };
   }
@@ -258,7 +274,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (report === undefined) {
     if (!works) return standingReport(input, jj);
     throw new Error(
-      `the ${role}'s completion of ${of} carries its ${handoff.word} report: call handoff_complete again with \`report\`, the text of one JSON object holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give`
+      `the ${role}'s completion of ${of} carries its ${handoff.word} report: call handoff_complete again with \`report\`, the text of one JSON object holding \`head\`, the commit the work it reports was done against, ${HEAD_WORDS}, and the fields your role's instructions give`
     );
   }
   const head = reportHead(report);
@@ -267,7 +283,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (head === undefined) {
     if (role !== "implementer") return { report };
     throw new Error(
-      `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
+      `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the commit you pushed as \`@-\`, ${HEAD_WORDS}, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
     );
   }
   if (role !== "implementer" || !works) return { commit: head, report };
@@ -283,7 +299,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     const merged =
       pullRequest?.state === "merged" &&
       pullRequest.head !== undefined &&
-      RECORD_HEAD.test(pullRequest.head)
+      COMMIT_ID_PATTERN.test(pullRequest.head)
         ? pullRequest.head
         : undefined;
     const mergedHead =

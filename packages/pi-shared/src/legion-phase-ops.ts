@@ -45,7 +45,6 @@ export interface ClaimCapability {
 
 export const PHASE_OPS = [
   "read_record",
-  "read_release_records",
   "handoff_complete",
   "request_backward_move",
   "ready_for_update",
@@ -74,12 +73,6 @@ const rfc3339String = (op: PhaseOp, field: string, message: string) =>
     (value) => value.trim() === "" || LegionInstant.safeParse(value).success,
     { error: message }
   );
-
-const windowStart = rfc3339String(
-  "read_release_records",
-  "since",
-  "read_release_records' since is an RFC 3339 time, as 2026-11-02T09:00:00Z is"
-);
 
 const nextLook = rfc3339String(
   "handoff_complete",
@@ -122,8 +115,7 @@ const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED 
   long: `handoff_complete's plan_reason holds at most ${PLAN_REASON_MOST} characters`,
 });
 
-const REPORT_REFUSAL =
-  'handoff_complete\'s report is the text of one JSON object, as {"head":"<the 40-character commit your work was done against>","note":"<what the next role needs>"} is';
+const REPORT_REFUSAL = `handoff_complete's report is the text of one JSON object, as {"head":"<the commit your work was done against, ${COMMIT_ID_RULE_WORDS}>","note":"<what the next role needs>"} is`;
 
 const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL }), {
   object: REPORT_REFUSAL,
@@ -198,9 +190,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
       issue: z
         .string({ error: "read_record's issue is an issue key, as LEGION-208 is" })
         .optional(),
-    }),
-    operation("read_release_records", {
-      since: windowStart,
     }),
     operation("declare_wait", {
       waiting_on: requiredString("declare_wait", "waiting_on"),
@@ -289,10 +278,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
         error: "submit_review's event is approve, request_changes or comment",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z
-        .string()
-        .regex(/^[0-9a-f]{40}$/)
-        .optional(),
+      head: z.string().regex(COMMIT_ID_PATTERN).optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
@@ -358,27 +344,13 @@ export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
     "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
-    "`escalated` (its architect sent it to the controller), `task-stopped` (its owner stopped its task with stop_task), `children` (it " +
-    "waits, after its last step passed, for the issues beneath it, the roots that rest on its approval or its open Dispatch children) or " +
-    "`plan-sinks` (its plan has two or more tasks and records no needs among them, and not one of them stands at its merge with " +
-    "every other done, so no task of it would merge). A failed claim carries `failure`: the " +
+    "`task-stopped` (its owner stopped its task with stop_task). A failed claim carries `failure`: the " +
     "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
-    "`attempts`, the four counts it failed with. A todo written on a held root releases the hold and starts " +
-    "that phase again, as the architect's retry_or_escalate with retry does, but a root held `task-stopped` starts its task again at its " +
-    "first step (a task that never started waits for its gate and its line, as any task does before its first step), a root held " +
-    "`children` stays held until none of those holds it any longer, and a root held `plan-sinks` stays held: a todo does not end that hold, " +
-    "and only a later version of its plan does, since every version intake takes records the needs of two or more tasks or holds one " +
-    "task. " +
+    "`attempts`, the four counts it failed with. A todo written on a root held `task-stopped` starts its task again at its " +
+    "first step (a task that never started waits for its gate and its line, as any task does before its first step). " +
     "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
     "the pull request (`repo`, `number`), `reviewId`, `event`, the `head` it read, the `claim` and `session` whose review it is, the round's `entry` and `submittedAt`. " +
     "Nothing else says that a review App review is a role's. ",
-  readReleaseRecords:
-    "read_release_records returns this deployment's idle-release records from `since` (an RFC 3339 time) on, read with this session's own claim: " +
-    "every release, resume and hold the daemon recorded, and over them the counts of releases, of the releases among them that suspended no " +
-    "role, of resumes by wake kind and of holds by reason, the pod-hours released, the share of releases woken again within ten minutes, and " +
-    "the median, 90th percentile and maximum seconds from a wake to the woken role's first turn. A wake that a project pause held is " +
-    "counted as `heldByPause` and left out of those seconds, since its wait measures the pause. A release that suspended no role is woken by " +
-    "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
     "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
     "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand at accepting. " +
@@ -431,10 +403,6 @@ export const STALE_ENTRY_INSTRUCTION =
 
 export const RUN_SUPERSEDED_INSTRUCTION = "end this turn without completing and tell the architect";
 
-export const PLAN_SINKS_HELD_INSTRUCTION =
-  "do not give up and keep your work: end this turn without completing, and send this same completion again once the " +
-  "architect has registered the new version of the plan";
-
 export const NOT_CURRENT_STEP_INSTRUCTION =
   "end this turn without completing; the daemon sends you any next task itself";
 
@@ -459,15 +427,17 @@ export function legionToolDescription(host: {
     "(RETURN_REFUSED). " +
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
-    "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then asks this step to check the updated inputs in its existing session. " +
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
+    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the commit the work it reports was done against, its whole id of ${COMMIT_ID_RULE_WORDS}, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
-    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. A step of a role of the issue's plan, and a phase retro before the merge, send the commit the working copy stands on. They carry no `report` (HANDOFF_REPORT_UNEXPECTED). A phase you left, completed with no report, sends its working copy commit too. The tool " +
+    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. " +
+    "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report. " +
+    "Other plan steps and a retro before the merge omit `report` and send the commit the working copy stands on. A phase you left, completed with no report, sends its working copy commit too. The tool " +
     `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
@@ -508,9 +478,6 @@ export function legionToolDescription(host: {
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), ` +
     "HANDOFF_RUN_SUPERSEDED (a later refused start of your step supersedes the run this " +
     `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
-    "PLAN_SINKS_HELD (the issue's plan has two or more tasks and records no needs among them, and not one of them stands at its " +
-    "merge with every other done, so Legion holds the issue and steps none of " +
-    `its work until its architect registers a new version, and nothing was recorded; ${PLAN_SINKS_HELD_INSTRUCTION}), ` +
     "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
     "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
     `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
@@ -574,7 +541,6 @@ export interface PhaseOpRuntime {
   readonly branchHead: (step: StepCopy) => Promise<string>;
   readonly onWaitDeclared?: (id: string) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
-  readonly now?: () => Date;
 }
 
 export async function mintClaimGrant(
@@ -666,8 +632,6 @@ export async function executePhaseOp(
       const issue = named !== "" ? named : claim.issue;
       return { record: await recordFrom(daemon, claim, issue) };
     }
-    case "read_release_records":
-      return releaseRecords(runtime, args.since);
     case "declare_wait": {
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
@@ -774,9 +738,9 @@ export async function executePhaseOp(
       // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
       const head =
         pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
-      if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
+      if (pullRequest === undefined && (head === undefined || !COMMIT_ID_PATTERN.test(head))) {
         throw new Error(
-          "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
+          `submit_review requires LEGION_REVIEW_HEAD, the whole commit your review pane read (${COMMIT_ID_RULE_WORDS}). Use the review pane that supplies legion review-read.`
         );
       }
       return retryWhileDaemonRestarts(
@@ -794,102 +758,6 @@ export async function executePhaseOp(
       );
     }
   }
-}
-
-const WOKEN_SOON_MS = 10 * 60 * 1000;
-
-const countedBy = <Row>(
-  rows: readonly Row[],
-  key: (row: Row) => string
-): Readonly<Record<string, number>> => {
-  const counts: Record<string, number> = {};
-  for (const row of rows) counts[key(row)] = (counts[key(row)] ?? 0) + 1;
-  return counts;
-};
-
-const percentile = (sorted: readonly number[], share: number): number | null =>
-  sorted.length === 0 ? null : (sorted[Math.max(Math.ceil(share * sorted.length), 1) - 1] ?? null);
-
-async function releaseRecords(
-  runtime: PhaseOpRuntime,
-  since: string
-): Promise<Readonly<Record<string, unknown>>> {
-  const { claim } = runtime;
-  const records = await runtime.daemon.releaseRecords({
-    claimToken: claim.claimToken,
-    secret: claim.secret,
-    since,
-  });
-  const asOf = runtime.now?.() ?? new Date();
-  const wokenAt = new Map<number, number>();
-  const heldWakes = new Map<string, number[]>();
-  for (const resume of records.resumes) {
-    const at = Date.parse(resume.at);
-    if (resume.pause !== undefined) {
-      const held = heldWakes.get(resume.issue);
-      if (held === undefined) heldWakes.set(resume.issue, [at]);
-      else held.push(at);
-      continue;
-    }
-    if (resume.release === 0) continue;
-    const first = wokenAt.get(resume.release);
-    if (first === undefined || at < first) wokenAt.set(resume.release, at);
-  }
-  let releasedMs = 0;
-  let wokenSoon = 0;
-  let suspendedNoRole = 0;
-  for (const release of records.releases) {
-    if (release.roles.length === 0) {
-      suspendedNoRole += 1;
-      continue;
-    }
-    const from = Date.parse(release.at);
-    let woken = wokenAt.get(release.id);
-    for (const at of heldWakes.get(release.issue) ?? []) {
-      if (at >= from && (woken === undefined || at < woken)) woken = at;
-    }
-    releasedMs += Math.max((woken ?? asOf.getTime()) - from, 0);
-    if (woken !== undefined && woken - from <= WOKEN_SOON_MS) wokenSoon += 1;
-  }
-  const wakeable = records.releases.length - suspendedNoRole;
-  let heldByPause = 0;
-  let withoutFirstTurn = 0;
-  const waits: number[] = [];
-  for (const resume of records.resumes) {
-    if (resume.pause !== undefined) heldByPause += 1;
-    else if (resume.firstTurnAt === undefined) withoutFirstTurn += 1;
-    else waits.push((Date.parse(resume.firstTurnAt) - Date.parse(resume.at)) / 1000);
-  }
-  waits.sort((one, other) => one - other);
-  const whole = (value: number | null) => (value === null ? null : Math.round(value));
-  return {
-    since,
-    asOf: asOf.toISOString(),
-    releases: records.releases,
-    resumes: records.resumes,
-    holds: records.holds,
-    counts: {
-      releases: records.releases.length,
-      releasesSuspendingNoRole: suspendedNoRole,
-      resumes: records.resumes.length,
-      resumesByKind: countedBy(records.resumes, (resume) => resume.kind),
-      holds: records.holds.length,
-      holdsByReason: countedBy(records.holds, (hold) => hold.reason),
-    },
-    podHoursReleased: Math.round((releasedMs / 3_600_000) * 100) / 100,
-    wokenWithinTenMinutes: {
-      releases: wokenSoon,
-      share: wakeable === 0 ? 0 : Math.round((wokenSoon / wakeable) * 1000) / 1000,
-    },
-    wakeToFirstTurnSeconds: {
-      measured: waits.length,
-      withoutFirstTurn,
-      heldByPause,
-      median: whole(percentile(waits, 0.5)),
-      p90: whole(percentile(waits, 0.9)),
-      max: whole(waits.at(-1) ?? null),
-    },
-  };
 }
 
 interface PlanRatingGiven {

@@ -43,13 +43,32 @@ func NewPgPeopleStore(pool *store.Pool, keys auth.SigningKeys, revoker RefreshTo
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
 
+const lastRequestIsStale = `(last_request_at is null or last_request_at < now() - interval '1 hour')`
+
 // Record notes that email has signed in, keeping any membership it already holds. Its error does
 // not name email: a header identity (identity.HeaderIdentity) passes the request's own header
 // value here, and the error reaches the operator's log through writeHandlerError, which writes no
 // value a request's header carries (CodeQL go/clear-text-logging).
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
-	if _, err := s.pool.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email); err != nil {
+	if _, err := s.pool.Exec(ctx, `
+		with stale as (
+			update people set last_request_at = now() where email = $1 and `+lastRequestIsStale+`
+			returning 1
+		)
+		insert into people (email, last_request_at)
+		select $1, now() where not exists (select 1 from stale)
+		on conflict (email) do nothing
+	`, email); err != nil {
 		return fmt.Errorf("record the person a request names: %w", err)
+	}
+	return nil
+}
+
+// RecordRequest only updates the existing person: sign-in records the person before issuing a cookie.
+func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
+	if _, err := s.pool.Exec(ctx, `
+		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email); err != nil {
+		return fmt.Errorf("record the last authenticated request: %w", err)
 	}
 	return nil
 }
@@ -218,10 +237,15 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 // (RetirePlainRefreshTokens), and the person's next sign-in replaces whatever the row holds. The
 // subject is read whatever the refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
+	return s.MembershipOn(ctx, s.pool, email)
+}
+
+// MembershipOn reads the same confirmation on the caller's connection.
+func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
 	var age *time.Duration
 	membership := auth.PersonMembership{}
-	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
+	err := q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}

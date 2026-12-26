@@ -157,6 +157,35 @@ func auditorOn(task, verdict string) Report {
 	return r
 }
 
+func TestApprovalOfTheRecordedChangesEndsTheReviewRound(t *testing.T) {
+	t.Parallel()
+	row := Row{Commit: "h1"}
+	d := approved("h1")
+	for _, tc := range []struct {
+		name string
+		pr   PullRequest
+		want roundOutcome
+	}{
+		{"clean base merge", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean, CleanReviewFrom: "h1"}, roundApproved},
+		{"behind without a conflict", PullRequest{State: PullRequestOpen, Head: "h1", MergeState: MergeStateBehind}, roundApproved},
+		{"first conflicting read", PullRequest{State: PullRequestOpen, Head: "h1", MergeState: "dirty", ConflictRead: "h1"}, roundOpen},
+		{"confirmed conflict", PullRequest{State: PullRequestOpen, Head: "h1", MergeState: "dirty", ConflictRead: "h1", ConflictingHead: "h1"}, roundApproved},
+		{"read not yet answered", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean, PendingReviewFrom: "h1"}, roundOpen},
+		{"author commit or missing read", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean}, roundStuck},
+		{"push after a proved clean merge", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean, CleanReviewFrom: "h1", Pushes: []Push{{Before: "h2", SHA: "h3"}}}, roundOpen},
+		{"blocked head a read found concluded, with no settlement of it", PullRequest{State: PullRequestOpen, Head: "h1", MergeState: MergeStateBlocked, Mergeability: MergeabilityMergeable,
+			HeadChecks: "concluded", ReviewRequestsRead: true, StateReadAt: 100, EvidenceReadAt: 100}, roundApproved},
+		{"blocked head with no settlement, concluded only by an older read", PullRequest{State: PullRequestOpen, Head: "h1", MergeState: MergeStateBlocked, Mergeability: MergeabilityMergeable,
+			HeadChecks: "concluded", ReviewRequestsRead: true, StateReadAt: 100, EvidenceReadAt: 50}, roundOpen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pullRound(200, row, d, &tc.pr, true); got.outcome != tc.want {
+				t.Fatalf("review round outcome = %v; want %v", got.outcome, tc.want)
+			}
+		})
+	}
+}
+
 func reviewSequences() []sequence {
 	linkedRejects := with(reviewing(approved("h2"), pull(nil)), func(s *State) {
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
@@ -166,8 +195,8 @@ func reviewSequences() []sequence {
 	linkedUndecided := with(reviewing(approved("h2"), pull(nil)), func(s *State) {
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9}}
 	})
-	behind := reviewing(approved("h2"), pull(func(pr *PullRequest) { pr.MergeState, pr.Checks = "behind", headChecksLine }))
-	behindWords := "the reviewer approved head h2 on pull request o/r#7, and GitHub reports that head behind rather than one it would merge. " + headChecksLine
+	draft := reviewing(approved("h2"), pull(func(pr *PullRequest) { pr.MergeState, pr.Checks = "draft", headChecksLine }))
+	draftWords := "the reviewer's approval stands on head h2 of pull request o/r#7, and GitHub reports that head draft. " + headChecksLine
 	blocked := func(change func(*PullRequest)) State {
 		return reviewing(approved("h2"), pull(func(pr *PullRequest) {
 			pr.MergeState, pr.Mergeability, pr.HeadChecks, pr.Checks = MergeStateBlocked, MergeabilityMergeable, "concluded", headChecksLine
@@ -180,10 +209,10 @@ func reviewSequences() []sequence {
 		pr.Mergeability, pr.NullMergeableReads, pr.NullMergeableSince, pr.StateReadAt, pr.EvidenceReadAt = MergeabilityUnknown, 1, 1000, 1000, 1000
 	})
 	const nullAt = 1000 + nullMergeableTellAfter
-	nullWords := "the reviewer approved head h2 on pull request o/r#7, and GitHub reports that head blocked rather than one it would merge. GitHub has answered `mergeable` null for it on 1 read(s) in a row since 1970-01-01T00:00:01Z, and has not computed whether it merges cleanly into its base; the daemon reads it again. " +
+	nullWords := "the reviewer's approval stands on head h2 of pull request o/r#7, and GitHub reports that head blocked. GitHub has answered `mergeable` null for it on 1 read(s) in a row since 1970-01-01T00:00:01Z, and has not computed whether it merges cleanly into its base; the daemon reads it again. " +
 		headChecksLine
 	requested := blocked(func(pr *PullRequest) { pr.ReviewRequests = 2 })
-	requestedWords := "the reviewer approved head h2 on pull request o/r#7, and GitHub reports that head blocked rather than one it would merge. GitHub holds 2 review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet. " +
+	requestedWords := "the reviewer's approval stands on head h2 of pull request o/r#7, and GitHub reports that head blocked. GitHub holds 2 review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet. " +
 		headChecksLine
 	olderEvidence := blocked(func(pr *PullRequest) { pr.ReviewRequests, pr.EvidenceReadAt = 2, 50 })
 	onItsWay := reviewing(approved("h2"), pull(func(pr *PullRequest) { pr.Pushes = []Push{{Before: "h2", SHA: "h3"}} }))
@@ -191,11 +220,6 @@ func reviewSequences() []sequence {
 	atH1 := keyed(reviewerReport(), "reviewer-at-h1")
 	atH1.Commit = "h1"
 	merged := reviewing(approved("h2"), pull(func(pr *PullRequest) { pr.State, pr.MergeState = PullRequestMerged, "" }))
-	deferred := reviewing(ReviewDecision{Deferred: DeferredStuck{Repo: "o/r", Number: 7, Head: "h2", Record: "rec-review", Version: 1}}, pull(nil))
-	deferredElsewhere := reviewing(ReviewDecision{Deferred: DeferredStuck{Repo: "o/r", Number: 7, Head: "h1", Record: "rec-review", Version: 1}}, pull(nil))
-	conflicting := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) {
-		pr.ConflictingHead, pr.MergeForward = "h2", MergeForward{Head: "h2", Base: "main"}
-	}))
 	alreadyStuck := with(reviewing(ReviewDecision{}, pull(nil)), func(s *State) {
 		s.Rows[3] = reviewedRow("", "")
 		s.Rows[3].Completed = 150
@@ -375,11 +399,11 @@ func reviewSequences() []sequence {
 		{
 			name:    "an approval of a head GitHub will not merge tells the reviewer and the owner once for that head and finding",
 			control: "the told mark is not read, so the same finding is told again",
-			start:   behind,
+			start:   draft,
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(told(completed(behind, "reviewer", 200), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 3 }),
-					append(mergeStuck(1, behindWords), roundAsked(3, "a", 4))},
-				{again("reviewer-again", 300), with(told(completed(completed(behind, "reviewer", 200), "reviewer-again", 300), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 4 }),
+				{NewReport(200, reviewerReport()), with(told(completed(draft, "reviewer", 200), "h2", "draft", StuckTold{State: "draft"}), func(s *State) { s.LastEffect = 3 }),
+					append(mergeStuck(1, draftWords), roundAsked(3, "a", 4))},
+				{again("reviewer-again", 300), with(told(completed(completed(draft, "reviewer", 200), "reviewer-again", 300), "h2", "draft", StuckTold{State: "draft"}), func(s *State) { s.LastEffect = 4 }),
 					[]Effect{roundAsked(4, "a", 4)}},
 			},
 		},
@@ -442,31 +466,6 @@ func reviewSequences() []sequence {
 			start:   merged,
 			steps: []step{
 				{NewReport(200, reviewerReport()), movedToRetro(merged, "reviewer"), retroOwed()},
-			},
-		},
-		{
-			name:    "a round whose stuck notice a technical handoff deferred tells nobody",
-			control: "the deferred notice is not read",
-			start:   deferred,
-			steps: []step{
-				{NewReport(200, reviewerReport()), lastEffect(completed(deferred, "reviewer", 200), 1), []Effect{roundAsked(1, "a", 4)}},
-			},
-		},
-		{
-			name:    "a deferral of another head is dropped with the decision it alone made, and the owner is told",
-			control: "a deferral of another head is kept",
-			start:   deferredElsewhere,
-			steps: []step{
-				{NewReport(200, reviewerReport()), with(completed(deferredElsewhere, "reviewer", 200), func(s *State) { s.Rows[3].Decision = ReviewDecision{}; s.LastEffect = 2 }),
-					[]Effect{stuckNotice(1, undecidedPrefix+"h2"+undecidedSuffix, reviewerTopic), roundAsked(2, "a", 4)}},
-			},
-		},
-		{
-			name:    "a round completed at a conflicting head whose merge forward is owed tells nobody",
-			control: "an owed merge forward of the conflicting head does not hold the notice",
-			start:   conflicting,
-			steps: []step{
-				{NewReport(200, reviewerReport()), lastEffect(completed(conflicting, "reviewer", 200), 1), []Effect{roundAsked(1, "a", 4)}},
 			},
 		},
 		{

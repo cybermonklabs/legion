@@ -2,6 +2,7 @@ package native
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -17,11 +18,25 @@ func ValidSubjectToken(token string) bool {
 }
 
 func ValidNativeSessionID(sid string) bool {
-	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
+	return len(sid) <= NativeSessionIDMaxBytes && validSessionID(sid)
 }
 
 func ValidLegacySessionID(sid string) bool {
-	return len(sid) <= LegacySessionIDMaxBytes && sessionIDPattern.MatchString(sid)
+	return len(sid) <= LegacySessionIDMaxBytes && validSessionID(sid)
+}
+
+func validSessionID(sid string) bool {
+	if sid == "" {
+		return false
+	}
+	for i := range len(sid) {
+		c := sid[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '/' || c == '_' || c == '=' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func checkNativeSessionID(sid string) error {
@@ -185,6 +200,42 @@ func SessionServiceSubject(verb, sid, ctx string) (string, error) {
 
 func RoleCatchupSubject(sid, ctx string) (string, error) {
 	return underContext(RoleServicePrefix+"catchup.session.", sid, ctx)
+}
+
+const roleChainPrefix = RoleServicePrefix + RoleChainVerb + "."
+
+func validRoleChainIdentity(identity string) bool {
+	return len(identity) <= RoleChainIdentityMaxBytes && ValidSubjectToken(identity)
+}
+
+func underRoleChain(prefix, caller, identity string) (string, error) {
+	if !slices.Contains(roleChainCallers, caller) {
+		return "", fmt.Errorf("native: %q is not a chain caller", caller)
+	}
+	if !validRoleChainIdentity(identity) {
+		return "", fmt.Errorf("native: identity %q is not one subject token of at most %d bytes", identity, RoleChainIdentityMaxBytes)
+	}
+	return prefix + caller + "." + identity, nil
+}
+
+func RoleChainSubject(caller, identity string) (string, error) {
+	return underRoleChain(roleChainPrefix, caller, identity)
+}
+
+func RoleChainReplyPrefix(caller, identity string) (string, error) {
+	return underRoleChain(inboxRoot, caller, identity)
+}
+
+func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, roleChainPrefix)
+	if !ok {
+		return "", "", false
+	}
+	caller, identity, _ = strings.Cut(rest, ".")
+	if !slices.Contains(roleChainCallers, caller) || !validRoleChainIdentity(identity) {
+		return "", "", false
+	}
+	return caller, identity, true
 }
 
 func SessionReplyPrefix(sid, ctx string) (string, error) {

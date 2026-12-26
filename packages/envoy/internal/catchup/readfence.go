@@ -77,26 +77,11 @@ func unknownCause(ctx context.Context) readFenceCause {
 // unavailable refusal where no acknowledgement came within recordAttemptWait or the write failed
 // otherwise. Each fence counts once under its cause and outcome.
 func (s *Service) readFence(ctx context.Context, conn *bus.Client, h head, cause readFenceCause) error {
-	key, err := native.ContextReadFenceKey(h.sid)
-	if err != nil {
+	ctx, cancelWrite := headWriteContext(ctx)
+	defer cancelWrite()
+	attempted, err := s.storeReadFence(ctx, conn, h)
+	if !attempted {
 		return err
-	}
-	subject, err := native.ContextHeadKeySubject(h.sid, h.cid)
-	if err != nil {
-		return err
-	}
-	s.hooks.bucketWrites(ctx, keyPrefix()+key)
-	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-	defer cancel()
-	if h.revision == 0 {
-		_, err = s.createIfAbsent(attempt, conn, contextRecordsStream, subject, kindReadFence, func(ctx context.Context, expected uint64) (uint64, error) {
-			if expected != 0 {
-				return 0, errHeadMoved
-			}
-			return conn.PutKeyIfSubjectEmpty(ctx, native.ContextRecordsBucket, key, nil, subject)
-		})
-	} else {
-		_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, nil, subject, h.revision)
 	}
 	switch {
 	case err == nil:
@@ -110,4 +95,43 @@ func (s *Service) readFence(ctx context.Context, conn *bus.Client, h head, cause
 	s.readFences.Inc([2]string{"cause", string(cause)}, [2]string{"outcome", readFenceUnanswered})
 	s.logger.Warn("catch-up answered unavailable: its read fence was not acknowledged", "session", h.sid, "context", h.cid, "revision", h.revision, "cause", cause, "error", err)
 	return refusedWith(listenerwire.CatchupRefusalUnavailable)
+}
+
+func (s *Service) storeReadFence(ctx context.Context, conn *bus.Client, h head) (attempted bool, err error) {
+	key, err := native.ContextReadFenceKey(h.sid)
+	if err != nil {
+		return false, err
+	}
+	subject, err := native.ContextHeadKeySubject(h.sid, h.cid)
+	if err != nil {
+		return false, err
+	}
+	if h.revision == 0 {
+		_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindReadFence, func(ctx context.Context, expected uint64) (uint64, error) {
+			if expected != 0 {
+				return 0, errHeadMoved
+			}
+			s.hooks.bucketWrites(ctx, keyPrefix()+key)
+			if err := s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
+				return 0, err
+			}
+			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+			defer cancel()
+			if err := s.hooks.conditional(attempt, kindReadFence, keyPrefix()+key, expected); err != nil {
+				return 0, err
+			}
+			return conn.PutKeyIfSubjectEmpty(attempt, native.ContextRecordsBucket, key, nil, subject)
+		})
+		return true, err
+	}
+	s.hooks.bucketWrites(ctx, keyPrefix()+key)
+	if err := s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
+		return false, err
+	}
+	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+	defer cancel()
+	if err = s.hooks.conditional(attempt, kindReadFenceAbove, keyPrefix()+key, h.revision); err == nil {
+		_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, nil, subject, h.revision)
+	}
+	return true, err
 }

@@ -1,15 +1,19 @@
 package sandbox
 
 import (
+	"context"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -75,6 +79,28 @@ func runningPod(token claim.Token, uid string, role claim.Role) *corev1.Pod {
 
 func runningSandbox(t *testing.T, token claim.Token, role claim.Role) k8sruntime.Object {
 	return sandboxObject(t, SandboxName(token), "uid-sandbox-"+string(role), modeRunning, claimLabels(role))
+}
+
+func TestStartupReportsAnInitialInformerFailureWithoutWaitingForAPoll(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		kube := kubefake.NewClientset()
+		kube.PrependReactor("list", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			// An expired list avoids client-go's process-wide logging backoff in fake time.
+			return true, nil, apierrors.NewResourceExpired("the pod list was refused")
+		})
+		clients := kubeClients{dyn: newDynamic(t), kube: kube}
+		r, err := configure(testOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		err = r.startInformers(ctx, runtimeClients{informers: clients, requests: clients})
+		if err == nil || !strings.Contains(err.Error(), "failed before the stores synced") || !strings.Contains(err.Error(), "the pod list was refused") {
+			t.Fatalf("starting the informers = %v, want the initial pod list failure before the startup deadline", err)
+		}
+	})
 }
 
 func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
@@ -237,13 +263,13 @@ func TestSuspendTakesTheClaimOutOfTheWatch(t *testing.T) {
 	if obs := next(t, observations); obs.Kind != runtime.Alive || obs.Locator != loc {
 		t.Fatalf("%s at %+v, want Alive at the new locator", obs.Kind, obs.Locator)
 	}
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	returnedAt := g.r.now()
 	g.advance(time.Second)
 	if recorded, ok := g.r.recorded(workerToken); ok {
-		t.Fatalf("Suspend returned with the claim still in the watch, at %s", recorded.Incarnation)
+		t.Fatalf("Stop returned with the claim still in the watch, at %s", recorded.Incarnation)
 	}
 	g.eventually("the launcher to report the child gone", func() bool {
 		state, connected := g.r.launchers.state(workerToken, loc.Sandbox.PodUID)
@@ -264,12 +290,12 @@ func TestSuspendTakesTheClaimOutOfTheWatch(t *testing.T) {
 	}
 	for _, obs := range late {
 		if obs.At.After(returnedAt) {
-			t.Fatalf("after Suspend: %s of %s evaluated at %s, after Suspend returned at %s", obs.Kind, obs.Locator.Claim, obs.At, returnedAt)
+			t.Fatalf("after Stop: %s of %s evaluated at %s, after Stop returned at %s", obs.Kind, obs.Locator.Claim, obs.At, returnedAt)
 		}
 	}
 	obs, err := g.r.Probe(g.ctx, loc)
 	if err != nil || obs.Kind != runtime.Gone {
-		t.Fatalf("Probe after Suspend: %s %q, %v; want Gone", obs.Kind, obs.Detail, err)
+		t.Fatalf("Probe after Stop: %s %q, %v; want Gone", obs.Kind, obs.Detail, err)
 	}
 }
 
@@ -316,7 +342,7 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 			t.Fatal("Observe never began evaluating the ended pod before its testwait bound expired")
 		}
 	}
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -351,7 +377,7 @@ func TestAStaleKnownLocatorNeverDisplacesANewerIncarnation(t *testing.T) {
 	g := newRig(t, nil)
 	spec := workerSpec(t)
 	stale := g.spawn(spec)
-	if err := g.r.Suspend(g.ctx, stale); err != nil {
+	if err := g.r.Stop(g.ctx, stale); err != nil {
 		t.Fatal(err)
 	}
 	spec.Generation, spec.BootToken = 2, "boot-g2"
@@ -362,11 +388,11 @@ func TestAStaleKnownLocatorNeverDisplacesANewerIncarnation(t *testing.T) {
 	if recorded, ok := g.r.recorded(workerToken); !ok || recorded != newer {
 		t.Fatalf("the watch holds %+v after a stale sweep, want the newer incarnation %s", recorded, newer.Incarnation)
 	}
-	if err := g.r.Suspend(g.ctx, stale); err != nil {
+	if err := g.r.Stop(g.ctx, stale); err != nil {
 		t.Fatal(err)
 	}
 	if obs, err := g.r.Probe(g.ctx, newer); err != nil || obs.Kind != runtime.Alive {
-		t.Fatalf("a stale Suspend after a stale sweep left the newer generation %s, %v", obs.Kind, err)
+		t.Fatalf("a stale Stop after a stale sweep left the newer generation %s, %v", obs.Kind, err)
 	}
 }
 
@@ -398,7 +424,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for loc, keeps := range map[runtime.Locator]string{
-		issue:      "the pod keeps it until its idle release, unless the floor rises above the pod's contract",
+		issue:      "the pod keeps it until it is next made, unless the floor rises above the pod's contract",
 		controller: "its next launch that installs no plugin replaces the pod",
 	} {
 		want := "sandbox runtime: " + loc.Sandbox.Name + " runs image " + testImage + ", the configured image is " + nextImage +

@@ -31,9 +31,9 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -87,6 +87,7 @@ type Runtime struct {
 	controllerSlackChannels                  []string
 	agent                                    []string
 	setup                                    []string
+	plugins                                  *runtime.PluginInstall
 	testPostgres                             bool
 	bootTimeout                              time.Duration
 	registrationIntervals                    int
@@ -127,8 +128,6 @@ type Runtime struct {
 	roundPodEnds                             runtime.RoundPodEnds
 	launchTakes                              runtime.LaunchTakes
 	launchTook                               runtime.LaunchTook
-	pauseStopCovers                          runtime.PauseStopCovers
-	pauseStopKept                            runtime.PauseStopKept
 	launchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
 	launchAfterTemplate, launchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	podShapes                                map[podShapeKey]string
@@ -167,10 +166,12 @@ type Runtime struct {
 	taken                    map[string]sandboxTaken
 	occupiedCaches           map[string]bool
 	cacheSweepAfter          string
+	cacheRequests            map[string]ghrepo.Repository
 	cacheHealth              map[string]cacheHealthRead
 	cacheBearers             map[string]string
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
+	pool                     *warmPool
 }
 
 func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
@@ -235,9 +236,9 @@ func checkSupervision(opts Options) error {
 }
 
 func configureProber(opts Options) (*Runtime, error) {
-	provisionBound := workspace.FetchBudget + workspace.CloneTimeout + workspace.CheckoutTimeout
+	provisionBound := workspace.ProvisionBound
 	longestStart := opts.BootTimeout
-	if keptVolume(issuePod{}, opts.Sandbox.MicroVM) {
+	if keptVolume(issuePod{}, opts.Sandbox.MicroVM, false) {
 		longestStart = max(longestStart, keptVolumeAttachWait)
 	}
 	refuse := func(format string, args ...any) (*Runtime, error) {
@@ -381,10 +382,10 @@ func configureProber(opts Options) (*Runtime, error) {
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
-		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
+		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, pauseStopCovers: opts.PauseStopCovers, pauseStopKept: opts.PauseStopKept,
-		launchMarkRefused: opts.LaunchMarkRefused, launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
+		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
@@ -397,6 +398,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
+		pool: newWarmPool(),
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -449,6 +451,7 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 		return err
 	}
 	go r.refreshGitHubCredentialsEvery(ctx, r.clock.NewTimer(r.gitHubRefresh), r.gitHubRefresh)
+	go r.keepWarmPoolEvery(ctx, warmPoolInterval)
 	return nil
 }
 
@@ -460,17 +463,18 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	services := c.informers.kube.CoreV1().Services(r.namespace)
 	r.sandboxFeed.resource, r.podFeed.resource, r.serviceFeed.resource = "Sandbox", "pod", "Service"
 	project := labelProject + "=" + r.project
-	r.sandboxes = r.informer(&r.sandboxFeed, c.informers.dyn, &unstructured.Unstructured{}, project,
+	failed := make(chan struct{}, 1)
+	r.sandboxes = r.informer(&r.sandboxFeed, failed, c.informers.dyn, &unstructured.Unstructured{}, project, poolIssueIndexers(),
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return sandboxes.List(ctx, o)
 		},
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			return sandboxes.Watch(ctx, o)
 		})
-	r.pods = r.informer(&r.podFeed, c.informers.kube, &corev1.Pod{}, project,
+	r.pods = r.informer(&r.podFeed, failed, c.informers.kube, &corev1.Pod{}, project, nil,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) { return pods.List(ctx, o) },
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) { return pods.Watch(ctx, o) })
-	r.services = r.informer(&r.serviceFeed, c.informers.kube, &corev1.Service{}, "",
+	r.services = r.informer(&r.serviceFeed, failed, c.informers.kube, &corev1.Service{}, "", nil,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return services.List(ctx, o)
 		},
@@ -490,18 +494,27 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	go r.sandboxes.RunWithContext(running)
 	go r.pods.RunWithContext(running)
 	go r.services.RunWithContext(running)
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
-	for !r.synced() {
+	sandboxesSynced := r.sandboxes.HasSyncedChecker().Done()
+	podsSynced := r.pods.HasSyncedChecker().Done()
+	servicesSynced := r.services.HasSyncedChecker().Done()
+	for sandboxesSynced != nil || podsSynced != nil || servicesSynced != nil {
 		select {
+		case <-sandboxesSynced:
+			sandboxesSynced = nil
+		case <-podsSynced:
+			podsSynced = nil
+		case <-servicesSynced:
+			servicesSynced = nil
 		case <-ctx.Done():
 			stop()
 			return fmt.Errorf("sandbox runtime: the informers did not sync: %w", ctx.Err())
-		case <-tick.C:
-			if err := errors.Join(r.sandboxFeed.check(), r.podFeed.check(), r.serviceFeed.check()); err != nil {
-				stop()
-				return fmt.Errorf("sandbox runtime: listing the namespace %s's Sandboxes, pods and Services failed before the stores synced: %w",
-					r.namespace, err)
+		case <-failed:
+			if !r.synced() {
+				if err := errors.Join(r.sandboxFeed.check(), r.podFeed.check(), r.serviceFeed.check()); err != nil {
+					stop()
+					return fmt.Errorf("sandbox runtime: listing the namespace %s's Sandboxes, pods and Services failed before the stores synced: %w",
+						r.namespace, err)
+				}
 			}
 		}
 	}
@@ -509,27 +522,36 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	return nil
 }
 
-func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selector string, list cache.ListWithContextFunc,
-	watchFn cache.WatchFuncWithContext,
+func (r *Runtime) informer(f *feed, failed chan<- struct{}, client any, example k8sruntime.Object, selector string,
+	indexers cache.Indexers, list cache.ListWithContextFunc, watchFn cache.WatchFuncWithContext,
 ) cache.SharedIndexInformer {
 	selected := func(o metav1.ListOptions) metav1.ListOptions {
 		o.LabelSelector = selector
 		return o
 	}
+	record := func(err error) {
+		f.record(err, r.now())
+		if err != nil {
+			select {
+			case failed <- struct{}{}:
+			default:
+			}
+		}
+	}
 	lw := &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			object, err := list(ctx, selected(o))
-			f.record(err, r.now())
+			record(err)
 			return object, err
 		},
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			w, err := watchFn(ctx, selected(o))
-			f.record(err, r.now())
+			record(err)
 			return w, err
 		},
 	}
 	return cache.NewSharedIndexInformerWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, client), example,
-		cache.SharedIndexInformerOptions{})
+		cache.SharedIndexInformerOptions{Indexers: indexers})
 }
 
 type feed struct {
@@ -590,7 +612,7 @@ func (r *Runtime) notify(obj any, gone bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if event != nil {
-		r.dropCaughtUp(name, event)
+		r.dropCaughtUp(name)
 	}
 	close(r.changed)
 	r.changed = make(chan struct{})
@@ -671,7 +693,7 @@ func (r *Runtime) PodAt(addr netip.Addr) (runtime.CallerPod, bool) {
 		for _, ip := range held {
 			if parsed, err := netip.ParseAddr(ip.IP); err == nil && parsed.Unmap() == addr.Unmap() {
 				caller := runtime.CallerPod{UID: string(pod.UID)}
-				if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+				if issue, provisioned := podIssue(pod); provisioned {
 					caller.Issue = issue
 				} else if kind, err := podKindOf(pod.Labels); err == nil {
 					_, caller.Controller = kind.(controllerPod)
@@ -754,7 +776,7 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 		Claim:       token,
 		Incarnation: runtime.SandboxIncarnation(podUID, generation),
 		Sandbox: &runtime.SandboxLocator{
-			Namespace: r.namespace, Name: SandboxName(token), PodUID: podUID, Container: podContainer(role), Generation: generation,
+			Namespace: r.namespace, Name: r.sandboxOf(token), PodUID: podUID, Container: podContainer(role), Generation: generation,
 		},
 	}
 }
@@ -779,15 +801,15 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 		return fmt.Errorf("sandbox runtime: locator %s is a %s locator", loc.Claim, loc.Runtime)
 	case loc.Sandbox.Namespace != r.namespace:
 		return fmt.Errorf("sandbox runtime: locator %s is in namespace %s, not %s", loc.Claim, loc.Sandbox.Namespace, r.namespace)
-	case loc.Sandbox.Name != SandboxName(loc.Claim):
-		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, SandboxName(loc.Claim))
+	case loc.Sandbox.Name != r.sandboxOf(loc.Claim):
+		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, r.sandboxOf(loc.Claim))
 	}
 	return nil
 }
 
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 
-func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
 	}
@@ -836,6 +858,17 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 	}
 }
 
+const issueRoleReleaseGrace = 3 * time.Second
+
+func (r *Runtime) releaseStop(s runtime.SandboxLocator) shimwire.LauncherStop {
+	stop := r.stopFrame(s.Generation)
+	if s.Container == runtime.IssuePodContainer {
+		stop.ID = "release-" + stop.ID
+		stop.GraceMs = min(stop.GraceMs, int(issueRoleReleaseGrace.Milliseconds()))
+	}
+	return stop
+}
+
 const daemonSuspendedAct = "the daemon suspended the pod's sandbox"
 
 const daemonDeletedAct = "the daemon deleted the pod's sandbox"
@@ -866,7 +899,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 		return err
 	}
 	if k.Locator != nil {
-		if err := r.Suspend(ctx, *k.Locator); err != nil {
+		if err := r.Stop(ctx, *k.Locator); err != nil {
 			return err
 		}
 	}
@@ -991,13 +1024,19 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
 	switch {
 	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead):
-		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
 		if errors.Is(fallbackErr, runtime.ErrNoWorkspaceReader) {
 			return work, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
 		}
 		return work, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
 		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
+	case err != nil && refusedSideHeadWidth(err.Error()):
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
+		if fallbackErr != nil {
+			return work, fmt.Errorf("read %s's workspace over %s: %w; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
+		}
+		return work, nil
 	case err != nil:
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
@@ -1126,6 +1165,12 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
 			continue
 		}
+		// A warm pod no issue has adopted is the pool's to keep or delete (keepWarmPool), and one
+		// an issue adopted is swept as that issue's Sandbox once its launch has labelled it with the
+		// issue's tree (ensureSandbox), which it carries from then on.
+		if u.GetLabels()[labelPool] != "" && u.GetLabels()[labelTree] == "" {
+			continue
+		}
 		r.warnPodDrift(u)
 		if age := r.now().Sub(u.GetCreationTimestamp().Time); age >= grace {
 			if err := r.sweep(ctx, u, controllers); err != nil {
@@ -1152,7 +1197,7 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	covered := err == nil && roundCovers(kind)
 	keeps := "its next launch that installs no plugin replaces the pod"
 	if covered {
-		keeps = "the pod keeps it until its idle release, unless the floor rises above the pod's contract"
+		keeps = "the pod keeps it until it is next made, unless the floor rises above the pod's contract"
 	}
 	if other, drifted := imageDrift(pod, r.image); drifted {
 		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),
@@ -1249,11 +1294,11 @@ func (r *Runtime) controllerOwned(ctx context.Context, name string) (bool, error
 	if name != SandboxName(token) {
 		return false, nil
 	}
-	unretired, err := r.store.ClaimUnretired(ctx, token)
+	live, err := r.store.ClaimLive(ctx, token)
 	if err != nil {
 		return false, fmt.Errorf("reconcile orphans: %w", err)
 	}
-	return unretired, nil
+	return live, nil
 }
 
 func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attrs ...any) error {

@@ -340,9 +340,9 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 func TestAConflictEndsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-	confirmsConflict(t, pool, requiresCurrent)
-	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Phase != phase.Implementing {
-		t.Fatalf("the merge forward = %+v, want one asked with the issue in implementing", asked)
+	confirmsConflict(t, pool)
+	if got := recordedPR(t, pool, "LEGION-208").ConflictingHead; got != conflictHead {
+		t.Fatalf("confirmed conflict at %q, want %s", got, conflictHead)
 	}
 	if writes := stepWrites(t, pool, "LEGION-208"); len(writes) != 0 {
 		t.Fatalf("step rows = %+v, want none: a confirmed conflict ends no step and starts none", writes)
@@ -732,12 +732,11 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
-		by    supervise.SuspendSource
 	}{
 		{name: "the child's own architect holds its role", state: supervise.StateIdle},
 		{name: "the child's own architect failed", state: supervise.StateFailed},
 		{name: "the child's own architect has no claim"},
-		{name: "the operator suspended the child's own architect", state: supervise.StateSuspended, by: supervise.SuspendedByOperator},
+		{name: "the daemon ended the child's own architect's session", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -748,7 +747,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 				stepChild(t, pool, "LEGION-209", at, nil)
 				seedChildPR(t, pool, record.PullRequestOpen)
 				if tc.state != "" {
-					seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-209", 1, tc.state, tc.by)
+					seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-209", 1, tc.state)
 				}
 				return pool, stepEngine(agent)
 			}

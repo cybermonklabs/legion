@@ -1,0 +1,29 @@
+# nats-private-projects-back-in-store: the store table puts the private-projects bucket back in STORE, so at the containment cut no consumer create of it crosses into CLIENTS, the listings of it by Dispatch, a listener and a webhook listener get no watch, and STORE exports nats.go's default inbox under its word.
+# package: ./natslayout/
+# must fail: TestEachStepDeclaresItsMoves
+# must fail: TestOnlyStoreAccountsHoldJetStream/containment
+# must fail: TestEachStoreAccountExportsItsListenerRepliesToCLIENTS
+# must fail: TestTheDefaultInboxCrossesFromDispatchsWatchedAccountsAlone
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden/containment
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/push/watch-private-projects
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/unswitched/watch-private-projects
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener/push/watch-private-projects
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener/unswitched/watch-private-projects
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener/push/watch-private-projects
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener/unswitched/watch-private-projects
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -75,7 +75,7 @@
+ 	bucket(bus.RoleClaimBucket, RoleClaimsAccount, true)
+ 	bucket(bus.CIStateBucket, CIStateAccount, true)
+ 	bucket(bus.MergeStateBucket, CIStateAccount, true)
+-	bucket(bus.PrivateProjectsBucket, CIStateAccount, true)
++	bucket(bus.PrivateProjectsBucket, StoreAccount, true)
+ 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, false)
+ 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, false)
+ 	bucket(native.PresenceBucket, PresenceAccount, false)

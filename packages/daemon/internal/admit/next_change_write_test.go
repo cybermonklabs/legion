@@ -340,7 +340,6 @@ func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcom
 		readmitted: fmt.Sprintf("3@%d", seq), queued: append(suspended,
 			key+" design_gates_publish",
 			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
-			key+" issue_branch",
 			superviseRow(key, "start", claim.RoleArchitect, "", 3, true),
 		)}
 }
@@ -358,9 +357,7 @@ func requestedChange(key string, seq, request int64) changeMoveOutcome {
 		readmitted: "0@0", queued: []string{
 			noticeRow(key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: reason}),
 			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
-			key + " issue_branch",
 			superviseRow(key, "start", claim.RoleArchitect, "", 1, true),
-			key + " issue_branch",
 			key + " plan_record",
 			noticeRow(key, record.Notice{Kind: "phase-finished"}),
 			superviseRow(key, "start", claim.RolePlanner, phase.Planning, 3, true),
@@ -607,7 +604,7 @@ func TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept(
 func suspendsOf(key string, generation uint64) []string {
 	var rows []string
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
-		rows = append(rows, superviseRow(key, "suspend", role, "", generation, false))
+		rows = append(rows, superviseRow(key, "end_session", role, "", generation, false))
 	}
 	return rows
 }

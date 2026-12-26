@@ -36,9 +36,9 @@ func ResolveRegistration(reg listenerwire.CatchupHeadRegistration, identity list
 // unknown or unavailable from ev and the head subject's records, by row 0 and then the first of
 // rows 1 to 6 that matches. It reads only the records the rows it reaches need: rows 1 and 2 none,
 // row 3 up to the registration's own record or the first current record above its revision, and
-// row 4 from B + 1 up to the first record that carries the registration. A read that fails, or a
-// record read that does not decode, is an incomplete read; ev.Records and ev.RecordsRead play no
-// part.
+// row 4 the stream's first-record time and then from B + 1 up to the first record that carries the
+// registration. A read that fails, or a record read that does not decode, is an incomplete read;
+// ev.Records, ev.RecordsRead and ev.FirstRecordTime play no part.
 func ResolveRegistrationFrom(reg listenerwire.CatchupHeadRegistration, identity listenerwire.CatchupHeadIdentity, ev Evidence, records Records) Resolution {
 	unavailable := func(cause string) Resolution { return outcome(listenerwire.CatchupResolutionUnavailable, 0, cause) }
 	if !native.ValidStreamID(identity.Origin) || Revision(identity, ev.HeadRevision) == 0 ||
@@ -102,6 +102,11 @@ func ResolveRegistrationFrom(reg listenerwire.CatchupHeadRegistration, identity 
 		if ev.FirstSeq > b+1 {
 			return outcome(listenerwire.CatchupResolutionUnknown, 5, "a record above the excluded pair left the stream")
 		}
+		first, err := records.FirstRecordTime()
+		if err != nil {
+			return unavailable("an incomplete evidence read: " + err.Error())
+		}
+		ev.FirstRecordTime = first
 		if !firstRecordHeld(ev) {
 			return outcome(listenerwire.CatchupResolutionUnavailable, 6, "no record at the stream's first sequence stored less than 72 hours less S before the clock")
 		}

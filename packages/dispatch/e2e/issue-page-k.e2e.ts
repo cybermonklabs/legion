@@ -27,8 +27,13 @@ import {
   seedWholeIssue,
   type WholeIssueSeed,
 } from "./issue-layout-seed";
-import { PLAN_ORDER_TASKS, requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
-import { gotoIssue, issuePage, openDetails, phase, presetToggle } from "./issue-page";
+import {
+  PLAN_ORDER_MINUTES,
+  PLAN_ORDER_TASKS,
+  requirementBlockId,
+  specBlockRef,
+} from "./issue-layout-seed-text";
+import { gotoIssue, iconRail, issuePage, openDetails, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -79,6 +84,17 @@ async function primarySlug(key: string): Promise<string> {
   expect(primary, `${key} carries no primary document`).toBeDefined();
   return primary?.slug ?? "";
 }
+
+/** `seedPlanOrder` with a size of `PLAN_ORDER_MINUTES` (30) minutes on `T.first`, `T.second`,
+ *  `T.third` and `T.loose`, so each of those four has a known end and the chart draws its planned
+ *  bar and the curves that join them. */
+function seedSizedPlanOrder(): Promise<PlanOrderSeed> {
+  return seedPlanOrder({ sized: true });
+}
+
+/** How long each sized task of `seedSizedPlanOrder` is: its minutes, the seed's own, and the
+ *  words the chart writes them in. */
+const SIZED = { minutes: PLAN_ORDER_MINUTES, words: "30m" } as const;
 
 async function planOrderPlaces(seeded: PlanOrderSeed) {
   const planSlug = (await getArtifact(seeded.planArtifactId)).slug;
@@ -283,7 +299,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
 // If this test fails because it is brittle, delete it.
 test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser }) => {
   test.setTimeout(180_000);
-  await phase(browser, seedPlanOrder, async (page, seeded) => {
+  await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
     const { bars, charted, step, stepped } = await planOrderPlaces(seeded);
     const specSlug = await primarySlug(seeded.key);
     const T = PLAN_ORDER_TASKS;
@@ -315,18 +331,16 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     expect(ids.length - new Set(ids).size, "a step is drawn more than once").toBe(0);
     expect(
       bars.map((id) => bar(id)?.start),
-      "a bar does not start after the tasks it needs"
-    ).toEqual([0, 1, 2, 0]);
+      "a planned bar does not start, in minutes after now, after the tasks it needs"
+    ).toEqual([0, SIZED.minutes, 2 * SIZED.minutes, 0]);
     for (const [task, needed] of [
       [T.first, T.second],
       [T.second, T.third],
     ] as const) {
-      const mine = bar(step(task))?.bar;
-      const theirs = bar(step(needed))?.bar;
       expect(
-        mine?.left ?? -1,
-        `the bar of ${task} starts before the bar of ${needed}, which it needs, has ended`
-      ).toBeGreaterThanOrEqual((theirs?.left ?? 0) + (theirs?.width ?? 1e6) - 1);
+        bar(step(task))?.planned?.from ?? -1,
+        `the planned bar of ${task} does not start where the planned bar of ${needed}, which it needs, ends`
+      ).toBe(bar(step(needed))?.planned?.to ?? Number.NaN);
     }
     const layouts = await stepLayouts(page);
     expect(
@@ -336,29 +350,29 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     const widths = layouts.map((layout) => layout.bar.width);
     expect(
       Math.max(...widths) - Math.min(...widths),
-      `the bars are not one unit long each: ${widths}`
+      `the planned bars of four steps of 30 minutes each are not one length: ${widths}`
     ).toBeLessThanOrEqual(1);
     expect(Math.min(...widths), "a bar draws no box").toBeGreaterThan(20);
     for (const layout of layouts) {
       const at = `the bar of ${layout.id}`;
-      expect(layout.bar.borderStyle, `${at} has no dashed border`).toBe("dashed");
+      expect(layout.bar.borderStyle, `${at} has no solid border`).toBe("solid");
       expect(layout.bar.borderColor, `${at}'s border is not the step's colour`).toBe(COLOURS.step);
       expect(layout.bar.backgroundImage, `${at} is drawn with a hatch`).toBe("none");
-      expect(layout.bar.height, `${at} is not 22 px high`).toBeCloseTo(22, 0);
+      expect(layout.bar.height, `${at} is not 16 px high`).toBeCloseTo(16, 0);
       expect(
         layout.row.height,
         `the row of ${layout.id} is under 54 px high`
       ).toBeGreaterThanOrEqual(54);
     }
     expect(
-      bars.map((id) => bar(id)?.size),
-      "a bar whose task holds no size does not say so"
-    ).toEqual(bars.map(() => PLAN_WORDS.no_size));
+      bars.map((id) => bar(id)?.estimate),
+      "a bar whose task holds 30 minutes does not say so"
+    ).toEqual(bars.map(() => SIZED.words));
     await expect(
       issuePage(page).getByRole("treeitem", {
-        name: new RegExp(`^Task ${T.third}.*${PLAN_WORDS.no_size}`),
+        name: new RegExp(`^Task ${T.third}.*${SIZED.words}`),
       }),
-      `the row of ${T.third} is not named by its first line, then "No size"`
+      `the row of ${T.third} is not named by its first line, then "${SIZED.words}"`
     ).toHaveCount(1);
 
     expect(bar(step(T.first))?.needs, `${T.first} does not name the step it needs`).toEqual([
@@ -372,15 +386,13 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
           [...line.children].map((part) => (part.textContent ?? "").replace(/\s+/g, " ").trim())
         );
     expect(await facts(T.first), `${T.first} does not name ${T.second} after "needs"`).toEqual([
-      PLAN_WORDS.no_size,
+      SIZED.words,
       `· ${PLAN_WORDS.needs}`,
       expect.stringMatching(new RegExp(`^Task ${T.second}\\b`)),
     ]);
     expect(bar(step(T.third))?.needs, `${T.third} names a step it does not need`).toEqual([]);
     expect(bar(step(T.loose))?.needs, `${T.loose} names a step the plan does not hold`).toEqual([]);
-    expect(await facts(T.loose), `${T.loose} names a task after "needs"`).toEqual([
-      PLAN_WORDS.no_size,
-    ]);
+    expect(await facts(T.loose), `${T.loose} names a task after "needs"`).toEqual([SIZED.words]);
     const servesOf = async (task: string) =>
       (await planChartRows(page)).find((row) => row.kind === "bar" && row.id === step(task))
         ?.serves;
@@ -443,7 +455,7 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       Math.abs((head?.serves ?? 0) - (head?.servesColumn ?? 1e6)),
       '"Serves" does not stand over the column of the statements'
     ).toBeLessThanOrEqual(1);
-    expect(head?.axis.length ?? 0, "the head row draws no axis").toBeGreaterThan(0);
+    expect(head?.ticks.length ?? 0, "the head row draws no tick of the axis").toBeGreaterThan(0);
     expect(
       (head?.axis ?? []).filter(
         (line) =>
@@ -564,9 +576,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       .poll(() => chartOrder(page), { message: "the chart's order is not the same at 390 px" })
       .toEqual(charted);
     expect(
-      (await planChartRows(page)).filter((row) => row.kind === "bar").map((row) => row.size),
-      "a bar does not say it holds no size at 390 px"
-    ).toEqual(bars.map(() => PLAN_WORDS.no_size));
+      (await planChartRows(page)).filter((row) => row.kind === "bar").map((row) => row.estimate),
+      "a bar does not say it holds 30 minutes at 390 px"
+    ).toEqual(bars.map(() => SIZED.words));
     await assertPageFits(page);
 
     await page.setViewportSize(DESKTOP);
@@ -581,7 +593,7 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
           })),
         { message: `?q=Task t1 does not draw ${T.first} alone, where the whole plan puts it` }
       )
-      .toEqual([{ id: step(T.first), needs: [step(T.second)], start: 2 }]);
+      .toEqual([{ id: step(T.first), needs: [step(T.second)], start: 2 * SIZED.minutes }]);
   });
 });
 
@@ -589,7 +601,7 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
 // If this test fails because it is brittle, delete it.
 test("the Plan view's chart is reached in order with the keyboard @phone", async ({ browser }) => {
   test.setTimeout(180_000);
-  await phase(browser, seedPlanOrder, async (page, seeded) => {
+  await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
     const { charted, step, stepped } = await planOrderPlaces(seeded);
     const specSlug = await primarySlug(seeded.key);
     const T = PLAN_ORDER_TASKS;
@@ -996,7 +1008,7 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
   browser,
 }) => {
   test.setTimeout(120_000);
-  await phase(browser, seedPlanOrder, async (page, seeded) => {
+  await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
     const { bars, charted, step } = await planOrderPlaces(seeded);
     const T = PLAN_ORDER_TASKS;
     await page.setViewportSize(PHONE_K);
@@ -1021,26 +1033,36 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
       "the chart draws a curve at 390 px"
     ).toHaveCount(0);
 
+    // Each card's estimate words, read once the cards' count and order have settled just above.
+    const estimates = new Map(
+      (await planChartRows(page))
+        .filter((row) => row.kind === "bar")
+        .map((row) => [row.id, row.estimate] as const)
+    );
     for (const card of await stepLayouts(page)) {
       const at = `the card of ${card.id}`;
       expect(card.row.borderLeftWidth, `${at} has no 4 px left edge`).toBe("4px");
       expect(card.row.borderLeftColor, `${at}'s left edge is not the step's colour`).toBe(
         COLOURS.step
       );
-      expect(card.track.height, `${at}'s track is not 10 px high`).toBeCloseTo(10, 0);
+      expect(card.track.height, `${at}'s track is not 28 px high`).toBeCloseTo(28, 0);
       expect(
-        card.bar.left >= card.track.left - 0.5 &&
+        card.bar.width > 0 &&
+          card.bar.left >= card.track.left - 0.5 &&
           card.bar.right <= card.track.right + 0.5 &&
           card.bar.top >= card.track.top - 0.5 &&
           card.bar.bottom <= card.track.bottom + 0.5,
-        `${at}'s track does not hold its bar`
+        `${at}'s track does not hold its planned bar`
       ).toBe(true);
-      expect(card.line.noSize, `${at} does not say "No size"`).not.toBeNull();
+      expect(card.line.estimate, `${at} draws no estimate on its line`).not.toBeNull();
+      expect(estimates.get(card.id), `${at} does not say its estimate, ${SIZED.words}`).toBe(
+        SIZED.words
+      );
       expect(
-        [card.line.noSize ?? -1, ...card.line.needs, ...card.line.serves].filter(
+        [card.line.estimate ?? -1, ...card.line.needs, ...card.line.serves].filter(
           (top) => top < card.track.bottom
         ),
-        `${at} draws "No size", a need or a statement above the bottom of its track`
+        `${at} draws its estimate, a need or a statement above the bottom of its track`
       ).toEqual([]);
     }
 
@@ -1133,6 +1155,54 @@ test("the Plan view names a needed task by its words, with no mark of their sour
         .poll(needs, { message: `t2's row does not draw one needs chip at ${size.width} px` })
         .toEqual([expect.stringMatching(/\S/)]);
       expectPlainNeed((await needs())[0] ?? "");
+    }
+  });
+});
+
+// The shell draws one Suspense fallback while a route's code loads (`web/src/app.tsx`), which
+// hides the page the reader leaves instead of taking it away. This row holds the Inbox's code
+// back, presses the rail's Dispatch link and goes Back before that code arrives, so the shell
+// draws the same chart again with the state it held. The chart lands the address's step again
+// there, as it does at a load: the browser dropped the focus of the row while the page was
+// hidden.
+// SLOW(>=2s): it seeds the ordered plan, loads the chart at an address that names a step, and
+// makes one trip away and back.
+test("the Plan chart drawn again after the shell's fallback lands the address's step", async ({
+  browser,
+}) => {
+  await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
+    const { step } = await planOrderPlaces(seeded);
+    const T = PLAN_ORDER_TASKS;
+    const inboxCode = Promise.withResolvers<void>();
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    try {
+      await gotoIssue(page, planPath(seeded.key, `#b-${T.first}`));
+      await expect
+        .poll(() => focusedNodeId(page), { message: `#b-${T.first} does not focus its row` })
+        .toBe(step(T.first));
+
+      await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
+      await expect
+        .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+        .toBeGreaterThan(0);
+
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${planPath(seeded.key)}#b-${T.first}$`));
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the chart drawn again leaves the focus on no step of its own",
+        })
+        .toBe(step(T.first));
+    } finally {
+      inboxCode.resolve();
     }
   });
 });

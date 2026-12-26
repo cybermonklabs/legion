@@ -1,0 +1,14 @@
+# nats-held-api-drops-barrier-deny: HeldAPI keeps the grant's publish denies but notifications.envoy.hold.barrier, so the held grant of an allow of > admits the barrier.
+# package: ./natsgrant/
+# must fail: TestTheHeldGrantsHoldNoJetStreamRequest/wildcard-allow
+--- a/packages/envoy/natsgrant/held_static.go
++++ b/packages/envoy/natsgrant/held_static.go
+@@ -46,7 +46,7 @@
+ func HeldAPI(p Permissions) Permissions {
+ 	return Permissions{
+ 		Publish:       heldPublish(p.Publish, heldCut),
+-		PublishDeny:   union(slices.Clone(p.PublishDeny), []string{jsAPI + ">", jsAck + ">"}),
++		PublishDeny:   union(slices.DeleteFunc(slices.Clone(p.PublishDeny), func(s string) bool { return s == "notifications.envoy.hold.barrier" }), []string{jsAPI + ">", jsAck + ">"}),
+ 		Subscribe:     slices.Clone(p.Subscribe),
+ 		SubscribeDeny: slices.Clone(p.SubscribeDeny),
+ 	}

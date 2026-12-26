@@ -1,12 +1,9 @@
 package record
 
 import (
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -25,76 +22,6 @@ const HoldTaskStopped HoldReason = "task-stopped"
 const HoldForChildren HoldReason = "children"
 
 const HoldPlanSinks HoldReason = "plan-sinks"
-
-func ChangeUnmerged(at phase.Phase, hold *Hold) bool {
-	from := at
-	if at == phase.Held && hold != nil {
-		from = hold.From
-	}
-	return from != phase.Verifying && from != phase.Done
-}
-
-func ChangeMerged(issue Issue) bool {
-	if !ChangeUnmerged(issue.Phase, issue.Hold) {
-		return true
-	}
-	return issue.OwnState == IssueVerifying || issue.OwnState == IssueDone
-}
-
-func NeedsUnrecorded[T any](tasks []T, needs func(T) []string) bool {
-	if len(tasks) < 2 {
-		return false
-	}
-	for _, task := range tasks {
-		if len(needs(task)) > 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func (p *StoredPlan) NeedsUnrecorded() bool {
-	return p != nil && NeedsUnrecorded(p.Tasks, func(task PlanTask) []string { return task.Needs })
-}
-
-func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
-	if stored == nil || ChangeMerged(issue) || !stored.NeedsUnrecorded() {
-		return nil, false
-	}
-	if _, merges := stored.MergingTask(); merges {
-		return nil, false
-	}
-	return stored.Sinks(), true
-}
-
-func PlanSinksWords(issue string, stored *StoredPlan, sinks []string) string {
-	return fmt.Sprintf("Version %d of the plan of %s at generation %d holds %d tasks (%s) and records no needs for any of them. "+
-		"This release takes an issue's merge "+
-		"only from the one task of its plan that no task needs, so it cannot tell which task of this plan merges. Legion holds %s "+
-		"and steps none of its work until its architect registers a new version of the plan (register_plan) that keeps every task "+
-		"of version %d with its steps and no needs, even where the plan's document names needs for them, and adds one new task "+
-		"that needs %s, so that new task alone is needed by no task. A later version can change only the text of a task that has "+
-		"started, and nothing of a task that is done, so a version that gives one of them needs is refused. That version ends "+
-		"the hold.",
-		stored.Version.Version, issue, stored.Version.Generation, len(stored.Tasks), strings.Join(sinks, ", "), issue,
-		stored.Version.Version, strings.Join(sinks, " and "))
-}
-
-func PlanSinksNoticeWords(words string) string {
-	return words + " Until that version is registered, every completion this issue's agents send is refused " + PlanSinksHeldCode +
-		", nothing of it is recorded, and each agent keeps its work and waits for the version."
-}
-
-const PlanSinksHeldCode = "PLAN_SINKS_HELD"
-
-const PlanSinksHeldInstruction = "do not give up and keep your work: end this turn without completing, and send this same " +
-	"completion again once the architect has registered the new version of the plan"
-
-const PlanSinksWorkerCallInstruction = "This call changed nothing, and sending it again changes nothing while the hold " +
-	"stands: keep your work, end this turn, and wait for the architect to register the version of the plan that ends the hold."
-
-const PlanSinksArchitectCallInstruction = "This call changed nothing, and sending it again changes nothing while the hold " +
-	"stands: the issue's architect registers the version of the plan that ends the hold first (register_plan)."
 
 func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnknown bool) (phase.Phase, *Hold) {
 	from := at
@@ -119,36 +46,10 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 		return phase.AwaitingPerson, nil
 	case at == phase.Admitted && issue.OwnState == IssueDone:
 		return phase.Done, nil
-	case task.State == TaskDone && issue.OwnState == IssueVerifying && slices.Contains(line, phase.Merging):
+	case task.State == TaskDone && issue.OwnState == IssueVerifying && (task.VerifyingOver || slices.Contains(line, phase.Merging)):
 		return phase.Verifying, nil
 	}
 	return at, hold
-}
-
-type HeldTask struct {
-	Task    string
-	From    phase.Phase
-	Reason  HoldReason
-	Role    claim.Role
-	Stopped bool
-}
-
-func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
-	if stored == nil {
-		return nil
-	}
-	merging, _ := stored.MergingTask()
-	var held []HeldTask
-	for _, task := range stored.Tasks {
-		steps := stored.Steps[task.Task]
-		at, hold := StandingOfTask(issue, task, Line(steps, task.Task == merging))
-		if at != phase.Held || hold == nil {
-			continue
-		}
-		held = append(held, HeldTask{Task: task.Task, From: hold.From, Reason: hold.Reason, Role: PlaceRoleAt(steps, task.Place),
-			Stopped: task.State == TaskStopped})
-	}
-	return held
 }
 
 func StartHeldByChildren(issue Issue, stored *StoredPlan, task string, at phase.Phase) bool {

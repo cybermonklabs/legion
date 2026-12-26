@@ -11,7 +11,11 @@ go_library(
         "expects_reply.go",
         "legion_project_token_generated.go",
         "listenerwire.go",
+        "moveback_sender.go",
         "recovery.go",
+        "retirements.go",
+        "retirements_generated.go",
+        "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -31,8 +35,12 @@ go_test(
         "health_live_test.go",
         "health_test.go",
         "legion_handoff_test.go",
+        "moveback_sender_test.go",
+        "moveback_sender_vectors_test.go",
         "outage_test.go",
         "recovery_live_test.go",
+        "retirements_test.go",
+        "stored_header_block_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
@@ -44,6 +52,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
@@ -53,7 +62,7 @@ go_test(
 go_tagged_test(
     name = "listenerwire_natslive_test",
     of = "listenerwire_test",
-    deadline = 600,
+    deadline = 60,
     tag = "natslive",
     tags = [
         "no-sandbox",
@@ -68,7 +77,9 @@ filegroup(
         "catchup_generated.go",
         "envelope_generated.go",
         "legion_project_token_generated.go",
+        "retirements_generated.go",
         ":catchup_vectors",
+        ":retirement_vectors",
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
@@ -77,6 +88,13 @@ filegroup(
 filegroup(
     name = "catchup_vectors",
     srcs = glob(["testdata/catchup/*.json"]),
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "retirement_vectors",
+    srcs = glob(["testdata/retirements/*.json"]),
     visibility = ["//packages/contracts:__pkg__"],
 )
 

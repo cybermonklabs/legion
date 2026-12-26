@@ -4,14 +4,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -60,6 +57,7 @@ type owedStep struct {
 	step standing
 	run  record.Run
 	task string
+	head string
 }
 
 func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (owedStep, bool, error) {
@@ -89,6 +87,9 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if pending, err := e.store.OwnerStepPending(ctx, tx, issue.Key, runs[open].Ref.Notice()); err != nil || pending {
 		return owedStep{}, false, err
 	}
+	if holds, err := e.ownerHoldsAcceptanceTask(ctx, tx, issue, runs[open].Ref.Notice()); err != nil || holds {
+		return owedStep{}, false, err
+	}
 	if runs, err = e.store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
 		return owedStep{}, false, err
 	}
@@ -96,11 +97,24 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	task, err := e.resumeTaskOn(ctx, tx, s, nil, taskPull{})
+	task, head, err := e.resumeTaskNaming(ctx, tx, s, nil, taskPull{})
 	if err != nil {
 		return owedStep{}, false, err
 	}
-	return owedStep{step: step, run: runs[open], task: task}, true, nil
+	return owedStep{step: step, run: runs[open], task: task, head: head}, true, nil
+}
+
+func (e *Engine) ownerHoldsAcceptanceTask(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.NoticeStep) (bool, error) {
+	owner, err := record.OwnerClaim(issue)
+	if err != nil {
+		return false, nil
+	}
+	held, err := e.store.RoleClaims(ctx, tx, []claim.Token{owner})
+	if err != nil || held[owner] == nil {
+		return false, err
+	}
+	p := held[owner].Pending
+	return p != nil && p.ConfirmedAt.IsZero() && p.OwnerStep != nil && record.NoticeStep(*p.OwnerStep) == step, nil
 }
 
 func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Issue, owed owedStep, launch uint64) (bool, error) {
@@ -147,95 +161,8 @@ func (e *Engine) tellOwedStep(ctx context.Context, tx pgx.Tx, issue record.Issue
 const (
 	toldByCatchUp     = "the owner's catch-up at its launch"
 	toldByTreeCatchUp = "a catch-up that no launch wrote: a hand-over, an adoption or a release of decisions"
-	toldByPass        = "the periodic pass over a silent owner"
-	toldByBackstop    = "the backstop of the owner's released pod"
 	toldByRepair      = "the boot's repair of an owner a release before left failed"
-	ownerBackstopLine = "wake: the backstop of an owner's released pod tells it nothing yet; its silence is not past its bound, and the backstop is armed again at its end"
 )
-
-func OwnerSilentSince(lastStep time.Time, run record.Run) time.Time {
-	since := lastStep
-	for _, at := range []time.Time{run.StartedAt, run.NoticeEndedAt} {
-		if at.After(since) {
-			since = at
-		}
-	}
-	return since
-}
-
-func OwnerSilentPast(since time.Time, bound time.Duration, now time.Time) bool {
-	return since.IsZero() || bound <= 0 || PastBound(since, bound, now)
-}
-
-func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil {
-		return intake.Result{}, err
-	}
-	owner, err := record.OwnerClaim(*issue)
-	if err != nil {
-		return intake.Result{}, nil
-	}
-	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.RoleArchitect)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	c := run.Claim
-	if c == nil || (c.State != supervise.StateReady && c.State != supervise.StateIdle) || c.UpdateRound != "" ||
-		c.Step.LastStep().After(fact.LastStep) {
-		return intake.Result{}, nil
-	}
-	if c.ActivityBackground {
-		return intake.Result{Unspent: true}, nil
-	}
-	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
-	if err != nil || !ok {
-		return intake.Result{}, err
-	}
-	if !OwnerSilentPast(OwnerSilentSince(fact.LastStep, owed.run), SilenceBound(*issue, fact.Bound), e.now()) {
-		return intake.Result{Unspent: true}, nil
-	}
-	return intake.Result{}, e.tellOwedStep(ctx, tx, *issue, owed, toldByPass)
-}
-
-func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim) error {
-	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		e.logOnCommit(ctx, "wake: the backstop of an owner's released pod finds no acceptance owed to it; it wakes no one",
-			"issue", issue.Key, "role", released.Role)
-		return nil
-	}
-	now := e.now()
-	lastStep := released.Step.LastStep()
-	run, err := e.store.RoleRun(ctx, tx, released.Token, *issue, claim.RoleArchitect)
-	if err != nil {
-		return err
-	}
-	if run.Claim != nil {
-		lastStep = run.Claim.Step.LastStep()
-	}
-	since, bound := OwnerSilentSince(lastStep, owed.run), SilenceBound(*issue, e.cfg.WorkerSilence)
-	if !OwnerSilentPast(since, bound, now) {
-		return e.armOwnerBackstopAgain(ctx, tx, *issue, released.Token, since.Add(bound))
-	}
-	if err := e.tellOwedStep(ctx, tx, *issue, owed, toldByBackstop); err != nil {
-		return err
-	}
-	detail := fmt.Sprintf("the backstop armed for %s's architect came due, and its acceptance waits", issue.Key)
-	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail, "")
-	return err
-}
-
-func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, due time.Time) error {
-	if err := e.cfg.Pods.ArmPodBackstop(ctx, tx, issue.Key, token, claim.RoleArchitect, e.now(), due); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, ownerBackstopLine, "issue", issue.Key, "due", due.UTC().Format(time.RFC3339))
-	return nil
-}
 
 type ownerRestart int
 
@@ -313,7 +240,7 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 
 func stoppedAtAcceptance(s TaskScope) bool {
 	at, hold := s.standing()
-	return record.HeldForOf(at, hold, record.HoldTaskStopped) && record.PlacedAtOf(at, hold) == phase.Accepting
+	return record.HeldForOf(at, hold, record.HoldTaskStopped) && record.StandsAtOf(at, hold) == phase.Accepting
 }
 
 const (

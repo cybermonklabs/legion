@@ -10,16 +10,9 @@ import (
 
 // SetBeforeWrite makes b call hook before each conditional write of a record, after the read the
 // write is conditional on, with the record's sender and the last sequence the write names
-// (Budget.beforeWrite). A test sets it before it reserves or settles on b.
+// (Budget.beforeWrite). A test sets it before it charges on b.
 func SetBeforeWrite(b *Budget, hook func(ctx context.Context, sender string, last uint64)) {
 	b.beforeWrite = hook
-}
-
-// SetAfterRead makes b call hook after each read of a record that a reservation decides on,
-// before it decides, with the record's sender and the last sequence the read found
-// (Budget.afterRead). A test sets it before it reserves on b.
-func SetAfterRead(b *Budget, hook func(ctx context.Context, sender string, last uint64)) {
-	b.afterRead = hook
 }
 
 // LastBySubject is the leader read the budget makes of a key (bus.Client.LastBySubject), made on

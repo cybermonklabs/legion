@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Catch-up refuses dead-letter requests whose `stored_at` cannot be a native `Nats-Time-Stamp`
+  as `bad_request`. The accepted range includes the Unix epoch and the signed 64-bit maximum
+  nanosecond timestamp, 2262-04-11T23:47:16.854775807Z. Other time fields keep their existing rules.
+time: 2026-12-25T20:23:29Z
+custom:
+    Issue: INFRA-8632

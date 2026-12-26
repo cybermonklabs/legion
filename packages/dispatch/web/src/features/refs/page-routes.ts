@@ -61,6 +61,7 @@ export const PROJECT_TABS = [
   "documents",
   "delivery",
   "pipeline",
+  "access",
 ] as const;
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
@@ -81,7 +82,7 @@ export const ISSUE_TABS = [
   "dashboard",
   "collaborators",
 ] as const;
-export type IssueTab = (typeof ISSUE_TABS)[number];
+export type IssueTab = Exclude<(typeof ISSUE_TABS)[number], "steps">;
 
 export const ISSUE_DOCUMENT_SEGMENTS = ["artifacts", "artifact"] as const;
 
@@ -118,6 +119,9 @@ export function issueTabForRoute(
   route: IssueRoute,
   artifact: Pick<Artifact, "kind" | "primary"> | undefined
 ): IssueTab {
+  if (route.kind === "steps") {
+    return "plan";
+  }
   if (isPlainIssueRoute(route)) {
     return route.kind;
   }

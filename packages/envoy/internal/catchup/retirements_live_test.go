@@ -302,7 +302,7 @@ func TestAnOwnerRetirementRequestWhoseRecordCannotLandIsNakedUntilItLands(t *tes
 	acks := recordOwnerAcks(t, r)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
-	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: r.writer.Head(c.sid, c.ctx).Revision}
+	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: landedHead(t, r, c).Revision}
 	waits := landingWaitsOf(t, a, "retirement")
 	pauseHeadSource(t, r, 1)
 	seq := r.writer.OwnerRetirementRequest(0, encode(t, request))

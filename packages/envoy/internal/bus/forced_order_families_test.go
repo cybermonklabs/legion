@@ -264,7 +264,7 @@ func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 	}); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
-	r.RemoveFromOutside(t, r.conn, Stream, forcedName(restarted, s.id))
+	r.RemoveFromOutside(t, r.conn, Stream, forcedName(restarted, s.id), testnats.MaxWait(t))
 	other := forcedProcess(t, r.urls)
 	var again SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -292,7 +292,7 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 	}); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
-	r.RemoveFromOutside(t, r.conn, Stream, forcedName(restarted, s.id))
+	r.RemoveFromOutside(t, r.conn, Stream, forcedName(restarted, s.id), testnats.MaxWait(t))
 	other := forcedProcess(t, r.urls)
 	replacement := testnats.Where("another consumer than the removed one", func(e testnats.Event) bool {
 		return e.Consumer != "" && e.Consumer != forcedName(restarted, s.id)
@@ -418,13 +418,13 @@ func aDeleteOfAConsumerAlreadyGone(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_delete_absent")
-	r.RemoveFromOutside(t, r.conn, Stream, forcedName(s.start, s.id))
-	var floor uint64
+	r.RemoveFromOutside(t, r.conn, Stream, forcedName(s.start, s.id), testnats.MaxWait(t))
+	var deleted SessionConsumerDelete
 	err := madeAgainOnceBack(ctx, func() (err error) {
-		floor, err = r.consumers.Delete(ctx, s.id, nil)
+		deleted, err = r.consumers.Delete(ctx, s.id, nil)
 		return err
 	})
-	t.Logf("the delete of the absent consumer answered floor %d, %v", floor, err)
+	t.Logf("the delete of the absent consumer answered %+v, %v", deleted, err)
 	other := forcedProcess(t, r.urls)
 	var again SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -487,7 +487,7 @@ func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 				t.Fatal(err)
 			}
 			lose(t, js, id)
-			r.RemoveFromOutside(t, r.conn, Stream, forcedName(start, id))
+			r.RemoveFromOutside(t, r.conn, Stream, forcedName(start, id), testnats.MaxWait(t))
 			other := forcedProcess(t, r.urls)
 			err = madeAgainOnceBack(ctx, func() error {
 				_, err := other.Ensure(ctx, id, []string{agent}, 0)

@@ -115,13 +115,19 @@ func printStacks(t testing.TB, stacks string) {
 	_, _ = io.WriteString(t.Output(), stacks)
 }
 
+// Diagnose prints a wait's bounded goroutine diagnostics without failing or ending the test.
+func Diagnose(t testing.TB, wait Wait) {
+	t.Helper()
+	markExplicit(t)
+	stacks, _ := diagnostics(t, wait, "")
+	printStacks(t, stacks)
+}
+
 func Fail(t testing.TB, text string, wait Wait) {
 	t.Helper()
 	defer func() {
 		if t.Failed() {
-			markExplicit(t)
-			stacks, _ := diagnostics(t, wait, "")
-			printStacks(t, stacks)
+			Diagnose(t, wait)
 		}
 	}()
 	t.Fatalf("%s", text)

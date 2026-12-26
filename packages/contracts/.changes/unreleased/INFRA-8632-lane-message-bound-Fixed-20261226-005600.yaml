@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The largest mark-answer lane message follows the 869-context limit and encodes
+  in at most 124,039 bytes.
+time: 2026-12-26T00:56:00Z
+custom:
+    Issue: INFRA-8632

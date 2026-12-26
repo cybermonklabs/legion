@@ -34,7 +34,7 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	if len(row) != 1 {
 		t.Fatalf("topology.Declared() holds %d rows named %s, want 1", len(row), stream)
 	}
-	if _, err := reconcile.Apply(ctx, conn, row, reconcile.FixedNames); err != nil {
+	if _, err := reconcile.Apply(ctx, conn, row); err != nil {
 		t.Fatalf("apply the topology's row of %s: %v", stream, err)
 	}
 	cluster.AwaitStream(t, stream, "$KV."+bus.ListenerStateBucket+".topology-settled")
@@ -54,7 +54,7 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 			t.Fatalf("watch %s: %v", subject, err)
 		}
 	}
-	if err := watch.FlushWithContext(ctx); err != nil {
+	if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("start the stream write watch: %v", err)
 	}
 	if _, err := bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{
@@ -63,7 +63,7 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("open the bucket as the listener does: %v", err)
 	}
-	if err := watch.FlushWithContext(ctx); err != nil {
+	if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stream write watch: %v", err)
 	}
 	select {

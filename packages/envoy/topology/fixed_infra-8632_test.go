@@ -322,7 +322,7 @@ func TestCatchupStoresMadeFromTheFixedSettingsHoldTheirRules(t *testing.T) {
 	t.Cleanup(conn.Close)
 	ctx := testnats.Context(t)
 	stores := catchupFixedSettings()
-	if _, err := provision.Apply(ctx, conn, stores, provision.FixedNames); err != nil {
+	if _, err := provision.Apply(ctx, conn, stores); err != nil {
 		t.Fatalf("make the stores from their declarations: %v", err)
 	}
 	for _, store := range stores {

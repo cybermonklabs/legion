@@ -1,0 +1,17 @@
+# nats-render-check-context-source-streams-unchecked: the render's check judges no stream import by context-source-crossing, so the source's subject crosses into any account.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/source-subject/into-clients
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -621,11 +621,6 @@
+ 			refuse(i.From, i.Subject)
+ 		}
+ 	}
+-	for _, s := range a.streams {
+-		if slices.Contains(c.in.Crossing, s.Subject) {
+-			refuse(s.From, s.Subject)
+-		}
+-	}
+ }
+ 
+ // publishes reports whether rules, a user's publish permission in the text, let it publish some

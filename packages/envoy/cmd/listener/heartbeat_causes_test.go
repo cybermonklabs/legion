@@ -13,9 +13,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -314,6 +314,9 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
+	if _, ok := c.a.deps.clock.(*causeRouteClock); !ok {
+		t.Fatalf("the registration deadline observer is absent: route clock is %T", c.a.deps.clock)
+	}
 	s := newCauseSession(t, "binding", "notifications.team.binding")
 	c.keep(t, s)
 	requireRegistrationMemory(t, c.a, 1, "the kept session, before the listener loses its binding")
@@ -486,7 +489,7 @@ func lockWindowOlderRow(t *testing.T) {
 		entryBefore := entryStore.entry(t, w.s.id)
 		exhausted := w.a.logCount(fenceExhaustionLine, w.s.id)
 		reads.armed.Store(true)
-		err := w.a.deps.consumers.storedFilterWrite(testwait.Context(t), w.a.harness.registry, w.s.id, filterAfterUnsubscribe)
+		err := w.a.deps.consumers.storedFilterWrite(testwait.Context(t), w.a.harness.registry, w.a.deps.sessions, w.s.id, filterAfterUnsubscribe)
 		reads.armed.Store(false)
 		if !errors.Is(err, errFilterOlderRow) || reads.reads.Load() != 3 {
 			t.Fatalf("the filter write ended %v after %d reads, want the older-row end after the corrective read failed", err, reads.reads.Load())

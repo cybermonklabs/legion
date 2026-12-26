@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -115,23 +116,9 @@ type IssueWorkspaceCheck struct {
 	Launcher       bool         `json:"launcher,omitempty"`
 	Close          bool         `json:"close,omitempty"`
 	PodUID         string       `json:"podUid,omitempty"`
-	AllHeads       bool         `json:"allHeads,omitempty"`
 }
-
-func (c IssueWorkspaceCheck) LeftPodClose() bool { return len(c.CloseRoles) > 0 || c.Close }
 
 func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundle }
-
-type IssueRelease struct {
-	Tree           string `json:"tree"`
-	Generation     uint64 `json:"generation"`
-	TreeGeneration uint64 `json:"treeGeneration"`
-	PodUID         string `json:"podUid,omitempty"`
-	ReadScope      string `json:"readScope,omitempty"`
-	ReadConfirmed  bool   `json:"readConfirmed,omitempty"`
-}
-
-func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
 
 type WorkspaceRemove struct {
 	Linger uint64 `json:"linger"`
@@ -139,38 +126,6 @@ type WorkspaceRemove struct {
 }
 
 func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemove }
-
-type IssueBranch struct {
-	Generation uint64      `json:"generation"`
-	From       *BranchFrom `json:"from,omitempty"`
-}
-
-type BranchFrom struct {
-	Base       string `json:"base,omitempty"`
-	MergedHead string `json:"mergedHead,omitempty"`
-}
-
-func IssueBranchOf(issue Issue) IssueBranch {
-	row := IssueBranch{Generation: issue.Generation}
-	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.NextChangeStart.Merged() {
-		row.From = &BranchFrom{Base: issue.NextChangeStart.Base, MergedHead: issue.NextChangeStart.Head}
-	}
-	return row
-}
-
-func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
-
-type TaskBranch struct {
-	Generation          uint64            `json:"generation"`
-	Task                string            `json:"task"`
-	Attempt             int               `json:"attempt"`
-	ReadAttestations    bool              `json:"readAttestations,omitempty"`
-	AttestationPosition int               `json:"attestationPosition,omitempty"`
-	AttestationEntry    int64             `json:"attestationEntry,omitempty"`
-	Heads               map[string]string `json:"heads,omitempty"`
-}
-
-func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
 
 type CheckWakeDue struct {
 	Look        int       `json:"look"`

@@ -56,6 +56,26 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 }
 
 func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, repo string, id int64) ([]string, error) {
+	annotations, err := c.CheckRunAnnotations(ctx, token, owner, repo, id)
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]string, len(annotations))
+	for i, annotation := range annotations {
+		messages[i] = annotation.Message
+	}
+	return messages, nil
+}
+
+// CheckRunAnnotation is one annotation of a check run, as GitHub lists it: its level (notice,
+// warning or failure) and its message.
+type CheckRunAnnotation struct {
+	Level, Message string
+}
+
+// CheckRunAnnotations lists every annotation of check run id of owner/repo, in GitHub's order, via
+// GET /repos/{owner}/{repo}/check-runs/{id}/annotations.
+func (c *Client) CheckRunAnnotations(ctx context.Context, token, owner, repo string, id int64) ([]CheckRunAnnotation, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
@@ -64,7 +84,7 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 	}
 	repoFull := owner + "/" + repo
 	path := RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations"
-	var messages []string
+	var annotations []CheckRunAnnotation
 	err := c.walkPages(path, pageWalk{perPage: 100}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
 		if err == nil {
@@ -74,20 +94,21 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 			return nil, false, err
 		}
 		var page []struct {
+			Level   string `json:"annotation_level"`
 			Message string `json:"message"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return nil, false, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
 		}
 		for _, annotation := range page {
-			messages = append(messages, annotation.Message)
+			annotations = append(annotations, CheckRunAnnotation{Level: annotation.Level, Message: annotation.Message})
 		}
 		return response, len(page) == 0, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return messages, nil
+	return annotations, nil
 }
 
 type CheckRunPost struct {
@@ -200,4 +221,79 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 		return nil, fmt.Errorf("incomplete check-run listing at %s", sha)
 	}
 	return runs, nil
+}
+
+// CheckRunJSON reads one check run (`GET /repos/{owner}/{repo}/check-runs/{id}`).
+func (c *Client) CheckRunJSON(ctx context.Context, token, owner, repo string, id int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), responseLimit)
+}
+
+// CheckSuiteJSON reads one check suite (`GET /repos/{owner}/{repo}/check-suites/{id}`).
+func (c *Client) CheckSuiteJSON(ctx context.Context, token, owner, repo string, id int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/check-suites/"+strconv.FormatInt(id, 10), responseLimit)
+}
+
+// WorkflowRunJSON reads one workflow run at its newest attempt
+// (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`).
+func (c *Client) WorkflowRunJSON(ctx context.Context, token, owner, repo string, runID int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10), responseLimit)
+}
+
+// WorkflowRunAttemptJSON reads one attempt of a workflow run
+// (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}`).
+func (c *Client) WorkflowRunAttemptJSON(ctx context.Context, token, owner, repo string, runID int64, attempt int) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/attempts/"+strconv.Itoa(attempt), responseLimit)
+}
+
+// WorkflowJobJSON reads one job by its job ID, not the jobs of its workflow run.
+func (c *Client) WorkflowJobJSON(ctx context.Context, token, owner, repo string, jobID int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/jobs/"+strconv.FormatInt(jobID, 10), responseLimit)
+}
+
+// ListSuiteCheckRuns lists a check suite's runs of its newest attempt, 100 to a page
+// (`GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs?filter=latest`), following the next
+// page GitHub names in Link, at most maxPages pages. filter=latest lists only the runs of the
+// suite's newest attempt, which is what the repair counts. Each page is read as ReadWithin reads it,
+// within PollResponseLimit, since a page of 100 runs at GitHub's output caps is about 13 MB, and
+// visit gets GitHub's body and status, or the read's error. A page that is not a 200, a read that
+// failed, or visit's stop ends the listing, and so does maxPages, with no error.
+func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo string, suite int64, maxPages int, visit func(body []byte, status int, err error) (bool, error)) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/check-suites/" + strconv.FormatInt(suite, 10) + "/check-runs?filter=latest"
+	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages}, func(target string, _ int) (*github.Response, bool, error) {
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit, raw: true}, nil)
+		stop, visitErr := visit(body, status, err)
+		if visitErr != nil {
+			return nil, false, visitErr
+		}
+		if err != nil || status != http.StatusOK || stop {
+			return nil, true, nil
+		}
+		return response, false, nil
+	})
+}
+
+const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
+
+// StatusContextJSON reads the newest status of the context statusContext at commit sha in one
+// GraphQL request, and answers GitHub's whole GraphQL answer. REST lists a commit's statuses with
+// no filter by context, so one context can sit pages deep there.
+func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha, statusContext string) ([]byte, int, error) {
+	body, status, _, err := c.GraphQL(ctx, token, statusContextQuery, map[string]any{
+		"owner": owner, "name": repo, "oid": sha, "context": statusContext,
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return body, status, nil
+}
+
+func (c *Client) rawCIRead(ctx context.Context, token, path string, limit int64) ([]byte, int, error) {
+	body, status, _, err := c.ReadWithin(ctx, token, path, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	return body, status, nil
 }

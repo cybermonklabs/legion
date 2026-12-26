@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func documentProcessOf(t *testing.T, documents docs.API) string {
@@ -80,11 +81,17 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		}
 		room := "/ws/doc/00000000-0000-0000-0000-000000000001"
 		document := rig.serve(token.presenting(t, caller, http.MethodGet, room, nil))
+		var documentWant string
 		switch {
+		case token.personal && token.credential.Holds(model.ScopePerson):
+			documentWant = "404 for the missing room"
+			if document.Code != http.StatusNotFound {
+				t.Errorf("%s: GET %s answered %d %s, want %s once the token is admitted read-only", token.name, room, document.Code, strings.TrimSpace(document.Body.String()), documentWant)
+			}
 		case token.personal:
-			if refusal := gateRefusalOf(document); document.Code != http.StatusUnauthorized || refusal.Code != "DOC_SOCKET_CREDENTIAL_REFUSED" {
-				t.Errorf("%s: GET %s answered %d %s, want 401 DOC_SOCKET_CREDENTIAL_REFUSED: the document socket looks no personal token up",
-					token.name, room, document.Code, strings.TrimSpace(document.Body.String()))
+			documentWant = "401 UNAUTHORIZED"
+			if refusal := gateRefusalOf(document); document.Code != http.StatusUnauthorized || refusal.Code != "UNAUTHORIZED" {
+				t.Errorf("%s: GET %s answered %d %s, want %s for a token without person", token.name, room, document.Code, strings.TrimSpace(document.Body.String()), documentWant)
 			}
 		default:
 			if why := notTheGatesRefusal(document, liveWant, token.cut); why != "" {

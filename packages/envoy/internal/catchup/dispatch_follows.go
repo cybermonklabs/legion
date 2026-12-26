@@ -13,26 +13,27 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// FollowsRefusalsSeries counts the followers reads' page requests a replica refused unavailable,
+// by reason: rate, in_flight or bad_value.
 const FollowsRefusalsSeries = "envoy_catchup_follows_refusals_total"
 
 type followsAdmission struct {
 	mu       sync.Mutex
-	clock    func() time.Duration
-	at       time.Duration
-	tokens   float64
+	now      func() time.Time
+	limiter  *ratelimit.Keyed
 	active   map[string]bool
 	refusals *metrics.Counter
 }
 
 func (s *Service) initFollows() {
-	start := time.Now()
-	s.follows.clock = func() time.Duration { return time.Since(start) }
-	s.follows.tokens = float64(s.settings.FollowsRate)
+	s.follows.now = time.Now
+	s.follows.limiter = ratelimit.NewKeyed(ratelimit.PerSecond(s.settings.FollowsRate, s.settings.FollowsRate))
 	s.follows.active = map[string]bool{}
 	s.follows.refusals = s.registry.NewCounter(FollowsRefusalsSeries, "Followers page requests refused unavailable, by reason: rate, in_flight or bad_value.")
 	for _, reason := range []string{"rate", "in_flight", "bad_value"} {
@@ -40,42 +41,31 @@ func (s *Service) initFollows() {
 	}
 }
 
-func (s *Service) admitFollows(forms []string) (string, string) {
-	// The old and project spellings share one in-flight allowance.
-	keyForms := contracts.TopicForms(forms[0])
-	slices.Sort(keyForms)
-	key := strings.Join(keyForms, "\n")
+func (s *Service) admitFollows(request listenerwire.CatchupDispatchFollowsRequest) (release func(), refusal *listenerwire.CatchupRefusal) {
+	topic, _ := contracts.TopicOfForms(request.Forms)
 	f := &s.follows
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.active[key] {
-		return key, "in_flight"
+	reason := ""
+	if f.active[topic] {
+		reason = "in_flight"
+	} else if _, taken := f.limiter.TakeAt("", f.now()); !taken {
+		reason = "rate"
 	}
-	now := f.clock()
-	rate := float64(s.settings.FollowsRate)
-	f.tokens = min(rate, f.tokens+float64(now-f.at)/float64(time.Second)*rate)
-	f.at = now
-	if f.tokens < 1 {
-		return key, "rate"
+	if reason != "" {
+		f.refusals.Inc([2]string{"reason", reason})
+		return nil, unavailableRefusal()
 	}
-	f.tokens--
-	f.active[key] = true
-	return key, ""
+	f.active[topic] = true
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.active, topic)
+	}, nil
 }
 
 func (s *Service) serveDispatchFollows(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDispatchFollowsRequest) (listenerwire.CatchupDispatchFollowsAnswer, bool) {
 	answer := listenerwire.CatchupDispatchFollowsAnswer{RequestID: request.RequestID}
-	key, reason := s.admitFollows(request.Forms)
-	if reason != "" {
-		s.follows.refusals.Inc([2]string{"reason", reason})
-		answer.Refusal = unavailableRefusal()
-		return answer, true
-	}
-	defer func() {
-		s.follows.mu.Lock()
-		delete(s.follows.active, key)
-		s.follows.mu.Unlock()
-	}()
 	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
 	defer cancel()
 	conn, err := s.pinned()
@@ -89,12 +79,50 @@ func (s *Service) serveDispatchFollows(ctx context.Context, req *bus.ServiceRequ
 	return answer, true
 }
 
+const followsReadsInFlight = 32
+
 type followsCandidate struct {
 	sid, cid string
 	topics   map[string]string
 }
 
 func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, request listenerwire.CatchupDispatchFollowsRequest) (*listenerwire.CatchupDispatchFollowsPage, error) {
+	readAll := func(count int, read func(context.Context, int) error) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var (
+			wg     sync.WaitGroup
+			once   sync.Once
+			failed error
+		)
+		slots := make(chan struct{}, followsReadsInFlight)
+	start:
+		for i := range count {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				break start
+			}
+			if ctx.Err() != nil {
+				<-slots
+				break
+			}
+			wg.Go(func() {
+				defer func() { <-slots }()
+				if err := read(ctx, i); err != nil {
+					once.Do(func() {
+						failed = err
+						cancel()
+					})
+				}
+			})
+		}
+		wg.Wait()
+		if failed != nil {
+			return failed
+		}
+		return ctx.Err()
+	}
 	filters := map[string]string{}
 	for _, form := range request.Forms {
 		for at := strings.IndexByte(form, '.'); at >= 0; {
@@ -119,6 +147,7 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 	}
 	filters[keyPrefix()+listenerwire.CatchupPatternIndexKeyToken+".>"] = ""
 	candidates := map[string]*followsCandidate{}
+	var ordered []*followsCandidate
 	for filter, topic := range filters {
 		list := func() (bus.StreamStatus, error) { return conn.StreamStatus(ctx, contextRecordsStream, filter) }
 		var listing bus.StreamStatus
@@ -131,14 +160,23 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 		if err != nil {
 			return nil, fmt.Errorf("list %s: %w", filter, err)
 		}
+		subjects := make([]string, 0, len(listing.Subjects))
 		for subject := range listing.Subjects {
-			msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissEnumeration)
-			if err != nil {
-				return nil, err
-			}
-			if read != keyFound {
+			subjects = append(subjects, subject)
+		}
+		reads := make([]keyHeld, len(subjects))
+		if err := readAll(len(subjects), func(ctx context.Context, i int) error {
+			msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subjects[i], ReadMissEnumeration)
+			reads[i] = keyHeld{msg: msg, held: read == keyFound}
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		for i, subject := range subjects {
+			if !reads[i].held {
 				continue
 			}
+			msg := reads[i].msg
 			key := strings.TrimPrefix(subject, keyPrefix())
 			var sid, cid, matched string
 			if topic == "" {
@@ -166,18 +204,30 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 			if candidate == nil {
 				candidate = &followsCandidate{sid: sid, cid: cid, topics: map[string]string{}}
 				candidates[ckey] = candidate
+				ordered = append(ordered, candidate)
 			}
 			digest, _ := native.TopicDigest(matched)
 			candidate.topics[digest] = matched
 		}
 	}
-	sessions := map[string]map[string]bool{}
-	for _, candidate := range candidates {
+	heads := make([]head, len(ordered))
+	if err := readAll(len(ordered), func(ctx context.Context, i int) error {
+		candidate := ordered[i]
 		h, follows, err := s.followingHead(ctx, conn, candidate.sid, candidate.cid)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if !follows {
+		if follows {
+			heads[i] = h
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	sessions := map[string]map[string]bool{}
+	for i, candidate := range ordered {
+		h := heads[i]
+		if h.value == nil {
 			continue
 		}
 		for digest, topic := range candidate.topics {
@@ -236,12 +286,18 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 		if h.value == nil {
 			return h, false, nil
 		}
-		epoch, err := s.currentHeadEpoch(ctx, conn)
-		if err != nil {
-			return head{}, false, err
+		h.decodedValue = h.value
+		var opening evidenceOpening
+		opening.read(ctx, conn)
+		if opening.failure != nil {
+			return head{}, false, opening.failure
 		}
+		if opening.epochErr != nil {
+			return head{}, false, opening.epochErr
+		}
+		epoch := opening.epoch
 		_, subject, _ := headSubjects(sid, cid)
-		landed, _, err := s.headLanded(ctx, conn, h, subject, epoch)
+		landed, proof, err := s.headLanded(ctx, conn, h, subject, epoch)
 		if err != nil {
 			return head{}, false, err
 		}
@@ -262,7 +318,8 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 			}
 			return head{}, false, err
 		}
-		c, stale, err := s.classifyHead(ctx, conn, h, s.now(), "")
+		opening.landed = &proof
+		c, stale, err := s.classifyHeadWithOpening(ctx, conn, h, s.now(), "", &opening)
 		if err != nil {
 			return head{}, false, err
 		}
@@ -278,12 +335,7 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 		if !c.class.Confirms() {
 			return h, true, nil
 		}
-		var witnessed head
-		if h.confirmed() {
-			witnessed, err = s.writeWitness(ctx, conn, h, c.class.Pair)
-		} else {
-			witnessed, err = s.confirmAt(ctx, conn, h, c.class.Pair)
-		}
+		witnessed, err := s.settleClassified(ctx, conn, c)
 		if errors.Is(err, errHeadMoved) {
 			continue
 		}

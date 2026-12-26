@@ -3,6 +3,8 @@
 package catchup_test
 
 import (
+	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// missStoreReads answers each stream message get on replica a's storage connection that miss
-// chooses with "no message", as a load error or a leader that lost its quorum answers, until the
-// test ends; it counts those it answered.
 func missStoreReads(t *testing.T, a *replica, miss func(bus.StreamRead) bool) *atomic.Int64 {
 	t.Helper()
 	missed := &atomic.Int64{}
@@ -30,50 +29,6 @@ func missStoreReads(t *testing.T, a *replica, miss func(bus.StreamRead) bool) *a
 	return missed
 }
 
-// subjectMisses chooses the reads of subject in the context records' stream that answer "no
-// message": each read from a sequence above after, and, with newest, the read of the subject's
-// newest message (sequence 0), which scanEnded makes once a read from a sequence answered none.
-// With newest, it fails t at the test's end unless that newest read was made and missed, so a case
-// cannot pass without driving the bounded re-read.
-func subjectMisses(t *testing.T, subject string, after uint64, newest bool) func(bus.StreamRead) bool {
-	t.Helper()
-	newestMissed := &atomic.Int64{}
-	if newest {
-		t.Cleanup(func() {
-			if newestMissed.Load() == 0 {
-				t.Errorf("no read of %s took its newest message, so the case drove no bounded re-read", subject)
-			}
-		})
-	}
-	return func(read bus.StreamRead) bool {
-		if read.Stream != catchuptest.ContextRecordsStream || read.Subject != subject {
-			return false
-		}
-		if read.Seq == 0 {
-			if newest {
-				newestMissed.Add(1)
-			}
-			return newest
-		}
-		return read.Seq > after
-	}
-}
-
-// eachMiss runs run once with reads past the bound missed alone, and once with the bounded re-read,
-// the subject's newest message, missed too.
-func eachMiss(t *testing.T, run func(t *testing.T, newest bool)) {
-	t.Helper()
-	for _, newest := range []bool{false, true} {
-		name := "past the bound"
-		if newest {
-			name = "newest read too"
-		}
-		t.Run(name, func(t *testing.T) { run(t, newest) })
-	}
-}
-
-// collectableRetirement registers the context of index 0 of rigSession following alphaTopic and
-// retires it, and answers the context and its landed retirement.
 func collectableRetirement(t *testing.T, r *rig) (*contextClient, catchuptest.StoredHead) {
 	t.Helper()
 	c := r.contextOf(1, rigSession, 0)
@@ -82,103 +37,177 @@ func collectableRetirement(t *testing.T, r *rig) (*contextClient, catchuptest.St
 	return c, landedHead(t, r, c)
 }
 
-// leftWhole fails t unless what left c's context as h holds it: the head key at h's revision, and its
-// authority part and topic text holding their values.
 func leftWhole(t *testing.T, r *rig, c *contextClient, h catchuptest.StoredHead, what string) {
 	t.Helper()
 	if got := r.writer.Head(c.sid, c.ctx); got.Revision != h.Revision || got.Marker {
-		t.Fatalf("%s wrote the head key of %s: %+v, want the retirement at %d", what, c.ctx, got, h.Revision)
+		t.Fatalf("%s changed the head from %d to %+v", what, h.Revision, got)
 	}
+	headKeysPresent(t, r, c.sid, c.ctx)
+}
+
+func collectedRetirement(t *testing.T, r *rig, c *contextClient, ttl string) {
+	t.Helper()
 	authority, err := native.ContextAuthorityKey(c.sid, c.ctx, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	collectionPresent(t, r, authority)
-	collectionPresent(t, r, collectionTopic(t, c.ctx, alphaTopic))
+	collectionDeleted(t, r, authority, ttl)
+	collectionDeleted(t, r, collectionTopic(t, c.ctx, alphaTopic), ttl)
+	if h := r.writer.Head(c.sid, c.ctx); !h.Marker && (h.Value == nil || h.Value.Collect == nil) {
+		t.Fatalf("the collected retirement holds %+v, want its collection record or a marker", h)
+	}
 }
 
-// The scan of a collection pass reads the whole bucket forward. A read that answers "no message"
-// below the bucket's last sequence proves no key absent past it: the pass ends there and writes
-// nothing, though the retired context it met before the miss is due. That holds when the scan's
-// bounded re-read, the bucket's newest message, answers "no message" too: only the bucket's subject
-// listing could then end the scan, and it lists the keys.
-func TestACollectionScanWhoseReadAnswersNoMessageBelowTheBucketsLastWritesNothing(t *testing.T) {
-	eachMiss(t, func(t *testing.T, newest bool) {
-		r := newRig(t, rigConfig{})
-		clock := &collectionClock{}
-		a := r.start("a", 0, replicaConfig{now: clock.now})
-		c, h := collectableRetirement(t, r)
-		clock.advance(73 * time.Hour)
-		bucket := "$KV." + native.ContextRecordsBucket + ".>"
-		missed := missStoreReads(t, a, subjectMisses(t, bucket, h.Revision, newest))
-		err := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Pass(testnats.Context(t))
-		if missed.Load() == 0 {
-			t.Fatalf("the pass, which answered %v, read nothing of the bucket past the retirement at %d", err, h.Revision)
-		}
-		leftWhole(t, r, c, h, "the pass whose scan read no message below the bucket's last sequence")
-		if err == nil {
-			t.Fatal("the pass whose scan read no message below the bucket's last sequence answered no error")
-		}
+func TestACollectionScanWhoseReadAnswersNoMessageEndsThereAndCollectsWhatItMet(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	c, h := collectableRetirement(t, r)
+	collectionPass(t, passCollector(a))
+	past := r.contextOf(1, rigSession, 1)
+	past.registered(betaTopic)
+	past.retired()
+	pastHead := landedHead(t, r, past)
+	clock.advance(73 * time.Hour)
+	filter := "$KV." + native.ContextRecordsBucket + ".>"
+	missed := missStoreReads(t, a, func(read bus.StreamRead) bool {
+		return read.Stream == catchuptest.ContextRecordsStream && read.Subject == filter && read.Seq > h.Revision
 	})
-}
-
-// Past the keys older than the refresh age, the scan reads the bucket's heads forward. A read of the
-// heads that answers "no message" below a head the bucket holds proves no head absent: the pass
-// ends there and writes nothing, though the retired context it met before is due. That holds when
-// the read of the newest head answers "no message" too: only the subject listing of the heads could
-// then end the scan, and it lists them.
-func TestACollectionScanWhoseHeadsReadAnswersNoMessageWritesNothing(t *testing.T) {
-	eachMiss(t, func(t *testing.T, newest bool) {
-		const refreshAge, deleteAge = time.Second, 4 * time.Second
-		r := newRig(t, rigConfig{})
-		clock := &collectionClock{}
-		a := r.start("a", 0, replicaConfig{now: clock.now})
-		c, h := collectableRetirement(t, r)
-		untilWallClock(t, time.Now().Add(deleteAge))
-		young := time.Now()
-		r.contextOf(1, rigSession, 1).registered(betaTopic)
-		// The pass's clock stands at the moment before the second registration, so its keys are
-		// younger than the refresh age and the first context's are older than the deletion age.
-		clock.offset.Store(int64(young.Sub(time.Now())))
-		heads := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*"
-		missed := missStoreReads(t, a, subjectMisses(t, heads, 0, newest))
-		err := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: refreshAge, Delete: deleteAge}).Pass(testnats.Context(t))
-		if missed.Load() == 0 {
-			t.Fatalf("the pass, which answered %v, read none of the bucket's heads", err)
-		}
-		leftWhole(t, r, c, h, "the pass whose scan of the heads read no message")
-		if err == nil {
-			t.Fatal("the pass whose scan of the heads read no message answered no error")
-		}
-	})
-}
-
-// A pass reads each context it met forward by the filter of the context's keys. A read that answers
-// "no message" while the context holds a key proves no key absent: the pass leaves the context and
-// writes nothing to it, rather than taking it as holding no key and writing its collection record.
-// That holds when the read of the context's newest key answers "no message" too: only the subject
-// listing of the context's keys could then end the read, and it lists them. A pass logs a context it
-// cannot read and leaves it for the next pass, so its own answer names no error.
-func TestACollectionReadOfAContextsKeysThatAnswersNoMessageWritesNothing(t *testing.T) {
-	eachMiss(t, func(t *testing.T, newest bool) {
-		r := newRig(t, rigConfig{})
-		clock := &collectionClock{}
-		a := r.start("a", 0, replicaConfig{now: clock.now})
-		c, h := collectableRetirement(t, r)
-		clock.advance(73 * time.Hour)
-		ckey, err := native.ContextCkey(c.sid, c.ctx)
+	listings, err := r.operator.SubscribeSync("$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listings.Unsubscribe() })
+	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	_, persisting := keyMisses(t, a.service)
+	collectionPass(t, passCollector(a))
+	if _, now := keyMisses(t, a.service); missed.Load() != 2 || now-persisting != 1 {
+		t.Fatalf("the bucket scan missed %d times and counted %d persisting misses, want one end after two reads, counted once", missed.Load(), now-persisting)
+	}
+	collectedRetirement(t, r, c, "72h")
+	leftWhole(t, r, past, pastHead, "the pass whose scan ended before the context")
+	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		msg, err := listings.NextMsg(10 * time.Millisecond)
 		if err != nil {
-			t.Fatal(err)
+			break
 		}
-		keys := "$KV." + native.ContextRecordsBucket + "." + ckey + ".>"
-		missed := missStoreReads(t, a, subjectMisses(t, keys, 0, newest))
-		err = catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Pass(testnats.Context(t))
-		if missed.Load() == 0 {
-			t.Fatalf("the pass, which answered %v, read none of the context's keys", err)
+		if strings.Contains(string(msg.Data), `"subjects_filter":"`+filter+`"`) {
+			t.Fatalf("the scan took a listing of %s after its miss", filter)
 		}
-		leftWhole(t, r, c, h, "the pass whose read of the context's keys read no message")
-		if err != nil {
-			t.Fatalf("the pass that left a context it could not read answered %v, want no error: it leaves the context for the next pass", err)
+	}
+}
+
+func TestACollectionScanWhoseHeadsReadAnswersNoMessageEndsThereAndCollectsWhatItMet(t *testing.T) {
+	const refreshAge, deleteAge = time.Second, 2 * time.Second
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	c, _ := collectableRetirement(t, r)
+	untilWallClock(t, time.Now().Add(deleteAge))
+	young := r.contextOf(1, rigSession, 1)
+	young.registered(betaTopic)
+	youngHead := landedHead(t, r, young)
+	filter := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*"
+	missed := missStoreReads(t, a, func(read bus.StreamRead) bool {
+		return read.Stream == catchuptest.ContextRecordsStream && read.Subject == filter && read.Seq != 0
+	})
+	_, persisting := keyMisses(t, a.service)
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{Refresh: refreshAge, Delete: deleteAge}))
+	if _, now := keyMisses(t, a.service); missed.Load() != 2 || now-persisting != 1 {
+		t.Fatalf("the heads scan missed %d times and counted %d persisting misses, want one end after two reads, counted once", missed.Load(), now-persisting)
+	}
+	collectedRetirement(t, r, c, "72h")
+	if h := r.writer.Head(young.sid, young.ctx); h.Marker || h.Revision != youngHead.Revision {
+		t.Fatalf("the young context's head changed: %+v, want %d", h, youngHead.Revision)
+	}
+	headKeysPresent(t, r, young.sid, young.ctx)
+}
+
+func TestACollectionReadOfAContextsKeysThatAnswersNoMessageDeletesNoKeyAndKeepsTheHead(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	c, _ := collectableRetirement(t, r)
+	clock.advance(73 * time.Hour)
+	ckey, err := native.ContextCkey(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := "$KV." + native.ContextRecordsBucket + "." + ckey + ".>"
+	var missed atomic.Int64
+	restore := catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == catchuptest.ContextRecordsStream && read.Subject == filter && read.Seq != 0 {
+			missed.Add(1)
+			return bus.SubjectMessage{}, noMessage
+		}
+		return leader()
+	})
+	t.Cleanup(restore)
+	collectionPass(t, passCollector(a))
+	if missed.Load() == 0 {
+		t.Fatal("the context's key scan did not meet the miss")
+	}
+	headKeysPresent(t, r, c.sid, c.ctx)
+	if h := r.writer.Head(c.sid, c.ctx); h.Marker {
+		t.Fatalf("a missed key scan deleted the head: %+v", h)
+	}
+	restore()
+	collectionPass(t, passCollector(a))
+	collectedRetirement(t, r, c, "72h")
+	headMarked(t, r, c.ctx)
+}
+
+func TestNoReadEndsOnAListingAlone(t *testing.T) {
+	const headBeforeSession = "ses_listing_head_before"
+	shared := newRig(t, rigConfig{sessions: []string{headBeforeSession}})
+	t.Run("enumeration", func(t *testing.T) {
+		r := shared.on(t)
+		var armed atomic.Bool
+		var listings atomic.Int64
+		a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
+			HeadsListing: func(_ context.Context, _ string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error) {
+				status, err := list()
+				if armed.Load() {
+					listings.Add(1)
+					status.Subjects = nil
+					status.LastSequence = 0
+				}
+				return status, err
+			},
+		}})
+		c := r.contextOf(1, rigSession, 0)
+		c.registered(alphaTopic)
+		anchor := r.writer.Head(c.sid, c.ctx).Revision
+		armed.Store(true)
+		if err := catchup.SessionContextsForTest(testnats.Context(t), a.service, c.sid, anchor); err == nil {
+			t.Fatal("the empty listing below the anchor ended the enumeration")
+		}
+		if listings.Load() != 2 {
+			t.Errorf("the enumeration read %d listings, want two below its anchor", listings.Load())
 		}
 	})
+	t.Run("head_before", func(t *testing.T) {
+		r := shared.on(t)
+		a := r.start("a", 0, replicaConfig{})
+		c := r.contextOf(1, headBeforeSession, 0)
+		c.registered(alphaTopic)
+		seq := r.writer.Notification("notifications.github.acme.collection.bound", []byte("bound"))
+		missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
+			return read.Stream == bus.Stream && read.Subject == c.contextSubject()
+		})
+		if _, err := catchup.HeadBeforeForTest(testnats.Context(t), a.service, c.sid, c.ctx, seq); err == nil {
+			t.Fatal("headBefore accepted a miss below the stream's first-sequence bound")
+		}
+		if missed.Load() == 0 {
+			t.Fatal("headBefore made no history read")
+		}
+	})
+	t.Run("bucket_scan", TestACollectionScanWhoseReadAnswersNoMessageEndsThereAndCollectsWhatItMet)
+	t.Run("heads_scan", TestACollectionScanWhoseHeadsReadAnswersNoMessageEndsThereAndCollectsWhatItMet)
+	t.Run("collection_keys", TestACollectionReadOfAContextsKeysThatAnswersNoMessageDeletesNoKeyAndKeepsTheHead)
 }

@@ -50,8 +50,9 @@ An outside reader of `database_url` from `databaseCredentialsSecretArn` must put
 On the tailnet, the sidecar keeps its node's state on an EFS file system of its own and joins once
 as a node that outlives its task, and the service runs one task at a time (maximum 100%, minimum
 healthy 0%), so a deploy never starts a second node that would take a suffixed name and leave
-`tailnet.dnsName` serving nothing. Dispatch is down for the length of a task replacement. The
-tailnet needs the component's own network, since a mount target goes in each subnet.
+`tailnet.dnsName` serving nothing. Dispatch is down for the length of a task replacement.
+The file system has a mount target in each subnet, on the component's own network or on the one `vpcId` and `subnetIds` name.
+See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 
 ### Inputs
 
@@ -74,7 +75,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
 | `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these. These principals administer the master key when the component makes one, the master-secret policy, and the alarm-topic key when made. Deployers must match the principal running `pulumi up` and `pulumi refresh`; administrators without deployers are refused. If neither is set, the applying identity alone administers those keys and the master-secret policy; see [Safe defaults](aws-nats-and-webhooks.md#safe-defaults) before applying from more than one identity. |
 | `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
-| `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them, and `tailnet` needs them unset |
+| `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` need a named network. `tailnet` takes either network. See [subnet list inputs](aws-nats-and-webhooks.md#inputs-that-take-an-output). |
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
 | `clusterArn` | `<N>-cluster` | the ECS cluster |
 | `ecsExec` | `false` | Enable ECS Exec and its task-role channel policy. |
@@ -92,7 +93,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `signIn` | none | `{userPoolId, identityProviderName, issuer, group, clientName?, managedLoginBranding?}`: people's sign-in through a Cognito app client the component makes; without it Dispatch signs nobody in |
 | `signInClientSecretArn` | a secret holding the client's secret | with `signIn` only |
 | `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
-| `eventStore` | none: Dispatch runs without the event store | `{url, schemaUser, schemaPasswordSecretArn}`: the event store Dispatch applies the event schema to, from `envoy-infra:aws:EventStore`'s `httpUrl`, `schemaUser` and `schemaPasswordSecretArn` ([The event store](#the-event-store)) |
+| `eventStore` | none: Dispatch runs without the event store | `{url, schemaUser, schemaPasswordSecretArn}`, required, and the optional pair `{readUser, readPasswordSecretArn}`: the event store Dispatch applies the event schema to and reads its views from, from `envoy-infra:aws:EventStore`'s `httpUrl`, `schemaUser`, `schemaPasswordSecretArn`, `dispatchReaderUser` and `dispatchReaderPasswordSecretArn` ([The event store](#the-event-store)) |
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
 | `alarmTopicEncryption` | `key` | without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, administered by `secretAdministrators` and `secretDeployers` (the applying identity when neither is set), protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
 | `runningTaskAlarm` | `true` | On a tailnet with `startService`, `<N>-no-running-task` pages after three whole one-minute periods lack a task's CPU sample; a three- to four-minute outage can pass unpaged. `false` keeps the earlier alarms. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
@@ -123,12 +124,18 @@ With `eventStore`, Dispatch's container gets `DISPATCH_CLICKHOUSE_URL` (`url`) a
 `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from `schemaPasswordSecretArn`, which the execution role
 reads. Dispatch applies the event schema in the background once its own migrations have run, and
 tries again every 5 minutes until the store answers, so it starts and serves whether the store
-does or not. It reaches the store's port 8123 through a `peers` entry naming the store's group
-(the store's `securityGroupId` output, port 8123), so the store needs Dispatch on a named network,
-with `listener`: a Dispatch on `tailnet` makes its own VPC, which the store's instance is not in.
-Once they resolve, a `url` that Dispatch's start refuses (not `http` or `https` with a host, or
-holding a user name, a password, a query or a fragment) is refused, and so is a `schemaUser` that
-is blank or holds whitespace or a control character, which no login of the store holds.
+does or not. The read login is an optional pair: with `readUser` and `readPasswordSecretArn`, the
+container also gets `DISPATCH_CLICKHOUSE_READ_USER`, ECS injects
+`DISPATCH_CLICKHOUSE_READ_PASSWORD` from the secret, which the execution role also reads, and
+Dispatch reads the store's views as that user for the Legion board and each project's Delivery and
+Pipeline pages. Without the pair, as with the three-field `eventStore` of envoy-infra v17.3.0, or
+without `eventStore`, those pages say `telemetry not configured` where their numbers would be. It
+reaches the store's port 8123 through a `peers` entry naming the store's group (the store's
+`securityGroupId` output, port 8123), so the store needs Dispatch on a named network. Once they
+resolve, a `url` that Dispatch's start refuses (not `http` or `https` with a host, or holding a
+user name, a password, a query or a fragment) is refused, and so is a `schemaUser` or a given
+`readUser` that is blank or holds whitespace or a control character, which no login of the store
+holds: Dispatch refuses a blank schema user, and with a blank read user it would read nothing.
 
 ### Outputs
 
@@ -156,9 +163,8 @@ Before it registers anything, each naming its input: `listener` and `tailnet` to
 `databaseMasterSecretProtection`; a `databaseTls` other than `verify` or `require`, or a
 `databaseMasterSecretProtection` other than `key-and-policy`, `policy` or `none`; an `image` not by
 digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or `subnetIds` alone;
-`listener`, `existingDatabaseServer` or `peers` without `vpcId` and `subnetIds`, since each names a
-group in your VPC; `tailnet` with them, since its node state's file system needs the component's
-own subnets; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
+an empty `subnetIds` list; a whole subnet list not known in preview; `listener`, `existingDatabaseServer`
+or `peers` without the named network; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
 shape; `privateDns` without `listener`; `signInClientSecretArn` without `signIn`; an empty
 `signIn.group`; a `broker.url` not on https; a peer key that is not lowercase letters, digits and
 hyphens starting with a letter or digit, or that is repeated, `database` or `https` (the task's own
@@ -169,8 +175,9 @@ password the bootstrap would replace; `secretAdministrators` without `secretDepl
 `alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; a capacity range
 Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
 bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
-input the Envoy components refuse for roles and tags, and any value holding an nkey seed; and an
-`eventStore` missing any of its three fields.
+input the Envoy components refuse for roles and tags, and any value holding an nkey seed; an
+`eventStore` missing any of its three required fields; and one half of its read login without the
+other, such as `eventStore.readPasswordSecretArn is required with eventStore.readUser`.
 
 ### The login
 

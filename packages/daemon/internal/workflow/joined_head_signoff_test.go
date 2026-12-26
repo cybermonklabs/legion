@@ -40,6 +40,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{string(tc.first), "acceptance:owner"}, agents: []claim.Agent{tc.agent, "owner"},
 					needs: []string{"a"}, state: record.TaskWaiting})
+			ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "b", tc.agent)
 			if tc.pull == "" {
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {
 					return record.NewStore().DeletePullRequest(t.Context(), tx, f.pulls["b"].Repo, f.pulls["b"].Number)
@@ -51,10 +52,15 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				mustTake(t, "a person's merge of A's pull request into main", applyFactsRaw(t, f.pool, f.engine)("merged-a", intake.PullRequestMerged{
 					Repo: pullA.Repo, Number: pullA.Number, HeadSHA: "head-a", MergeSHA: "merge-a", Base: "main", MergedAt: stepClock.Add(time.Hour)}))
 			}
-			joinsEndAll(t, f.pool, f.engine)
-			joined := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
-			if joined.JoinedHead == "" || joined.JoinedHead == forward || joined.JoinedInputs["a"] != "head-a" {
-				t.Fatalf("B's join wrote joined head %q and inputs %v; want a head other than %q, and A at head-a", joined.JoinedHead, joined.JoinedInputs, forward)
+			const originalHead = "head-b"
+			started := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
+			if started.JoinedHead != "" || started.JoinedInputs["a"] != "head-a" {
+				t.Fatalf("B's start saved %q and %v; want no constructed head and A at head-a", started.JoinedHead, started.JoinedInputs)
+			}
+			if tc.pull == "" {
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					return record.NewStore().SetJoinedHeads(t.Context(), tx, f.issue.Key, 1, "b", originalHead, started.JoinedInputs)
+				})
 			}
 			if tc.pull == "forward" {
 				pull := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
@@ -66,11 +72,15 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			done.Commit, done.HandoffRecord = "", "b-"+string(tc.first)
 			switch tc.first {
 			case claim.RoleTester:
-				done.Verdict, done.Commit = "pass", joined.JoinedHead
+				done.Verdict, done.Commit = "pass", originalHead
 			case claim.RoleReviewer:
-				done.Commit = joined.JoinedHead
+				done.Commit = originalHead
 			}
 			done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", tc.first).Entry.Entry
+			if done.Commit != "" {
+				done.AttestationRead = &intake.AttestationRead{Task: "b", Position: 1, Entry: done.Entry, Attempt: started.JoinAttempt,
+					Head: done.Commit, Inputs: map[string]string{"a": "head-a"}}
+			}
 			mustTake(t, "B's "+string(tc.first)+" step", completeRaw(t, f.pool, f.engine, "b-"+string(tc.first), done))
 			if tc.first == claim.RoleReviewer {
 				approvedAt(t, f, "b", "a", forward)
@@ -102,11 +112,11 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			}
 			want := tc.named
 			if want == "" {
-				want = joined.JoinedHead
+				want = originalHead
 			}
 			if after.PassedHead != want || after.JoinedHead != want || after.JoinedInputs["a"] != "head-a" {
 				t.Fatalf("the sign-off wrote B's passed head %q and joined head %q beside inputs %v; want %q for both (named %q, joined %q), beside A at head-a",
-					after.PassedHead, after.JoinedHead, after.JoinedInputs, want, tc.named, joined.JoinedHead)
+					after.PassedHead, after.JoinedHead, after.JoinedInputs, want, tc.named, originalHead)
 			}
 		})
 	}

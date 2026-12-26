@@ -5,9 +5,11 @@ body: |-
   sequence, its own subject's or the one it names, with no `Nats-Msg-Id` and no retry. A refused
   expectation is `bus.ErrBatchConflict`; a write still in flight on an expected subject, or the
   stream's limit of open batches, is `bus.ErrBatchBusy`; a bucket at its byte limit is
-  `bus.ErrBucketFull`. A client holds at most two batches open at once and queues the rest, and a
-  batch that ends before its commit stores nothing. The catch-up test rig lets
-  `KV_envoy_context_records` take atomic batches.
+  `bus.ErrBucketFull`. A client holds at most two batches open at once and queues the rest; a batch
+  whose commit went unanswered or unsent keeps its place for 10 seconds after it returns, as the
+  stream holds it open that long, and `bus.Client.ShareOpenBatches` lets a replica's next pinned
+  client share those places. A batch that ends before its commit stores nothing. The catch-up test
+  rig lets `KV_envoy_context_records` take atomic batches.
 time: 2026-12-22T07:30:00Z
 custom:
   Issue: INFRA-8632

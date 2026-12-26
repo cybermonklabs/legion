@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -83,12 +85,28 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 		},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
-			queued := queuedBy(t, writer.write)
+			queued := slices.DeleteFunc(queuedBy(t, writer.write), boundsTheAppend)
 			if len(queued) != 4 {
-				t.Fatalf("the writer queued %d statements, want the supertag check, the node write's two and the append", len(queued))
+				t.Fatalf("the writer queued %d statements besides the append's bound, want the supertag check, the node write's two and the append", len(queued))
 			}
 			nodeWrite, appended := queued[:3], queued[3]
-			explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the append", nodeWrite, appended)
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainAfter(t, ctx, pool, nodeWrite, appended, mode, "json")
+				forbidden, _ := explaintest.UnprobedReads(t, keys, plan, storeKeys)
+				if len(forbidden) != 0 {
+					t.Errorf("the append under %s reads its batch or store outside the index probes: %v", mode, forbidden)
+				}
+				var reads float64
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Relation == "graph_nodes" && node.Alias != "graph_nodes" {
+						reads += node.Loops
+					}
+				}
+				if reads != float64(len(nodes)) {
+					t.Errorf("the append under %s read the previous cause %.0f times for %d nodes, want one read per node excluding the update target",
+						mode, reads, len(nodes))
+				}
+			}
 			mark := explaintest.Parameter(t, appended.SQL, appendMark)
 			sentinel := explaintest.Parameter(t, appended.SQL, appendSentinel)
 			for _, control := range writer.controls {
@@ -146,7 +164,7 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 
 func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `analyze graph_nodes, graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_nodes, graph_tuples`); err != nil {
 		t.Fatalf("analyze the store's tables: %v", err)
 	}
 }

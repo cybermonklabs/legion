@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Catch-up parses its read bound with the shared service settings parser while
+  preserving the production and test-build limits.
+time: 2026-12-26T12:33:00Z
+custom:
+    Issue: INFRA-8632

@@ -483,6 +483,9 @@ func manifestFields(m native.ContextManifest) map[string]any {
 		topics[i] = map[string]any{"t": topic.Digest, "f": topic.Follows}
 	}
 	fields := map[string]any{"change": m.Change, "kind": m.Kind, "topics": topics, "parts": float64(m.Parts)}
+	if m.ExpectsChange != nil {
+		fields["expects_change"] = *m.ExpectsChange
+	}
 	if m.Acknowledges != nil {
 		fields["acknowledges"] = bindingFields(*m.Acknowledges)
 	}
@@ -527,7 +530,7 @@ func TestContextChangeCodecVectors(t *testing.T) {
 	atLeast(t, "manifest refusals", len(vectors.ManifestRefused), 23)
 	atLeast(t, "part answers", len(vectors.PartAnswers), 2)
 	atLeast(t, "part answer refusals", len(vectors.PartAnswerRefused), 5)
-	atLeast(t, "refusal answers", len(vectors.Refusals), 9)
+	atLeast(t, "refusal answers", len(vectors.Refusals), 10)
 	atLeast(t, "refusal answer refusals", len(vectors.RefusalRefused), 7)
 
 	for _, row := range vectors.CommitAnswers {
@@ -600,7 +603,7 @@ func TestContextChangeCodecVectors(t *testing.T) {
 		}
 		words = append(words, a.Refused)
 	}
-	if want := []string{"too_many_topics", "too_many_contexts", "transfer_pending", "unavailable", "text_missing", "authority_missing", "authority_mismatch", "retired", "unknown"}; !slices.Equal(words, want) {
+	if want := []string{"too_many_topics", "too_many_contexts", "transfer_pending", "unavailable", "text_missing", "authority_missing", "authority_mismatch", "retired", "unknown", "registration_moved"}; !slices.Equal(words, want) {
 		t.Errorf("the refusal answers name %q, want each of %q", words, want)
 	}
 	notText := 0
@@ -886,7 +889,7 @@ func filledContextItems(bodyBytes int) []native.ContextPartItem {
 func TestContextChangeCodecSizes(t *testing.T) {
 	t.Parallel()
 	maxima := []int{native.ContextCommitAnswerMaxBytes, native.ContextBindingMaxBytes, native.ContextChallengeMaxBytes, native.ContextPartRequestMaxBytes, native.ContextManifestMaxBytes, native.ContextManifestMaxTopics, native.ContextPartAnswerMaxBytes, native.ContextRefusalMaxBytes}
-	if want := []int{293, 517, 632, 524288, 43144, 512, 81, 120}; !slices.Equal(maxima, want) {
+	if want := []int{293, 517, 632, 524288, 43196, 512, 81, 120}; !slices.Equal(maxima, want) {
 		t.Fatalf("the context operation's maxima are %v, want %v", maxima, want)
 	}
 	commit, err := native.EncodeContextCommitAnswer(native.ContextCommitAnswer{
@@ -907,14 +910,15 @@ func TestContextChangeCodecSizes(t *testing.T) {
 	}
 	largest := largestBinding()
 	manifest, err := native.EncodeContextManifest(native.ContextManifest{
-		Change:       contextChange,
-		Kind:         native.ContextChangeRegistration,
-		Topics:       contextManifestTopics(t, native.ContextManifestMaxTopics),
-		Parts:        native.JSONSequenceMax,
-		Acknowledges: &largest,
+		Change:        contextChange,
+		Kind:          native.ContextChangeRegistration,
+		Topics:        contextManifestTopics(t, native.ContextManifestMaxTopics),
+		Parts:         native.JSONSequenceMax,
+		ExpectsChange: new(contextChange),
+		Acknowledges:  &largest,
 	})
-	if err != nil || len(manifest) > native.ContextManifestMaxBytes || len(manifest) != 43_130 {
-		t.Errorf("the largest manifest is %d bytes (%v), want 43,130, at most %d", len(manifest), err, native.ContextManifestMaxBytes)
+	if err != nil || len(manifest) > native.ContextManifestMaxBytes || len(manifest) != 43_182 {
+		t.Errorf("the largest manifest is %d bytes (%v), want 43,182, at most %d", len(manifest), err, native.ContextManifestMaxBytes)
 	}
 	binding, err := native.EncodeContextBinding(largest)
 	if err != nil || len(binding) > native.ContextBindingMaxBytes || len(binding) != 509 {
@@ -976,5 +980,41 @@ func TestContextChangeCodecSizes(t *testing.T) {
 	}
 	if r, err := native.DecodeContextPartRequest(bytes.Repeat([]byte{1}, native.ContextPartRequestMaxBytes+1)); err == nil {
 		t.Errorf("a part request body a byte past its maximum decoded to %d items, want a refusal", len(r.Items))
+	}
+}
+
+func TestContextMaintenanceKeysUseTheirSharedVectors(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		Keys []struct {
+			SID           string `json:"sid"`
+			Ctx           string `json:"ctx"`
+			Hold          string `json:"hold"`
+			HoldSubject   string `json:"hold_subject"`
+			Budget        string `json:"budget"`
+			BudgetSubject string `json:"budget_subject"`
+		} `json:"maintenance_keys"`
+	}
+	readVectors(t, "context-records", &vectors)
+	if len(vectors.Keys) == 0 {
+		t.Fatal("no shared maintenance-key vectors")
+	}
+	for _, row := range vectors.Keys {
+		for _, check := range []struct {
+			build func(string, string) (string, error)
+			want  string
+		}{
+			{native.ContextHoldKey, row.Hold},
+			{native.ContextHoldKeySubject, row.HoldSubject},
+			{native.ContextBudgetKey, row.Budget},
+			{native.ContextBudgetKeySubject, row.BudgetSubject},
+		} {
+			if got, err := check.build(row.SID, row.Ctx); err != nil || got != check.want {
+				t.Errorf("maintenance key = %q, %v; want %q", got, err, check.want)
+			}
+			if _, err := check.build("invalid.session", row.Ctx); err == nil {
+				t.Error("maintenance key accepted a dotted session id")
+			}
+		}
 	}
 }

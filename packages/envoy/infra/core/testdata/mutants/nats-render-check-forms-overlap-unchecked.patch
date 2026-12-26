@@ -1,0 +1,15 @@
+# nats-render-check-forms-overlap-unchecked: the render's check passes a listed pair whose two flow-control forms share a subject.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/forms-share-a-subject
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -451,9 +451,6 @@
+ 		if d.Account != notifications || d.First == d.Second || !pairImport(d.First) || !pairImport(d.Second) {
+ 			refuse(clauseListing, d.Second, "a listing other than the context source's flow-control pair in %s", notifications)
+ 		}
+-		if natsgrant.SubjectsOverlap(d.FirstForm, d.SecondForm) {
+-			refuse(clauseFormsOverlap, d.Second, "its forms %s and %s share a subject", d.FirstForm, d.SecondForm)
+-		}
+ 		for _, form := range []string{d.FirstForm, d.SecondForm} {
+ 			if server.SubjectMatchesFilter(form, d.First) == server.SubjectMatchesFilter(form, d.Second) {
+ 				refuse(clauseFormPlacement, form, "the form lies under both or neither of the imports %s and %s", d.First, d.Second)

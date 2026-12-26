@@ -13,14 +13,14 @@ func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *rec
 	switch stop.Op {
 	case "tree_close":
 		return root != nil && root.LingersAt(stop.Linger)
-	case "suspend", "step_stop", "release", "issue_close":
+	case "end_session", "step_stop", "issue_close":
 		return id <= 0 || id >= lastStart
 	default:
 		return false
 	}
 }
 
-func actingStop(run record.RoleRun, root record.Issue) int64 {
+func ActingStop(run record.RoleRun, root record.Issue) int64 {
 	lastStart := lastStartRow(run)
 	var stop int64
 	for _, queued := range run.Queued {
@@ -39,7 +39,7 @@ func lastStartRow(run record.RoleRun) int64 {
 }
 
 func StartFor(run record.RoleRun, root record.Issue, generation uint64, current phase.Phase) bool {
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	if queuedStartActs(run, stop, current) {
 		return false
 	}
@@ -47,32 +47,27 @@ func StartFor(run record.RoleRun, root record.Issue, generation uint64, current 
 	if stop != 0 || held == nil || held.Tree != root.Key {
 		return true
 	}
-	holds := held.Pending != nil && held.Pending.StillWorked(generation, current, held.State)
-	return !slices.Contains(supervise.LiveStates(), held.State) && !(holds && held.State == supervise.StateLaunchUncertain)
+	return !slices.Contains(supervise.LiveStates(), held.State)
 }
 
 func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 	for _, queued := range run.Queued {
-		if startActs(queued, stop, current) {
+		if StartActs(queued, stop, current) {
 			return true
 		}
 	}
 	return false
 }
 
-func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
-	return StartsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
-}
-
-func StartsWork(request record.SuperviseRequest) bool {
-	return request.Op == "start" && !request.News
+func StartActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
+	return queued.Request.StartsWork() && queued.Request.Phase == current && queued.ID > stop
 }
 
 func OwedEntry(run record.RoleRun, root record.Issue, role claim.Role, entry int64) bool {
 	if GivenEntry(run, role) >= entry {
 		return false
 	}
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	for _, queued := range run.Queued {
 		if queued.Request.Op == "start" && queued.Request.Role == role && queued.Request.Entry >= entry && queued.ID > stop {
 			return false
@@ -86,13 +81,4 @@ func GivenEntry(run record.RoleRun, role claim.Role) int64 {
 		return 0
 	}
 	return run.Claim.GivenEntryOf(role)
-}
-
-func queuedStart(run record.RoleRun) bool {
-	for _, queued := range run.Queued {
-		if StartsWork(queued.Request) {
-			return true
-		}
-	}
-	return false
 }

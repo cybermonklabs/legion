@@ -1,8 +1,11 @@
 """The labels and tags of Docker image loaders that tests may use.
 
-IMAGE_TAGS ties a pulled image to the tag of its digest in .github/ci-images.yaml. The
-loader and the test that starts it use the same tag. A locally built loader is listed in
-BUILT_IMAGE_LOADERS; its tag is derived from its Bazel label.
+IMAGE_TAGS ties each pulled loader to a tag that contains the first eight hex digits of its
+oci.pull digest in MODULE.bazel. Update the tag and pull together. A locally built loader is
+listed in BUILT_IMAGE_LOADERS and its tag comes from its Bazel label.
+
+The loader and the test that starts it use the same tag. Docker tests in one job share an
+image store, so docker_refusal rejects a tag that names a loader the test did not declare.
 """
 
 IMAGE_TAGS = {

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -55,11 +56,12 @@ var malformed = map[string][]string{
 	catchup.MaxQueueAgeSetting:        {"", "300", "long", "999ms", pastEveryWindow},
 	catchup.ResponseThresholdSetting:  {"", "1800", "never", "999ms", "21m"},
 	catchup.PageBytesSetting:          {"", "0", "-1", "lots", "1e6"},
-	catchup.DrainLimitSetting:         {"", "30", "forever", "999ms"},
+	catchup.DrainLimitSetting:         {"", "30", "forever", "999ms", "44s"},
 	bus.SenderMessagesPerMinuteEnvVar: {"-1", "60001", "many", "1.5"},
 	bus.SenderMessageBurstEnvVar:      {"0", "-3", "burst"},
 	catchup.LandingWaitSetting:        {"", "0s", "-1s", "soon", pastEveryWindow},
-	catchup.DispatchHealthURLSetting:  {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", credentialHealthURL},
+	catchup.RequestTimeSetting:        {"", "0s", "-1s", "soon", "29s", "39s", "61s", pastEveryWindow},
+	catchup.DispatchHealthURLSetting:  {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", "http://:8766/healthz", "http://dispatch.internal.example:0/healthz", "http://dispatch.internal.example:65536/healthz", credentialHealthURL},
 	catchup.FollowsRateSetting:        {"0", "-1", "two"},
 }
 
@@ -165,7 +167,7 @@ func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 // it starts and is healthy once its stores exist.
 func TestAClockSkewSettingMovesNoBound(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	environ := func(threshold string) []string {
 		return catchuptest.Environ(t, cluster, "ENVOY_CATCHUP_CLOCK_SKEW=1m", catchup.MaxQueueAgeSetting+"=5m",
 			catchup.ReadBoundSetting+"=5m", catchup.ResponseThresholdSetting+"="+threshold)
@@ -282,4 +284,108 @@ func start(t *testing.T, environ map[string]string) (int, string) {
 	var stdout, stderr strings.Builder
 	code := run(ctx, nil, environList(environ), &stdout, &stderr)
 	return code, stderr.String()
+}
+
+func TestRequestTimeBoundsAreCheckedByTheReaderAndConstructor(t *testing.T) {
+	environ := validSettings(t)
+	values, err := catchup.ReadSettings(environList(environ))
+	if err != nil || values.RequestTime != 40*time.Second || values.DrainLimit != 45*time.Second {
+		t.Fatalf("default request_time = %s and drain limit = %s, %v, want 40s and 45s", values.RequestTime, values.DrainLimit, err)
+	}
+	for _, row := range []struct{ request, drain time.Duration }{
+		{40 * time.Second, 45 * time.Second},
+		{60 * time.Second, 65 * time.Second},
+	} {
+		environ[catchup.RequestTimeSetting] = row.request.String()
+		environ[catchup.DrainLimitSetting] = row.drain.String()
+		if _, err := catchup.ReadSettings(environList(environ)); err != nil {
+			t.Errorf("reader refused request_time %s beside drain limit %s: %v", row.request, row.drain, err)
+		}
+		valid := values
+		valid.RequestTime, valid.DrainLimit = row.request, row.drain
+		if _, err := catchup.New(serviceConfig(valid, nil)); err != nil {
+			t.Errorf("constructor refused request_time %s beside drain limit %s: %v", row.request, row.drain, err)
+		}
+	}
+	for _, row := range []struct{ request, landing, drain time.Duration }{
+		{61 * time.Second, 10 * time.Second, 66 * time.Second},
+		{39 * time.Second, 10 * time.Second, 45 * time.Second},
+		{29 * time.Second, 10 * time.Second, 45 * time.Second},
+		{40 * time.Second, 40 * time.Second, 45 * time.Second},
+		{39 * time.Second, 40 * time.Second, 45 * time.Second},
+	} {
+		environ[catchup.RequestTimeSetting] = row.request.String()
+		environ[catchup.LandingWaitSetting] = row.landing.String()
+		environ[catchup.DrainLimitSetting] = row.drain.String()
+		if _, err := catchup.ReadSettings(environList(environ)); err == nil || !strings.Contains(err.Error(), catchup.RequestTimeSetting) {
+			t.Errorf("reader took request_time %s beside landing_wait %s and drain limit %s: %v", row.request, row.landing, row.drain, err)
+		}
+		invalid := values
+		invalid.RequestTime, invalid.LandingWait, invalid.DrainLimit = row.request, row.landing, row.drain
+		if _, err := catchup.New(serviceConfig(invalid, nil)); err == nil || !strings.Contains(err.Error(), catchup.RequestTimeSetting) {
+			t.Errorf("constructor took request_time %s beside landing_wait %s and drain limit %s: %v", row.request, row.landing, row.drain, err)
+		}
+	}
+	namesBoth := func(err error) bool {
+		return strings.Contains(err.Error(), catchup.DrainLimitSetting) && strings.Contains(err.Error(), catchup.RequestTimeSetting)
+	}
+	for _, row := range []struct{ request, drain time.Duration }{
+		{40 * time.Second, 44 * time.Second},
+		{41 * time.Second, 45 * time.Second},
+		{60 * time.Second, 45 * time.Second},
+	} {
+		environ := validSettings(t)
+		environ[catchup.RequestTimeSetting] = row.request.String()
+		environ[catchup.DrainLimitSetting] = row.drain.String()
+		if _, err := catchup.ReadSettings(environList(environ)); err == nil || !namesBoth(err) {
+			t.Errorf("reader took drain limit %s beside request_time %s: %v, want a refusal naming %s and %s", row.drain, row.request, err, catchup.DrainLimitSetting, catchup.RequestTimeSetting)
+		}
+		invalid := values
+		invalid.RequestTime, invalid.DrainLimit = row.request, row.drain
+		if _, err := catchup.New(serviceConfig(invalid, nil)); err == nil || !namesBoth(err) {
+			t.Errorf("constructor took drain limit %s beside request_time %s: %v, want a refusal naming %s and %s", row.drain, row.request, err, catchup.DrainLimitSetting, catchup.RequestTimeSetting)
+		}
+	}
+}
+
+func TestTheProductionReadBoundRefusesTwentySecondsAndAcceptsTwentyOne(t *testing.T) {
+	plain := cmdtest.Build(t, name)
+	for _, value := range []string{"1s", "20s"} {
+		t.Run("refuses_"+value, func(t *testing.T) {
+			environ := validSettings(t)
+			environ[catchup.ReadBoundSetting] = value
+			environ[TestTimeDivisorEnv] = "100"
+			if code, logged := runProgram(t, plain, environList(environ)); code != 2 || !errorNames(t, logged, catchup.ReadBoundSetting) {
+				t.Fatalf("production read bound %s exited %d, logging:\n%s\nwant settings exit 2 naming %s", value, code, logged, catchup.ReadBoundSetting)
+			}
+		})
+	}
+	environ := validSettings(t)
+	delete(environ, catchup.HealthPortSetting)
+	environ[catchup.ReadBoundSetting] = "21s"
+	p := startProgram(t, plain, environList(environ))
+	if code, _ := p.health(t, "/healthz"); code != http.StatusOK {
+		t.Fatalf("production with read bound 21s answers /healthz %d, want 200", code)
+	}
+	p.signal(t, syscall.SIGTERM)
+	_, status := p.exited(t, "SIGTERM after accepting read bound 21s")
+	if status.ExitStatus() != 0 {
+		t.Fatalf("production with read bound 21s exited %v:\n%s", status, p.Output.String())
+	}
+}
+
+func TestTheNatsliveBuildKeepsTheOneSecondReadBound(t *testing.T) {
+	tagged := cmdtest.Build(t, name, "natslive")
+	environ := validSettings(t)
+	delete(environ, catchup.HealthPortSetting)
+	environ[catchup.ReadBoundSetting] = "1s"
+	p := startProgram(t, tagged, environList(environ))
+	if code, _ := p.health(t, "/healthz"); code != http.StatusOK {
+		t.Fatalf("natslive with read bound 1s answers /healthz %d, want 200", code)
+	}
+	p.signal(t, syscall.SIGTERM)
+	_, status := p.exited(t, "SIGTERM after accepting test read bound 1s")
+	if status.ExitStatus() != 0 {
+		t.Fatalf("natslive with read bound 1s exited %v:\n%s", status, p.Output.String())
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -143,7 +144,7 @@ func retiredOverUnresolved(t *testing.T, r *rig, c *contextClient) {
 // collection to delete, and a step 2 that collected would write.
 func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing.T) {
 	unknown := bindingWant{reason: native.ContextChallengeUnknown}
-	for _, row := range []struct {
+	rows := []struct {
 		name  string
 		build func(t *testing.T, r *rig, c *contextClient) bindingWant
 	}{
@@ -185,12 +186,18 @@ func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing
 			forgetContextKey(t, r, catchuptest.HeadKey(t, c.sid, c.ctx))
 			return unknown
 		}},
-	} {
+	}
+	var sessions []string
+	for i := range rows {
+		sessions = append(sessions, fmt.Sprintf("ses_challenge_%02d", i))
+	}
+	shared := newRig(t, rigConfig{sessions: sessions})
+	for i, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, rigConfig{})
+			r := shared.on(t)
 			clock := &collectionClock{}
 			r.start("a", 0, replicaConfig{now: clock.now})
-			c := r.contextOf(1, rigSession, 0)
+			c := r.contextOf(1, sessions[i], 0)
 			want := row.build(t, r, c)
 			if strings.HasPrefix(row.name, "(25g)") {
 				clock.advance(73 * time.Hour)
@@ -209,7 +216,7 @@ func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing
 					raw, _ := json.Marshal(answer)
 					t.Errorf("%s answered %s, want an unknown challenge", what, raw)
 				} else {
-					bindsHead(t, r, c, what, *answer.Challenge)
+					bindsHead(t, r, c, what, answer.Challenge.ContextChallenge)
 				}
 				onlyLandingSyncs(t, r, what, before, fenceSubject(t, c.sid))
 				if got := fences(); got != 1 {
@@ -217,7 +224,10 @@ func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing
 				}
 			}
 			head := r.writer.Head(c.sid, c.ctx)
-			text := collectionTopic(t, c.ctx, alphaTopic)
+			text, err := native.ContextTopicKey(c.sid, c.ctx, topicDigests(t, []string{alphaTopic})[0])
+			if err != nil {
+				t.Fatal(err)
+			}
 			textBefore, textHeld := collectionKey(t, r, text)
 			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			fences := publishesOn(t, r, fenceSubject(t, c.sid))

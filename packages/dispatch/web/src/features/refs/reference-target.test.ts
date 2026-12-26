@@ -403,7 +403,7 @@ test("a reference read made after mount, over a read that failed, is not asked a
     new ApiError(404, { code: "NOT_FOUND", error: "no document for comment c-1" })
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const source = { id: "c-1", issue: "CORE-1", kind: "comment" } as const;
+  const source = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" } as const;
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client: queryClient }, children);
   const first = renderHook(() => useTextReferences("Decide #q2.", source), { wrapper });
@@ -515,9 +515,9 @@ test("hovering a block of a comment or message warms its graph read alone, no su
     slug: "runbook-md",
   });
   await expectKeys(queryClient, [
-    ["references", "to", "dispatch://CORE-1/comment/c-1#b-b2"],
-    ["references", "to", "dispatch://CORE-1/message/m-1#b-b1"],
-    ["references", "to", "dispatch://CORE/artifact/runbook-md/comment/c-2#b-b3"],
+    ["references", "to", "dispatch://CORE-1/comment/c-1#b-b2", "node"],
+    ["references", "to", "dispatch://CORE-1/message/m-1#b-b1", "node"],
+    ["references", "to", "dispatch://CORE/artifact/runbook-md/comment/c-2#b-b3", "node"],
   ]);
   expect(reads.getIssue).not.toHaveBeenCalled();
   expect(reads.getIssueSummary).not.toHaveBeenCalled();

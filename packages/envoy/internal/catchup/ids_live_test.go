@@ -166,7 +166,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 
 	letters := r.contextOf(1, rigSession, 1)
 	seq, digest := r.letterCopy(letters.ctx, "", "a refused message")
-	request := refusal(seq)
+	request := c.refusal(seq)
 	for _, taken := range derivedLetterIDs(t, letters, request, digest) {
 		letters.sendUnderID(direct, taken)
 	}
@@ -537,7 +537,7 @@ func TestADroppedDeadLetterAcknowledgementIsResolvedByReadingTheSubject(t *testi
 	next := r.streamInfo(bus.Stream).State.LastSeq + 1
 	dropped := a.pinned.WithholdPublishAck(bus.Stream, next)
 	t.Cleanup(dropped.Release)
-	recordSeq := c.deadLettered(refusal(seq))
+	recordSeq := c.deadLettered(c.refusal(seq))
 	select {
 	case <-dropped.Held():
 	default:

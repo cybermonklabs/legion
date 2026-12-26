@@ -30,10 +30,7 @@ export function claimHolds(
   if (state != null && isHolderState(state)) {
     return HOLDING_OF[state];
   }
-  if (titles === undefined) {
-    return "unknown";
-  }
-  return titles.has(claim.actor.id) ? "holds" : "lapsed";
+  return titles?.has(claim.actor.id) ? "holds" : "unknown";
 }
 
 export function claimTakeableAt(

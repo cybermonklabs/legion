@@ -68,6 +68,7 @@ func maximalPosition() native.NativePosition {
 		AccountedAt:        time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC),
 		Outcome:            native.OutcomeRegistered,
 		Repeats:            native.JSONSequenceMax,
+		Activated:          true,
 	}
 }
 
