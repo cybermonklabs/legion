@@ -13,7 +13,12 @@ import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { gitHubSnippetPreviews } from "../refs/github-snippets";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { needsSpecSlug } from "../refs/reference-target";
-import { parseNodeReference, referenceHref } from "../refs/routes";
+import {
+  buildDispatchReference,
+  nodeRouteFromHref,
+  parseNodeReference,
+  referenceHref,
+} from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
 import { editorAttributes } from "./editor-attributes";
@@ -64,6 +69,10 @@ export const createEditor: CreateEditor = async (root, options) => {
     nativeLinkPath: (reference) => {
       const route = parseNodeReference(reference);
       return route === undefined || needsSpecSlug(route) ? undefined : referenceHref(route);
+    },
+    webLinkReference: (href) => {
+      const route = nodeRouteFromHref(href);
+      return route === undefined ? undefined : buildDispatchReference(route);
     },
     ...options,
     beforeBuild: (view) => {

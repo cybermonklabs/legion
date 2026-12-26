@@ -229,6 +229,7 @@ function sameTargets(
     } else if (
       target.href !== other.href ||
       target.path !== other.path ||
+      target.reference !== other.reference ||
       target.title !== other.title ||
       target.status !== other.status ||
       target.label !== other.label ||

@@ -75,8 +75,19 @@ export function nativeDispatchLinkSchema(resolve: (reference: string) => string 
   });
 }
 
-export function configureDispatchLinks(ctx: Ctx): void {
-  ctx.set(linkAttr.key, (mark) => dispatchHrefAttribute(mark.attrs.href));
+export function configureDispatchLinks(
+  ctx: Ctx,
+  webLinkReference: ((href: string) => string | undefined) | undefined
+): void {
+  ctx.set(linkAttr.key, (mark) => {
+    const href: unknown = mark.attrs.href;
+    const attributes = dispatchHrefAttribute(href);
+    const reference =
+      typeof href === "string" && /^https?:\/\//iu.test(href)
+        ? webLinkReference?.(href)
+        : undefined;
+    return reference === undefined ? attributes : { ...attributes, "data-dispatch-ref": reference };
+  });
 }
 
 export function milkdownRemarkPlugins(

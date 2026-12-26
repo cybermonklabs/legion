@@ -329,6 +329,7 @@ export interface CreateProofEditorOptions {
   openLink?: OpenLink;
   caretShortcutInHost?: boolean;
   nativeLinkPath?: (reference: string) => string | undefined;
+  webLinkReference?: (href: string) => string | undefined;
   beforeBuild?: (view: EditorView) => void;
   onBatch?: (building: readonly string[]) => (() => void) | undefined;
   betweenBatches?: (batchesDone: number) => Promise<void>;
@@ -543,7 +544,7 @@ async function theConstruction(
     .config((ctx) => {
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, "");
-      configureDispatchLinks(ctx);
+      configureDispatchLinks(ctx, opts.webLinkReference);
       configureListTab(ctx);
     })
     .config(nord)

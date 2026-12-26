@@ -22,6 +22,7 @@ export interface OfferedReference {
 export interface ReferenceTarget {
   readonly href?: string;
   readonly path?: string;
+  readonly reference?: string;
   readonly title: string;
   readonly status?: string;
   readonly label?: string;
@@ -184,6 +185,7 @@ export function drawReferenceTitle(
   if (href !== undefined) {
     if (!inLink) drawn.setAttribute("role", "link");
     drawn.dataset.dispatchHref = href;
+    if (target.reference !== undefined) drawn.dataset.dispatchRef = target.reference;
     if (!inLink && target.path !== undefined) drawn.setAttribute("href", target.path);
   }
   if (label !== undefined) {

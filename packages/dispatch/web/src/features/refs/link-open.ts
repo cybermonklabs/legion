@@ -142,8 +142,8 @@ export function LinkClickHost(): ReactNode {
       )
         return;
       const href = anchor.getAttribute("href") ?? "";
-      const metadata = anchor.dataset.dispatchRef ?? anchor.dataset.dispatchHref ?? "";
-      const target = DISPATCH_REFERENCE.test(href) ? href : metadata;
+      const metadata = anchor.dataset.dispatchHref ?? anchor.dataset.dispatchRef ?? "";
+      const target = /^(?:dispatch|https?):\/\//iu.test(href) ? href : metadata;
       const route = DISPATCH_REFERENCE.test(target) ? parseNodeReference(target) : undefined;
       const plain = isPlainClick(event);
       const modified =

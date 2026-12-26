@@ -1169,3 +1169,44 @@ test("k-link-click: a pinned new tab has no opener and loads its version after a
     release.resolve();
   }
 });
+
+// SLOW(>=2s): resolves the historical title and opens both a reference preview and a new tab.
+test("k-link-click: a same-site web title opens its reference preview and keeps the exact page address @firefox", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await createProject({ key: "CORE", name: "Core" });
+  const target = await createIssue({ project: "CORE", title: "A served reference target" });
+  const destination = new URL(`/issues/${target.key}/conversation?proof=kept`, page.url());
+  const host = await createIssue({
+    project: "CORE",
+    title: "A document with a web address",
+    spec: `Read ${destination.href} for the decision.`,
+  });
+  await page.goto(`/issues/${host.key}/artifacts/spec?v=1`);
+  const scope = documentEditor(page);
+  await expect(scope).toHaveAttribute("contenteditable", "false");
+  const title = scope.getByRole("link", { name: /A served reference target/ });
+  await title.focus();
+  await expect(title).toBeFocused();
+  const preview = page.locator(`#${REF_PREVIEW_CARD_ID}`);
+  await expect(
+    preview,
+    "the same-site web title opens its Dispatch reference preview"
+  ).toContainText("A served reference target");
+  await expect(title).toHaveAttribute("data-dispatch-ref", `dispatch://${target.key}`);
+  await expect(title).toHaveAttribute("href", destination.href);
+  const source = page.url();
+  expect(
+    await openedAddress(
+      page,
+      () => title.click({ modifiers: ["ControlOrMeta"] }),
+      "modified web title"
+    )
+  ).toBe(destination.href);
+  expect(page.url()).toBe(source);
+  await markDocument(page);
+  await title.click();
+  await expect(page).toHaveURL(destination.href);
+  expect(await reloaded(page)).toBe(false);
+});

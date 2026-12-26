@@ -59,15 +59,18 @@ export function drawnTarget(
 ): EditorReferenceTarget | undefined {
   const drawn = drawnTitle(resolved, name);
   const address = resolved.words.slice(0, resolved.length);
-  const reference =
-    resolved.address && /^(?:dispatch|https?):\/\//iu.test(address) ? address : resolved.reference;
+  const webAddress = resolved.address && /^https?:\/\//iu.test(address) ? address : undefined;
+  const href =
+    webAddress ??
+    (resolved.address && /^dispatch:\/\//iu.test(address) ? address : resolved.reference);
   return drawn === undefined
     ? undefined
     : {
         ...drawn,
-        href: resolved.route.kind === "person" ? undefined : reference,
+        href: resolved.route.kind === "person" ? undefined : href,
         length: resolved.length,
-        path: referenceHref(resolved.route),
+        path: webAddress ?? referenceHref(resolved.route),
+        ...(webAddress === undefined ? {} : { reference: resolved.reference }),
       };
 }
 
