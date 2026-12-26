@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -31,21 +30,7 @@ func schedules(t testing.TB) map[string]run {
 		if err != nil {
 			t.Fatalf("%s: %v", file, err)
 		}
-		logged := make([]bool, 0, len(events))
-		for _, line := range strings.Split(string(text), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "start ") {
-				continue
-			}
-			if len(logged) >= len(events) {
-				t.Fatalf("%s: more event lines than parsed events", file)
-			}
-			logged = append(logged, strings.HasPrefix(line, "compact_requested ") || isLogEvent(events[len(logged)]))
-		}
-		if len(logged) != len(events) {
-			t.Fatalf("%s: %d log classifications for %d events", file, len(logged), len(events))
-		}
-		out[filepath.Base(file)] = run{start: start, events: events, logged: logged}
+		out[filepath.Base(file)] = run{start: start, events: events}
 	}
 	return out
 }

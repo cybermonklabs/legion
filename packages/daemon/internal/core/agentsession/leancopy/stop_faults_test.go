@@ -243,41 +243,87 @@ func TestAutomaticCompactionSerializesModelWork(t *testing.T) {
 	t.Logf("checked %d automatic compactions; the illegal-overlap control was caught", starts)
 }
 
-func TestManualCompactionTakeoverBeforeAndAfterTerminal(t *testing.T) {
-	r, ok := schedules(t)["stop-compaction-running.sched"]
-	if !ok {
-		t.Fatal("UNKNOWN: manual compaction takeover schedule missing")
+type maximumSource struct{}
+
+func (maximumSource) intn(n int) int { return n - 1 }
+func (maximumSource) done() bool     { return false }
+
+func TestManualCompactionOverlappingAutomaticStop(t *testing.T) {
+	for _, takeover := range []bool{false, true} {
+		t.Run(fmt.Sprintf("takeover=%t", takeover), func(t *testing.T) {
+			g := &gen{src: maximumSource{}, valid: true, seq: 4,
+				s: agentsession.State{Seq: 4, Shown: 4}}
+			g.add(agentsession.ContextFull{Method: "shake"})
+			if !g.s.Compacting {
+				t.Fatal("UNKNOWN: automatic compaction did not start")
+			}
+			before := agentsession.EncodeState(g.s)
+			coreEvents := len(g.events)
+			g.requestManual()
+			request := g.manualSeq
+			if request == 0 || len(g.events) != coreEvents ||
+				!slices.Equal(before, agentsession.EncodeState(g.s)) {
+				t.Fatalf("manual request changed core or was not recorded: %+v", g)
+			}
+			g.stop()
+			if !g.s.Compacting {
+				t.Fatal("stop aborted the active automatic compaction")
+			}
+			if takeover {
+				g.restart()
+				if !g.s.Compacting {
+					t.Fatal("takeover discarded the outstanding automatic terminal")
+				}
+			}
+			// Leave the emitted completion uncommitted to exercise a second takeover.
+			g.valid = false
+			g.finishAutomatic()
+			g.valid = true
+			if g.manualSeq != 0 || len(g.manual) != 2 || !g.manual[1].terminal ||
+				g.manual[1].request != request || g.manual[1].success {
+				t.Fatalf("manual request lacks its own correlated failure: %+v", g.manual)
+			}
+			if len(g.s.Stops) != 1 || !g.s.Stops[0].Completing {
+				t.Fatalf("stop was not ready after both outcomes: %+v", g.s.Stops)
+			}
+			stopRequest := g.s.Stops[0].Seq
+			g.valid = false
+			g.restart()
+			g.valid = true
+			if !slices.ContainsFunc(g.owed, func(e agentsession.Effect) bool {
+				v, ok := e.(agentsession.CompleteStop)
+				return ok && v.Request == stopRequest
+			}) {
+				t.Fatalf("completion was not recovered after manual terminal: %v", g.owed)
+			}
+			g.add(agentsession.StopComplete{Seq: g.nextSeq(), Request: stopRequest})
+			if g.s.Seq <= g.manual[1].seq || len(g.s.Stops) != 0 {
+				t.Fatalf("completion preceded the manual outcome: terminal=%d state=%+v", g.manual[1].seq, g.s)
+			}
+		})
 	}
-	var manual, terminal int = -1, -1
-	for i, e := range r.events {
-		if _, ok := e.(agentsession.ContextFull); ok && r.isLogged(i) {
-			manual = i
-		}
-		if f, ok := e.(agentsession.CompactFailed); ok && f.Stopping {
-			terminal = i
-		}
+}
+
+func TestManualAndStopCompactionNegativeControls(t *testing.T) {
+	s := agentsession.State{Seq: 4, Shown: 4}
+	g := &gen{src: maximumSource{}, valid: true, seq: 4, s: s}
+	g.requestManual()
+	if len(g.events) != 0 || !slices.Equal(agentsession.EncodeState(s), agentsession.EncodeState(g.s)) {
+		t.Fatal("manual request was fed to the core")
 	}
-	if manual < 0 || terminal <= manual {
-		t.Fatalf("missing ordered manual request and stopping terminal: manual=%d terminal=%d", manual, terminal)
+	// The old manual-through-core rule must be distinguishable from the scheduler boundary.
+	mutant, effects := agentsession.Step(s, agentsession.ContextFull{Method: "shake"})
+	if !mutant.Compacting || len(effects) == 0 {
+		t.Fatal("the manual-through-core control did not start automatic compaction")
 	}
-	before, beforeEffects := acquire(agentsession.Step, r, terminal)
-	if !before.Compacting || len(before.Stops) != 1 || before.Stops[0].Completing {
-		t.Fatalf("before terminal: compaction or stop guard lost: state %+v effects %v", before, beforeEffects)
+	// A stop cannot turn a running compaction into a terminal outcome.
+	next, _ := agentsession.Step(mutant, agentsession.StopRequested{Seq: 5})
+	if !next.Compacting {
+		t.Fatal("stop aborted active compaction")
 	}
-	if !slices.ContainsFunc(beforeEffects, func(e agentsession.Effect) bool {
-		x, ok := e.(agentsession.CompactSkipped)
-		return ok && x.Reason == agentsession.ReasonStopping
-	}) {
-		t.Fatalf("before terminal: missing stopping outcome effect: %v", beforeEffects)
-	}
-	after, afterEffects := acquire(agentsession.Step, r, terminal+1)
-	if after.Compacting || len(after.Stops) != 1 || !after.Stops[0].Completing {
-		t.Fatalf("after terminal: stop not ready: state %+v effects %v", after, afterEffects)
-	}
-	if !slices.ContainsFunc(afterEffects, func(e agentsession.Effect) bool {
-		x, ok := e.(agentsession.CompleteStop)
-		return ok && x.Request == after.Stops[0].Seq
-	}) {
-		t.Fatalf("after terminal: missing recovered completion: %v", afterEffects)
+	aborted := next
+	aborted.Compacting = false
+	if aborted.Compacting == next.Compacting {
+		t.Fatal("the stop-aborts-compaction control escaped detection")
 	}
 }

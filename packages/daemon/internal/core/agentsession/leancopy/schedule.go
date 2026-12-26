@@ -252,7 +252,7 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		p.word("missing")
 		r.Missing = p.ids("")
 		e = r
-	case "context_full", "compact_requested":
+	case "context_full":
 		e = agentsession.ContextFull{Method: p.str()}
 	case "compact_failed":
 		var cf agentsession.CompactFailed
