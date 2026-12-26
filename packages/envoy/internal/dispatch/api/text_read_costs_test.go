@@ -63,8 +63,9 @@ type scopedReadCount struct {
 // The budget (scopedReadCostsGolden) holds the count of each read, and every run compares with it
 // exactly: a change that intends to move a count writes it again with -update-text-read-costs and
 // gives the reason in its pull request, and every other change must match it.
+//
+//nolint:paralleltest // both database-backed cost worlds share one 60-second wall-clock bound, with no allowance for competing package tests.
 func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
-	t.Parallel()
 	inventory := scopedReadInventory()
 	requireScopedReadCoverage(t, inventory)
 	reads := slices.Concat(inventory, scopedCostOnlyReads())

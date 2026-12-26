@@ -295,33 +295,34 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
 // lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the cold scenario setup and its reads share a 60-second wall-clock bound that competing package tests can exhaust.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, 0)
 }
 
+//nolint:paralleltest // the cold scenario setup and its reads share a 60-second wall-clock bound that competing package tests can exhaust.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, 20)
 }
 
+//nolint:paralleltest // the cold scenario setup and its reads share a 60-second wall-clock bound that competing package tests can exhaust.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, false, 2)
 }
 
+//nolint:paralleltest // the cold scenario setup and its reads share a 60-second wall-clock bound that competing package tests can exhaust.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, true, 0)
 }
 
+//nolint:paralleltest // the cold scenario setup and its reads share a 60-second wall-clock bound that competing package tests can exhaust.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, true, 20)
 }
 
+//nolint:paralleltest // the cold scenario setup and its reads share a 60-second wall-clock bound that competing package tests can exhaust.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
-	t.Parallel()
 	holdCutScenario(t, true, 2)
 }
 

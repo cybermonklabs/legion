@@ -31,6 +31,8 @@ body: |-
   Document-scope checks use independent database worlds without overlapping a world's
   visibility mutations. The node-read advice check runs alone while retaining the production
   advice deadline.
+  The text-read cost matrix and historical-search scenarios run without competing package
+  tests, retaining their corpus, assertions, measured budgets and case-time ceilings.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657
