@@ -98,12 +98,23 @@ export function useGrowingBox(
       free(box);
       return undefined;
     }
+    const fits = (): void => {
+      if (Math.abs(naturalHeight(box) - box.getBoundingClientRect().height) <= 1) {
+        box.style.removeProperty("overflow");
+      } else {
+        box.style.overflow = "clip";
+      }
+    };
     box.style.overflow = "clip";
     let pending = 0;
     const ease = (settled = false): void => {
       const to = naturalHeight(box);
       const from = box.getBoundingClientRect().height;
-      if (to <= 0 || Math.abs(to - from) <= 0.5) return;
+      if (to <= 0 || Math.abs(to - from) <= 0.5) {
+        fits();
+        return;
+      }
+      box.style.overflow = "clip";
       if (to < from && !settled) {
         window.clearTimeout(pending);
         pending = window.setTimeout(() => ease(true), SHRINK_WAIT_MS);
@@ -114,13 +125,7 @@ export function useGrowingBox(
       box.style.height = `${from}px`;
       box.getBoundingClientRect();
       easeTo(box, to);
-    };
-    const fits = (): void => {
-      if (Math.abs(naturalHeight(box) - box.getBoundingClientRect().height) <= 1) {
-        box.style.removeProperty("overflow");
-      } else {
-        box.style.overflow = "clip";
-      }
+      if (stillness()) fits();
     };
     box.addEventListener("transitionend", fits);
     const watch = new ResizeObserver(() => ease());
@@ -140,6 +145,7 @@ export function useGrowingBox(
       box.style.removeProperty("transition");
       const height = naturalHeight(box);
       if (height > 0) box.style.height = `${height}px`;
+      fits();
     };
     motion?.addEventListener("change", stopMoving);
     return () => {

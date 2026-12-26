@@ -89,6 +89,7 @@ interface Sample {
   readonly t: number;
   readonly question: number | null;
   readonly height: number | null;
+  readonly drawing: number | null;
   readonly options: number | null;
   readonly answer: number | null;
   readonly scrollY: number;
@@ -133,6 +134,10 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
           badge: card?.querySelector("[data-ask-rewrite]")?.textContent ?? null,
           busy: question?.getAttribute("aria-busy") ?? null,
           focusKept: document.activeElement === focused,
+          drawing:
+            question?.firstElementChild == null
+              ? null
+              : tenths(question.firstElementChild.getBoundingClientRect().height),
           height: box === undefined ? null : tenths(box.height),
           live: question?.getAttribute("aria-live") ?? null,
           options: pageTop(options),
@@ -161,7 +166,7 @@ async function samplesOf(page: Page): Promise<Sample[]> {
   return samples;
 }
 
-type Measure = "question" | "options" | "answer" | "height";
+type Measure = "question" | "options" | "answer" | "height" | "drawing";
 
 function oneMove(samples: readonly Sample[], index: number, measure: Measure): number | null {
   const before = samples[index - 1];
@@ -248,6 +253,10 @@ function heightChanges(samples: readonly Sample[], from: number, to: number): He
     steps = [];
   };
   for (let index = Math.max(from, 1); index <= to; index += 1) {
+    const retargeted = [index, index - 1].some(
+      (at) => at >= 1 && Math.abs(oneMove(samples, at, "drawing") ?? 0) > 0.5
+    );
+    if (retargeted) close();
     const move = oneMove(samples, index, "height");
     if (move !== null && Math.abs(move) > 0.5) steps.push(move);
     else close();
@@ -437,6 +446,7 @@ function drawnSamples(move: number): Sample[] {
       asked: index < 10 ? "ask" : `ask ${"word ".repeat(Math.min(index, 40))}`,
       badge: index >= saved - 5 ? "Rewritten" : "Rewriting…",
       busy: after ? null : "true",
+      drawing: 300 + Math.min(index, 40),
       focusKept: true,
       height: 300 - (index >= saved + 1 ? 4 : 0) + (index >= saved + 20 ? 6 : 0),
       live: "polite",
