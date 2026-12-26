@@ -1,14 +1,6 @@
 #!/usr/bin/env bash
-# go-version.sh: prints the Go version go.work names, as rules_go's go_sdk.from_file reads it
-# (`MODULE.bazel#go_sdk.from_file`): its toolchain line, else its go line, without the "go".
-# With --output it writes `go-version=<version>` to $GITHUB_OUTPUT instead, the output
-# actions/setup-go gives, so a Go cache key that names the version reads the same text in a job
-# that runs no setup-go as in a fill that does. host-go.sh holds Bazel's SDK to the same version.
-#
 # A version with no patch number (go 1.27) fails: go.dev serves no archive of that
 # name, and setup-go would report the patch release it installed, not the line's text.
-#
-# Usage: go-version.sh [--output] [go.work]   (default: $GITHUB_WORKSPACE/go.work)
 set -euo pipefail
 
 fail() {
@@ -21,7 +13,12 @@ if [ "${1:-}" = --output ]; then
   output=true
   shift
 fi
-work=${1:-"${GITHUB_WORKSPACE:?GITHUB_WORKSPACE must name the checkout}/go.work"}
+if [ "$#" -gt 0 ]; then
+  work=$1
+else
+  work="${GITHUB_WORKSPACE:?GITHUB_WORKSPACE must name the checkout}/go.work"
+  [ -e "$work" ] || work="$GITHUB_WORKSPACE/go.mod"
+fi
 [ -f "$work" ] || fail "there is no $work, which names the Go of Bazel's SDK"
 version=$(sed -n 's/^toolchain go\([^[:space:]]*\)[[:space:]]*$/\1/p' "$work")
 [ -n "$version" ] || version=$(sed -n 's/^go \([^[:space:]]*\)[[:space:]]*$/\1/p' "$work")

@@ -1,7 +1,9 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { buildAskOracle } from "./ask-oracle";
 import { buildDispatchBlocks } from "./dispatch-blocks";
+import { BUILD_ENVIRONMENT, environmentOf } from "./dispatch-blocks-environment";
 import { selectParserBuild } from "./dispatch-blocks-glue";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
@@ -39,8 +41,25 @@ for (const pair of served) {
     process.exit(2);
   }
   const module = path.join(source, "packages", "envoy");
-  if (!existsSync(path.join(module, "go.mod"))) {
-    console.error(`served-parsers.ts: ${source} holds no packages/envoy/go.mod of ${commit}`);
+  let sourceRoot: string;
+  let moduleFile: string;
+  try {
+    sourceRoot = realpathSync(source);
+    const selected = goOutputSync(["env", "GOMOD"], {
+      cwd: module,
+      env: { ...environmentOf(BUILD_ENVIRONMENT), GOWORK: "off" },
+      quiet: true,
+    }).trim();
+    if (path.basename(selected) !== "go.mod" || !existsSync(selected))
+      throw new Error(`${module} has no owning go.mod`);
+    moduleFile = realpathSync(selected);
+    const relative = path.relative(sourceRoot, moduleFile);
+    if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`))
+      throw new Error(`${moduleFile} is outside the selected source ${sourceRoot}`);
+  } catch (error) {
+    console.error(
+      `served-parsers.ts: ${source} has no owning Go module inside its selected source at ${commit}: ${error instanceof Error ? error.message : String(error)}`
+    );
     process.exit(2);
   }
   if (repository) {
@@ -55,7 +74,9 @@ for (const pair of served) {
   buildAskOracle(module, builds.askOracle, "attributes");
   const kept = path.join(builds.checkout, "packages", "envoy");
   mkdirSync(kept, { recursive: true });
-  copyFileSync(path.join(module, "go.mod"), path.join(kept, "go.mod"));
+  const keptModule = path.join(builds.checkout, path.relative(sourceRoot, moduleFile));
+  mkdirSync(path.dirname(keptModule), { recursive: true });
+  copyFileSync(moduleFile, keptModule);
   for (const relative of READ_PACKAGES) {
     mkdirSync(path.join(kept, relative), { recursive: true });
     for (const name of readdirSync(path.join(module, relative))) {

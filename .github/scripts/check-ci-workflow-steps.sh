@@ -13,8 +13,7 @@ MAIN_CACHE = ".github/workflows/main-cache.yaml"
 OWN_BASE = "Find the comparison base"
 SAVE = "Save Bazel repository cache on main"
 DOCKER_SETUP = "Start isolated test Docker"
-# PR #14064 lets four wrapped Docker fixtures enter their network-restricted test cgroup
-# under Bazel's read-only /sys. Only CI appends this exact writable-mount block.
+BAZEL_SETUP = "./.github/actions/setup-bazel"
 CI_ONLY_DOCKER_MOUNT = (
     "\n# with-tools.sh moves each requires-docker test into this cgroup to close its network,\n"
     "# and linux-sandbox mounts /sys read-only, so the test may write this one directory.\n"
@@ -60,10 +59,28 @@ def permits_ci_docker_mount(ci_step, cache_step):
     return CI_ONLY_DOCKER_MOUNT not in shared_run and {**ci_step, "run": shared_run} == cache_step
 
 
+def permits_ci_repository_cache(ci_step, cache_step):
+    if not isinstance(ci_step, dict) or not isinstance(cache_step, dict):
+        return False
+    if ci_step.get("uses") != BAZEL_SETUP or cache_step.get("uses") != BAZEL_SETUP:
+        return False
+    ci_inputs, cache_inputs = ci_step.get("with"), cache_step.get("with")
+    if not isinstance(ci_inputs, dict) or not isinstance(cache_inputs, dict):
+        return False
+    key = "restore-repository-cache"
+    if ci_inputs.get(key) != "false" or key in cache_inputs:
+        return False
+    shared_inputs = {name: value for name, value in ci_inputs.items() if name != key}
+    return {**ci_step, "with": shared_inputs} == cache_step
+
+
 ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
 cache_timeout, main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
 unique_docker_steps = all(
     sum(step.get("name") == DOCKER_SETUP for step in steps) == 1 for steps in (ci, main_cache)
+)
+unique_bazel_steps = all(
+    sum(step.get("uses") == BAZEL_SETUP for step in steps) == 1 for steps in (ci, main_cache)
 )
 problems = []
 if ci_timeout != cache_timeout:
@@ -71,7 +88,12 @@ if ci_timeout != cache_timeout:
 for index in range(max(len(ci), len(main_cache))):
     left = ci[index] if index < len(ci) else None
     right = main_cache[index] if index < len(main_cache) else None
-    if left != right and not (unique_docker_steps and permits_ci_docker_mount(left, right)):
+    bazel_setup = any(step is not None and step.get("uses") == BAZEL_SETUP for step in (left, right))
+    if bazel_setup:
+        matches = unique_bazel_steps and permits_ci_repository_cache(left, right)
+    else:
+        matches = left == right or (unique_docker_steps and permits_ci_docker_mount(left, right))
+    if not matches:
         names = [label(step) if step else "no step" for step in (left, right)]
         if names[0] == names[1]:
             problems.append(f"shared step {index + 1}, {names[0]}, differs between {CI} and {MAIN_CACHE}")

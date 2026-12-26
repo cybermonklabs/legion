@@ -496,7 +496,16 @@ check_compat() {
 	start_stack
 	local old="$WORK_DIR/old"
 	mkdir -p "$old/src"
-	if ! git -C "$ENVOY_DIR/../.." archive "$ref" packages/envoy | tar -x -C "$old/src"; then
+	local metadata path
+	local -a archive_paths=(packages/envoy)
+	metadata=$(git -C "$ENVOY_DIR/../.." ls-tree --name-only "$ref" -- go.mod go.sum) || {
+		assert 1 "the old client is built from $ref" "could not read module metadata paths at $ref"
+		return
+	}
+	while IFS= read -r path; do
+		[ -z "$path" ] || archive_paths+=("$path")
+	done <<<"$metadata"
+	if ! git -C "$ENVOY_DIR/../.." archive "$ref" "${archive_paths[@]}" | tar -x -C "$old/src"; then
 		assert 1 "the old client is built from $ref" "git archive of $ref failed"
 		return
 	fi

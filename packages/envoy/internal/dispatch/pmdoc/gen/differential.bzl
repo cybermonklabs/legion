@@ -7,10 +7,10 @@ the rules_go SDK's go, offline, from declared files alone (differential-build.sh
 no go and reads no checkout, and Bazel keeps each binary until its own inputs change.
 
 pmdoc_differential_head builds the head: srcs, the go_srcs of pmdoc's test (its sources and those of
-every package of the Envoy module it imports) and the module's go.mod and go.sum, with the
-repository-loading proxy of that go.mod and go.sum. The build fails if a source package lies
-outside the paths declared by pmdoc_base in MODULE.bazel. The next change base must hold every
-package the test imports.
+every package it imports from this repository) and its owning module's go.mod and go.sum, at their
+repository paths, with the repository-loading proxy of that go.mod and go.sum. The build fails if a
+source package lies outside the paths declared by pmdoc_base in MODULE.bazel. The next change base
+must hold every package the test imports.
 
 pmdoc_differential_base builds the base, as differential.sh builds one: the files pmdoc_base holds
 (bazel/change_base.bzl, archive = True: the packages pmdoc's test imports, and go.mod and go.sum,
@@ -22,8 +22,6 @@ output is a directory: `state`, pmdoc_base's state (base, none or unset), and un
 is not read. The key of each holds the bytes it builds from and no commit id, so a base whose files
 are the same reuses the build.
 """
-
-_MODULE = "packages/envoy/"
 
 def _repository_path(file):
     """file's path from the root of its own repository."""
@@ -72,9 +70,9 @@ _BUILD_SCRIPT = attr.label(
 def _pmdoc_differential_head_impl(ctx):
     lines = []
     for file in ctx.files.srcs:
-        if not file.short_path.startswith(_MODULE):
-            fail("%s: %s is no file of the envoy module, %s" % (ctx.label, file.short_path, _MODULE))
-        lines.append("%s\t%s\n" % (file.path, file.short_path[len(_MODULE):]))
+        if file.owner.workspace_root:
+            fail("%s: %s is not a file of the main repository" % (ctx.label, file.short_path))
+        lines.append("%s\t%s\n" % (file.path, file.short_path))
     _, base = _base_parts(ctx.attr.base)
     go, sdk = _sdk_inputs(ctx)
 
@@ -95,7 +93,7 @@ pmdoc_differential_head = rule(
     attrs = {
         "base": attr.label(mandatory = True, doc = "The change_base :base the next base is read from, whose paths each package of srcs must lie below."),
         "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "The verified proxy for the head's go.mod and go.sum."),
-        "srcs": attr.label_list(mandatory = True, allow_files = True, doc = "The envoy module's go.mod and go.sum and the go_srcs of pmdoc's test."),
+        "srcs": attr.label_list(mandatory = True, allow_files = True, doc = "pmdoc's owning module go.mod and go.sum and its test's go_srcs, at repository-relative paths."),
         "_build": _BUILD_SCRIPT,
     },
     toolchains = ["@rules_go//go:toolchain"],

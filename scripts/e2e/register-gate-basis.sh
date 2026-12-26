@@ -12,8 +12,10 @@ dispatch_root=$(cd "${REGISTER_GATE_BASIS_DISPATCH_ROOT:-$root}" && pwd) || {
   echo "FAIL prerequisites: REGISTER_GATE_BASIS_DISPATCH_ROOT=${REGISTER_GATE_BASIS_DISPATCH_ROOT:-$root} is not a directory" >&2
   exit 1
 }
-[ -f "$dispatch_root/packages/envoy/go.mod" ] || {
-  echo "FAIL prerequisites: $dispatch_root has no packages/envoy/go.mod, so no Dispatch is built from it" >&2
+dispatch_real=$(cd -- "$dispatch_root" && pwd -P)
+dispatch_mod=$([ -d "$dispatch_real/packages/envoy" ] && GOWORK=off go -C "$dispatch_real/packages/envoy" env GOMOD 2>/dev/null) &&
+  [ -f "$dispatch_mod" ] && [[ "$dispatch_mod" == "$dispatch_real/"* ]] || {
+  echo "FAIL prerequisites: $dispatch_root has no Go module for packages/envoy, so no Dispatch is built from it" >&2
   exit 1
 }
 case "${REGISTER_GATE_BASIS_ACROSS_PROJECTS:-}" in

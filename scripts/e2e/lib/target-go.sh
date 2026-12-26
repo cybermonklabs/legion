@@ -1,0 +1,50 @@
+# shellcheck shell=bash
+
+target_go_source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+
+target_go_build() {
+  local directory=$1
+  if [ ! -x "$directory/target-go" ]; then
+    mkdir -p "$directory" || return 1
+    cp "$target_go_source_dir/target-go.go.txt" "$directory/main.go" || return 1
+    (cd "$directory" && GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -o target-go main.go) || return 1
+  fi
+  printf '%s\n' "$directory/target-go"
+}
+
+target_go_prefix() {
+  local tree=$1 directory=$2 module_file
+  module_file=$(GOWORK=off go -C "$tree/$directory" env GOMOD) || return 1
+  GOWORK=off go -C "$tree/$directory" mod edit -json "$module_file" |
+    python3 -c '
+import json
+import pathlib
+import sys
+
+tree, directory, module_file = map(pathlib.Path, sys.argv[1:])
+tree = tree.resolve()
+module_root = module_file.resolve().parent
+if not module_root.is_relative_to(tree):
+    sys.exit("target Go module is outside the selected tree")
+relative = (tree / directory).resolve().relative_to(module_root).as_posix()
+prefix = json.load(sys.stdin)["Module"]["Path"]
+print(prefix if relative == "." else prefix + "/" + relative)
+' "$tree" "$directory" "$module_file"
+}
+
+target_go_rewrite() {
+  local tool
+  tool=$(target_go_build "${target_go_dir:?set target_go_dir to the caller scratch directory}") || return 1
+  "$tool" rewrite "$@"
+}
+
+target_go_materialize() {
+  local tree=$1 daemon_prefix envoy_prefix='' tool
+  shift
+  daemon_prefix=$(target_go_prefix "$tree" packages/daemon) || return 1
+  if [ -d "$tree/packages/envoy" ]; then
+    envoy_prefix=$(target_go_prefix "$tree" packages/envoy) || return 1
+  fi
+  tool=$(target_go_build "${target_go_dir:?set target_go_dir to the caller scratch directory}") || return 1
+  "$tool" materialize "$daemon_prefix" "$envoy_prefix" "$@"
+}

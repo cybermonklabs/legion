@@ -82,9 +82,10 @@
 #                           made; the 3 most recently used are kept.
 #
 # A Dispatch built from another commit (build_dispatch_at) is built in a `git archive` export of that
-# commit's packages/envoy under $LOADTEST_ROOT/dispatch-src/<commit>[-<patch sha256, 12 hex>], with
-# GOWORK=off GOTOOLCHAIN=local; a tree without cmd/dispatch/pprof.go gets zz_loadtest_pprof.go.txt as
-# cmd/dispatch/zz_loadtest_pprof.go, which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
+# commit's packages/envoy and any root go.mod/go.sum under
+# $LOADTEST_ROOT/dispatch-src/<commit>[-<patch sha256, 12 hex>], with GOWORK=off GOTOOLCHAIN=local.
+# A tree without cmd/dispatch/pprof.go gets zz_loadtest_pprof.go.txt as cmd/dispatch/zz_loadtest_pprof.go,
+# which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
 # Dispatch binary has a <binary>.json beside it: dispatch_commit, dispatch_tree, build_dirty, patch,
 # patch_sha256, dispatch_pprof_overlay, dispatch_binary_sha256, go_version, newest_migration and
 # migrations (every version in that tree).
@@ -776,7 +777,13 @@ build_dispatch_at() {
     note "exporting packages/envoy at $sha${patch:+ with $patch_name} into $tree"
     rm -rf -- "$tree"
     mkdir -p -- "$tree"
-    git -C "$SRC" archive "$sha" packages/envoy | tar -x -C "$tree"
+    local module_files path archive_paths=(packages/envoy)
+    module_files=$(git -C "$SRC" ls-tree --name-only "$sha" -- go.mod go.sum) ||
+      die "could not read root Go module inputs at $sha"
+    while IFS= read -r path; do
+      [ -z "$path" ] || archive_paths+=("$path")
+    done <<<"$module_files"
+    git -C "$SRC" archive "$sha" "${archive_paths[@]}" | tar -x -C "$tree"
     if [ -n "$patch" ]; then
       (cd -- "$tree" && GIT_CEILING_DIRECTORIES=$srcroot git apply -p1 "$patch") ||
         die "$patch does not apply to $sha"
@@ -849,10 +856,11 @@ cmd_setup() {
   fi
 
   local nats_version
-  nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' "$ENVOY_SRC/go.mod")
-  [ -n "$nats_version" ] || die "$ENVOY_SRC/go.mod pins no github.com/nats-io/nats-server/v2"
-  note "building nats-server $nats_version, the module $ENVOY_SRC/go.mod links, into $BIN"
-  build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the module $ENVOY_SRC/go.mod links, did not build"
+  nats_version=$(GOWORK=off go -C "$ENVOY_SRC" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
+    die "go list could not read the nats-server version the module at $ENVOY_SRC links"
+  [ -n "$nats_version" ] || die "the module at $ENVOY_SRC links no pinned github.com/nats-io/nats-server/v2"
+  note "building nats-server $nats_version, the module at $ENVOY_SRC links, into $BIN"
+  build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the module at $ENVOY_SRC links, did not build"
   note "$("$BIN/nats-server" --version)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then

@@ -79,7 +79,7 @@ def check_report(report, directory, package, selected, excluded, whole):
     return decision
 
 
-def judge(log, module, tests, whole):
+def judge(log, package_prefix, tests, whole):
     reasons, opt_ins, excluded, checked = {}, {}, {}, set()
     details, opted_results = [], {}
     with tempfile.TemporaryDirectory() as temp:
@@ -104,7 +104,7 @@ def judge(log, module, tests, whole):
                     out.write(line)
                     continue
                 if package not in opt_ins:
-                    relative = package.removeprefix(module)
+                    relative = package.removeprefix(package_prefix)
                     if relative and (not relative.startswith("/") or any(
                             part in ("", ".", "..") for part in relative[1:].split("/"))):
                         raise ValueError(f"not an Envoy test package: {package}")

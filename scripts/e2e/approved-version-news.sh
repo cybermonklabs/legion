@@ -46,9 +46,12 @@ gateway_mint_seconds=30
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
+. "$root/scripts/e2e/lib/target-go.sh"
 
 version_news_evidence=${APPROVED_VERSION_NEWS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-evidence.XXXXXXXX")}
 base_tree=''
+target_go_dir=''
 prompts_tree=''
 plan_tree=''
 full_plan=''
@@ -70,7 +73,7 @@ finish() {
     kill "$gateway_refresher" 2>/dev/null || :
     wait "$gateway_refresher" 2>/dev/null || :
   fi
-  for tree in "$base_tree" "$prompts_tree" "$plan_tree" "$gateway_tree"; do
+  for tree in "$base_tree" "$prompts_tree" "$plan_tree" "$gateway_tree" "$target_go_dir"; do
     [ -z "$tree" ] || rm -rf "$tree"
   done
   said="assertions: $counted/$expected"
@@ -126,6 +129,15 @@ news_base() {
   note "the base: $base_sha, the parent of $news_change, the change this proof measures"
 }
 
+control_install_driver() {
+  local tree=$1 file
+  local -a sources=()
+  for file in "$driver_file" "$steps_file" "$seed_file"; do
+    sources+=("$root/$file" "$tree/$file")
+  done
+  target_go_materialize "$tree" "${sources[@]}"
+}
+
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
@@ -139,7 +151,7 @@ control_compat() {
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"
     else
-      cp "$root/scripts/e2e/lib/$source" "$daemon_dir/$file" || fail "could not write $daemon_dir/$file"
+      target_go_materialize "$tree" "$root/scripts/e2e/lib/$source" "$daemon_dir/$file" || fail "could not write $daemon_dir/$file"
       note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
     fi
   done
@@ -172,7 +184,7 @@ control_adapt() {
   shift 3
   if [ "$seam" != - ]; then
     file=$tree/packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go
-    cp "$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt" "$file" || fail "could not write $file"
+    target_go_materialize "$tree" "$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt" "$file" || fail "could not write $file"
     note "wrote $file, since $why"
   fi
   while [ $# -ge 2 ]; do
@@ -572,12 +584,11 @@ if [ "$parts" = both ]; then
 fi
 
 if [ -n "$control" ]; then
+  target_go_dir=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-go.XXXXXXXX")
   begin base-tree
   base_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-base.XXXXXXXX")
   git -C "$root" archive "$base_sha" | tar -x -C "$base_tree" || fail "git archive $base_sha | tar -x into $base_tree failed"
-  for file in "$driver_file" "$steps_file" "$seed_file"; do
-    cp "$root/$file" "$base_tree/$file" || fail "could not copy $file into $base_tree"
-  done
+  control_install_driver "$base_tree" || fail "could not copy part one's driver into $base_tree"
   build_tree=$base_tree
   note "$base_sha extracted into $base_tree, with this checkout's $driver_file, $steps_file and $seed_file"
   control_compat "$base_tree"

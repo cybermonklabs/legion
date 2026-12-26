@@ -23,7 +23,7 @@ workspace=off
 for served in "$@"; do
   if [ "$served" = repository ]; then
     builds+=("repository=$ws")
-    workspace=$ws/go.work
+    if [ -f "$ws/go.work" ]; then workspace=$ws/go.work; fi
     continue
   fi
   IFS='=' read -r commit source pinned <<<"$served"

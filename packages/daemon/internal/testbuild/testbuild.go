@@ -231,23 +231,31 @@ func envoyModule() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		for {
-			if _, err := os.Stat(filepath.Join(dir, "packages", "envoy", "go.mod")); err == nil {
-				root = dir
-				break
-			}
+		for !envoyCheckout(dir) {
 			parent := filepath.Dir(dir)
 			if parent == dir {
-				return "", fmt.Errorf("no packages/envoy/go.mod above the working directory; set %s to the checkout to build", RootEnv)
+				return "", fmt.Errorf("no checkout of Envoy's sources (packages/envoy/go.mod, or a go.mod beside packages/envoy/cmd/dispatch) above the working directory; set %s to the checkout to build", RootEnv)
 			}
 			dir = parent
 		}
+		root = dir
 	}
 	module, err := filepath.Abs(filepath.Join(root, "packages", "envoy"))
 	if err != nil {
 		return "", fmt.Errorf("resolve the envoy module: %w", err)
 	}
 	return module, nil
+}
+
+func envoyCheckout(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, "packages", "envoy", "go.mod")); err == nil {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, "packages", "envoy", "cmd", "dispatch"))
+	return err == nil && info.IsDir()
 }
 
 func ProvisionFixtureBuckets(t testing.TB, natsURL string, flags ...string) {

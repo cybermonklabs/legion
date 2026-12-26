@@ -1,7 +1,7 @@
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { BUILD_ENVIRONMENT, environmentOf } from "./dispatch-blocks-environment";
+import { BUILD_ENVIRONMENT, environmentOf, envoyImportPrefix } from "./dispatch-blocks-environment";
 import type { ASK_GLUE } from "./dispatch-blocks-glue";
 import { withGoOverlay } from "./go-overlay";
 import { PARSER_BUILD } from "./test-limit";
@@ -9,6 +9,7 @@ import { PARSER_BUILD } from "./test-limit";
 export type AskOracleForm = keyof typeof ASK_GLUE.forms;
 
 export function buildAskOracle(module: string, oracle: string, form: AskOracleForm): string {
+  const prefix = envoyImportPrefix(module);
   const docs = `${oracle}-docs.go`;
   const main = `${oracle}-main.go`;
   const nodes = form === "nodes";
@@ -17,8 +18,8 @@ export function buildAskOracle(module: string, oracle: string, form: AskOracleFo
       docs,
       `package docs
 import (
-  "github.com/sjawhar/envoy/internal/dispatch/model"
-  "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+  "${prefix}/internal/dispatch/model"
+  "${prefix}/internal/dispatch/pmdoc"
 )
 func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[string]any, error) {
   tree, err := pmdoc.ParseRendering(markdown)
@@ -50,8 +51,8 @@ func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[st
 import (
   "encoding/json"
   "os"
-  "github.com/sjawhar/envoy/internal/dispatch/docs"
-  "github.com/sjawhar/envoy/internal/dispatch/model"
+  "${prefix}/internal/dispatch/docs"
+  "${prefix}/internal/dispatch/model"
 )
 func main() {
   var req struct { Markdown, ID, Copied string; Ask model.Ask }

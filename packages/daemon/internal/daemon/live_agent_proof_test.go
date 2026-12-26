@@ -162,6 +162,91 @@ func proofPluginsDir() string {
 	return ""
 }
 
+//nolint:paralleltest // Proof root selection uses the process environment and working directory.
+func TestProofCheckoutRootLayouts(t *testing.T) {
+	for _, layout := range []struct {
+		name     string
+		metadata map[string]string
+	}{
+		{
+			name: "workspace",
+			metadata: map[string]string{
+				"go.work":                "go 1.27.3\n\nuse (\n\t./packages/daemon\n\t./packages/envoy\n)\n",
+				"packages/daemon/go.mod": "module github.com/sjawhar/legion/daemon\n\ngo 1.27.3\n",
+				"packages/envoy/go.mod":  "module github.com/sjawhar/envoy\n\ngo 1.27.3\n",
+			},
+		},
+		{
+			name: "root module",
+			metadata: map[string]string{
+				"go.mod": "module github.com/cybermonklabs/legion\n\ngo 1.27.3\n",
+			},
+		},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			root := t.TempDir()
+			files := map[string]string{
+				"packages/daemon/cmd/legion/main.go":  "package main\n\nfunc main() {}\n",
+				"packages/envoy/cmd/dispatch/main.go": "package main\n\nfunc main() {}\n",
+			}
+			for path, body := range layout.metadata {
+				files[path] = body
+			}
+			for relative, body := range files {
+				path := filepath.Join(root, filepath.FromSlash(relative))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeProofFile(t, path, body)
+			}
+			working := t.TempDir()
+			t.Chdir(working)
+			t.Setenv(proofCheckoutEnv, root)
+
+			got := proofCheckoutRoot(t)
+			if got != root {
+				t.Fatalf("proof checkout source root = %s, want %s", got, root)
+			}
+			body, err := os.ReadFile(filepath.Join(got, "packages", "daemon", "cmd", "legion", "main.go"))
+			if err != nil || string(body) != "package main\n\nfunc main() {}\n" {
+				t.Errorf("proof command source = %q, %v", body, err)
+			}
+			if cwd, err := os.Getwd(); err != nil || cwd != working {
+				t.Errorf("working directory = %s, %v; want %s", cwd, err, working)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // The refusal child selects its checkout through the process environment.
+func TestProofCheckoutRootRejectsUnrelatedModule(t *testing.T) {
+	const childEnv = "LEGION_TEST_PROOF_ROOT_REFUSAL"
+	if root := os.Getenv(childEnv); root != "" {
+		t.Setenv(proofCheckoutEnv, root)
+		proofCheckoutRoot(t)
+		return
+	}
+	root := t.TempDir()
+	writeProofFile(t, filepath.Join(root, "go.mod"), "module example.com/unrelated\n\ngo 1.27.3\n")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), self, "-test.run=^TestProofCheckoutRootRejectsUnrelatedModule$", "-test.count=1")
+	child.Env = append(os.Environ(), childEnv+"="+root, "LEGION_TEST_PG_DSN=")
+	out, err := child.CombinedOutput()
+	if err == nil {
+		t.Fatalf("unrelated module was accepted:\n%s", out)
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 {
+		t.Fatalf("root refusal process failed without a test refusal: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- FAIL: TestProofCheckoutRootRejectsUnrelatedModule") {
+		t.Fatalf("root refusal did not reach the selected test:\n%s", out)
+	}
+}
+
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)
@@ -177,7 +262,12 @@ func proofCheckoutRoot(t *testing.T) string {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
-		t.Fatalf("%s is not the checkout root: %v", root, err)
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+			t.Fatalf("%s holds neither go.work nor a root go.mod: %v", root, err)
+		}
+		if info, err := os.Stat(filepath.Join(root, "packages", "daemon", "cmd", "legion")); err != nil || !info.IsDir() {
+			t.Fatalf("%s is not the checkout root: its go.mod has no packages/daemon/cmd/legion directory beside it", root)
+		}
 	}
 	return root
 }

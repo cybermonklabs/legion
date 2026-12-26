@@ -2,7 +2,7 @@
 # If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render)
+readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -20,6 +20,173 @@ if [ "$#" -ne 1 ] || ! "$part_known"; then
       'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
   } >&2
   exit 2
+fi
+
+part_module_archives() (
+  local test_here repo root real_go layout reader commit expected_module expected_mod expected_sum
+  local nested_commit root_commit no_sum_commit missing_commit status failed=0 archive_root module_file package_path
+  test_here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  real_go=$(command -v go)
+  root=$(mktemp -d "${TMPDIR:-/tmp}/cluster-module-archives.XXXXXX")
+  root=$(cd -- "$root" && pwd -P)
+  trap 'rm -rf -- "$root"' EXIT
+  repo=$root/repo
+  mkdir -p "$repo/packages/envoy/cmd/dispatch" "$repo/packages/envoy/internal/identity" \
+    "$repo/packages/envoy/internal/dispatch/store/migrations" "$repo/outside-sentinel" "$repo/tools" "$root/bin"
+  export GOWORK=off GOTOOLCHAIN=local GOENV=off GOPROXY=off GOSUMDB=off GOFLAGS='-mod=readonly -buildvcs=false' CGO_ENABLED=0
+  unset LOADTEST_DISPATCH_SRC LOADTEST_DISPATCH_COMMIT
+  git -C "$repo" init -q
+  git -C "$repo" config user.email reader-fixture@example.invalid
+  git -C "$repo" config user.name reader-fixture
+  git -C "$repo" config commit.gpgsign false
+  printf 'outside the selected source slice\n' >"$repo/outside-sentinel/keep"
+  printf 'module example.invalid/outside\n\ngo 1.21\n' >"$repo/tools/go.mod"
+  printf 'go 1.21\n\nuse ./packages/envoy\n' >"$repo/go.work"
+  printf 'module github.com/sjawhar/envoy\n\ngo 1.21\n' >"$repo/packages/envoy/go.mod"
+  printf '\n' >"$repo/packages/envoy/go.sum"
+  printf 'package identity\n\nconst Revision = "nested"\n' >"$repo/packages/envoy/internal/identity/identity.go"
+  cat >"$repo/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+package main
+
+import "github.com/sjawhar/envoy/internal/identity"
+
+func main() { println(identity.Revision) }
+EOF
+  printf 'package main\n' >"$repo/packages/envoy/cmd/dispatch/pprof.go"
+  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatch/subcommands.go"
+  : >"$repo/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
+  cp "$repo/packages/envoy/go.mod" "$root/nested.mod"
+  cp "$repo/packages/envoy/go.sum" "$root/nested.sum"
+  git -C "$repo" add .
+  git -C "$repo" commit -qm nested
+  nested_commit=$(git -C "$repo" rev-parse HEAD)
+
+  rm -- "$repo/go.work" "$repo/packages/envoy/go.mod" "$repo/packages/envoy/go.sum"
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n' >"$repo/go.mod"
+  printf '\n\n' >"$repo/go.sum"
+  printf 'package identity\n\nconst Revision = "root"\n' >"$repo/packages/envoy/internal/identity/identity.go"
+  cat >"$repo/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+package main
+
+import "github.com/cybermonklabs/legion/packages/envoy/internal/identity"
+
+func main() { println(identity.Revision) }
+EOF
+  cp "$repo/go.mod" "$root/root.mod"
+  cp "$repo/go.sum" "$root/root.sum"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm root
+  root_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.sum"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm root-without-sum
+  no_sum_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.mod"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm missing-metadata
+  missing_commit=$(git -C "$repo" rev-parse HEAD)
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n\n// checkout-only metadata\n' >"$repo/go.mod"
+  printf 'package identity\n\nconst Revision = "checkout"\n' >"$repo/packages/envoy/internal/identity/identity.go"
+
+  source "$test_here/cluster.sh"
+  export LOADTEST_SRC=$repo LOADTEST_ROOT=$root/stack LOADTEST_PG_BINDIR=$root/pgbin
+  source "$test_here/../stack.sh"
+  REPO_DIR=$repo
+  mkdir -p "$BIN"
+  go() {
+    if [[ ${1:-} == build ]]; then
+      archive_root=${PWD%/packages/envoy}
+      module_file=$(GOWORK=off "$real_go" env GOMOD) || return 1
+      [[ $module_file == "$archive_root/$expected_module" ]] || {
+        printf 'FAIL: selected %s instead of archived %s\n' "$module_file" "$expected_module" >&2
+        return 1
+      }
+      cmp -s "$expected_mod" "$module_file" || return 1
+      if [[ -n $expected_sum ]]; then
+        cmp -s "$expected_sum" "${module_file%.mod}.sum" || return 1
+      else
+        [[ ! -e ${module_file%.mod}.sum ]] || return 1
+      fi
+      [[ ! -e $archive_root/outside-sentinel && ! -e $archive_root/tools && ! -e $archive_root/go.work ]] || {
+        printf 'FAIL: the partial archive included files outside its source and module inputs\n' >&2
+        return 1
+      }
+      package_path=$(GOWORK=off "$real_go" list -f '{{.ImportPath}}' ./cmd/dispatch) || return 1
+      case $layout in
+        nested) [[ $package_path == github.com/sjawhar/envoy/cmd/dispatch ]] || return 1 ;;
+        *) [[ $package_path == github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch ]] || return 1 ;;
+      esac
+    fi
+    "$real_go" "$@"
+  }
+
+  for layout in nested root root-without-sum; do
+    case $layout in
+      nested)
+        commit=$nested_commit expected_module=packages/envoy/go.mod
+        expected_mod=$root/nested.mod expected_sum=$root/nested.sum
+        ;;
+      root)
+        commit=$root_commit expected_module=go.mod
+        expected_mod=$root/root.mod expected_sum=$root/root.sum
+        ;;
+      root-without-sum)
+        commit=$no_sum_commit expected_module=go.mod
+        expected_mod=$root/root.mod expected_sum=""
+        ;;
+    esac
+    for reader in cluster stack; do
+      set +e
+      (
+        set -e
+        if [[ $reader == cluster ]]; then
+          build_at_commit "$commit" ./cmd/dispatch "$root/bin/$reader-$layout"
+        else
+          build_dispatch_at "$commit" "$root/bin/$reader-$layout"
+          jq -e --arg commit "$commit" --arg tree "$(git -C "$repo" rev-parse "$commit:packages/envoy")" \
+            '.dispatch_commit == $commit and .dispatch_tree == $tree and .build_dirty == false and .dispatch_pprof_overlay == false' \
+            "$root/bin/$reader-$layout.json" >/dev/null
+        fi
+        [[ $("$root/bin/$reader-$layout" 2>&1) == "${layout%%-without-sum}" ]]
+      ) >"$root/build.log" 2>&1
+      status=$?
+      set -e
+      if ((status)); then
+        printf 'FAIL: %s builds selected %s metadata (exit %s)\n' "$reader" "$layout" "$status" >&2
+        cat "$root/build.log" >&2
+        failed=1
+      else
+        printf 'PASS: %s builds selected %s metadata without unrelated files\n' "$reader" "$layout"
+      fi
+    done
+  done
+  unset -f go
+  for reader in cluster stack; do
+    set +e
+    (
+      set -e
+      if [[ $reader == cluster ]]; then
+        build_at_commit "$missing_commit" ./cmd/dispatch "$root/bin/$reader-missing"
+      else
+        build_dispatch_at "$missing_commit" "$root/bin/$reader-missing"
+      fi
+    ) >"$root/missing.log" 2>&1
+    status=$?
+    set -e
+    if ((status == 0)) || [[ -e $root/bin/$reader-missing ]]; then
+      printf 'FAIL: %s used checkout metadata for a commit with no module\n' "$reader" >&2
+      cat "$root/missing.log" >&2
+      failed=1
+    else
+      printf 'PASS: %s refuses a selected commit with no module\n' "$reader"
+    fi
+  done
+  exit "$failed"
+)
+
+if [[ $cluster_test_part == module-archives ]]; then
+  part_module_archives
+  exit
 fi
 
 part_render() (
@@ -906,6 +1073,19 @@ case ${1:-} in
         ;;
       *) exit 1 ;;
     esac
+    ;;
+  ls-tree)
+    shift
+    [ "${1:-}" != --name-only ] || shift
+    sha=$1
+    shift
+    [ "${1:-}" != -- ] || shift
+    [ -f "$FAKE_DIR/git-trees/$sha" ] || exit 128
+    for path in "$@"; do
+      if grep -qxF -- "$path" "$FAKE_DIR/git-trees/$sha"; then
+        printf '%s\n' "$path"
+      fi
+    done
     ;;
   archive)
     [ -f "$FAKE_DIR/git-trees/$2" ] || {

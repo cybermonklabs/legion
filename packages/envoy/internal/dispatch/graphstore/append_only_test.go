@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,6 +31,98 @@ func TestNoMigrationDeletesANodeOrATuple(t *testing.T) {
 			migrations, filepath.Join(root, filepath.FromSlash(storeMigrations)))
 	}
 	t.Logf("the scan read %d migrations under %s: %d delete a node or a tuple", migrations, storeMigrations, len(removals))
+}
+
+//nolint:paralleltest // Root discovery uses the process working directory.
+func TestGoWorkRootLayouts(t *testing.T) {
+	for _, layout := range []struct {
+		name     string
+		metadata map[string]string
+	}{
+		{
+			name: "workspace",
+			metadata: map[string]string{
+				"go.work":               "go 1.27.3\n\nuse ./packages/envoy\n",
+				"packages/envoy/go.mod": "module github.com/sjawhar/envoy\n\ngo 1.27.3\n",
+			},
+		},
+		{
+			name: "root module",
+			metadata: map[string]string{
+				"go.mod": "module github.com/cybermonklabs/legion\n\ngo 1.27.3\n",
+			},
+		},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			root := t.TempDir()
+			for path, body := range layout.metadata {
+				writeRootDiscoveryFixture(t, root, path, body)
+			}
+			const migration = storeMigrations + "/001_control.sql"
+			writeRootDiscoveryFixture(t, root, migration, "DELETE FROM graph_nodes;\n")
+			working := filepath.Join(root, "packages", "envoy", "internal", "dispatch", "graphstore")
+			if err := os.MkdirAll(working, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(working)
+
+			got := goWorkRoot(t)
+			if got != root {
+				t.Fatalf("repository source root = %s, want %s", got, root)
+			}
+			removals, read := migrationRemovals(t, got)
+			want := []storeRemoval{{path: migration, line: 1, clause: "DELETE FROM graph_nodes"}}
+			if read != 1 || !slices.Equal(removals, want) {
+				t.Errorf("migration scan read %d files and found %v, want one file and %v", read, removals, want)
+			}
+			if cwd, err := os.Getwd(); err != nil || cwd != working {
+				t.Errorf("working directory = %s, %v; want %s", cwd, err, working)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // The refusal child changes the process working directory.
+func TestGoWorkRootRejectsUnrelatedModule(t *testing.T) {
+	const childEnv = "LEGION_TEST_GRAPHSTORE_ROOT_REFUSAL"
+	if root := os.Getenv(childEnv); root != "" {
+		t.Chdir(filepath.Join(root, "nested"))
+		goWorkRoot(t)
+		return
+	}
+	root := t.TempDir()
+	writeRootDiscoveryFixture(t, root, "go.mod", "module example.com/unrelated\n\ngo 1.27.3\n")
+	if err := os.MkdirAll(filepath.Join(root, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), self, "-test.run=^TestGoWorkRootRejectsUnrelatedModule$", "-test.count=1")
+	child.Env = append(os.Environ(), childEnv+"="+root, "DISPATCH_TEST_DATABASE_URL=")
+	out, err := child.CombinedOutput()
+	if err == nil {
+		t.Fatalf("unrelated module was accepted:\n%s", out)
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 {
+		t.Fatalf("root refusal process failed without a test refusal: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- FAIL: TestGoWorkRootRejectsUnrelatedModule") {
+		t.Fatalf("root refusal did not reach the selected test:\n%s", out)
+	}
+}
+
+func writeRootDiscoveryFixture(t *testing.T, root, relative, body string) {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(relative))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func requireTheScanFindsWhatItShould(t *testing.T) {
@@ -113,9 +206,14 @@ func goWorkRoot(t *testing.T) string {
 		if _, err := os.Stat(filepath.Join(directory, "go.work")); err == nil {
 			return directory
 		}
+		if _, err := os.Stat(filepath.Join(directory, "go.mod")); err == nil {
+			if info, err := os.Stat(filepath.Join(directory, filepath.FromSlash(storeMigrations))); err == nil && info.IsDir() {
+				return directory
+			}
+		}
 		parent := filepath.Dir(directory)
 		if parent == directory {
-			t.Fatalf("no directory above %s holds go.work", here)
+			t.Fatalf("no directory above %s holds go.work or a root go.mod beside %s", here, storeMigrations)
 		}
 		directory = parent
 	}

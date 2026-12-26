@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Build stored-version parsers and ask oracles from either nested-module or repository-root
+  Go source. Materialized overlays use the selected source's module metadata without changing
+  canonical templates or historical dependency pins. Repository builds use a workspace only
+  when the selected checkout contains one.
+custom:
+  Issue: INFRA-7486

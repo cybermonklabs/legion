@@ -55,14 +55,37 @@ shopt -s nullglob dotglob
 parts=("$out"/*)
 ((${#parts[@]} == 0)) || fail "$out is not empty. Give an empty build directory."
 src=$out/src
+target_go_dir=$out/.target-go
 mkdir -- "$src"
-trap 'rm -rf -- "$src"' EXIT
-git -C "$root" archive "$sha" packages/envoy | tar -x -C "$src"
+trap 'rm -rf -- "$src" "$target_go_dir"' EXIT
+archive_paths=(packages/envoy)
+metadata=$(git -C "$root" ls-tree --name-only "$sha" -- go.mod go.sum)
+while IFS= read -r path; do
+  [ -z "$path" ] || archive_paths+=("$path")
+done <<<"$metadata"
+git -C "$root" archive "$sha" "${archive_paths[@]}" | tar -x -C "$src"
 module=$src/packages/envoy
 probe=$module/cmd/released-scalar-client-probe
 [[ ! -e "$probe" ]] || fail "the release already has cmd/released-scalar-client-probe."
 mkdir -- "$probe"
-cp -- "$root/packages/envoy/cmd/cipherd/testdata/released-scalar-client/main.go" "$probe/main.go"
+source_envoy=$root/packages/envoy
+source_mod=$(GOWORK=off go -C "$source_envoy" env GOMOD)
+[[ -f "$source_mod" && "$source_mod" == "$root/"* ]] || fail "this checkout has no Go module for packages/envoy."
+source_import=$(GOWORK=off go -C "$source_envoy" list -m -f '{{.Path}}')
+source_import+=${source_envoy#"${source_mod%/*}"}
+target_mod=$(GOWORK=off GOTOOLCHAIN=auto go -C "$module" env GOMOD)
+[[ -f "$target_mod" && "$target_mod" == "$src/"* ]] || fail "the release $release ($sha) has no Go module for packages/envoy."
+target_import=$(GOWORK=off GOTOOLCHAIN=auto go -C "$module" list -m -f '{{.Path}}')
+target_import+=${module#"${target_mod%/*}"}
+probe_source=$root/packages/envoy/cmd/cipherd/testdata/released-scalar-client/main.go
+if [[ "$source_import" == "$target_import" ]]; then
+  cp -- "$probe_source" "$probe/main.go"
+else
+  # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/target-go.sh
+  . "$root/scripts/e2e/lib/target-go.sh"
+  mkdir -- "$target_go_dir"
+  target_go_rewrite "$source_import" "$target_import" "$probe_source" "$probe/main.go"
+fi
 (cd -- "$module" && GOWORK=off GOTOOLCHAIN=auto go build -trimpath \
   -ldflags "-X main.releaseCommit=$sha -X main.releaseVersion=$release" \
   -o "$out/released-scalar-client" ./cmd/released-scalar-client-probe)

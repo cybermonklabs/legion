@@ -151,7 +151,6 @@ fi
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
-[ -f go.mod ] || die "$module holds no go.mod"
 workfile=""
 cleanup() {
   if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
@@ -333,6 +332,11 @@ if [ -n "$binaries" ]; then
   exit
 fi
 
+module_file="$(GOWORK=off go env GOMOD)" ||
+  die "go env GOMOD could not find the module that owns $module"
+[ -f "$module_file" ] || die "$module has no owning go.mod"
+module_root="$(dirname "$module_file")"
+
 workspace="$(go env GOWORK)"
 uses=()
 in_workspace=""
@@ -343,9 +347,9 @@ if [ -n "$workspace" ] && [ "$workspace" != off ]; then
     die "jq could not read the use paths of $workspace"
   while IFS= read -r -d '' use; do
     uses+=("$use")
-    [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module" ] || in_workspace=1
+    [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module_root" ] || in_workspace=1
   done <"$work/uses"
-  [ -n "$in_workspace" ] || die "$workspace names no use path that is $module"
+  [ -n "$in_workspace" ] || die "$workspace names no use path that is $module_root"
   path_replaces="$(jq '[(.Replace // [])[] | select(.New.Version == null)] | length' "$work/workspace.json")" ||
     die "jq could not read the replaces of $workspace"
   [ "$path_replaces" = 0 ] ||
@@ -371,11 +375,11 @@ if [ -n "$in_workspace" ]; then
   modflags=()
   build="a copy of $workspace"
 else
-  cp go.mod "$work/go.mod"
-  [ ! -f go.sum ] || cp go.sum "$work/go.sum"
+  cp "$module_file" "$work/go.mod"
+  [ ! -f "$module_root/go.sum" ] || cp "$module_root/go.sum" "$work/go.sum"
   go_cmd=(env GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod" go)
   modflags=(-modfile="$work/go.mod")
-  build="a copy of $module/go.mod, with no workspace"
+  build="a copy of $module_file, with no workspace"
 fi
 flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -trimpath ${race:+"$race"})
 listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \

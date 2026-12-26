@@ -1,10 +1,20 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
+import { buildAskOracle } from "./ask-oracle";
 import { caseBlockSchema } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import {
@@ -86,6 +96,335 @@ test("uncommitted parser sources have distinct stable kept-build keys", () => {
   writeFileSync(source, "package anotherglue\n");
   expect(parserCheckoutKey(module, [source]).key).not.toBe(revised.key);
 });
+
+const ORACLE_LAYOUTS = [
+  {
+    name: "old module",
+    modulePath: ["github.com", "sjawhar", "envoy"].join("/"),
+    moduleDirectory: "packages/envoy",
+    packagePrefix: ["github.com", "sjawhar", "envoy"].join("/"),
+  },
+  {
+    name: "root module",
+    modulePath: "github.com/cybermonklabs/legion",
+    moduleDirectory: ".",
+    packagePrefix: "github.com/cybermonklabs/legion/packages/envoy",
+  },
+  {
+    name: "differently named root module",
+    modulePath: "example.invalid/parser-layout",
+    moduleDirectory: ".",
+    packagePrefix: "example.invalid/parser-layout/packages/envoy",
+  },
+] as const;
+
+for (const layout of ORACLE_LAYOUTS) {
+  for (const form of ["attributes", "nodes"] as const) {
+    test(`ask-oracle overlays compile the selected ${layout.name} with ${form}`, () => {
+      const root = fresh();
+      const envoy = path.join(root, "packages/envoy");
+      const module = path.join(root, layout.moduleDirectory);
+      const dispatch = `${layout.packagePrefix}/internal/dispatch`;
+      plantedModule(
+        {
+          "internal/dispatch/pmdoc/oracle.go": [
+            "package pmdoc",
+            "",
+            'const BlockIDAttr = "id"',
+            'func ParseRendering(markdown string) (*Node, error) { return &Node{Type: "ask", Attrs: map[string]any{BlockIDAttr: "a-selected", "markdown": markdown, "state": "open"}}, nil }',
+            "func Walk(node *Node, visit func(*Node) bool) { visit(node) }",
+            "func (node *Node) ID() string { return node.Attrs[BlockIDAttr].(string) }",
+          ],
+          "internal/dispatch/model/oracle.go": ["package model", "type Ask struct{ State string }"],
+          "internal/dispatch/docs/oracle.go": [
+            "package docs",
+            "",
+            `import (\n\t"${dispatch}/model"\n\t"${dispatch}/pmdoc"\n)`,
+            ...(form === "nodes"
+              ? [
+                  "func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {",
+                  '\treturn func(node *pmdoc.Node) bool { node.Attrs["state"] = ask.State + "|" + copied; return true }',
+                  "}",
+                  "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {",
+                  '\treturn &pmdoc.Node{Type: "served", Attrs: tree.Attrs}, true',
+                  "}",
+                ]
+              : [
+                  "func setAskServerAttributes(node *pmdoc.Node, ask model.Ask, copied string, kept bool) (changed, answered bool) {",
+                  '\tnode.Attrs["state"] = ask.State + "|" + copied; return true, true',
+                  "}",
+                ]),
+            "func documentBlocks(tree *pmdoc.Node) (string, []string, error) {",
+            `\treturn ${JSON.stringify(`${layout.name}/${form}:`)} + tree.Type + ":" + tree.Attrs["markdown"].(string) + "|" + tree.Attrs["state"].(string), []string{tree.Type}, nil`,
+            "}",
+          ],
+        },
+        envoy
+      );
+      if (module !== envoy) {
+        mkdirSync(module, { recursive: true });
+        rmSync(path.join(envoy, "go.mod"));
+      }
+      writeFileSync(
+        path.join(module, "go.mod"),
+        [`module ${layout.modulePath}`, ...GO_MOD.slice(1), ""].join("\n")
+      );
+      const restore = captureEnvironment(["GOWORK", "GOTOOLCHAIN", "GOPROXY", "GOSUMDB"]);
+      try {
+        process.env.GOWORK = "off";
+        process.env.GOTOOLCHAIN = "local";
+        process.env.GOPROXY = "off";
+        process.env.GOSUMDB = "off";
+        const oracle = buildAskOracle(envoy, path.join(fresh(), "ask-oracle"), form);
+        const identity = goOutputSync(["version", "-m", oracle], { cwd: root });
+        expect(identity).toContain(`\tpath\t${layout.packagePrefix}/cmd/ask-oracle\n`);
+        const called = Bun.spawnSync([oracle], {
+          env: { PATH: process.env.PATH },
+          stdin: new TextEncoder().encode(
+            JSON.stringify({
+              Markdown: "selected tree",
+              ID: "a-selected",
+              Copied: "source.md",
+              Ask: { State: "answered" },
+            })
+          ),
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(called.exitCode, called.stderr.toString()).toBe(0);
+        const answer = JSON.parse(called.stdout.toString());
+        expect(answer.markdown).toBe(`${layout.name}/${form}:ask:selected tree|answered|source.md`);
+        expect(answer.blocks).toEqual(["ask"]);
+        if (form === "nodes")
+          expect(answer.read.markdown).toBe(
+            `${layout.name}/${form}:served:selected tree|answered|source.md`
+          );
+        else expect(answer).not.toHaveProperty("read");
+        const wrong = Bun.spawnSync([oracle], {
+          env: { PATH: process.env.PATH },
+          stdin: new TextEncoder().encode("{"),
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(wrong.exitCode).not.toBe(0);
+        expect(wrong.stdout.toString()).toBe("");
+        expect(() =>
+          buildAskOracle(
+            envoy,
+            path.join(fresh(), "wrong-ask-oracle"),
+            form === "nodes" ? "attributes" : "nodes"
+          )
+        ).toThrow(
+          form === "nodes" ? "undefined: setAskServerAttributes" : "undefined: keptAskState"
+        );
+      } finally {
+        restore();
+      }
+    }, 60_000);
+  }
+}
+
+const PINNED_SERVED_COMMIT = "36267ca7f326fe9dc622d65c27a76e24c028df27";
+
+const BUN_CHECKOUT = path.resolve(import.meta.dir, "../../../../bazel/tools/bun-checkout.sh");
+
+function servedShellFixture() {
+  const directory = fresh();
+  const checkout = path.join(directory, "checkout");
+  const plugin = path.join(checkout, "packages/pi-legion");
+  const scripts = path.join(plugin, "scripts/skill-scenarios");
+  const install = path.join(directory, "install");
+  const installed = path.join(install, "packages/pi-legion/node_modules/layout-probe");
+  mkdirSync(scripts, { recursive: true });
+  mkdirSync(installed, { recursive: true });
+  writeFileSync(path.join(plugin, "package.json"), '{"type":"module"}\n');
+  writeFileSync(
+    path.join(installed, "package.json"),
+    '{"name":"layout-probe","type":"module","exports":"./index.js"}\n'
+  );
+  writeFileSync(
+    path.join(installed, "index.js"),
+    [
+      "export function build(source, binary) {",
+      '  const result = Bun.spawnSync(["go", "build", "-trimpath", "-buildvcs=false", "-o", binary, "./cmd/layout-probe"], {',
+      '    cwd: source + "/packages/envoy",',
+      '    stdin: "ignore", stdout: "inherit", stderr: "inherit",',
+      "  });",
+      "  if (result.exitCode !== 0) process.exit(result.exitCode);",
+      "}",
+      "",
+    ].join("\n")
+  );
+  writeFileSync(
+    path.join(scripts, "served-parsers.ts"),
+    [
+      'import path from "node:path";',
+      'import { build } from "layout-probe";',
+      "const [out, ...entries] = process.argv.slice(2);",
+      "for (const entry of entries) {",
+      '  const [name, source] = entry.split("=");',
+      "  build(source, path.join(out, name));",
+      "}",
+      "",
+    ].join("\n")
+  );
+  const archive = path.join(install, "install.tar");
+  const archived = spawnWithin(
+    { part: "archiving the shell fixture's declared Bun member", boundMs: 60_000 },
+    ["tar", "-cf", archive, "-C", install, "packages/pi-legion/node_modules"],
+    { env: { PATH: process.env.PATH } }
+  );
+  expect(archived.exitCode, archived.stderr.toString()).toBe(0);
+  writeFileSync(path.join(install, "members.txt"), "packages/pi-legion/node_modules\n");
+  writeFileSync(path.join(install, "workspaces.txt"), "packages/pi-legion\n");
+  const proxy = path.join(directory, "proxy");
+  mkdirSync(proxy);
+  const go = Bun.which("go");
+  if (go === null) throw new Error("the served parser fixture needs Go");
+  return {
+    checkout,
+    run(...entries: string[]) {
+      const listing = path.join(directory, "files");
+      writeFileSync(listing, `${readdirSync(checkout).join("\n")}\n`);
+      return spawnWithin(
+        { part: "running the served parser shell fixture", boundMs: 60_000 },
+        [
+          "bash",
+          path.join(import.meta.dir, "served-parsers.sh"),
+          process.execPath,
+          BUN_CHECKOUT,
+          archive,
+          go,
+          proxy,
+          "out",
+          listing,
+          ...entries,
+        ],
+        { cwd: checkout, env: { PATH: process.env.PATH } }
+      );
+    },
+  };
+}
+
+function plantedShellModule(directory: string, modulePath: string, identity: string): void {
+  const main = path.join(directory, "cmd/layout-probe");
+  mkdirSync(main, { recursive: true });
+  writeFileSync(
+    path.join(directory, "go.mod"),
+    [`module ${modulePath}`, ...GO_MOD.slice(1), ""].join("\n")
+  );
+  writeFileSync(path.join(directory, "go.sum"), "");
+  writeFileSync(
+    path.join(main, "main.go"),
+    ["package main", `func main() { println(${JSON.stringify(identity)}) }`, ""].join("\n")
+  );
+}
+
+for (const layout of [
+  {
+    name: "old workspace",
+    moduleDirectory: "packages/envoy",
+    modulePath: "example.invalid/old-envoy",
+    packagePath: "example.invalid/old-envoy/cmd/layout-probe",
+  },
+  {
+    name: "root module",
+    moduleDirectory: ".",
+    modulePath: "example.invalid/root",
+    packagePath: "example.invalid/root/packages/envoy/cmd/layout-probe",
+  },
+] as const) {
+  test(`the served parser repository action builds the ${layout.name}`, () => {
+    const fixture = servedShellFixture();
+    const envoy = path.join(fixture.checkout, "packages/envoy");
+    plantedShellModule(envoy, layout.modulePath, layout.name);
+    if (layout.moduleDirectory === ".") {
+      rmSync(path.join(envoy, "go.mod"));
+      writeFileSync(
+        path.join(fixture.checkout, "go.mod"),
+        [`module ${layout.modulePath}`, ...GO_MOD.slice(1), ""].join("\n")
+      );
+    } else {
+      writeFileSync(
+        path.join(fixture.checkout, "go.work"),
+        [...GO_MOD.slice(2), "", "use ./packages/envoy", ""].join("\n")
+      );
+    }
+    const result = fixture.run("repository");
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const binary = path.join(fixture.checkout, "out/repository");
+    const identity = goOutputSync(["version", "-m", binary], { cwd: fixture.checkout });
+    expect(identity).toContain(`\tpath\t${layout.packagePath}\n`);
+    const called = spawnWithin(
+      { part: "running the selected layout's Go binary", boundMs: 60_000 },
+      [binary],
+      { env: { PATH: process.env.PATH } }
+    );
+    expect(called.exitCode, called.stderr.toString()).toBe(0);
+    expect(called.stdout.toString()).toBe("");
+    expect(called.stderr.toString()).toBe(`${layout.name}\n`);
+  }, 60_000);
+}
+
+test("the served parser repository action refuses a present broken workspace", () => {
+  const fixture = servedShellFixture();
+  plantedShellModule(
+    path.join(fixture.checkout, "packages/envoy"),
+    "example.invalid/old-envoy",
+    "old workspace"
+  );
+  writeFileSync(
+    path.join(fixture.checkout, "go.work"),
+    [...GO_MOD.slice(2), "", "use ./missing-module", ""].join("\n")
+  );
+  const result = fixture.run("repository");
+  expect(result.exitCode).toBe(1);
+  expect(readdirSync(path.join(fixture.checkout, "out"))).toEqual([]);
+}, 60_000);
+
+test("the served parser action builds matching historical module bytes without a workspace", () => {
+  const fixture = servedShellFixture();
+  const source = path.join(fresh(), "source");
+  const envoy = path.join(source, "packages/envoy");
+  plantedShellModule(envoy, "example.invalid/served-envoy", "served module");
+  const pinned = fresh();
+  for (const file of ["go.mod", "go.sum"])
+    writeFileSync(path.join(pinned, file), readFileSync(path.join(envoy, file)));
+  writeFileSync(
+    path.join(fixture.checkout, "go.work"),
+    [...GO_MOD.slice(2), "", "use ./missing-module", ""].join("\n")
+  );
+  const result = fixture.run(`${PINNED_SERVED_COMMIT}=${source}=${pinned}`);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const binary = path.join(fixture.checkout, "out", PINNED_SERVED_COMMIT);
+  const called = spawnWithin(
+    { part: "running the selected served module's Go binary", boundMs: 60_000 },
+    [binary],
+    { env: { PATH: process.env.PATH } }
+  );
+  expect(called.exitCode, called.stderr.toString()).toBe(0);
+  expect(called.stderr.toString()).toBe("served module\n");
+}, 60_000);
+
+for (const mismatched of ["go.mod", "go.sum"]) {
+  test(`served parser builds refuse changed historical ${mismatched} bytes`, () => {
+    const fixture = servedShellFixture();
+    const source = path.join(fresh(), "source");
+    const envoy = path.join(source, "packages/envoy");
+    plantedShellModule(envoy, "example.invalid/served-envoy", "served module");
+    const pinned = fresh();
+    for (const file of ["go.mod", "go.sum"])
+      writeFileSync(path.join(pinned, file), readFileSync(path.join(envoy, file)));
+    writeFileSync(
+      path.join(pinned, mismatched),
+      `${readFileSync(path.join(envoy, mismatched), "utf8")}\n`
+    );
+    const result = fixture.run(`${PINNED_SERVED_COMMIT}=${source}=${pinned}`);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout.toString()).toBe("");
+    expect(readdirSync(path.join(fixture.checkout, "out"))).toEqual([]);
+  }, 60_000);
+}
 
 function apiModule(...declarations: string[]): string {
   const module = fresh();
@@ -408,7 +747,7 @@ const STUB_PACKAGES = {
     "",
     'import "errors"',
     "",
-    "type Node struct{ Type string }",
+    "type Node struct{ Type string; Attrs map[string]any }",
     "type BlockOffset struct{}",
     "type Layout struct{}",
     "type ValidDocument struct{ Text string }",
@@ -434,8 +773,10 @@ const ERROR_TEXT_HELPER = [
   "}",
 ];
 
-function plantedModule(files: Readonly<Record<string, readonly string[]>>): string {
-  const module = fresh();
+function plantedModule(
+  files: Readonly<Record<string, readonly string[]>>,
+  module = fresh()
+): string {
   const planted = {
     "go.mod": GO_MOD,
     ...STUB_PACKAGES,

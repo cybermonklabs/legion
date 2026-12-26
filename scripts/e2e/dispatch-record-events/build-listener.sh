@@ -20,7 +20,16 @@ build() {
     fail "go build of the listener and fixturebuckets in $envoy failed"
 }
 
-if [ -f "$source_arg/COMMIT" ] || ! [ -f "$source_arg/packages/envoy/go.mod" ]; then
+source_mod=
+if [ ! -f "$source_arg/COMMIT" ] && [ -d "$source_arg/packages/envoy" ]; then
+  source_real=$(cd -- "$source_arg" && pwd -P)
+  source_mod=$(GOWORK=off go -C "$source_real/packages/envoy" env GOMOD 2>/dev/null) || source_mod=
+  case "$source_mod" in
+    "$source_real/"*) ;;
+    *) source_mod= ;;
+  esac
+fi
+if [ -f "$source_arg/COMMIT" ] || ! [ -f "$source_mod" ]; then
   if [ -f "$source_arg/COMMIT" ]; then
     commit=$(<"$source_arg/COMMIT")
   else

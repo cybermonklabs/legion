@@ -32,8 +32,8 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/root/packages/envoy" "$work/home" "$work/tmp"
 if [ "$side" = head ]; then
   while IFS=$'\t' read -r file path; do
-    mkdir -p "$work/root/packages/envoy/$(dirname "$path")"
-    cp "$file" "$work/root/packages/envoy/$path"
+    mkdir -p "$work/root/$(dirname "$path")"
+    cp "$file" "$work/root/$path"
   done < "$tree"
 else
   tar -xf "$tree" -C "$work/root"
@@ -46,9 +46,9 @@ if [ "$side" = head ]; then
   while IFS= read -r directory; do
     below=0
     while IFS= read -r path; do
-      if [[ $path == */ && "packages/envoy/$directory/" == "$path"* ]]; then below=1; fi
+      if [[ $path == */ && "$directory/" == "$path"* ]]; then below=1; fi
     done < "$paths"
-    [ "$below" = 1 ] || missing+=("packages/envoy/$directory/")
+    [ "$below" = 1 ] || missing+=("$directory/")
   done < <(cut -f2 "$tree" | grep '\.go$' | xargs -r -n1 dirname | LC_ALL=C sort -u)
   if [ "${#missing[@]}" -gt 0 ]; then
     echo "differential-build.sh: pmdoc's test imports the packages in ${missing[*]}, which no path of the change_base pmdoc_base in MODULE.bazel holds; add each directory to its paths, so the change base this head becomes holds them" >&2

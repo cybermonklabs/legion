@@ -127,6 +127,38 @@ if [ -n "$patch" ]; then
   patch="$work/change.patch"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
 fi
+daemon_go_module_dir() {
+  local dir=$1 file
+  while :; do
+    file=${dir:+$dir/}go.mod
+    file=${file#./}
+    if GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$file" 2>/dev/null; then
+      printf '%s\n' "${dir:-.}"
+      return 0
+    fi
+    case $dir in
+      ''|.) return 1 ;;
+      */*) dir=${dir%/*} ;;
+      *) dir='' ;;
+    esac
+  done
+}
+daemon_go_workspace() {
+  local tree=$1 dir=$2 file
+  while :; do
+    file=${dir:+$dir/}go.work
+    file=${file#./}
+    if [ -f "$tree/$file" ]; then
+      printf '%s\n' "$tree/$file"
+      return 0
+    fi
+    case $dir in
+      ''|.) printf 'off\n'; return 0 ;;
+      */*) dir=${dir%/*} ;;
+      *) dir=. ;;
+    esac
+  done
+}
 # shellcheck disable=SC2016 # The backticks are Markdown's code marks, not command substitutions.
 daemon_go_doc_field() {
   local field=$1 kind=$2 what=$3 doc=$4 script=$5 line name='[A-Za-z0-9_][A-Za-z0-9_.+-]*' list
@@ -171,7 +203,7 @@ for step in "${steps[@]}"; do
     esac
   done
   dir=${dir:-.}
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in the tested tree"
+  daemon_go_module_dir "$dir" >/dev/null || refuse "no owning go.mod for $dir in the tested tree"
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"
   for name in "${package_list[@]}"; do [[ $name =~ ^[A-Za-z0-9_./-]+$ && $name != -* ]] || refuse "invalid package: $name"; done
@@ -411,14 +443,15 @@ daemon_go_modules() {
   : > "$work/module-downloads.json" &&
     : > "$work/graph-downloads.list" || return 1
   for dir in "${module_dirs[@]}"; do
-    GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
+    work_file=$(daemon_go_workspace "$tree" "$dir") || return 1
+    GOWORK="$work_file" GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
       go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || {
         jq -r '.Error // empty' "$work/module-downloads.json" >&2
         return 1
       }
   done
   for dir in "${module_dirs[@]}"; do
-    work_file=$(GOWORK=auto go -C "$tree/$dir" env GOWORK) || return 1
+    work_file=$(daemon_go_workspace "$tree" "$dir") || return 1
     if [ -n "$work_file" ] && [ "$work_file" != off ]; then
       want=$(go work edit -json "$work_file") || return 1
       graph_root=$work_file
@@ -427,7 +460,7 @@ daemon_go_modules() {
       graph_root="$tree/$dir/go.mod"
     fi
     if [[ -z ${staged_graphs["$graph_root"]+seen} ]]; then
-      GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
+      GOWORK="$work_file" GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
         go -C "$tree/$dir" mod graph > "$work/module-graph" || return 1
       : > "$work/module-replacements.json" || return 1
       if [ "$graph_root" = "$work_file" ]; then
@@ -467,7 +500,8 @@ for path, version in {effective(node) for node in nodes}:
       staged_graphs["$graph_root"]=true
     fi
     want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
-    GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS=-modcacherw \
+    work_file=$(daemon_go_workspace "$tree" .) || return 1
+    GOWORK="$work_file" GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS=-modcacherw \
       go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || {
         jq -r '.Error // empty' "$work/module-downloads.json" >&2
         return 1
@@ -536,13 +570,19 @@ if [ "$dry" = false ]; then
   if [ "$nats" = true ]; then
     [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would build another nats-server"
     nats_tree=$work/nats-tree
-    GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- packages/envoy/go.mod packages/envoy/go.sum ||
-      refuse 'the tree the Job tests holds no packages/envoy/go.mod and go.sum to build its nats-server from'
+    nats_dir=$(daemon_go_module_dir packages/envoy) ||
+      refuse 'the tree the Job tests holds no owning go.mod for packages/envoy to build its nats-server from'
+    nats_mod=${nats_dir%/}/go.mod
+    nats_sum=${nats_dir%/}/go.sum
+    nats_mod=${nats_mod#./} nats_sum=${nats_sum#./}
+    GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- "$nats_mod" "$nats_sum" ||
+      refuse "the tree the Job tests holds no $nats_mod and $nats_sum to build its nats-server from"
+    mkdir -p "$nats_tree/packages/envoy"
     nats_recipe=$({ declare -f daemon_go_nats_copy; bash -c '. "$1" && declare -f daemon_go_nats_build' _ "$here/lib/daemon-go-job-run.sh"; }) ||
       refuse "lib/daemon-go-job-run.sh defines no daemon_go_nats_build"
-    nats_go=$(GOWORK=off go -C "$nats_tree/packages/envoy" env GOVERSION) ||
-      refuse "go could not name the Go release that builds nats-server from the tested tree's packages/envoy/go.mod (go's error is above)"
-    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/packages/envoy/go.mod" "$nats_tree/packages/envoy/go.sum"; } | sha256sum | cut -d ' ' -f1)
+    nats_go=$(GOWORK=off go -C "$nats_tree/$nats_dir" env GOVERSION) ||
+      refuse "go could not name the Go release that builds nats-server from the tested tree's $nats_mod (go's error is above)"
+    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/$nats_mod" "$nats_tree/$nats_sum"; } | sha256sum | cut -d ' ' -f1)
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_key/nats-server"
     nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" fixed daemon_go_nats_copy) ||
       refuse "no copy of nats-server at $nats_object"
@@ -590,7 +630,13 @@ if [ "$dry" = false ]; then
   retry --snap daemon_go_io "$gcloud_transfer_timeout" storage cp --if-generation-match=0 "$work/legion.pack" "$input/legion.pack"
   source_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/legion.pack" --format='value(generation)')
   mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- ':(glob)**/go.work' ':(glob)**/go.work.sum' ':(glob)**/go.mod' ':(glob)**/go.sum')
-  mapfile -t module_dirs < <(jq -r '.[] | if .script then "packages/envoy" else .dir end' <<<"$step_json" | sort -u)
+  jq -r '.[] | if .script then "packages/envoy" else .dir end' <<<"$step_json" > "$work/module-step-dirs"
+  : > "$work/module-owner-dirs"
+  while IFS= read -r dir; do
+    daemon_go_module_dir "$dir" >> "$work/module-owner-dirs" ||
+      refuse "no owning go.mod for $dir in the tested tree"
+  done < "$work/module-step-dirs"
+  mapfile -t module_dirs < <(sort -u "$work/module-owner-dirs")
   modules_key=$({ GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -s -- "${module_files[@]}"; printf 'dir %s\n' "${module_dirs[@]}"; echo 'cache with toolchain'; } | sha256sum | cut -d ' ' -f1)
   modules="gs://$bucket/out/builds/$project/gomodcache/$modules_key.tar"
   daemon_go_pin_modules || exit 2

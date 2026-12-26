@@ -17,6 +17,7 @@
   `--control` runs part one against the daemon and the Dispatch of the base commit, `e3152081a4c3`, the parent of #3995's commit that the script names in `news_change`, taken with `git archive`.
   `--base-commit <rev>` does the same against another commit.
   That run must fail at A2's first one-approval check, in that check's own words.
+  Copied Go drivers and missing-seam templates use the selected base's module-derived import prefix; other source bytes and seam selection remain unchanged.
   A model for part two and a loopback PostgreSQL; no GitHub, no cluster
 
 ```sh

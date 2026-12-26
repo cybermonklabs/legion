@@ -11,6 +11,75 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
+func rootModuleFixture(t *testing.T) (string, manifest.GoTest) {
+	t.Helper()
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOSUMDB", "off")
+	t.Setenv("GOTOOLCHAIN", "local")
+	root := t.TempDir()
+	for name, text := range map[string]string{
+		"go.mod":                               "module example.com/root\ngo 1.23\n",
+		"go.sum":                               "",
+		"packages/example/check/check_test.go": "package check\nimport(\"testing\";\"example.com/root/packages/shared\")\nfunc TestReplay(t *testing.T){if shared.Value()!=7{t.Fatal(\"wrong dependency\")}}\n",
+		"packages/shared/shared.go":            "package shared\nimport _ \"embed\"\n//go:embed data/value.txt\nvar value string\nfunc Value()int{return len(value)}\n",
+		"packages/shared/data/value.txt":       "fixture",
+		"packages/unrelated/other.go":          "package unrelated\n",
+		"packages/separate/go.mod":             "module example.com/separate\ngo 1.23\n",
+		"packages/separate/other.go":           "package separate\n",
+	} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, manifest.GoTest{Name: "replay", Module: "packages/example", Package: "./check", Run: "^TestReplay$"}
+}
+
+func TestPackagesListRootModuleSubdirectory(t *testing.T) {
+	root, test := rootModuleFixture(t)
+	p := &Packages{Root: root, Run: checker.Capture}
+	packages, err := p.List(t.Context(), test)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(packages) != 2 || !slices.Equal(packages["packages/shared"], []string{"data/value.txt"}) {
+		t.Fatalf("compiled root-module dependencies and embeds: %v", packages)
+	}
+	if _, ok := packages["packages/example/check"]; !ok {
+		t.Fatalf("declared working directory's test package missing: %v", packages)
+	}
+}
+
+func TestRootModulePinsAndDependenciesSelectModel(t *testing.T) {
+	root, test := rootModuleFixture(t)
+	model := Model{Model: manifest.Model{ID: "example", Dir: "models/example", GoTests: []manifest.GoTest{test}}}
+	packages := &Packages{Root: root, Run: checker.Capture}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"go.mod", 1},
+		{"go.sum", 1},
+		{"packages/example/check/check_test.go", 1},
+		{"packages/shared/shared.go", 1},
+		{"packages/shared/data/value.txt", 1},
+		{"packages/unrelated/other.go", 0},
+		{"packages/separate/go.mod", 0},
+		{"packages/separate/other.go", 0},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			var stderr bytes.Buffer
+			got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, packages.List, &stderr)
+			if len(got) != tc.want || stderr.Len() != 0 {
+				t.Fatalf("selected %+v, want %d models; warnings: %s", got, tc.want, &stderr)
+			}
+		})
+	}
+}
+
 func TestReplacementAndRootWorkspaceChangesSelectModel(t *testing.T) {
 	root := t.TempDir()
 	write := func(name, text string) {

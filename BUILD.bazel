@@ -129,6 +129,17 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "check_ci_workflow_steps_test",
+    size = "small",
+    timeout = "short",
+    src = ".github/scripts/check-ci-workflow-steps.test.sh",
+    data = [".github/scripts/check-ci-workflow-steps.sh"],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
 harness_test(
     name = "ci_failed_targets_test",
     size = "small",
@@ -148,6 +159,38 @@ tool_harness_test(
     ],
     tags = ["block-network"],
     tools = ["git"],
+)
+
+# keep
+harness_test(
+    name = "go_version_test",
+    size = "small",
+    timeout = "short",
+    src = ".github/actions/setup-bazel/go-version.test.sh",
+    data = [
+        ".github/actions/setup-bazel/go-version.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+tool_harness_test(
+    name = "release_plan_envoy_infra_test",
+    size = "small",
+    src = ".github/scripts/release-plan-envoy-infra.test.sh",
+    data = [
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "jq",
+    ],
 )
 
 # keep

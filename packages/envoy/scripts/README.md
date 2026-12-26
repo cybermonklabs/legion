@@ -2349,8 +2349,9 @@ The script takes one of two selections:
   Fetch the tag by its exact name first: `git fetch --no-tags origin "refs/tags/<tag>:refs/tags/<tag>"`.
 
 `--resolve` prints the selected commit and builds nothing.
-The script extracts the selected module with `git archive`.
-It copies the test-only driver from `cmd/cipherd/testdata/released-scalar-client/main.go` into that archive.
+The script extracts the release's Envoy sources and any root `go.mod` and `go.sum` with `git archive`.
+It materializes the test-only driver from `cmd/cipherd/testdata/released-scalar-client/main.go` using the selected release's module-derived import prefix.
+Only parsed import literals change; comments, other string literals and executable statements retain their original bytes.
 `GOWORK=off` keeps the build from substituting this checkout's packages.
 The driver links that release's `ciphertoken.New`, `Verifier.Verify` and `Verifier.Lapsed`,
 including actual HTTP introspection, OAuth response checks and DPoP verification.
@@ -2570,6 +2571,11 @@ creates anything.
 | `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check (below). |
 | `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold, 900 for production and 1200 for production-proof. |
 | `TMPDIR` | Where the work directory is made. |
+
+Candidate command identity comes from this checkout's Go module metadata.
+Tokens mode derives the baseline command identity from the baseline commit's metadata and builds its holder with that commit's module files.
+Other modes accept a binary-only baseline without its commit in local history only when Go build information names either the old Envoy `cmd/cipherd` or the root module's `packages/envoy/cmd/cipherd`, together with the matching owning module.
+An unrelated command or unsupported build metadata is refused even when its commit stamp matches.
 
 It needs `go`, `git`, `jq`, `psql` and `curl` on `PATH`, `tar` in tokens mode, and `patch` for the
 `receipt-validity`, `json-jws`, `edge-gate-verify`, `edge-trust-hint`, `bucket-moves-back`,

@@ -225,7 +225,9 @@ jobs:
           fi
           [[ -x "$target_bazel" && -x "$binary" ]]
           printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
-          head_go=$(bash "$reader/go-version.sh" "$PWD/go.work")
+          head_metadata="$PWD/go.work"
+          [ -e "$head_metadata" ] || head_metadata="$PWD/go.mod"
+          head_go=$(bash "$reader/go-version.sh" "$head_metadata")
           target_go=$(bash "$reader/go-version.sh")
           if [[ "$head_go" != "$target_go" ]]; then
             printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"

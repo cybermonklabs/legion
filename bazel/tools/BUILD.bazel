@@ -50,7 +50,13 @@ go_sdk_tool(
 go_stdlib_cache(
     name = "go_stdlib_cache",
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
-    visibility = ["//tools/moves:__subpackages__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+        "//tools/moves:__subpackages__",
+    ],
 )
 
 go_cgo_stdlib_cache(

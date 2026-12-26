@@ -115,15 +115,15 @@ func read(root string) (Manifest, error) {
 	return Manifest{document: document, models: models, root: root}, nil
 }
 
-var rootMarkers = [...]string{"tools/go.mod", "go.work"}
-
 func Root(start string) (string, error) {
 	start, err := filepath.Abs(start)
 	if err != nil {
 		return "", err
 	}
 	for dir := start; ; dir = filepath.Dir(dir) {
-		if fileKind(filepath.Join(dir, rootMarkers[0]), "file") && fileKind(filepath.Join(dir, rootMarkers[1]), "file") {
+		rootModule := RegularFile(filepath.Join(dir, "go.mod")) && fileKind(filepath.Join(dir, "tools/models"), "directory")
+		workspace := RegularFile(filepath.Join(dir, "tools/go.mod")) && RegularFile(filepath.Join(dir, "go.work"))
+		if rootModule || workspace {
 			return dir, nil
 		}
 		if filepath.Dir(dir) == dir {

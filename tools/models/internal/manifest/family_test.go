@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,4 +28,33 @@ func TestFamilyAcceptsMissingShardAndOnlyChecksGeneratorProgram(t *testing.T) {
 			t.Fatal(m)
 		}
 	}
+}
+
+func TestGoGeneratorUsesRootModulePin(t *testing.T) {
+	f := newFixture(t)
+	in := familyInput()
+	in["generate"] = []string{"go", "run", "./generators/shards", "{shard}"}
+	f.model["inputs"] = []fields{in}
+	f.write("go.mod", "module example.com/root\ngo 1.23\n")
+	f.save()
+	var checked []string
+	catalog, err := load(t.Context(), f.root, func(path string) { checked = append(checked, path) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := catalog.Models()[0].Inputs[0].Generate; !slices.Equal(got, []string{"go", "run", "./generators/shards", "{shard}"}) {
+		t.Fatalf("generator = %v", got)
+	}
+	if !slices.Contains(checked, "go.mod") {
+		t.Fatalf("generator validation did not read its root Go pin: %v", checked)
+	}
+	byModel, err := ValidationInputsByModel(t.Context(), f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byModel) != 1 || !slices.Contains(byModel[0].Paths, ReadPath{"go.mod", "generator tool pin"}) {
+		t.Fatalf("generator validation inputs omit the root Go pin: %v", byModel)
+	}
+	f.write("go.mod", "module example.com/root\n")
+	f.refused("inputs[0].generate[0]", "pinned tool")
 }

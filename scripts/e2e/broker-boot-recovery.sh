@@ -13,6 +13,8 @@ check=arguments
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
 . "$root/scripts/e2e/lib/merge-base.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
+. "$root/scripts/e2e/lib/target-go.sh"
 
 refuse() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 2; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
@@ -134,6 +136,7 @@ evidence=$(cd "$evidence" && pwd)
 chmod 700 "$evidence"
 work=$(mktemp -d "${TMPDIR:-/tmp}/broker-boot-recovery.XXXXXXXX")
 work=$(cd "$work" && pwd)
+target_go_dir=$work/target-go
 mkdir -p "$work/bin" "$work/tmp"
 echo "Evidence: $evidence"
 
@@ -153,22 +156,26 @@ fi
 
 
 install_driver() {
-  local tree=$1 file
+  local tree=$1 file adapter
+  local -a sources=()
   for file in "${driver_files[@]}"; do
-    cp "$root/$daemon_dir/$file" "$tree/$daemon_dir/$file" || return 1
+    sources+=("$root/$daemon_dir/$file" "$tree/$daemon_dir/$file")
   done
   if grep -qs '^func BindingWrite(' "$tree"/packages/daemon/internal/supervise/*.go; then
-    cp "$root/$daemon_dir/$adapter_file" "$tree/$daemon_dir/$adapter_file" || return 1
-    echo candidate
+    sources+=("$root/$daemon_dir/$adapter_file" "$tree/$daemon_dir/$adapter_file")
+    adapter=candidate
   else
-    cp "$root/$base_adapter" "$tree/$daemon_dir/$adapter_file" || return 1
-    echo base
+    sources+=("$root/$base_adapter" "$tree/$daemon_dir/$adapter_file")
+    adapter=base
   fi
+  target_go_materialize "$tree" "${sources[@]}" || return 1
+  printf '%s\n' "$adapter"
 }
 
 build_driver() {
-  local tree=$1 out=$2 fault=${3:-0} overlay="$2.overlay.json"
-  python3 - "$tree" "$root/$preflight_template" "$overlay" "$fault" "$evidence" <<'PY' || return 1
+  local tree=$1 out=$2 fault=${3:-0} overlay="$2.overlay.json" preflight="$2.preflight.go.txt"
+  target_go_materialize "$tree" "$root/$preflight_template" "$preflight" || return 1
+  python3 - "$tree" "$preflight" "$overlay" "$fault" "$evidence" <<'PY' || return 1
 import difflib
 import hashlib
 import json
@@ -209,7 +216,7 @@ PY
 }
 
 bind_clients() {
-  local tree=$1 name=$2
+  local tree=$1 name=$2 envoy_prefix tool
   go -C "$tree/packages/daemon" env -json GOWORK GOMOD GOFLAGS GOTOOLCHAIN GOVERSION GOOS GOARCH CGO_ENABLED GOEXPERIMENT \
     >"$evidence/$name-go-env.json" || return 1
   python3 - "$evidence/$name-go-env.json" <<'PY' || return 1
@@ -222,85 +229,41 @@ flags = shlex.split(json.loads(pathlib.Path(sys.argv[1]).read_text())["GOFLAGS"]
 if any(flag == "-overlay" or flag.startswith("-overlay=") for flag in flags):
     sys.exit("broker-client binding: GOFLAGS must not supply an unrecorded source overlay")
 PY
-  go -C "$tree/packages/daemon" list -deps -json -tags e2e github.com/sjawhar/envoy/cipheraddr github.com/sjawhar/envoy/cipherclient \
+  envoy_prefix=$(target_go_prefix "$tree" packages/envoy) || return 1
+  go -C "$tree/packages/daemon" list -deps -json -tags e2e "$envoy_prefix/cipheraddr" "$envoy_prefix/cipherclient" \
     >"$work/$name-client-packages.json" || return 1
-  python3 - "$tree" "$work/$name-client-packages.json" "$evidence/$name-client-sources.json" <<'PY'
-import hashlib
-import json
-import pathlib
-import sys
-
-tree = pathlib.Path(sys.argv[1]).resolve()
-text = pathlib.Path(sys.argv[2]).read_text()
-decoder = json.JSONDecoder()
-packages = []
-while text.strip():
-    package, end = decoder.raw_decode(text.lstrip())
-    text = text.lstrip()[end:]
-    packages.append(package)
-module = "github.com/sjawhar/envoy"
-bound = []
-for package in packages:
-    if package.get("Error") or package.get("DepsErrors"):
-        sys.exit("broker-client binding: go list reported a dependency error")
-    path = package["ImportPath"]
-    if path != module and not path.startswith(module + "/"):
-        continue
-    directory = pathlib.Path(package["Dir"]).resolve()
-    expected = tree / "packages/envoy" / path.removeprefix(module).lstrip("/")
-    if directory != expected or package.get("Module", {}).get("Path") != module:
-        sys.exit("broker-client binding: " + path + " resolves outside this arm's Envoy tree")
-    files = {}
-    for key in ("GoFiles", "CgoFiles", "CFiles", "CXXFiles", "MFiles", "HFiles", "FFiles", "SFiles", "SwigFiles", "SwigCXXFiles", "SysoFiles", "EmbedFiles"):
-        for filename in package.get(key, []):
-            source = (directory / filename).resolve()
-            if not source.is_relative_to(tree / "packages/envoy"):
-                sys.exit("broker-client binding: source outside this arm's Envoy tree")
-            files[filename] = hashlib.sha256(source.read_bytes()).hexdigest()
-    bound.append({"import": path, "imports": sorted(package.get("Imports", [])), "files": files})
-roots = {module + "/cipheraddr", module + "/cipherclient"}
-if not roots.issubset({p["import"] for p in bound}):
-    sys.exit("broker-client binding: a required client root is absent")
-dependencies = {}
-for package in packages:
-    dependency = package.get("Module")
-    if dependency and dependency["Path"] != module:
-        selected = dependency.get("Replace", dependency)
-        if not selected.get("Version"):
-            sys.exit("broker-client binding: unversioned external replacement " + dependency["Path"])
-        dependencies[dependency["Path"]] = {key: selected.get(key, "") for key in ("Path", "Version", "Sum", "GoModSum")}
-result = {"roots": sorted(roots), "packages": sorted(bound, key=lambda p: p["import"]), "dependencies": dependencies}
-pathlib.Path(sys.argv[3]).write_text(json.dumps(result, sort_keys=True, indent=2) + "\n")
-for package in result["packages"]:
-    for filename, digest in sorted(package["files"].items()):
-        print("K9_CLIENT_SOURCE", pathlib.Path(sys.argv[3]).stem, package["import"], filename, digest)
-PY
+  tool=$(target_go_build "$target_go_dir") || return 1
+  "$tool" census "$tree" "$work/$name-client-packages.json" \
+    "$evidence/$name-client-sources.json" "$evidence/$name-client-comparison.json" \
+    "$envoy_prefix" "$envoy_prefix/cipheraddr" "$envoy_prefix/cipherclient"
 }
 
 require_common_clients() {
-  if ! cmp -s "$evidence/candidate-client-sources.json" "$evidence/$1-client-sources.json"; then
-    diff -u "$evidence/candidate-client-sources.json" "$evidence/$1-client-sources.json" || true
+  if ! cmp -s "$evidence/candidate-client-comparison.json" "$evidence/$1-client-comparison.json"; then
+    diff -u "$evidence/candidate-client-comparison.json" "$evidence/$1-client-comparison.json" || true
     fail "broker-client sources differ for candidate and $1"
   fi
 }
 
 record_sources() {
-  python3 - "$1" "$2" "$3" "$root" "$evidence" "$daemon_dir" "${driver_files[@]}" "$adapter_file" <<'PY'
+  local preflight="$evidence/$1-preflight.go.txt"
+  target_go_materialize "$2" "$root/$preflight_template" "$preflight" || return 1
+  python3 - "$1" "$2" "$3" "$preflight" "$evidence" "$daemon_dir" "${driver_files[@]}" "$adapter_file" <<'PY'
 import hashlib
 import json
 import pathlib
 import sys
 
-name, tree, adapter, root, evidence, daemon = sys.argv[1:7]
-tree, root, evidence = map(pathlib.Path, (tree, root, evidence))
+name, tree, adapter, preflight, evidence, daemon = sys.argv[1:7]
+tree, preflight, evidence = map(pathlib.Path, (tree, preflight, evidence))
 files = {}
 for source in sorted((tree / "packages/daemon").rglob("*.go")):
     if not source.name.endswith("_test.go"):
         files[str(source.relative_to(tree))] = hashlib.sha256(source.read_bytes()).hexdigest()
 drivers = {filename: hashlib.sha256((tree / daemon / filename).read_bytes()).hexdigest() for filename in sys.argv[7:]}
-drivers["preflight"] = hashlib.sha256((root / "scripts/e2e/lib/broker-boot-recovery-preflight.go.txt").read_bytes()).hexdigest()
+drivers["preflight"] = hashlib.sha256(preflight.read_bytes()).hexdigest()
 metadata = {}
-for filename in ("go.work", "go.work.sum", "packages/daemon/go.mod", "packages/daemon/go.sum", "packages/envoy/go.mod", "packages/envoy/go.sum"):
+for filename in ("go.mod", "go.sum", "go.work", "go.work.sum", "packages/daemon/go.mod", "packages/daemon/go.sum", "packages/envoy/go.mod", "packages/envoy/go.sum"):
     source = tree / filename
     if source.is_file():
         metadata[filename] = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -612,7 +575,7 @@ elif [ -n "$case_name" ] && [ "$under_test" != "$root" ]; then
     >"$evidence/under-test-adapter.patch" || delta_status=$?
   [ "$delta_status" -le 1 ] || fail "could not record the requested daemon's adapter delta"
 fi
-for manifest in "$evidence/"*-client-sources.json; do
+for manifest in "$evidence/"*-client-sources.json "$evidence/"*-client-comparison.json; do
   printf 'K9_SOURCE broker-client-manifest %s\n' "$(sha256sum "$manifest")" | tee -a "$evidence/sources.log"
 done
 
