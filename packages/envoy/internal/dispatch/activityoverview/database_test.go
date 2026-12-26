@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // These tests run against a database carrying this tree's own migrations (storetest.Open), so the
@@ -552,5 +553,61 @@ func TestThePassCarriesTheChangedIssuesAndResumes(t *testing.T) {
 	}
 	if fourth != 1 {
 		t.Errorf("the pass after one change carried %d issues, want the one that changed", fourth)
+	}
+}
+
+// TestReadAnswersThePullFiguresWhileTheSnapshotIsHeld is the coverage gap behind the deadlock
+// refusal, not only the instance. Reader.Read holds the snapshot's transaction while the merge
+// and open-head sources read; a source that takes its own connection from the same pool asks for
+// a second one under the same ownership, which the pool refuses by design, and every /overview
+// request answered 200 with Unknown for both figures.
+//
+// It runs the whole read against the migrated database with the snapshot open and real pooled
+// sources attached, which is what no unit test did.
+func TestReadAnswersThePullFiguresWhileTheSnapshotIsHeld(t *testing.T) {
+	seed := openSeeded(t)
+	// The request's own context, tracked as this server tracks one: the pool's guard trips only
+	// where the context carries that marker, so a test on a bare context cannot reach the
+	// refusal at all and goes green over the defect.
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	project := seed.project(t, "SNAP")
+	issue := seed.issue(t, project, "SNAP-1", "open")
+	if _, _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	attributor := delivery.NewAttributor()
+	reader := &Reader{
+		Tables:      seed.tables,
+		Merges:      &Merges{Pool: seed.database.Pool, Source: attributor, Tables: seed.tables},
+		Open:        &Open{Pool: seed.database.Pool, Source: attributor, Tables: seed.tables, Held: delivery.HeldReasons},
+		Completions: &Finished{Tables: seed.tables},
+	}
+	now := time.Now().UTC()
+	answer, err := reader.Read(ctx, Selection{Project: project, Checkpoint: now.Add(-24 * time.Hour),
+		To: now.Add(time.Minute), Reads: Access{All: true}})
+	if err != nil {
+		t.Fatalf("read the overview: %v", err)
+	}
+	// The figures must be answered, not refused. A pool refusal reaches the page as Unknown with
+	// the refusal's own words, which is how the defect looked in the pod.
+	for name, claim := range map[string]Coverage{
+		"merged": answer.Claims.Merged, "openPulls": answer.Claims.OpenPulls,
+	} {
+		if claim.State == Unknown {
+			detail := ""
+			if claim.Detail != nil {
+				detail = *claim.Detail
+			}
+			t.Errorf("claims.%s is unknown while the snapshot is held: %s", name, detail)
+		}
+		if claim.Detail != nil && strings.Contains(*claim.Detail, "connection of the pool") {
+			t.Errorf("claims.%s carries a pool refusal: %s", name, *claim.Detail)
+		}
+	}
+	if answer.NotMerged == nil {
+		t.Error("notMerged = none while the snapshot is held: its read was refused")
+	}
+	if answer.Done == nil {
+		t.Errorf("done = none while the snapshot is held: the merge half was refused for %s", issue)
 	}
 }

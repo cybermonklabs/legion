@@ -85,7 +85,7 @@ func (o *Open) Open(ctx context.Context, selection Selection) (NotMerged, error)
 	var refs []delivery.PullRequestRef
 	byIssue := map[delivery.PullRequestRef]string{}
 	for _, key := range keys {
-		heads, err := o.Source.HeadsAttributedTo(ctx, o.Pool, key, delivery.HeadAnswers{}, nil, nil)
+		heads, err := o.Source.HeadsAttributedTo(ctx, o.Tables.queryer(), key, delivery.HeadAnswers{}, nil, nil)
 		if err != nil {
 			return NotMerged{}, fmt.Errorf("read the pull request heads of %s: %w", key, err)
 		}
@@ -106,7 +106,7 @@ func (o *Open) Open(ctx context.Context, selection Selection) (NotMerged, error)
 	}
 	var reasons map[delivery.PullRequestRef]delivery.Held
 	if o.Held != nil {
-		if reasons, err = o.Held(ctx, o.Pool, refs); err != nil {
+		if reasons, err = o.Held(ctx, o.Tables.queryer(), refs); err != nil {
 			return NotMerged{}, fmt.Errorf("read what holds the open pull requests: %w", err)
 		}
 	}

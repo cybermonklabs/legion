@@ -17,6 +17,13 @@ type MergeSource interface {
 
 // Merges answers the merged pull requests of a selection from Dispatch's own rows. It needs no
 // event store: Dispatch records the pull requests it attributes to its issues itself.
+//
+// Its reads run on the answer's own snapshot, not on a connection of their own. A request holds
+// one connection of the pool, and the pool refuses a second one under the same caller because a
+// second would deadlock it: taking one here answered every /overview request 200 with both pull
+// request figures Unknown, carrying the refusal's words. Reading on the snapshot also makes the
+// merges part of the one coherent read, so they are as of its start rather than of their own
+// moment.
 type Merges struct {
 	Pool   *store.Pool
 	Source MergeSource
@@ -52,7 +59,7 @@ func (m *Merges) mergedRows(ctx context.Context, selection Selection) (map[strin
 	byIssue := make(map[string][]MergedPull, len(keys))
 	total := 0
 	for _, key := range keys {
-		merged, err := m.Source.MergeOfIssue(ctx, m.Pool, key, delivery.HeadAnswers{})
+		merged, err := m.Source.MergeOfIssue(ctx, m.Tables.queryer(), key, delivery.HeadAnswers{})
 		if err != nil {
 			return nil, 0, fmt.Errorf("read the merges of %s: %w", key, err)
 		}
