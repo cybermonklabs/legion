@@ -24,6 +24,7 @@ export async function startRecordingServer(): Promise<{
     const path = request.url ?? "/";
     seen.push({ method: request.method ?? "", path, time: Date.now() });
     response.setHeader("Access-Control-Allow-Origin", "*");
+    response.setHeader("Cache-Control", "no-store");
     if (path === "/lib.js") {
       response.writeHead(200, { "Content-Type": "text/javascript" });
       response.end('document.getElementById("library").textContent = "Library loaded";');

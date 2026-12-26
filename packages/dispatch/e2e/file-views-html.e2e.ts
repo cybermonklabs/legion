@@ -1,6 +1,6 @@
 /** @stack real: a synthetic HTML upload, the sandboxed view and fullscreen */
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -120,9 +120,20 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       await expect(frame.locator("#library")).toHaveText("Library loaded");
       await expect(frame.locator("tbody tr")).toHaveCount(3);
       expect(recorder.paths()).toContain("/lib.js");
-      await expect
-        .poll(() => recorder.requests().filter((request) => request.path === "/frame-ready").length)
-        .toBe(1);
+      const primaryNonce = await frame.locator("#ready").getAttribute("data-nonce");
+      if (primaryNonce === null || primaryNonce === "") {
+        throw new Error("the rendered dashboard supplied no readiness nonce");
+      }
+      const signalCount = (nonce: string) =>
+        recorder.requests().filter((request) => {
+          const signal = new URL(request.path, recorder.origin);
+          return (
+            request.method === "GET" &&
+            signal.pathname === "/frame-ready" &&
+            signal.searchParams.get("nonce") === nonce
+          );
+        }).length;
+      await expect.poll(() => signalCount(primaryNonce)).toBe(1);
       await frame.getByRole("button", { name: "Tab two" }).click();
       await expect(frame.locator("#ready")).toHaveText("Tab two shown");
       await expect
@@ -252,26 +263,92 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
       stage("parent CSV control observed");
 
-      // The version endpoint is an attachment, so an equally sandboxed frame cannot draw it.
-      stage("starting attachment API control");
-      const attachment = await page.request.get(versionPath(file));
+      // Both frames request the real version address. The test replays the same synthetic bytes
+      // and headers for each; only Content-Disposition differs for the positive control.
+      const versionAddress = versionPath(file);
+      const fixtureBytes = Buffer.from(
+        fixtureText("dashboard-interactions.html").replaceAll("__RECORDER__", recorder.origin),
+        "utf8"
+      );
+      const attachment = await page.request.get(versionAddress);
       expect(attachment.status()).toBe(200);
       expect(attachment.headers()["content-disposition"]).toMatch(/^attachment;/);
-      expect(await attachment.text()).toBe(
-        fixtureText("dashboard-interactions.html").replaceAll("__RECORDER__", recorder.origin)
-      );
-      stage("attachment API control checked");
-      await page.evaluate((src) => {
-        const control = document.createElement("iframe");
-        control.name = "attachment-control";
-        control.title = "attachment control";
-        control.sandbox.add("allow-scripts");
-        control.src = src;
-        document.body.append(control);
-      }, versionPath(file));
-      stage("attachment iframe appended");
+      expect((await attachment.body()).equals(fixtureBytes)).toBe(true);
+
+      type Phase = "attachment" | "inline";
+      type Served = {
+        phase: Phase;
+        path: string;
+        status: number;
+        sourceDisposition: string;
+        headers: Record<string, string>;
+        bytesMatch: boolean;
+      };
+      let phase: Phase = "attachment";
+      let template: { status: number; headers: Record<string, string>; body: Buffer } | undefined;
+      const served: Served[] = [];
+      await page.route(`**${versionAddress}`, async (route) => {
+        const current = phase;
+        const upstream = await route.fetch();
+        const sourceHeaders = upstream.headers();
+        const body = await upstream.body();
+        if (current === "attachment") {
+          const headers = { ...sourceHeaders, "cache-control": "no-store" };
+          delete headers["content-encoding"];
+          delete headers["content-length"];
+          template = { status: upstream.status(), headers, body };
+        }
+        const original = template;
+        if (original === undefined) throw new Error("inline control ran before the attachment");
+        const headers = { ...original.headers };
+        if (current === "inline") headers["content-disposition"] = "inline";
+        const observation: Served = {
+          phase: current,
+          path: new URL(route.request().url()).pathname,
+          status: upstream.status(),
+          sourceDisposition: sourceHeaders["content-disposition"] ?? "",
+          headers,
+          bytesMatch: body.equals(fixtureBytes) && original.body.equals(fixtureBytes),
+        };
+        await route.fulfill({ status: original.status, headers, body: original.body });
+        served.push(observation);
+      });
+
+      const attachmentNonce = randomUUID();
+      const inlineNonce = randomUUID();
+      expect(new Set([primaryNonce, attachmentNonce, inlineNonce]).size).toBe(3);
+      expect(signalCount(attachmentNonce)).toBe(0);
+      expect(signalCount(inlineNonce)).toBe(0);
+      const appendControl = (title: string, nonce: string) =>
+        page.evaluate(
+          ({ title: frameTitle, src }) => {
+            const control = document.createElement("iframe");
+            control.title = frameTitle;
+            control.referrerPolicy = "no-referrer";
+            control.sandbox.add("allow-scripts");
+            control.src = src;
+            document.body.append(control);
+          },
+          { title, src: `${versionAddress}#nonce=${encodeURIComponent(nonce)}` }
+        );
+
+      await appendControl("attachment control", attachmentNonce);
+      await expect
+        .poll(() => served.filter((answer) => answer.phase === "attachment").length)
+        .toBe(1);
+      const attachmentAnswer = served.find((answer) => answer.phase === "attachment");
+      if (attachmentAnswer === undefined) throw new Error("attachment answer was not recorded");
+      expect(attachmentAnswer.path).toBe(versionAddress);
+      expect(attachmentAnswer.status).toBe(200);
+      expect(attachmentAnswer.sourceDisposition).toMatch(/^attachment;/);
+      expect(attachmentAnswer.headers["content-disposition"]).toMatch(/^attachment;/);
+      expect(attachmentAnswer.headers["cache-control"]).toBe("no-store");
+      expect(attachmentAnswer.bytesMatch).toBe(true);
       await sleep(5_000);
-      stage("attachment wait completed");
+      expect(signalCount(attachmentNonce)).toBe(0);
+
+      // Where the browser exposes the attachment frame, inspect it directly. WebKit can leave its
+      // frame protocol pending; the independent nonce witness still checks the whole five seconds.
       const visibleHandle = await page.locator('iframe[title="dashboard.html"]').elementHandle();
       if (visibleHandle === null) throw new Error("the rendered dashboard iframe is missing");
       const visibleFrame = await visibleHandle.contentFrame();
@@ -281,23 +358,49 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       if (controlHandle === null) throw new Error("the attachment control iframe is missing");
       const attachmentFrame = await Promise.race([
         controlHandle.contentFrame(),
-        sleep(5_000).then(() => {
-          throw new Error("attachment control frame could not be inspected");
-        }),
+        sleep(2_000).then(() => undefined),
       ]);
-      if (attachmentFrame === null) {
-        stage("attachment iframe has no associated frame");
-      } else {
-        const readyCount = await Promise.race([
+      let domObservation = "no associated frame";
+      if (attachmentFrame === undefined) {
+        domObservation = "frame inspection timed out";
+      } else if (attachmentFrame !== null) {
+        const count = await Promise.race([
           attachmentFrame.locator("#ready").count(),
-          sleep(5_000).then(() => {
-            throw new Error("attachment control contents could not be inspected");
-          }),
+          sleep(2_000).then(() => undefined),
         ]);
-        expect(readyCount).toBe(0);
+        if (count === undefined) domObservation = "frame contents were not readable";
+        else {
+          expect(count).toBe(0);
+          domObservation = "directly read zero ready elements";
+        }
       }
+      testInfo.annotations.push({ type: "attachment-control-dom", description: domObservation });
+
+      phase = "inline";
+      await appendControl("inline control", inlineNonce);
+      await expect.poll(() => served.filter((answer) => answer.phase === "inline").length).toBe(1);
+      const inlineAnswer = served.find((answer) => answer.phase === "inline");
+      if (inlineAnswer === undefined) throw new Error("inline answer was not recorded");
+      expect(inlineAnswer.path).toBe(versionAddress);
+      expect(inlineAnswer.status).toBe(200);
+      expect(inlineAnswer.sourceDisposition).toMatch(/^attachment;/);
+      expect(inlineAnswer.bytesMatch).toBe(true);
+      expect(inlineAnswer.headers).toEqual({
+        ...attachmentAnswer.headers,
+        "content-disposition": "inline",
+      });
+      await expect.poll(() => signalCount(inlineNonce)).toBe(1);
+      await expect(page.frameLocator('iframe[title="inline control"]').locator("#ready")).toHaveText(
+        "Dashboard ready"
+      );
+      await sleep(2_000);
+      expect(signalCount(attachmentNonce)).toBe(0);
+      expect(signalCount(primaryNonce)).toBe(1);
+      expect(signalCount(inlineNonce)).toBe(1);
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
-      stage("attachment frame control observed");
+      await page.locator('iframe[title="attachment control"]').evaluate((element) => element.remove());
+      await page.unroute(`**${versionAddress}`);
+      stage(`attachment frame control observed: ${domObservation}`);
     });
   } finally {
     stage("stopping recorder");

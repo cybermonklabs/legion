@@ -17,7 +17,14 @@
     <button id="export" type="button">Export CSV</button>
     <script src="__RECORDER__/lib.js"></script>
     <script>
-      document.getElementById('ready').textContent = 'Dashboard ready';
+      const ready = document.getElementById('ready');
+      const nonce = new URLSearchParams(location.hash.slice(1)).get('nonce')
+        ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      ready.dataset.nonce = nonce;
+      fetch(`__RECORDER__/frame-ready?nonce=${encodeURIComponent(nonce)}`, {
+        cache: 'no-store',
+        mode: 'no-cors'
+      }).then(() => { ready.textContent = 'Dashboard ready'; });
       document.getElementById('tab').addEventListener('click', () => {
         history.replaceState(null, '', '#tab=two');
         document.getElementById('ready').textContent = 'Tab two shown';
