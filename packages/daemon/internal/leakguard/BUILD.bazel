@@ -105,6 +105,7 @@ go_test(
         "install_fork_test.go",
         "install_scratch_test.go",
         "install_test.go",
+        "inventory_test.go",
         "leakguard_test.go",
         "local_test.go",
         "main_test.go",

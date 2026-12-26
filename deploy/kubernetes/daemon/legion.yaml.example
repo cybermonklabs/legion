@@ -207,10 +207,11 @@ projects:
 #                                      # repository it is published from, and the check's
 #                                      # manifest digest of the tag's home files in
 #                                      # shared/leakcheck/install-files.txt order:
-#                                      # `(cd leak-check && sha256sum public-leak-check.sh
-#                                      # public_leak_check.py README.md must-pass-lines.txt
-#                                      # gitleaks.toml) | sha256sum`. Omit gitleaks.toml
-#                                      # for tags before leak-check-v69. Set both or neither;
+#                                      # in a checkout of the tag, `(cd leak-check &&
+#                                      # files=$(bash install-files.sh home <tag>) &&
+#                                      # sha256sum -- $files) | sha256sum`, with no <tag>
+#                                      # before leak-check-v69. The daemon reads that list
+#                                      # from the tag's own tarball. Set both or neither;
 #                                      # LEGION_LEAK_CHECK_REPOSITORY and
 #                                      # LEGION_LEAK_CHECK_MANIFEST_SHA256 in the daemon's
 #                                      # environment are the same two values, which these

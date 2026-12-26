@@ -1933,7 +1933,7 @@ func gatewayClassGitHub(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tarball := leakguardtest.GitHubTarball(t, liveLeakCheckMembers())
+	tarball := leakguardtest.TaggedTarball(t, liveLeakCheckMembers(), leakguardtest.Inventory)
 	tarballs := "/repos/" + setting.Repository.String() + "/tarball/"
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		rest, isRepository := strings.CutPrefix(req.URL.Path, "/repos/")

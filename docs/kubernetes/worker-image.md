@@ -137,8 +137,8 @@ It carries:
   it is published by tag from a repository the deployment names, and the image carries the pin alone (`ARG LEAK_CHECK_TAG`, exported as `ENV LEGION_LEAK_CHECK_TAG`), so moving the pin is an image build, and a deployment that names a manifest digest (below) moves its `manifest_sha256` in the same change.
   The deployment names the check with one operator setting of two values, set together or not at all: the repository it is published from (`owner/name`) and the check's manifest digest at that tag (64 lowercase hex digits).
   The digest hashes the `sha256sum` output for the tag's home files in the order that tag's `shared/leakcheck/install-files.txt` lists them.
-  For `leak-check-v69` and later, run `(cd leak-check && sha256sum public-leak-check.sh public_leak_check.py README.md must-pass-lines.txt gitleaks.toml) | sha256sum`.
-  For earlier tags, omit `gitleaks.toml`.
+  In a checkout of the tag, run `(cd leak-check && files=$(bash install-files.sh home <tag>) && sha256sum -- $files) | sha256sum`, which prints that digest; before `leak-check-v69` the script takes no tag, so leave `<tag>` out.
+  A tag before `leak-check-v60`, which carries no such file, takes `public-leak-check.sh public_leak_check.py README.md must-pass-lines.txt`; the daemon refuses a later tag without it.
   A launcher script edited beside an unchanged program is therefore another check.
   The two values are `LEGION_LEAK_CHECK_REPOSITORY` and `LEGION_LEAK_CHECK_MANIFEST_SHA256` in the daemon's environment, or the `leak_check` block of `legion.yaml`, whose `repository` and `manifest_sha256` override the two variables one by one:
 
@@ -155,6 +155,7 @@ It carries:
 - the shared check's way into a pod, which takes the setting above:
   the pod's launcher names its pin in its hello, and the daemon reads the check at that tag from the named repository with a read-only token of its own, which its implement App mints as a read lease on that repository's owner (`leakCheckToken`, `internal/daemon/kubernetes.go`).
   The daemon reads each tag once and keeps that served tarball and its manifest digest in memory (`leakguard.Source`).
+  It digests the home files that the tag's own `shared/leakcheck/install-files.txt` names for that tag, read from the same tarball, and adds that file to the directory it serves as `.install-files.txt`; it refuses a tag whose inventory holds a row of another shape, or whose directory lacks a file the inventory names (`PackTarballManifest`, `internal/leakguard/install.go`).
   It pushes the check's directory to the launcher before it sends any start (`serveLeakCheck`, `internal/runtime/sandbox/launcher.go`).
   The launcher installs it once per launcher process, before any role starts:
   it unpacks the check into a staging directory, records the tag there, runs the check once with `--help` to see that it names its own shapes, and renames the result over `/legion/scratch/leak-check/` (`checkInstall`, `internal/launcher/leakcheck.go`).
@@ -169,6 +170,7 @@ It carries:
   A `legion gh` call that writes nothing is read by the check alone only where the check's `public_leak_check.py` hashes to the sha256 this release's read rule was proven against, which the release compiles in (`ghroute.ReadsProvenCheckSHA256`, `internal/ghroute/reads.go`); under any other check it gets the whole guard, and the digest a role is told plays no part in it.
   Each role's `legion worker-shim` only reads the install, and starts no agent when the install is absent, records another tag, its tag file is refused, or it has a manifest digest other than the one the role is told (`leakguard.Installed`, read by `spawnOnce`, `internal/shim/shim.go`): so a pin moved without the deployment's `manifest_sha256` starts no role.
   Under the digest, the guard of every write but a push that can only write to a local path holds the check it finds to it as well: a check whose manifest digest is anything else, or that misses a file of it, refuses the call, a `legion gh` read included, with `LEAK CHECK SETUP ERROR: <the write>: the shared public leak check found is not the one the deployment names`, naming the digest told and the digest found (`Guard.sharedCheck`, `internal/leakguard/check.go`).
+  The guard reads which files the digest covers from the install's `.install-files.txt` under the pin, and copies those files alone into its private copy, so a file the tag added to its home files is beside the check that runs; an install of a tag from `leak-check-v60` without that file is refused, and so is one that lacks a file it names (`heldFiles`, `internal/leakguard/setting.go`).
   Where the environment names no check, the shim names the install for everything it starts.
   The pod holds no credential for that repository and reads nothing of Dispatch.
 

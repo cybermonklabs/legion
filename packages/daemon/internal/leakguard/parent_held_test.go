@@ -348,7 +348,7 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 			"printf '%s\\n' "+shQuote(onePackObjectDir(t))+"; exit 0"), "")
 		guard := New(h.options(t))
 		guard.tipInventoryPacks = 1
-		guard.directTipReadBound = -1 // Exercise the inventory fallback without waiting.
+		guard.directTipReadBound = -1
 		if err := guard.Push(bound(t), req); err != nil {
 			t.Fatalf("got %v, want the push to pass", err)
 		}

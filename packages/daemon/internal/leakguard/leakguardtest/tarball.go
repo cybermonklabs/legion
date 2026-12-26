@@ -19,7 +19,29 @@ type Member struct {
 	Link string
 }
 
+const InventoryPath = "shared/leakcheck/install-files.txt"
+
+const Inventory = `home public-leak-check.sh
+home public_leak_check.py
+shared leak-check-tests.py
+home README.md
+home must-pass-lines.txt
+shared revert-gate/run.py
+home gitleaks.toml 69
+shared gh-value-options.json 69
+`
+
 func GitHubTarball(t testing.TB, check map[string]Member) []byte {
+	t.Helper()
+	return gitHubTarball(t, check, nil)
+}
+
+func TaggedTarball(t testing.TB, check map[string]Member, inventory string) []byte {
+	t.Helper()
+	return gitHubTarball(t, check, &Member{Body: inventory, Mode: 0o644})
+}
+
+func gitHubTarball(t testing.TB, check map[string]Member, inventory *Member) []byte {
 	t.Helper()
 	return gzipTar(t, func(archive *tar.Writer) {
 		if err := archive.WriteHeader(&tar.Header{Name: TarballPrefix + checkDirectory + "/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
@@ -28,6 +50,9 @@ func GitHubTarball(t testing.TB, check map[string]Member) []byte {
 		writeMember(t, archive, TarballPrefix+"CONTRIBUTING.md", Member{Body: "the rest of the repository\n", Mode: 0o644})
 		for _, name := range slices.Sorted(maps.Keys(check)) {
 			writeMember(t, archive, TarballPrefix+checkDirectory+"/"+name, check[name])
+		}
+		if inventory != nil {
+			writeMember(t, archive, TarballPrefix+InventoryPath, *inventory)
 		}
 	})
 }

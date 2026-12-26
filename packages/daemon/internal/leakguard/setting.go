@@ -5,8 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -36,11 +39,102 @@ const gitleaksConfig = "gitleaks.toml"
 
 func ManifestFiles(tag string) []string {
 	files := []string{checkName, checkProgram, "README.md", "must-pass-lines.txt", gitleaksConfig}
-	version, named := strings.CutPrefix(tag, "leak-check-v")
-	if n, err := strconv.ParseUint(version, 10, 64); named && err == nil && n >= 69 {
+	if version, named := tagVersion(tag); named && version >= 69 {
 		return files
 	}
 	return files[:4]
+}
+
+func tagVersion(tag string) (uint64, bool) {
+	version, named := strings.CutPrefix(tag, "leak-check-v")
+	n, err := strconv.ParseUint(version, 10, 64)
+	return n, named && err == nil
+}
+
+const inventoryPath = "shared/leakcheck/install-files.txt"
+
+const inventoryFile = ".install-files.txt"
+
+const inventorySince = 60
+
+func inventoryRequired(tag string) bool {
+	version, named := tagVersion(tag)
+	return named && version >= inventorySince
+}
+
+var homeFileName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
+
+func homeFiles(tag string, inventory []byte) ([]string, error) {
+	at, named := tagVersion(tag)
+	if !named {
+		return nil, fmt.Errorf("the tag %q is not of the published shape leak-check-v<n>", tag)
+	}
+	var files []string
+	seen := map[string]bool{}
+	for i, line := range strings.Split(strings.TrimSuffix(string(inventory), "\n"), "\n") {
+		fields := strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' })
+		if len(fields) == 0 || (fields[0] != "home" && fields[0] != "shared") {
+			continue
+		}
+		from, to, ok := rowBounds(fields)
+		if !ok {
+			return nil, fmt.Errorf("its line %d, %q, is no row of the shape home|shared NAME [FROM [TO]]", i+1, line)
+		}
+		if fields[0] != "home" || at < from || at > to {
+			continue
+		}
+		switch name := fields[1]; {
+		case !homeFileName.MatchString(name):
+			return nil, fmt.Errorf("its line %d names the home file %q, which is no plain file name", i+1, name)
+		case seen[name]:
+			return nil, fmt.Errorf("its line %d names the home file %q a second time", i+1, name)
+		default:
+			seen[name] = true
+			files = append(files, name)
+		}
+	}
+	if !seen[checkName] {
+		return nil, fmt.Errorf("it names no %s among its home files", checkName)
+	}
+	return files, nil
+}
+
+func rowBounds(fields []string) (from, to uint64, ok bool) {
+	if len(fields) < 2 || len(fields) > 4 {
+		return 0, 0, false
+	}
+	bounds := []uint64{0, math.MaxUint64}
+	for i, field := range fields[2:] {
+		n, err := strconv.ParseUint(field, 10, 64)
+		if err != nil {
+			return 0, 0, false
+		}
+		bounds[i] = n
+	}
+	return bounds[0], bounds[1], true
+}
+
+func heldFiles(dir, tag string) ([]string, error) {
+	files := ManifestFiles(tag)
+	if tag == "" {
+		if _, err := os.Lstat(filepath.Join(dir, gitleaksConfig)); !errors.Is(err, os.ErrNotExist) {
+			files = append(files, gitleaksConfig)
+		}
+		return files, nil
+	}
+	inventory, err := readManifestFile(dir, inventoryFile)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && !inventoryRequired(tag):
+		return files, nil
+	case errors.Is(err, fs.ErrNotExist):
+		err = fmt.Errorf("the install holds none, and every tag from leak-check-v%d carries one", inventorySince)
+	case err == nil:
+		files, err = homeFiles(tag, inventory)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s, the install's copy of its tag's %s: %w", inventoryFile, inventoryPath, err)
+	}
+	return files, nil
 }
 
 func Manifest(tag string, read func(name string) ([]byte, error)) (string, error) {
@@ -195,11 +289,9 @@ func readHeldCheck(check, tag string) (heldCheck, error) {
 	if err != nil {
 		return heldCheck{}, err
 	}
-	files := ManifestFiles(tag)
-	if tag == "" {
-		if _, err := os.Lstat(filepath.Join(dir, gitleaksConfig)); !errors.Is(err, os.ErrNotExist) {
-			files = append(files, gitleaksConfig)
-		}
+	files, err := heldFiles(dir, tag)
+	if err != nil {
+		return heldCheck{}, err
 	}
 	held := heldCheck{files: make(map[string][]byte, len(files)), dir: dir}
 	held.digest, err = manifestFromSHA256(files, func(name string) ([sha256.Size]byte, error) {
