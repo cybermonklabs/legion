@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -153,6 +155,36 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 	if posted.Load() != 1 {
 		t.Fatalf("GitHub review writes = %d, want one", posted.Load())
 	}
+	machine, ok := h.supervisor.Machine(reviewer.token)
+	if !ok {
+		t.Fatal("the original reviewer has no machine")
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: reviewer.token}); err != nil {
+		t.Fatal(err)
+	}
+	h.runtime.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+	boot := h.relaunch(reviewer.token)
+	reviewer.session += "_replacement"
+	reviewer.secret = h.registered(boot, reviewer.session).Secret
+	if err := machine.Handle(ctx, supervise.RequestReady{Claim: reviewer.token, Generation: machine.Claim().Generation, Session: reviewer.session}); err != nil {
+		t.Fatal(err)
+	}
+	replacement := h.stored(reviewer.token)
+	if _, entry := replacement.ServingAt(1, phase.Reviewing, claim.RoleReviewer); entry != 1 {
+		t.Fatalf("the replacement session serves entry %d, want the original entry 1", entry)
+	}
+	replayed := call("submit", map[string]any{"grantId": reviewer.grant(t), "event": "comment",
+		"body": "Reviewed the assigned pull.", "pullRequest": map[string]any{"repo": repo, "number": 77}})
+	if replayed.Code != http.StatusOK {
+		t.Fatalf("replacement session reply = %d %s", replayed.Code, replayed.Body)
+	}
+	var replay ReviewSubmitResponse
+	decodeInto(t, replayed, &replay)
+	if replay.ReviewID != 4201 || replay.Head != assignedHead || posted.Load() != 1 {
+		t.Fatalf("replacement session replay = %+v, GitHub writes = %d; want review 4201 and one write", replay, posted.Load())
+	}
+	assertOriginal()
+	assertCount(submissions, 1)
 	assign := call("assign", map[string]any{"grantId": architect.grant(t), "issue": issue, "repo": repo, "pullRequest": 77, "head": assignedHead})
 	if assign.Code != http.StatusOK || strings.TrimSpace(assign.Body.String()) != "{}" {
 		t.Fatalf("assign_review = %d %s", assign.Code, assign.Body)

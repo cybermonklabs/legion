@@ -133,7 +133,9 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	_, entry := c.ServingAt(position.issue.Generation, position.phase, role)
 	if role == claim.RoleReviewer && req.PullRequest != nil &&
 		(refusal == nil || refusal.Code == "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
-		answer, err := s.completedNamedReview(ctx, &req, &c, entry, target.HeadSHA)
+		sameOpenEntry := entry > 0 && position.run.Mark == record.RunOpen && position.run.Claim == c.Token &&
+			position.run.Ref.Generation() == position.issue.Generation && position.run.Entry.Entry == entry
+		answer, err := s.completedNamedReview(ctx, &req, &c, entry, target.HeadSHA, sameOpenEntry)
 		if err != nil {
 			if errors.Is(err, errAmbiguousReview) {
 				s.writeFailure(w, r, http.StatusConflict, "REVIEW_SUBMISSION_AMBIGUOUS", err.Error())
@@ -221,12 +223,16 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
 }
 
-func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string) (ReviewSubmitResponse, error) {
+func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string, sameOpenEntry bool) (ReviewSubmitResponse, error) {
 	if req.Head == "" && currentHead == "" {
+		session := c.Session
+		if sameOpenEntry {
+			session = ""
+		}
 		var answer ReviewSubmitResponse
 		err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			reviews, err := s.records.CompletedReviewsForPull(ctx, tx, record.SubmittedReview{
-				Issue: c.Issue, Claim: c.Token, Session: c.Session, Entry: entry,
+				Issue: c.Issue, Claim: c.Token, Session: session, Entry: entry,
 				Repo: req.PullRequest.Repo, Number: req.PullRequest.Number, Event: req.Event,
 			})
 			if err != nil {

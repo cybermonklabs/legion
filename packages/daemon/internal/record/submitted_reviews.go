@@ -162,7 +162,7 @@ func (s *Postgres) SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string
 
 func (s *Postgres) CompletedReviewsForPull(ctx context.Context, tx pgx.Tx, review SubmittedReview) ([]SubmittedReview, error) {
 	rows, err := tx.Query(ctx, `select `+submittedReviewColumns+` from submitted_reviews
-		where issue = $1 and claim = $2 and session = $3 and entry = $4 and lower(repo) = lower($5)
+		where issue = $1 and claim = $2 and ($3 = '' or session = $3) and entry = $4 and lower(repo) = lower($5)
 		    and number = $6 and event = $7 and review_id is not null`,
 		review.Issue, review.Claim, review.Session, review.Entry, review.Repo, review.Number, review.Event)
 	if err != nil {
