@@ -396,9 +396,6 @@ go_test_part(
     tools = [
         "git",
         "jj",
-        "node",
-        "omp",
-        "uv",
     ],
 )
 

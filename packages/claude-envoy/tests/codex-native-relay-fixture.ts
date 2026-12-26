@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import { mkdir, readFile, readdir, realpath, rmdir, stat, unlink, writeFile } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
@@ -52,14 +52,22 @@ export function nativeRelayFixture() {
   return {
     nativeBinary,
     scratch,
-    async runManagedCase(variant: ManagedCase) {
-      useRowGuard(50_000)
-      if (nativeBinary === undefined) throw new Error("LEGION_TEST_CODEX must name pinned Codex")
-      const binary = resolve(nativeBinary)
-      const version = Bun.spawn([binary, "--version"], { stdout: "pipe", stderr: "ignore" })
-      const [code, text] = await Promise.all([version.exited, new Response(version.stdout).text()])
-      expect({ code, version: text.trim() }).toEqual({ code: 0, version: "codex-cli 0.171.0" })
-      await checkManagedLifecycle(binary, variant, scratch)
+    registerManagedTests(group: keyof typeof managedCases) {
+      for (const variant of managedCases[group]) {
+        test.skipIf(nativeBinary === undefined)(
+          `managed Codex worker lifecycle boundary: ${variant}`,
+          async () => {
+            useRowGuard(50_000)
+            if (nativeBinary === undefined) throw new Error("LEGION_TEST_CODEX must name pinned Codex")
+            const binary = resolve(nativeBinary)
+            const version = Bun.spawn([binary, "--version"], { stdout: "pipe", stderr: "ignore" })
+            const [code, text] = await Promise.all([version.exited, new Response(version.stdout).text()])
+            expect({ code, version: text.trim() }).toEqual({ code: 0, version: "codex-cli 0.171.0" })
+            await checkManagedLifecycle(binary, variant, scratch)
+          },
+          60_000,
+        )
+      }
     },
   }
 }
@@ -196,43 +204,56 @@ function managedUserItems(frames: readonly z.output<typeof Frame>[]) {
   })
 }
 
-export type ManagedCase =
-  | "pending before POST"
-  | "pending after pre-commit 500"
-  | "confirmed direct wait"
-  | "wait publication commits the predecessor before the fence and rejects a superseded writer"
-  | "ordinary fallback keeps the returned hook reservation wait"
-  | "ordinary fallback keeps the returned hook reservation without a wait"
-  | "ordinary fallback remains unbound when the hook loses the inbox move"
-  | "ordinary fallback recovers the server-owned item after the losing hook dies"
-  | "ordinary fallback preserves the observed wait from a returned zero-fence hook"
-  | "ordinary idle delivery"
-  | "ordinary native input keeps a submitted replacement uncertain until exact confirmation"
-  | "ordinary native input keeps the confirmed wait when a replacement dies before fence publication"
-  | "ordinary native input keeps its accepted wait when the native fence advances"
-  | "ordinary native input accepted after A settled binds the later wait at consumption"
-  | "ordinary native input stamped with retired A never selects B during cold recovery"
-  | "ordinary native input accepted after A expiry is learned from owed binds the later wait"
-  | "ordinary native input respects A absence despite refusal publishing during owed"
-  | "ordinary native input respects A absence before a pending successor is refused"
-  | "ordinary native input respects A absence learned by historical receipt reconciliation"
-  | "ordinary native input respects A absence with a pending successor before owed"
-  | "ordinary native input keeps A after an empty terminal owed reply"
-  | "ordinary native input follows the published predecessor after definitive refusal"
-  | "ordinary native input sees the replacement after exact owed reconciliation"
-  | "ordinary native input reports a replacement confirmed before its delivery"
-  | "ordinary hook-deferred delivery"
-  | "ordinary consumption binds a wait declared after queueing"
-  | "no-wait handoff survives Envoy restart and interruption before add"
-  | "lost add reply does not resubmit the same ordinary handoff"
-  | "committed Dispatch accept recovers its retained body before handoff journaling"
-  | "definitely unsent receipt failure retries the same native ID"
-  | "pinned native pre-admission refusal retries the same native ID"
-  | "pinned native queue capacity refusal retries the same managed ID"
-  | "zero declaration fence recovers a wait observed by the consuming generation"
-  | "zero declaration fence does not reuse a stale observation from another generation"
-  | "restart lifecycle before Envoy"
-  | "restart Envoy before lifecycle"
+const managedCases = {
+  recovery: [
+    "pending before POST",
+    "pending after pre-commit 500",
+    "confirmed direct wait",
+    "wait publication commits the predecessor before the fence and rejects a superseded writer",
+    "ordinary fallback keeps the returned hook reservation wait",
+    "ordinary fallback keeps the returned hook reservation without a wait",
+  ],
+  fallbackRecovery: [
+    "ordinary fallback remains unbound when the hook loses the inbox move",
+    "ordinary fallback recovers the server-owned item after the losing hook dies",
+    "ordinary fallback preserves the observed wait from a returned zero-fence hook",
+    "ordinary idle delivery",
+    "ordinary native input keeps a submitted replacement uncertain until exact confirmation",
+    "ordinary native input keeps the confirmed wait when a replacement dies before fence publication",
+    "ordinary native input keeps its accepted wait when the native fence advances",
+  ],
+  waitRecovery: [
+    "ordinary native input accepted after A settled binds the later wait at consumption",
+    "ordinary native input stamped with retired A never selects B during cold recovery",
+    "ordinary native input accepted after A expiry is learned from owed binds the later wait",
+    "ordinary native input respects A absence despite refusal publishing during owed",
+    "ordinary native input respects A absence before a pending successor is refused",
+    "ordinary native input respects A absence learned by historical receipt reconciliation",
+    "ordinary native input respects A absence with a pending successor before owed",
+    "ordinary native input keeps A after an empty terminal owed reply",
+  ],
+  refusalRecovery: [
+    "ordinary native input follows the published predecessor after definitive refusal",
+    "ordinary native input sees the replacement after exact owed reconciliation",
+    "ordinary native input reports a replacement confirmed before its delivery",
+    "ordinary hook-deferred delivery",
+    "ordinary consumption binds a wait declared after queueing",
+    "zero declaration fence recovers a wait observed by the consuming generation",
+    "zero declaration fence does not reuse a stale observation from another generation",
+  ],
+  admission: [
+    "no-wait handoff survives Envoy restart and interruption before add",
+    "lost add reply does not resubmit the same ordinary handoff",
+    "committed Dispatch accept recovers its retained body before handoff journaling",
+    "definitely unsent receipt failure retries the same native ID",
+    "pinned native pre-admission refusal retries the same native ID",
+    "pinned native queue capacity refusal retries the same managed ID",
+    "restart lifecycle before Envoy",
+    "restart Envoy before lifecycle",
+  ],
+} as const
+
+type ManagedCase = (typeof managedCases)[keyof typeof managedCases][number]
 
 async function checkManagedLifecycle(
   binary: string,
@@ -1327,15 +1348,21 @@ globalThis.fetch = (url, options) => {
     const gate = join(root, "queue-stage")
     const adds = join(root, "private-queue-adds")
     const capacityGate = join(root, "before-capacity-add")
+    const competing = join(root, "competing-retry")
     const queueProbe = async (fault?: "before" | "reply" | "refusal" | "capacity") => {
       const path = join(root, `queue-probe-${fault ?? "observe"}.ts`)
       await writeFile(path, `
 import { appendFileSync, writeFileSync } from "node:fs"
 const Ws = require("ws")
 const send = Ws.prototype.send
+let refusedAdd = false
 Ws.prototype.send = function (data, ...args) {
   if (this.url === "ws://localhost/" && typeof data === "string") {
     const packet = JSON.parse(data)
+    if (refusedAdd && packet.method === "initialized") {
+      writeFileSync(${JSON.stringify(competing)}, "stopped before recording second attempt")
+      process.kill(process.pid, "SIGSTOP")
+    }
     if (${JSON.stringify(fault)} === "before" && packet.method === "initialized") {
       writeFileSync(${JSON.stringify(gate)}, "before")
       process.kill(process.pid, "SIGSTOP")
@@ -1364,6 +1391,7 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       const reply = JSON.parse(String(data))
       const queued = reply.result?.queuedSubmission
       if (["refusal", "capacity"].includes(${JSON.stringify(fault)}) && reply.id === 2) {
+        refusedAdd = reply.error != null
         writeFileSync(${JSON.stringify(gate)}, JSON.stringify(reply.error ?? null))
       }
       if (${JSON.stringify(fault)} === "reply" && queued?.clientUserMessageId) {
@@ -1690,6 +1718,10 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
       await until("Envoy to observe the failed queue attempt", () =>
         envoy.stderr().includes(unsent ? "EISDIR" : "Codex refused the relay delivery"),
       )
+      if (refused) {
+        await until("the competing Envoy sweep to reach the refusal fence", () => Bun.file(competing).exists())
+        expect((await readManagedCodexHandoff(source(), inbox, entry))?.admission).toBe("prepared")
+      }
       await envoy.stop()
       if (unsent) {
         expect(await Bun.file(adds).exists()).toBe(false)
@@ -1701,7 +1733,10 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         })
       }
       expect(await takenBy(inbox, entry)).toBe("server")
-      expect(await readManagedCodexHandoff(source(), inbox, entry)).toMatchObject({ clientId: retainedClientId })
+      expect(await readManagedCodexHandoff(source(), inbox, entry)).toMatchObject({
+        clientId: retainedClientId,
+        admission: "prepared",
+      })
       const queuedAfterRefusal = Queued.parse(await native.rpc("thread/queue/list", { threadId, limit: queueLimit })).data
       expect(queuedAfterRefusal).toHaveLength(capacity ? queueLimit : 0)
       expect(queuedAfterRefusal.some(({ clientUserMessageId }) => clientUserMessageId === retainedClientId)).toBe(false)

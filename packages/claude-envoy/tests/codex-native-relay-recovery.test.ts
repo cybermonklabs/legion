@@ -13,7 +13,6 @@ import {
 import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
 import {
   type Frame,
-  type ManagedCase,
   modelName,
   nativeRelayFixture,
   ProviderInput,
@@ -25,7 +24,7 @@ import {
   UserItem,
 } from "./codex-native-relay-fixture"
 
-const { nativeBinary, runManagedCase, scratch } = nativeRelayFixture()
+const { nativeBinary, registerManagedTests, scratch } = nativeRelayFixture()
 
 const consumedText = "First relay input, consumed before the app server dies."
 const pendingText = "Second relay input, accepted while the first turn is held."
@@ -266,19 +265,4 @@ test.skipIf(nativeBinary === undefined)(
   60_000,
 )
 
-const managedCases = [
-  "pending before POST",
-  "pending after pre-commit 500",
-  "confirmed direct wait",
-  "wait publication commits the predecessor before the fence and rejects a superseded writer",
-  "ordinary fallback keeps the returned hook reservation wait",
-  "ordinary fallback keeps the returned hook reservation without a wait",
-] as const satisfies readonly ManagedCase[]
-
-for (const variant of managedCases) {
-  test.skipIf(nativeBinary === undefined)(
-    `managed Codex worker lifecycle boundary: ${variant}`,
-    () => runManagedCase(variant),
-    60_000,
-  )
-}
+registerManagedTests("recovery")
