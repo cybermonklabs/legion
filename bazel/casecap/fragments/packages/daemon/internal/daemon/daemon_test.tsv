@@ -76,9 +76,6 @@
 ["TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired"]	120
 ["TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound"]	120
 ["TestACleanReadForgetsTheDecline"]	120
-["TestACloseRetriesWhenDispatchCannotReadItsChecks"]	120
-["TestACloseRootsOwnDoneEventKeepsTheTreeThroughAdmission"]	120
-["TestACloseRowThatDispatchRefusesForItsChecksTellsTheArchitect"]	120
 ["TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect"]	120
 ["TestACommitsRefusalForGoodStillSendsTheVariant"]	120
 ["TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession"]	120
@@ -140,8 +137,6 @@
 ["TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused"]	120
 ["TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged"]	120
 ["TestAFirstMessageStartRechecksTheTaskAndRole"]	120
-["TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive"]	120
-["TestAFirstMessageStartWaitsUntilItsMessageStartsATurn"]	120
 ["TestAFloorKindOpensAPacedRoundAtOnce"]	120
 ["TestAFollowOwedForOneIssueReadsAnotherAskedForWhileItIsOwed"]	120
 ["TestAFollowWhoseBoundEndsWhileItReadsARepositoryWritesNothingAndIsMadeAgain"]	120
@@ -236,7 +231,6 @@
 ["TestALostLabelRemovalStopsTheWaitingRootOnTheConsumerGapsRead"]	120
 ["TestALostMessageReplyPostsOnce"]	120
 ["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]	120
-["TestALostSessionBacklogIsSetBackAsItsEventIs"]	120
 ["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120
 ["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120
 ["TestAMarkWrittenMidTurnEndsNoTurn"]	120
@@ -366,9 +360,7 @@
 ["TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot"]	120
 ["TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost"]	120
 ["TestARefusedClaimWriteIsToldOnce"]	120
-["TestARefusedCloseRootReopensItsDispatchChild"]	120
 ["TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot"]	120
-["TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch"]	120
 ["TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch"]	120
 ["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
 ["TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded"]	120
@@ -379,7 +371,6 @@
 ["TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod"]	120
 ["TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage"]	120
 ["TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord"]	120
-["TestARepairTickDuringASignOffWritesNothingOverItsAcceptance"]	120
 ["TestAReplacementRefusedBeforeItsSuspensionReadsTheWorkspaceAgain"]	120
 ["TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository"]	120
 ["TestAReplacementWithAMissingSessionReceivesThePhaseTask"]	120
@@ -457,12 +448,6 @@
 ["TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne"]	120
 ["TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch"]	120
 ["TestASessionTheDaemonLeavesBehindHasItsClaimReleased"]	120
-["TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing"]	120
-["TestASetBackFinishedUnderAPersonsMoveAwayQueuesNoSeed"]	120
-["TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds"]	120
-["TestASetBackOverACloseTheRecordHoldsWritesNothing"]	120
-["TestASetBackSettlesItsRequestFromDispatchAlone"]	120
-["TestASetBackWithoutReadableEventsFinishesAndQueuesNoSeed"]	120
 ["TestASlotWaitOutdatesAStandingDecline"]	120
 ["TestASlowLogReadDoesNotStarveTheReconcile"]	120
 ["TestASpecDecisionNobodyInItsTreeHearsGoesToTheController"]	120
@@ -520,7 +505,6 @@
 ["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
 ["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]	120
 ["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
-["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
 ["TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp"]	120
 ["TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep"]	120
 ["TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime"]	120
@@ -538,7 +522,6 @@
 ["TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns"]	120
 ["TestAWorkflowMoveWithAReasonPostsItBeforeItMovesTheIssue"]	120
 ["TestAWorkflowStartCarriesItsStepsAgentToTheClaim"]	120
-["TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim"]	120
 ["TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck"]	120
 ["TestAWorkspaceRemovalRemovesTheReviewCloneWithIt"]	120
 ["TestAWorkspaceRemovalUnderAPaneUserRemovesTheReviewCloneInThisProcessUnderTheIssuesTurn"]	120
@@ -546,9 +529,7 @@
 ["TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering"]	120
 ["TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers"]	120
 ["TestAgentModelRefusalReadsTheProbesAnswer"]	120
-["TestAnAcceptanceFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120
 ["TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade"]	120
-["TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied"]	120
 ["TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"]	120
 ["TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt"]	120
 ["TestAnAdmissionWhosePreparationFailedIsPreparedAsDispatchNowShowsIt"]	120
@@ -687,7 +668,6 @@
 ["TestGitHubQuotaMetricsRefusesWithoutOwnedCountingTransport"]	120
 ["TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails"]	120
 ["TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady"]	120
-["TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch"]	120
 ["TestKubeClientCallsTheExecCommandOfItsUser"]	120
 ["TestLaunchesThatAskWhileTheGateRunsShareTheNextRun"]	120
 ["TestLeftPodCloseDeletesAfterCompatibleFallback"]	120
@@ -918,7 +898,6 @@
 ["TestSandboxOptionsCarryTheAgentSecretsBlock"]	120
 ["TestSandboxOptionsCarryTheProjectsSlackChannels"]	120
 ["TestSandboxOptionsReadProjectRulesRetirementOptIn"]	120
-["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]	120
 ["TestSlotAndRoleWaitsAreDatedAndNamed"]	120
 ["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]	120
 ["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120
@@ -983,7 +962,6 @@
 ["TestTheControllerIsGivenItsDefaultRepositorysSkills"]	120
 ["TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere"]	120
 ["TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow"]	120
-["TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember"]	120
 ["TestTheControllerTickQueuesOneWakeWhileASlotIsFree"]	120
 ["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120
 ["TestTheControllersLaunchNamesTheProjectsSlackChannels"]	120
@@ -1101,7 +1079,6 @@
 ["TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause"]	120
 ["TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole"]	120
 ["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]	120
-["TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead"]	120
 ["TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting"]	120
 ["TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve"]	120
 ["TestTheStallBackstopCountsALaunchFailureChargedOnTheWayToARelaunch"]	120
@@ -1118,7 +1095,6 @@
 ["TestTheStateNamesALaunchHeldForItsFailedLaunchesOnItsClaimAndNotAmongTheWakesWaiting"]	120
 ["TestTheStateNamesTheWakeThePacingHoldsUntilItRuns"]	120
 ["TestTheStateRouteEndsItsTransactionAtItsDeadline"]	120
-["TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite"]	120
 ["TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses"]	120
 ["TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother"]	120
 ["TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren"]	120
