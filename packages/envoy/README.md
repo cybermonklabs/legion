@@ -434,25 +434,36 @@ Nothing in the code fences that window, and the first registration to land does 
 So this reset belongs to an operator who can establish exclusive registration of that session id and hold it from the delete until the readback agrees.
 An operator who cannot establish that deletes nothing: the session waits for a recovery that fences the window.
 
-Then check what the bucket's **leader** holds, which is the only authority on what landed:
+Then check what the bucket's **leader** holds, which is the only authority on what landed.
+`nats req` answers with the JetStream envelope rather than the record, and the record is base64 in `.message.data`, so decode it:
 
 ```sh
 nats req --raw '$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions' \
-  '{"last_by_subj":"$KV.envoy_known_sessions.<session-id>"}'
+  '{"last_by_subj":"$KV.envoy_known_sessions.<session-id>"}' |
+  jq 'if .error.err_code == 10037 then {state:"no_record"}
+      elif .error then error(.error.description // "leader read failed")
+      elif .message.data then .message.data | @base64d | fromjson | {principal, key_thumbprint}
+      elif ((.message.hdrs // "") | @base64d | contains("KV-Operation: DEL\r\n")) then {state:"deleted_wait_for_registration"}
+      else error("leader reply has no registration record") end'
 ```
+
+Judge nothing by the exit status: the CLI exits 0 on a leader reply that carries an error, `no message found` (`err_code` 10037) among them, so a shell that tests `$?` reads "this session has no record" as success.
+The branches above are the check.
 
 Read the leader, not `nats kv get`: that sends a direct get, which a copy that is behind answers, so it can still show the key from before the recovery after the recovery has landed.
 `internal/bus/kv_leader_read_test.go` holds the two apart, `Get` to the direct get and `GetFromLeader` to this stream message get, and says why: "a copy that is behind answers one".
 Where `nats kv get` is used for anything here it needs `--raw`, since without it the CLI prints `Showing first 120 bytes of <size>, use --raw for full data` and stops before both fields; it is still a direct get, so it decides nothing.
 
-The record the leader answers must name the owner in `principal` and the key the restored process now holds in `key_thumbprint`; that process has the `registration_proof` its registration answered.
+`{"principal": ..., "key_thumbprint": ...}` is the answer to judge: `principal` must be the owner's and `key_thumbprint` the key the restored process now holds, and that process has the `registration_proof` its registration answered.
+`no_record` and `deleted_wait_for_registration` are neither success nor a taken window: the delete landed and the restored process has not registered yet.
+Hold the isolation, let it register, and read again; send no further delete for either.
 A recovery writes no `listener re-keyed a session's registration` line: that line records a key **replaced** on a record that held one, and this path leaves no record to replace.
 
-A mismatch ends the procedure: stop, and delete nothing more.
-Never answer a mismatch with another delete.
-Exclusivity was established before the first one, so a mismatch means either that assumption broke or this read is behind, and the two look the same from here; a second delete on a read that was merely behind throws away the key the owner has just restored.
+A record that names another principal or another key ends the procedure: stop, and delete nothing more.
+Never answer such a reading with another delete.
+Exclusivity was established before the first one, so this means either that assumption broke or this read came before the restored registration, and a delete on the second case throws away the key the owner has just restored.
 Wait for the restored process's next registration and read the leader again.
-Only where the leader still names another principal is the window taken: find that process, stop it, and start this procedure again from the holder check.
+Only where the leader then still names another principal is the window taken: find that process, stop it, and start this procedure again from the holder check.
 
 ## Private projects on a shared listener
 
