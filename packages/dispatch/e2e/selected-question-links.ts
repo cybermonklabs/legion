@@ -1557,7 +1557,7 @@ function installDecodeWrapperInWindow(args: {
     const active = new Set<string>();
     const fallbacks = new Map<string, unknown>();
     const used = new Set<string>();
-    const wrappedJson: typeof Response.prototype.json = async function () {
+    const wrappedJson: typeof Response.prototype.json = async function (this: Response) {
       try {
         return await originalJson.call(this);
       } catch (error) {

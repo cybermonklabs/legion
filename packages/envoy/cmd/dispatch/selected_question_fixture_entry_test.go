@@ -147,11 +147,17 @@ func TestSelectedQuestionFixtureRestorationBindsTheStoredAuthorAndOriginalNode(t
 		{"different issue", func(_ *graphstore.Node, r *selectedQuestionFixtureReceipt) { r.Target.Issue = "E2E-2" }},
 		{"different project", func(n *graphstore.Node, _ *selectedQuestionFixtureReceipt) { n.Project = "OTHER" }},
 		{"different author", func(n *graphstore.Node, _ *selectedQuestionFixtureReceipt) { n.MadeBy.ID = "bob" }},
-		{"body-named session", func(n *graphstore.Node, _ *selectedQuestionFixtureReceipt) { n.MadeBy = model.Actor{Kind: "session", ID: "alice"} }},
+		{"body-named session", func(n *graphstore.Node, _ *selectedQuestionFixtureReceipt) {
+			n.MadeBy = model.Actor{Kind: "session", ID: "alice"}
+		}},
 		{"changed creation", func(n *graphstore.Node, _ *selectedQuestionFixtureReceipt) { n.MadeAt = n.MadeAt.Add(time.Second) }},
 		{"changed source event", func(n *graphstore.Node, _ *selectedQuestionFixtureReceipt) { n.SourceEvent++ }},
-		{"inferred prior visibility", func(_ *graphstore.Node, r *selectedQuestionFixtureReceipt) { r.Visibility = graphstore.VisibilityAuthor }},
-		{"not reserved", func(n *graphstore.Node, _ *selectedQuestionFixtureReceipt) { n.Visibility = graphstore.VisibilityProject }},
+		{"inferred prior visibility", func(_ *graphstore.Node, r *selectedQuestionFixtureReceipt) {
+			r.Visibility = graphstore.VisibilityAuthor
+		}},
+		{"not reserved", func(n *graphstore.Node, _ *selectedQuestionFixtureReceipt) {
+			n.Visibility = graphstore.VisibilityProject
+		}},
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			changed, prior := node, receipt
@@ -299,8 +305,8 @@ type selectedQuestionFixtureReceipt struct {
 	Project     string                        `json:"project"`
 	Author      model.Actor                   `json:"author"`
 	MadeAt      time.Time                     `json:"made_at"`
-	SourceEvent string                       `json:"source_event"`
-	Visibility string                        `json:"visibility"`
+	SourceEvent string                        `json:"source_event"`
+	Visibility  string                        `json:"visibility"`
 }
 
 type selectedQuestionFixtureRequest struct {
