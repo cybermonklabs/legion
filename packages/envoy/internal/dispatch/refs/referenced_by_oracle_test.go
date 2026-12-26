@@ -81,7 +81,7 @@ func referencedByR3(t *testing.T, pool *store.Pool, reader referencedByReader, q
 
 func referencedByResolved(t *testing.T, q store.Queryer, who model.Actor, rows []edgeRow) map[[2]string]bool {
 	t.Helper()
-	nodes, err := resolveNodes(context.Background(), q, who, false, rows)
+	nodes, err := resolveNodes(context.Background(), q, who, false, allScopes, rows)
 	if err != nil {
 		t.Fatalf("resolve the items the rows are read through as %s: %v", who.ID, err)
 	}

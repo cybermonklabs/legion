@@ -42,7 +42,7 @@ func frozenClosure(ctx context.Context, q store.Queryer, who model.Actor, issueK
 			}
 		}
 	}
-	nodes, err := resolveNodesWith(ctx, tagged, who, true, lookups, main2847aebbRegistry(frozen))
+	nodes, err := resolveNodesWith(ctx, tagged, who, true, allScopes, lookups, main2847aebbRegistry(frozen))
 	if err != nil {
 		return References{}, err
 	}
@@ -72,22 +72,22 @@ func frozenClosure(ctx context.Context, q store.Queryer, who model.Actor, issueK
 
 func main2847aebbRegistry(frozen refstest.Main2847aebbClosureStatements) map[string]nodeKind {
 	return withLoaders(map[string]nodeLoader{
-		"issue": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
+		"issue": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, keys []string, nodes map[[2]string]resolvedNode) error {
 			return main2847aebbIssues(ctx, q, frozen.Issue, who, keys, nodes)
 		},
-		"artifact": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
+		"artifact": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 			return main2847aebbArtifacts(ctx, q, frozen, who, byRefKey, ids, nodes)
 		},
-		"comment": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+		"comment": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 			return main2847aebbComments(ctx, q, frozen.Comment, who, ids, nodes)
 		},
-		"message": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+		"message": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 			return main2847aebbMessages(ctx, q, frozen.Message, who, ids, nodes)
 		},
-		"ask": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+		"ask": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 			return main2847aebbAsks(ctx, q, frozen.Ask, who, ids, nodes)
 		},
-		BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+		BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 			return main2847aebbBlocks(ctx, q, frozen, who, ids, nodes)
 		},
 	})

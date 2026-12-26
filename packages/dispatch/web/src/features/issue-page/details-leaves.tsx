@@ -2,7 +2,7 @@ import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState }
 import { flushSync } from "react-dom";
 
 import { heldPress } from "../../components/held-press";
-import { statusGlyph } from "../../components/status-glyph";
+import { statusGlyph } from "../../components/list/status-glyph";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";

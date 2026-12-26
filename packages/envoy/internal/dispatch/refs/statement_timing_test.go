@@ -323,7 +323,7 @@ func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids 
 func (loader timedLoader) render(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if err := loader.load(context.Background(), recorder, model.Actor{}, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
+	if err := loader.load(context.Background(), recorder, model.Actor{}, loader.kind, false, allScopes, ids, map[[2]string]resolvedNode{}); err != nil {
 		t.Fatalf("%s over %s: %v", loader.name, idCount(len(ids)), err)
 	}
 	if len(recorder.statements) != 1 {

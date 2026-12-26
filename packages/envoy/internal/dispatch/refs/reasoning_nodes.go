@@ -332,7 +332,7 @@ func (p pinnedParent) parent(nodeID string) (*model.NodeParent, int) {
 	named := p.document.parent()
 	switch {
 	case p.itemProject != nil && p.itemSlug != nil:
-		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, nodeID)
+		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, nodeID, model.NamedDocument{})
 	case named == nil:
 		return nil, 0
 	case p.block != nil:
@@ -358,9 +358,16 @@ func PinnedParent(ctx context.Context, q store.Queryer, kind, id string) (*model
 	return parent, nil
 }
 
+var _ = declareNodeKind(graphstore.KindLens, authoredKind(loadReasoningNodes).
+	asSource(referencedByStoreNodeTest(graphstore.KindLens), storeSourceReadable(graphstore.KindLens)))
+var _ = declareNodeKind(graphstore.KindLensBlock, authoredKind(loadReasoningNodes).storedAsBlock().
+	asSource(referencedByStoreNodeTest(graphstore.KindLensBlock), storeSourceReadable(graphstore.KindLensBlock)))
+var _ = declareNodeKind(graphstore.KindRisk, authoredKind(loadReasoningNodes).
+	asSource(referencedByStoreNodeTest(graphstore.KindRisk), storeSourceReadable(graphstore.KindRisk)))
+
 var placedReasoningKinds = []string{graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk}
 
-func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadPlacedReasoningNodes(ctx, q, who, kind, ids, nil, nil, nodes)
 }
 
@@ -472,7 +479,7 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 			registry = scope.registry()
 		}
 		var err error
-		if parents, err = resolveNodesWith(ctx, q, who, true, lookups, registry); err != nil {
+		if parents, err = resolveNodesWith(ctx, q, who, true, noScopes, lookups, registry); err != nil {
 			return err
 		}
 	}

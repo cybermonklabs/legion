@@ -42,7 +42,7 @@ func (s *listScope) registry() map[string]nodeKind {
 	loaders := map[string]nodeLoader{}
 	viewer, moved := s.viewer, s.moved
 	if viewer != nil || moved != nil {
-		loaders[BlockNodeKind] = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+		loaders[BlockNodeKind] = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 			scope := blockScopeOf(ids)
 			if moved != nil {
 				scope = *moved
@@ -59,7 +59,7 @@ func (s *listScope) registry() map[string]nodeKind {
 		if placed {
 			placement = &parents
 		}
-		loaders[kind] = func(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+		loaders[kind] = func(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 			return loadPlacedReasoningNodes(ctx, q, who, kind, ids, placement, viewer, nodes)
 		}
 	}

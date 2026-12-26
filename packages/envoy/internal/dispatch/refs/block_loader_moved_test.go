@@ -87,7 +87,7 @@ func TestTheBlockLoaderAnswersAsMainOnceADocumentMoves(t *testing.T) {
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			nodes := map[[2]string]resolvedNode{}
-			if err := loadBlockNodes(ctx, database.Pool, model.Actor{}, BlockNodeKind, false, read.ids, nodes); err != nil {
+			if err := loadBlockNodes(ctx, database.Pool, model.Actor{}, BlockNodeKind, false, allScopes, read.ids, nodes); err != nil {
 				t.Fatalf("load %d blocks: %v", len(read.ids), err)
 			}
 			got := make([]string, 0, len(nodes))
@@ -121,7 +121,7 @@ func TestTheEdgeReadResolvesBlocksAsMain2847aebb(t *testing.T) {
 	database := storetest.Open(t)
 	seedMovedDocument(t, database.Pool)
 	frozen := refstest.Main2847aebbClosure(t)
-	mainsRegistry := withLoaders(map[string]nodeLoader{BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	mainsRegistry := withLoaders(map[string]nodeLoader{BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 		return main2847aebbBlocks(ctx, q, frozen, who, ids, nodes)
 	}})
 	for _, who := range edgeReaders {
@@ -138,11 +138,11 @@ func TestTheEdgeReadResolvesBlocksAsMain2847aebb(t *testing.T) {
 		if !named["MOV-1/moved#b1"] || !named["MOV-1/stays#b1"] {
 			t.Fatalf("MOV-1's edge rows for %s name the blocks %v, not a block of each document, so the read holds no block of a moved document to resolve", edgeReaderName(who), named)
 		}
-		head, err := resolveNodes(ctx, database.Pool, who, false, rows)
+		head, err := resolveNodes(ctx, database.Pool, who, false, allScopes, rows)
 		if err != nil {
 			t.Fatalf("resolve MOV-1's edges for %s: %v", edgeReaderName(who), err)
 		}
-		mains, err := resolveNodesWith(ctx, database.Pool, who, false, rows, mainsRegistry)
+		mains, err := resolveNodesWith(ctx, database.Pool, who, false, allScopes, rows, mainsRegistry)
 		if err != nil {
 			t.Fatalf("resolve MOV-1's edges for %s through main's loaders: %v", edgeReaderName(who), err)
 		}

@@ -47,7 +47,7 @@ import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
@@ -230,16 +230,12 @@ const PeopleRows = memo(function PeopleRows({
 
 export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNode {
   const focusedNode = useFocusedNode();
-  const node: FocusedNode = focusedNode ?? {
-    id: issue.key,
-    state: issueStatusWord(issue.status),
-    text: issue.title,
-    type: "issue",
-  };
+  const node: FocusedNode = focusedNode ?? { id: issue.key, text: issue.title, type: "issue" };
   return (
     <FocusedNodeFacts
       isClosed={issue.closed_at !== null}
       issueKey={issue.key}
+      issueStatus={focusedNode === undefined ? issue.status : undefined}
       issueTitle={issue.title}
       node={node}
       state={state}

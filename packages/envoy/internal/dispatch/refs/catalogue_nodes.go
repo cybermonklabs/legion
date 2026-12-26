@@ -11,7 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes).
+	asSource(referencedByStoreNodeTest(graphstore.KindLensKind), storeSourceReadable(graphstore.KindLensKind)))
+
+func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
@@ -38,7 +41,10 @@ func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	return rows.Err()
 }
 
-func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).
+	asSource(referencedByStoreNodeTest(graphstore.KindConstraint), storeSourceReadable(graphstore.KindConstraint)))
+
+func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, project_key,
 		       `+standingText[graphstore.KindConstraint]("held", "$4")+`,
