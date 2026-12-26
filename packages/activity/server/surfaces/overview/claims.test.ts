@@ -148,6 +148,26 @@ test("the should-move card reads the same default checkpoint the check-in resolv
   }
 });
 
+test("the should-move card reads the reader's own checkpoint when the page asks for one", async () => {
+  const f = await overviewFixture();
+  try {
+    const overview = overviewSchema.parse(
+      (await f.get("/api/overview", { since: fixtureSince })).body
+    );
+    const checkin = checkinSchema.parse(
+      (await f.get("/api/overview/checkin", { since: fixtureSince })).body
+    );
+    // The explicit checkpoint is not the default the reader's last comment gives, so a card that
+    // drops `since` reads a different period from Done and the check-in on the same page.
+    expect(fixtureSince).not.toBe(iso(to - 16 * hour));
+    expect(checkin.checkpoint.at).toBe(fixtureSince);
+    expect(overview.work.shouldMove.checkpoint).toBe(fixtureSince);
+    expect(overview.work.shouldMove.checkpoint).toBe(checkin.checkpoint.at);
+  } finally {
+    f.close();
+  }
+});
+
 for (const [name, flip] of [
   ["stamped to another generation", "staleSessions"],
   ["with no periods at all", "noSessions"],

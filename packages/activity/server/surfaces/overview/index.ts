@@ -57,11 +57,17 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
       summary:
         "Read open work and linked sessions for the selection. Read changes since a checkpoint from /api/overview/checkin.",
       parameters: [
+        {
+          name: "since",
+          description:
+            "Optional UTC checkpoint, as on /api/overview/checkin. The should-move card reads staleness from it; without it, the same default the check-in resolves.",
+        },
         { name: "observedAt", description: "Optional UTC cutoff for source receipts." },
         { name: "generation", description: "Require the named read model generation." },
       ],
       handle({ selection, url, caller }) {
         const observation = param(url, "observedAt", timestampSchema);
+        const since = param(url, "since", timestampSchema);
         const generation = param(url, "generation", identifier);
         return withSelection(
           model,
@@ -80,14 +86,18 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
               hosts: () => selectionMembers(model.db, read),
             });
             const claims = claimsFor(sources, claimContext(read));
-            const checkpoint = defaultCheckpoint(
-              model.db,
-              read,
-              sources,
-              caller,
-              tablesObserved(sources, observedAt),
-              dispatchOrigin
-            );
+            // The card reads the checkpoint the page was asked for: the reader's own `since`,
+            // else the default the check-in resolves, so both show one period.
+            const checkpoint =
+              since ??
+              defaultCheckpoint(
+                model.db,
+                read,
+                sources,
+                caller,
+                tablesObserved(sources, observedAt),
+                dispatchOrigin
+              ).at;
             return {
               receipt: { ...read.receipt, coverage: [...read.receipt.coverage, ...sources.hosts] },
               observedAt: iso(observedAt),
@@ -97,7 +107,7 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
                 observedAt,
                 dispatchOrigin,
                 sources,
-                since: checkpoint.at,
+                since: checkpoint,
               }),
             };
           },
