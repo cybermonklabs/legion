@@ -116,11 +116,14 @@ case "${1:-}" in
     . "$here/tailnet-join.sh"
     clients=$(preview_tailscale_clients 2> /dev/null) ||
       die "set PREVIEW_TAILSCALE_CLIENT_IDS to a JSON map of issuers to client IDs"
+    : "${PREVIEW_SERVICE_ACCOUNT:?set PREVIEW_SERVICE_ACCOUNT to the Kubernetes service account for the serving Job}"
+    : "${PREVIEW_TAILNET_TOKEN_AUDIENCE:?set PREVIEW_TAILNET_TOKEN_AUDIENCE to the audience trusted by the Tailscale workload identity}"
     [ -n "$session" ] || die "set OMP_SESSION_ID to the session that owns the Job"
     manifest=$(mktemp --suffix=.yaml)
     render serve-job.yaml SESSION="$session" TITLE="$title" HOSTNAME="$hostname" \
       COMMIT="$commit" PREVIEW_BUCKET="$PREVIEW_BUCKET" ARCHIVE_OBJECT="${object//\$/\$\$}" \
-      ARCHIVE_GENERATION="$generation" ARCHIVE_SHA256="$sha256" PREVIEW_TAILSCALE_CLIENT_IDS="${clients//\$/\$\$}" > "$manifest"
+      ARCHIVE_GENERATION="$generation" ARCHIVE_SHA256="$sha256" PREVIEW_TAILSCALE_CLIENT_IDS="${clients//\$/\$\$}" \
+      PREVIEW_SERVICE_ACCOUNT="$PREVIEW_SERVICE_ACCOUNT" PREVIEW_TAILNET_TOKEN_AUDIENCE="$PREVIEW_TAILNET_TOKEN_AUDIENCE" > "$manifest"
     job=$(create "$manifest")
     rm -f "$manifest"
     echo "PREVIEW-CREATED job=$job" >&2

@@ -88,6 +88,9 @@ server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is
 - `OMP_SESSION_ID` (else `DISPATCH_SESSION_ID`, else `PI_SESSION_ID`), the session the Jobs report to.
   Set `PREVIEW_HOSTNAME` to choose the serving node's hostname, which defaults to `dispatch-preview`.
 
+- `PREVIEW_SERVICE_ACCOUNT` and `PREVIEW_TAILNET_TOKEN_AUDIENCE` for `serve`, set to the serving Job's Kubernetes service account name and projected token audience.
+  Use the values that the installation's admission policy allows and that its Tailscale workload identity trusts.
+
 - `PREVIEW_TAILSCALE_CLIENT_IDS` for `serve`, a JSON object mapping each allowed worker's exact token issuer to its Tailscale workload identity client ID.
   Get each value from the installation's Tailscale identity configuration.
   Client IDs may contain letters, digits, underscores and hyphens.
@@ -96,12 +99,14 @@ server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is
 
 ## Run it
 
-Replace the invented bucket, issuers and client IDs with the values from the installation.
+Replace the example values with the values from the installation.
 Build a commit that includes these preview scripts, since the build runs the selected commit's `build.sh` and the serving Job uses the scripts from that archive.
 
 ```bash
 export PREVIEW_BUCKET=example-preview-bucket
 export PREVIEW_ARCHIVE_PREFIX=previews/dispatch
+export PREVIEW_SERVICE_ACCOUNT=example-preview-server
+export PREVIEW_TAILNET_TOKEN_AUDIENCE=https://identity.example/preview
 export PREVIEW_TAILSCALE_CLIENT_IDS='{"https://worker-a.issuer.example":"example-client-a","https://worker-b.issuer.example":"example-client-b"}'
 ./serve.sh build <commit> build.json
 ./serve.sh serve build.json
