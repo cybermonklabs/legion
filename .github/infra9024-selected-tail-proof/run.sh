@@ -32,7 +32,7 @@ flags=(--config=ci --remote_download_minimal --jobs=64 --nocache_test_results
   "--build_metadata=ORCHESTRATION_SHA=$GITHUB_SHA"
   --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
   --build_tests_only --test_tag_filters=-manual --test_size_filters=small
-  --test_timeout=60,300,900,4200 --nozip_undeclared_test_outputs)
+  "--test_timeout=60,300,900,4200" --nozip_undeclared_test_outputs)
 
 run_tests() {
   local id=$1 status=0
