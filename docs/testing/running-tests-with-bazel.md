@@ -24,6 +24,8 @@ On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Final Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
 This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
 The PostgreSQL query parser and the 1Password SDK bridge also omit that runtime from their Linux cgo import probes, which link only C code.
+The WebAssembly parser uses the PostgreSQL protocol buffer types without linking the native parser.
+The daemon's SQL checker imports the native parser directly.
 
 A test runs under its own `HOME`.
 A cacheable test under `--config=ci` starts with a fixed `PATH` and declares the managed programs it runs in `tools`.

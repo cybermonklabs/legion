@@ -162,8 +162,18 @@ go_deps.module_override(
 )
 go_deps.module_override(
     patch_strip = 1,
-    patches = ["//patches:pg_query_go-parser-headers.patch"],
+    patches = [
+        "//patches:pg_query_go-parser-headers.patch",
+        "//patches:pg_query_go-protobuf-without-native.patch",
+    ],
     path = "github.com/pganalyze/pg_query_go/v6",
+)
+# The upstream native parser tests need HuJSON; no workspace package imports it.
+go_deps.module(
+    indirect = True,
+    path = "github.com/tailscale/hujson",
+    sum = "h1:SJy1Pu0eH1C29XwJucQo73FrleVK6t4kYz4NVhp34Yw=",
+    version = "v0.0.0-20221223112325-20486734a56a",
 )
 use_repo(
     go_deps,
