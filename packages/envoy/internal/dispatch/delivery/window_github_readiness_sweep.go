@@ -411,7 +411,18 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, tx.Commit(ctx)
 	}
 	if r.broker != nil {
-		if err := oweWindowTaskReadiness(ctx, tx, repo.full, p.Number, p.Head); err != nil {
+		if o != nil && o.BaseRef != repo.trunk {
+			moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
+			if err != nil {
+				return false, err
+			}
+			if moved {
+				if err := oweWindowTaskReadiness(ctx, tx, repo.full, 0, o.BaseRef); err != nil {
+					return false, err
+				}
+			}
+		}
+		if err := oweWindowTaskReadiness(ctx, tx, repo.full, p.Number, ""); err != nil {
 			return false, err
 		}
 	}

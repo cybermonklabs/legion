@@ -392,6 +392,10 @@ export type DispatchEvent =
       readonly payload: { readonly task: string };
     })
   | (DispatchEventBase & {
+      readonly type: "workflow.task.github_readiness.changed";
+      readonly payload: { readonly repository: string; readonly number: number; readonly head: string };
+    })
+  | (DispatchEventBase & {
       readonly type: "artifact.created";
       readonly payload: ArtifactCreatedEventPayload;
     })

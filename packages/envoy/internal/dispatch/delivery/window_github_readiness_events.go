@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -421,6 +422,9 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			return err
 		}
 		if recorded {
+			if err := oweWindowTaskReadiness(ctx, tx, source.repo, 0, branch); err != nil {
+				return err
+			}
 			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
 				source.repo, MergeWindowRefreshChannel)
 			return err
@@ -501,6 +505,15 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	})
 	if err != nil {
 		return err
+	}
+	if kind == "push" && len(found) > 0 {
+		after := p["after"]
+		if commitid.Zero(after) {
+			after = ""
+		}
+		if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"])); err != nil {
+			return err
+		}
 	}
 	changed := false
 	for _, h := range found {
@@ -588,6 +601,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			github_readiness_invalidated_at = case when $5 then clock_timestamp() else github_readiness_invalidated_at end
 			where repo = $1 and number = $2`, source.repo, h.number, h.o, h.f, invalidate); err != nil {
 			return err
+		}
+		if h.o != nil {
+			if err := oweWindowTaskReadiness(ctx, tx, source.repo, h.number, ""); err != nil {
+				return err
+			}
 		}
 		changed = changed || invalidate
 	}

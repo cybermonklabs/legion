@@ -34,6 +34,10 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 			where repo = $3 and number = $4`, head, issue, repository, number); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set head_sha = $1 where repo = $2 and number = $3`,
+			head, repository, number); err != nil {
+			t.Fatal(err)
+		}
 	}
 	setHead(oldHead)
 	tx, err := r.pool.Begin(ctx)
@@ -171,4 +175,85 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 			}
 		})
 	}
+
+	commitObservation := func(t *testing.T, n int, observation mergewindow.GitHubReadiness) {
+		t.Helper()
+		pull := windowGitHubPull{Number: n, Head: observation.Head, BaseRef: observation.BaseRef, State: "OPEN", Mergeable: "MERGEABLE"}
+		if _, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, observation.ReadAt, &observation, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireState := func(t *testing.T, want string) {
+		t.Helper()
+		if got := read(t, currentHead).GitHubReadiness; got == nil || got.State != want {
+			t.Errorf("native readiness = %+v, want %s", got, want)
+		}
+	}
+	t.Run("none_requires_verified_policy", func(t *testing.T) {
+		observation := mergewindow.GitHubReadiness{
+			Head: currentHead, BaseRef: "main", Base: "base", Review: "NONE",
+			Conflict: "MERGEABLE", ReadAt: windowTestStart.Add(4 * time.Second),
+		}
+		commitObservation(t, number, observation)
+		requireState(t, "UNKNOWN")
+		observation.Rules = &mergewindow.GitHubReadinessRules{
+			Ref: "main", Checks: mergewindow.BranchRules{Read: true}, ReadAt: observation.ReadAt,
+		}
+		commitObservation(t, number, observation)
+		requireState(t, "YES")
+		setHead(oldHead)
+		if got := read(t, oldHead).GitHubReadiness; got == nil || got.State != "STALE" {
+			t.Errorf("old NONE observation = %+v, want STALE", got)
+		}
+		setHead(currentHead)
+		observation.Rules.Reviews.Approvals = 1
+		commitObservation(t, number, observation)
+		requireState(t, "UNKNOWN")
+	})
+	t.Run("stale_non_default_base", func(t *testing.T) {
+		if _, err := r.pool.Exec(ctx, `update pull_request_heads set base_ref = 'release' where repo = $1 and number = $2`, repository, number); err != nil {
+			t.Fatal(err)
+		}
+		at := windowTestStart.Add(5 * time.Second)
+		old := mergewindow.GitHubReadiness{
+			Head: currentHead, BaseRef: "release", Base: "old-release", Review: "APPROVED", Conflict: "MERGEABLE", ReadAt: at,
+		}
+		commitObservation(t, number, old)
+		requireState(t, "YES")
+		newer := old
+		newer.Base, newer.ReadAt = "new-release", at.Add(time.Second)
+		commitObservation(t, number+1, newer)
+		requireState(t, "UNKNOWN")
+		commitObservation(t, number, newer)
+		requireState(t, "YES")
+		if _, err := r.pool.Exec(ctx, `update pull_request_heads set base_ref = 'main' where repo = $1 and number = $2`, repository, number); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("review_invalidation_owes_a_wake", func(t *testing.T) {
+		write(t, currentHead, "APPROVED", windowTestStart.Add(7*time.Second))
+		requireState(t, "YES")
+		settle, err := r.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer settle.Rollback(ctx)
+		if wakes, err := TakeWindowTaskReadinessWakes(ctx, settle, issue); err != nil || len(wakes) != 1 {
+			t.Fatalf("approval wake = %+v, %v, want one wake", wakes, err)
+		}
+		if err := settle.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		in := &Intake{pool: r.pool, attributor: windowAttributor(), windowRepos: []string{repository}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+		dismissed := windowReviewBody(number, 701, "alice", "dismissed", currentHead, currentHead, "2026-09-03T12:00:00Z")
+		dismissed["action"] = "dismissed"
+		if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "window-task-review-dismissed", "pr.7.review", "pull_request_review", dismissed)); err != nil {
+			t.Fatal(err)
+		}
+		requireState(t, "UNKNOWN")
+		var pending bool
+		if err := r.pool.QueryRow(ctx, `select pending from workflow_task_github_readiness_owed where issue_key = $1`, issue).Scan(&pending); err != nil || !pending {
+			t.Errorf("wake after the committed dismissal = %t, %v, want pending", pending, err)
+		}
+	})
 }

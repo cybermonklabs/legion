@@ -365,6 +365,8 @@ function describe(
       return "submitted a run report";
     case "workflow.task.changed":
       return `updated task ${event.payload.task}`;
+    case "workflow.task.github_readiness.changed":
+      return `updated GitHub readiness for ${event.payload.repository}#${event.payload.number}`;
     case "workflow.wait.acknowledged":
       return "acknowledged a workflow wait";
     case "workflow.wait.declared":

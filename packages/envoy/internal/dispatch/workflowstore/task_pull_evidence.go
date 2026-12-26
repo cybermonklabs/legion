@@ -190,25 +190,45 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	for rows.Next() {
 		var p TaskPull
 		var readiness *taskPullWindowReadiness
+		var baseCurrent, policyCurrent bool
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &readiness); err != nil {
+			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &readiness, &baseCurrent, &policyCurrent); err != nil {
 			return err
 		}
-		p.GitHubReadiness = readiness.forPull(p)
+		p.GitHubReadiness = readiness.forPull(p, baseCurrent, policyCurrent)
 		w.PullRequests = append(w.PullRequests, p)
 	}
 	return rows.Err()
 }
 
 type taskPullWindowReadiness struct {
-	Head         string `json:"head"`
-	BaseRef      string `json:"base_ref"`
-	Review       string `json:"review"`
-	Conflict     string `json:"conflict"`
-	NonCandidate bool   `json:"non_candidate"`
+	Head         string                `json:"head"`
+	BaseRef      string                `json:"base_ref"`
+	Review       string                `json:"review"`
+	Conflict     string                `json:"conflict"`
+	NonCandidate bool                  `json:"non_candidate"`
+	Rules        *taskPullReviewPolicy `json:"rules"`
 }
 
-func (o *taskPullWindowReadiness) forPull(p TaskPull) *report.GitHubReadiness {
+type taskPullReviewPolicy struct {
+	Checks  struct{ Read bool } `json:"checks"`
+	Reviews *struct {
+		Approvals                                      int
+		CodeOwners, LastPushApproval, ThreadResolution bool
+		RequiredReviewers                              bool
+	} `json:"reviews"`
+}
+
+func (p *taskPullReviewPolicy) requiresNoReview() bool {
+	if p == nil || !p.Checks.Read || p.Reviews == nil {
+		return false
+	}
+	reviews := p.Reviews
+	return reviews.Approvals == 0 && !reviews.CodeOwners && !reviews.LastPushApproval &&
+		!reviews.ThreadResolution && !reviews.RequiredReviewers
+}
+
+func (o *taskPullWindowReadiness) forPull(p TaskPull, baseCurrent, policyCurrent bool) *report.GitHubReadiness {
 	if o == nil {
 		return nil
 	}
@@ -216,9 +236,10 @@ func (o *taskPullWindowReadiness) forPull(p TaskPull) *report.GitHubReadiness {
 	switch {
 	case o.Head != p.Head || o.BaseRef != p.Base:
 		fact.State = report.GitHubReadinessStale
-	case o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" || o.Conflict == "CONFLICTING":
+	case o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" || baseCurrent && o.Conflict == "CONFLICTING":
 		fact.State = report.GitHubReadinessNo
-	case !o.NonCandidate && o.Conflict == "MERGEABLE" && (o.Review == "APPROVED" || o.Review == "NONE"):
+	case !o.NonCandidate && baseCurrent && o.Conflict == "MERGEABLE" &&
+		(o.Review == "APPROVED" || o.Review == "NONE" && policyCurrent && o.Rules.requiresNoReview()):
 		fact.State = report.GitHubReadinessYes
 	}
 	return fact
@@ -250,9 +271,13 @@ const taskPullEvidenceQuery = `
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and proof.own and c.base_ref = h.base_ref and c.head_sha = h.head_sha
 	               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and c.base_sha = r.base_sha)),
-	       case when r.default_branch = h.base_ref and w.github_readiness->>'base' is distinct from r.base_sha
-	            then w.github_readiness || '{"conflict":"UNKNOWN"}'::jsonb
-	            else w.github_readiness end
+	       w.github_readiness,
+	       coalesce(w.github_readiness->>'base' = case when r.default_branch = h.base_ref then r.base_sha else tip.sha end, false),
+	       coalesce(w.github_readiness#>>'{rules,ref}' = case
+	          when w.stack_head = h.head_sha and w.stack_base = h.base_ref then coalesce(w.stack_base_ref, h.base_ref)
+	          else h.base_ref end
+	          and (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
+	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false)
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
@@ -260,6 +285,7 @@ const taskPullEvidenceQuery = `
 	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
 	left join merge_window_repositories r on r.repo = lower(h.repo)
 	left join pull_request_window_facts w on w.repo = lower(h.repo) and w.number = h.number
+	left join workflow_task_readiness_base_tips tip on tip.repo = lower(h.repo) and tip.base_ref = h.base_ref
 	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
 	order by h.repo, h.number`
 

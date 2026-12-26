@@ -389,6 +389,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Run report accepted";
     case "workflow.task.changed":
       return `Workflow state changed for task ${event.payload.task}.`;
+    case "workflow.task.github_readiness.changed":
+      return `GitHub readiness changed for ${event.payload.repository}#${event.payload.number}.`;
     case "workflow.wait.acknowledged":
       return "Workflow wait acknowledged.";
     case "workflow.wait.declared":

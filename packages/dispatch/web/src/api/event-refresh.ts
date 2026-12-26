@@ -1018,6 +1018,7 @@ export const QUESTION_MAP_RULES: Record<
   "user_thread_state.updated": "none",
   "workflow.report.accepted": "none",
   "workflow.task.changed": "none",
+  "workflow.task.github_readiness.changed": "none",
   "workflow.wait.acknowledged": "none",
   "workflow.wait.declared": "none",
 };

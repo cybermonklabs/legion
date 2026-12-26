@@ -1,0 +1,2 @@
+kind: Added
+body: The Dispatch event contract includes the pull request identity in merge-window readiness changes.
