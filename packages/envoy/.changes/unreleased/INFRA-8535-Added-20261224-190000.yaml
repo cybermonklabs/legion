@@ -20,6 +20,8 @@ body: |-
   runtime's fresh subject observation, preserving templates and stored-marker identity on retry.
   Recipient-refusal position moves require the stored dead letter's publication subject and full
   original copy identity, so another mailbox or stream cannot supply its evidence.
+  Agent-input recipient refusals derive the shared role-mailbox classification without changing
+  stored leases or receipt requests, and position moves require the complete dead-letter reason.
   Model holding cases run one focus each, and independent legacy replay traces use isolated
   accounts in parallel without changing their model bounds or test deadlines.
 time: 2026-12-24T19:00:00Z

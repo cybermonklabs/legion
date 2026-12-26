@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -32,10 +33,29 @@ func s2Refused(w *s2World, m s2Msg) error {
 }
 
 func s2DeadLetterOf(w *s2World, m s2Msg, streamID string) error {
+	want := native.DeadLetterReason{Kind: w.refusalReason}
+	if want.Kind == native.AgentInputRefused {
+		subject, err := native.AgentInputSubject(strings.ToLower(m.project), recSender, native.AgentInputInstruction)
+		if err != nil {
+			return err
+		}
+		_, err = native.ReadOrigin(s2Subject(m.project), subject, m.project, recSender)
+		var refused *native.AgentInputRefusal
+		if !errors.As(err, &refused) {
+			return fmt.Errorf("the agent input on the role mailbox returned %v, want an agent-input refusal", err)
+		}
+		want.Case = native.AgentInputRefusalRoleMailbox
+		if refused.Case != want.Case {
+			return fmt.Errorf("the role mailbox's agent-input case is %q, want %q", refused.Case, want.Case)
+		}
+	}
 	var named int
 	for _, c := range w.deadLetters(context.Background(), m.project) {
 		stored, err := native.DecodeDeadLetter(c.Body)
 		if err == nil && stored.Identity.MailboxSubject == s2Subject(m.project) && stored.Identity.MailboxSeq == m.seq && stored.MailboxStreamID == streamID {
+			if stored.Reason != want {
+				return fmt.Errorf("the refused copy's dead-letter reason is %+v, want %+v", stored.Reason, want)
+			}
 			named++
 		}
 	}
@@ -97,34 +117,37 @@ func withoutPending(read rolelease.LeaseRead, project string) rolelease.LeaseRea
 }
 
 func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
+	complete := func(impl s2Impl, reason string) error {
+		return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+			w.refusalReason = reason
+			m, err := w.send(ctx, recProject, "")
+			if err != nil {
+				return err
+			}
+			d, err := w.refuse(ctx, w.req(m), true)
+			if err := errors.Join(err, s2Outcome("the refusal's install", d, rolelease.ReceiptRefusalInstalled)); err != nil {
+				return err
+			}
+			landed := w.journal.Landed()
+			order := []int{
+				s2LandedAt(landed, rolelease.WriteRefusalInstall), s2LandedAt(landed, rolelease.WriteDeadLetter),
+				s2LandedAt(landed, rolelease.WriteRefusalMove), slices.IndexFunc(landed, func(l leasetest.Landed) bool { return l.Subject == s2NoticeTopic }),
+				s2LandedAt(landed, rolelease.WriteRefusalClear),
+			}
+			if !slices.IsSorted(order) || order[0] < 0 {
+				return fmt.Errorf("the install, dead letter, position move, notice and slot clear landed at %v, want that order", order)
+			}
+			if err := s2Refused(w, m); err != nil {
+				return err
+			}
+			before := w.leases.LastSequence()
+			again, err := w.refuse(ctx, w.req(m), true)
+			return errors.Join(err, s2Outcome("the refusal's retry after it completed", again, rolelease.ReceiptSettled), s2NoWrite("the completed refusal's retry", w, before))
+		})
+	}
 	rows := []recRow[s2Impl]{
-		{"four-steps-in-order", func(impl s2Impl) error {
-			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
-				m, err := w.send(ctx, recProject, "")
-				if err != nil {
-					return err
-				}
-				d, err := w.refuse(ctx, w.req(m), true)
-				if err := errors.Join(err, s2Outcome("the refusal's install", d, rolelease.ReceiptRefusalInstalled)); err != nil {
-					return err
-				}
-				landed := w.journal.Landed()
-				order := []int{
-					s2LandedAt(landed, rolelease.WriteRefusalInstall), s2LandedAt(landed, rolelease.WriteDeadLetter),
-					s2LandedAt(landed, rolelease.WriteRefusalMove), slices.IndexFunc(landed, func(l leasetest.Landed) bool { return l.Subject == s2NoticeTopic }),
-					s2LandedAt(landed, rolelease.WriteRefusalClear),
-				}
-				if !slices.IsSorted(order) || order[0] < 0 {
-					return fmt.Errorf("the install, dead letter, position move, notice and slot clear landed at %v, want that order", order)
-				}
-				if err := s2Refused(w, m); err != nil {
-					return err
-				}
-				before := w.leases.LastSequence()
-				again, err := w.refuse(ctx, w.req(m), true)
-				return errors.Join(err, s2Outcome("the refusal's retry after it completed", again, rolelease.ReceiptSettled), s2NoWrite("the completed refusal's retry", w, before))
-			})
-		}},
+		{"four-steps-in-order", func(impl s2Impl) error { return complete(impl, s2RefusalKind) }},
+		{"agent-input-four-steps-in-order", func(impl s2Impl) error { return complete(impl, native.AgentInputRefused) }},
 		{"at-or-below-position", func(impl s2Impl) error {
 			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
 				read, err := w.send(ctx, recProject, "")
@@ -327,19 +350,24 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 		}},
 	}
 	for _, test := range []struct {
-		name     string
-		streamID string
-		role     string
-		subject  string
-		move     bool
+		name        string
+		streamID    string
+		role        string
+		subject     string
+		move        bool
+		refusalCase string
 	}{
 		{name: "dead-letter-other-stream", streamID: recOtherStream},
 		{name: "dead-letter-other-mailbox", role: "planner"},
 		{name: "dead-letter-other-publication-subject", subject: s2DeadLetterSubject(s2Bravo)},
+		{name: "dead-letter-other-agent-input-case", refusalCase: native.AgentInputRefusalOtherSession},
 		{name: "dead-letter-exact-identity", move: true},
 	} {
 		rows = append(rows, recRow[s2Impl]{test.name, func(impl s2Impl) error {
 			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				if test.refusalCase != "" {
+					w.refusalReason = native.AgentInputRefused
+				}
 				m, err := w.send(ctx, recProject, "")
 				if err != nil {
 					return err
@@ -361,9 +389,23 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 						return err
 					}
 				}
+				if test.refusalCase != "" {
+					in.Refusal.Reason = s2RefusalKind
+				}
 				p, err := rolelease.RefusalDeadLetter(in, 0)
 				if err != nil {
 					return err
+				}
+				if test.refusalCase != "" {
+					stored, err := native.DecodeDeadLetter(p.Body)
+					if err != nil {
+						return err
+					}
+					stored.Reason = native.DeadLetterReason{Kind: native.AgentInputRefused, Case: test.refusalCase}
+					p.Body, err = native.EncodeDeadLetter(stored)
+					if err != nil {
+						return err
+					}
 				}
 				p.Subject = s2DeadLetterSubject(recProject)
 				if test.subject != "" {
@@ -423,8 +465,24 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 			return rolelease.DecideExpiry(withoutPending(read, project), c, record, now)
 		}
 	})
+	kindOnly := s2Real().with(func(i *s2Impl) {
+		i.move = func(read rolelease.LeaseRead, project string, refusal rolelease.PendingRefusal, deadLetter *rolelease.MailboxCopy) (*rolelease.Batch, error) {
+			stored, err := native.DecodeDeadLetter(deadLetter.Body)
+			if err != nil {
+				return nil, err
+			}
+			stored.Reason.Case = native.AgentInputRefusalRoleMailbox
+			copy := *deadLetter
+			copy.Body, err = native.EncodeDeadLetter(stored)
+			if err != nil {
+				return nil, err
+			}
+			return rolelease.MoveRefusedPosition(read, project, refusal, &copy)
+		}
+	})
 	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{
 		{"refusal-moves-position-before-record", "four-steps-in-order", s2MoveBeforeRecord},
+		{"compare only the dead-letter reason kind", "dead-letter-other-agent-input-case", kindOnly},
 		{"refusal-overwrites-pending-slot", "non-empty-slot", overwriteSlot},
 		{"expiry-decides-pending-refusal", "expiry-waits", expiryDecidesRefusal},
 		{"count the refusal as delivery", "no-delivery-credit", s2RefusalCredit},
@@ -437,43 +495,65 @@ func samePendingSlot(a, b *rolelease.PendingSlot) bool {
 }
 
 func TestRecipientRefusalCompletesAfterCrash(t *testing.T) {
-	rows := []recRow[s2Impl]{
-		{"crash-after-each-step", func(impl s2Impl) error {
-			for budget := range 4 {
-				if err := s2Run(impl, true, func(ctx context.Context, w *s2World) error {
-					m, err := w.send(ctx, recProject, "")
-					if err != nil {
-						return err
-					}
-					d, err := w.refuse(ctx, w.req(m), false)
-					if err := s2Installed(w, d, err, m); err != nil {
-						return err
-					}
-					refuser := *w.lease().Active
-					w.budget = budget
-					if _, err := w.helpRefusal(ctx, recProject); !errors.Is(err, errS3Crash) {
-						return fmt.Errorf("the helper with %d writes ended with %v", budget, err)
-					}
-					w.budget = -1
-					if state := w.state(recProject); state.Handled >= m.seq && w.deadLetterCount(recProject) == 0 {
-						return fmt.Errorf("after a crash at write %d the position moved past %d with no dead-letter record", budget, m.seq)
-					}
-					if err := w.takeOver(ctx, "ses-b", "proc-b", 2); err != nil {
-						return err
-					}
-					if _, err := w.helpRefusal(ctx, recProject); err != nil {
-						return err
-					}
-					if err := s2Refused(w, m); err != nil {
-						return err
-					}
-					return s2DeadLetterNames(w, recProject, refuser.Holder.Session, refuser.Pair)
-				}); err != nil {
+	crash := func(impl s2Impl, reason string, persisted bool) error {
+		for budget := range 4 {
+			if err := s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				if !persisted {
+					w.refusalReason = reason
+				}
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
 					return err
 				}
+				d, err := w.refuse(ctx, w.req(m), false)
+				if err := s2Installed(w, d, err, m); err != nil {
+					return err
+				}
+				if persisted {
+					read := w.read()
+					value := strings.Replace(string(read.Entry.Value), `"reason":"unsupported_input"`, `"reason":"agent_input_refused"`, 1)
+					if value == string(read.Entry.Value) {
+						return errors.New("the stored pending refusal has no generic reason to replace")
+					}
+					w.leases.Put(read.Key, []byte(value))
+					w.refusalReason = reason
+				}
+				committed := *w.state(recProject).Pending.Refusal
+				if committed.Reason != reason {
+					return fmt.Errorf("the stored refusal reason is %q, want %q", committed.Reason, reason)
+				}
+				refuser := *w.lease().Active
+				w.budget = budget
+				if _, err := w.helpRefusal(ctx, recProject); !errors.Is(err, errS3Crash) {
+					return fmt.Errorf("the helper with %d writes ended with %v", budget, err)
+				}
+				w.budget = -1
+				if state := w.state(recProject); state.Handled >= m.seq && w.deadLetterCount(recProject) == 0 {
+					return fmt.Errorf("after a crash at write %d the position moved past %d with no dead-letter record", budget, m.seq)
+				}
+				if err := w.takeOver(ctx, "ses-b", "proc-b", 2); err != nil {
+					return err
+				}
+				if pending := w.state(recProject).Pending; pending == nil || pending.Refusal == nil || *pending.Refusal != committed {
+					return fmt.Errorf("the holder change changed the stored refusal: %+v, want %+v", pending, committed)
+				}
+				if _, err := w.helpRefusal(ctx, recProject); err != nil {
+					return err
+				}
+				if err := s2Refused(w, m); err != nil {
+					return err
+				}
+				return s2DeadLetterNames(w, recProject, refuser.Holder.Session, refuser.Pair)
+			}); err != nil {
+				return err
 			}
-			return nil
-		}},
+		}
+		return nil
+	}
+	rows := []recRow[s2Impl]{
+		{"crash-after-each-step", func(impl s2Impl) error { return crash(impl, s2RefusalKind, false) }},
+		{"agent-input-crash-after-each-step", func(impl s2Impl) error { return crash(impl, native.AgentInputRefused, false) }},
+		{"agent-input-persisted-slot", func(impl s2Impl) error { return crash(impl, native.AgentInputRefused, true) }},
 		{"two-helpers", func(impl s2Impl) error {
 			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
 				m, err := w.send(ctx, recProject, "")
@@ -546,6 +626,9 @@ func TestRecipientRefusalCompletesAfterCrash(t *testing.T) {
 		{"publish the dead-letter record without the subject-sequence condition", "two-helpers", noCondition},
 		{"refusal-moves-position-before-record", "crash-after-each-step", s2MoveBeforeRecord},
 		{"name the holder at the dead letter's store, not the refusing holder", "crash-after-each-step", currentHolder},
+		{"refusal-moves-position-before-record", "agent-input-crash-after-each-step", s2MoveBeforeRecord},
+		{"count the refusal as delivery", "agent-input-crash-after-each-step", s2RefusalCredit},
+		{"name the holder at the dead letter's store, not the refusing holder", "agent-input-persisted-slot", currentHolder},
 	})
 }
 

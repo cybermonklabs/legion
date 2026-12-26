@@ -1229,7 +1229,12 @@ func rcG5(impl rcImpl) error {
 }
 
 func rcG6(impl rcImpl) error {
-	return errors.Join(rcExpiryEvidence(impl), rcRefusalEvidence(impl, true), rcRefusalEvidence(impl, false), rcRefusalBeforeExpired(impl))
+	return errors.Join(
+		rcExpiryEvidence(impl),
+		rcRefusalEvidence(impl, true, s2RefusalKind), rcRefusalEvidence(impl, false, s2RefusalKind),
+		rcRefusalEvidence(impl, true, native.AgentInputRefused), rcRefusalEvidence(impl, false, native.AgentInputRefused),
+		rcRefusalBeforeExpired(impl),
+	)
 }
 
 func rcExpiryEvidence(impl rcImpl) error {
@@ -1655,9 +1660,10 @@ func rcDeadLetter(ctx context.Context, w *rcWorld, refusal rolelease.PendingRefu
 	return err
 }
 
-func rcRefusalEvidence(impl rcImpl, recorded bool) error {
+func rcRefusalEvidence(impl rcImpl, recorded bool, reason string) error {
 	run := map[bool]string{true: "crash-after-the-dead-letter-record", false: "crash-before-the-dead-letter-record"}[recorded]
 	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		w.refusalReason = reason
 		var cut leasetest.MailboxCut
 		for _, n := range []int{10, 4} {
 			if n == 4 {
@@ -1677,6 +1683,7 @@ func rcRefusalEvidence(impl rcImpl, recorded bool) error {
 		if err != nil {
 			return err
 		}
+		credits := w.credits
 		committed, err := rcRefused(ctx, w, m)
 		if err != nil {
 			return err
@@ -1755,6 +1762,7 @@ func rcRefusalEvidence(impl rcImpl, recorded bool) error {
 		records := map[bool]int{true: 1, false: 2}[recorded]
 		return errors.Join(deliverErr,
 			rcLossGap(w, m, evidence),
+			s2Expect(w.credits == credits, "run %s: the recovered refusal earned %d delivery credits", run, w.credits-credits),
 			s2Expect(committed.StreamID == s3MailboxStream && committed.Subject == s2Subject(recProject), "run %s: the refusal committed stream %s and subject %s", run, committed.StreamID, committed.Subject),
 			s2Expect(ready != nil && *ready == want, "run %s: before serving the slot holds %+v, want the committed refusal %+v with the evidence marker at %d", run, ready, want, evidence.Sequence),
 			s2Expect(readyHandled <= w.basis.Tail && readyNotices == 0, "run %s: readiness waited for the refusal's pass: handled %d, %d notices", run, readyHandled, readyNotices),

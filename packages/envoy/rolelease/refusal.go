@@ -74,6 +74,8 @@ func DecideRefusal(read LeaseRead, req RefusalRequest, evidence CopyEvidence, sc
 // refusal, whose holder and pair the record names and whose refused copy it names by the
 // committed identity, the stream, subject and sequence of the slot, never by a recovery's marker;
 // the role and project; and the sender's routing. It holds no payload.
+// An agent-input refusal carries the role mailbox's shared classification, not the recipient's
+// optional diagnostic detail; the core trusts the committed reason word.
 type DeadLetterInput struct {
 	Role    string
 	Project string
@@ -90,6 +92,10 @@ func (in DeadLetterInput) record() (native.DeadLetter, string, error) {
 	if err != nil {
 		return native.DeadLetter{}, "", err
 	}
+	reason := native.DeadLetterReason{Kind: in.Refusal.Reason}
+	if reason.Kind == native.AgentInputRefused {
+		reason.Case = native.AgentInputRefusalRoleMailbox
+	}
 	return native.DeadLetter{
 		Form:      native.DeadLetterFormRole,
 		Identity:  native.DeadLetterCopyIdentity{MailboxSubject: in.Refusal.Subject, MailboxSeq: in.Refusal.Sequence},
@@ -98,7 +104,7 @@ func (in DeadLetterInput) record() (native.DeadLetter, string, error) {
 			Holder: in.Refusal.Holder, HolderGeneration: in.Refusal.Pair.Generation, HolderEpoch: in.Refusal.Pair.Count,
 		},
 		MailboxStreamID: in.Refusal.StreamID,
-		Reason:          native.DeadLetterReason{Kind: in.Refusal.Reason},
+		Reason:          reason,
 		SenderRouting:   in.Routing,
 	}, subject, nil
 }
@@ -227,8 +233,7 @@ func MoveRefusedPosition(read LeaseRead, project string, refusal PendingRefusal,
 	}
 	stored, err := native.DecodeDeadLetter(deadLetter.Body)
 	holder := native.DeadLetterHolder{Holder: refusal.Holder, HolderGeneration: refusal.Pair.Generation, HolderEpoch: refusal.Pair.Count}
-	if err != nil || stored.Reason.Kind != refusal.Reason ||
-		stored.DeadLetterHolder == nil || *stored.DeadLetterHolder != holder {
+	if err != nil || stored.DeadLetterHolder == nil || *stored.DeadLetterHolder != holder {
 		return nil, fmt.Errorf("%w: the stored record at %d is not the refusal's dead letter", ErrRecordState, deadLetter.Sequence)
 	}
 	in := DeadLetterInput{Role: r.Lease.Role, Project: project, Refusal: refusal, Routing: stored.SenderRouting}
@@ -241,7 +246,7 @@ func MoveRefusedPosition(read LeaseRead, project string, refusal PendingRefusal,
 		return nil, err
 	}
 	got, err := native.DeadLetterIdentity(stored)
-	if err != nil || deadLetter.Subject != subject || got != want {
+	if err != nil || deadLetter.Subject != subject || got != want || stored.Reason != expected.Reason {
 		return nil, fmt.Errorf("%w: the stored record at %d is not the refusal's dead letter", ErrRecordState, deadLetter.Sequence)
 	}
 	state.Handled = to
