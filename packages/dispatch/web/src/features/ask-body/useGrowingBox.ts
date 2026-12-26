@@ -8,6 +8,7 @@ const LONGEST_EASE_MS = 1_600;
 const EASE_MS_PER_PX = 4;
 const SHRINK_WAIT_MS = 150;
 const LONGEST_WAIT_MS = 1_000;
+const HURRY_MS = 160;
 const SAME_HEIGHT_PX = 1;
 
 function easeMs(from: number, to: number): number {
@@ -72,8 +73,17 @@ export function useGrowingBox(
           };
           frame = requestAnimationFrame(watch);
           capped = window.setTimeout(() => {
-            cancelAnimationFrame(frame);
-            land();
+            const to = target();
+            if (to <= 0) {
+              cancelAnimationFrame(frame);
+              box.style.removeProperty("height");
+              box.style.removeProperty("overflow");
+              box.style.removeProperty("transition");
+              hand();
+              return;
+            }
+            box.style.transition = `height ${HURRY_MS}ms ease-out`;
+            box.style.height = `${to}px`;
           }, LONGEST_WAIT_MS);
         }
         return () => {
