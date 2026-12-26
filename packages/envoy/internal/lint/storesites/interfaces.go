@@ -8,6 +8,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	register "github.com/sjawhar/envoy/internal/storesites"
 )
 
 type methodSite struct {
@@ -76,7 +77,7 @@ func (f *finder) hiddenUses(files []*ast.File, closure map[string]Package, out [
 			if _, listed := f.helpers[call]; listed || seen[call] {
 				continue
 			}
-			through, helper, ok := f.helperThrough(method, source)
+			through, helper, ok := f.helperAtBinding(method, source)
 			if !ok || through == call {
 				continue
 			}
@@ -102,6 +103,18 @@ func (f *finder) hiddenUses(files []*ast.File, closure map[string]Package, out [
 		ast.Walk(uses, file)
 	}
 	return out
+}
+
+func (f *finder) helperAtBinding(method *types.Func, source types.Type) (string, *register.Helper, bool) {
+	object, _, _ := types.LookupFieldOrMethod(source, true, method.Pkg(), method.Name())
+	if implementation, ok := object.(*types.Func); ok {
+		call := implementation.Origin().FullName()
+		if helper, listed := f.helpers[call]; listed {
+			helper.Call = method.FullName()
+			return call, &helper, true
+		}
+	}
+	return f.helperThrough(method, source)
 }
 
 type interfaceUses struct {
@@ -152,7 +165,7 @@ func (v interfaceUses) Visit(node ast.Node) ast.Visitor {
 		if callee == nil {
 			break
 		}
-		signature, ok := callee.Underlying().(*types.Signature)
+		signature, ok := commonUnderlying(callee).(*types.Signature)
 		if !ok {
 			break
 		}
@@ -172,14 +185,14 @@ func (v interfaceUses) Visit(node ast.Node) ast.Visitor {
 			}
 			target := signature.Params().At(parameter).Type()
 			if signature.Variadic() && parameter == signature.Params().Len()-1 && !node.Ellipsis.IsValid() {
-				target = target.Underlying().(*types.Slice).Elem()
+				target = commonUnderlying(target).(*types.Slice).Elem()
 			}
 			v.bind(v.valueType(node.Args, index), target)
 		}
 	case *ast.CompositeLit:
 		v.composite(node)
 	case *ast.SendStmt:
-		if channel, ok := v.info.TypeOf(node.Chan).Underlying().(*types.Chan); ok {
+		if channel, ok := commonUnderlying(v.info.TypeOf(node.Chan)).(*types.Chan); ok {
 			v.bind(v.info.TypeOf(node.Value), channel.Elem())
 		}
 	}
@@ -187,9 +200,9 @@ func (v interfaceUses) Visit(node ast.Node) ast.Visitor {
 }
 
 func (v interfaceUses) rangeAssignment(statement *ast.RangeStmt) {
-	t := v.info.TypeOf(statement.X).Underlying()
+	t := commonUnderlying(v.info.TypeOf(statement.X))
 	if pointer, ok := t.(*types.Pointer); ok {
-		t = pointer.Elem().Underlying()
+		t = commonUnderlying(pointer.Elem())
 	}
 	var key, value types.Type
 	switch ranged := t.(type) {
@@ -202,7 +215,13 @@ func (v interfaceUses) rangeAssignment(statement *ast.RangeStmt) {
 	case *types.Chan:
 		key = ranged.Elem()
 	case *types.Signature:
-		yield := ranged.Params().At(0).Type().Underlying().(*types.Signature)
+		if ranged.Params().Len() != 1 {
+			break
+		}
+		yield, ok := commonUnderlying(ranged.Params().At(0).Type()).(*types.Signature)
+		if !ok {
+			break
+		}
 		if yield.Params().Len() > 0 {
 			key = yield.Params().At(0).Type()
 		}
@@ -234,9 +253,9 @@ func (v interfaceUses) valueType(values []ast.Expr, index int) types.Type {
 }
 
 func (v interfaceUses) composite(literal *ast.CompositeLit) {
-	t := v.info.TypeOf(literal).Underlying()
+	t := commonUnderlying(v.info.TypeOf(literal))
 	if pointer, ok := t.(*types.Pointer); ok {
-		t = pointer.Elem().Underlying()
+		t = commonUnderlying(pointer.Elem())
 	}
 	switch underlying := t.(type) {
 	case *types.Struct:
@@ -267,4 +286,125 @@ func (v interfaceUses) elements(elements []ast.Expr, target types.Type) {
 		}
 		v.bind(v.info.TypeOf(element), target)
 	}
+}
+
+func commonUnderlying(t types.Type) types.Type {
+	if t == nil {
+		return nil
+	}
+	parameter, ok := types.Unalias(t).(*types.TypeParam)
+	if !ok {
+		return t.Underlying()
+	}
+	var common types.Type
+	for _, term := range constraintTerms(parameter.Constraint(), map[types.Type][]*types.Term{}) {
+		if term == nil {
+			return nil
+		}
+		underlying := term.Type().Underlying()
+		if common == nil {
+			common = underlying
+			continue
+		}
+		if channel, ok := common.(*types.Chan); ok {
+			if next, ok := underlying.(*types.Chan); ok && types.Identical(channel.Elem(), next.Elem()) {
+				switch {
+				case channel.Dir() == next.Dir(), next.Dir() == types.SendRecv:
+				case channel.Dir() == types.SendRecv:
+					common = next
+				default:
+					return nil
+				}
+				continue
+			}
+		}
+		if !types.Identical(common, underlying) {
+			return nil
+		}
+	}
+	return common
+}
+
+func constraintTerms(t types.Type, cache map[types.Type][]*types.Term) []*types.Term {
+	if terms, ok := cache[t]; ok {
+		return terms
+	}
+	var terms []*types.Term
+	switch underlying := t.Underlying().(type) {
+	case *types.Interface:
+		terms = []*types.Term{nil}
+		for embedded := range underlying.EmbeddedTypes() {
+			var intersection []*types.Term
+			for _, left := range terms {
+				for _, right := range constraintTerms(embedded, cache) {
+					if term, ok := intersectTerms(left, right); ok {
+						intersection = unionTerm(intersection, term)
+					}
+				}
+			}
+			terms = intersection
+		}
+		if underlying.IsComparable() {
+			comparable := types.Universe.Lookup("comparable").Type().Underlying().(*types.Interface)
+			retained := terms[:0]
+			for _, term := range terms {
+				if term == nil || types.Implements(term.Type(), comparable) {
+					retained = append(retained, term)
+				}
+			}
+			terms = retained
+		}
+	case *types.Union:
+		for term := range underlying.Terms() {
+			if _, ok := term.Type().Underlying().(*types.Interface); ok {
+				for _, embedded := range constraintTerms(term.Type(), cache) {
+					terms = unionTerm(terms, embedded)
+				}
+			} else {
+				terms = unionTerm(terms, term)
+			}
+		}
+	default:
+		terms = []*types.Term{types.NewTerm(false, t)}
+	}
+	cache[t] = terms
+	return terms
+}
+
+func intersectTerms(left, right *types.Term) (*types.Term, bool) {
+	if left == nil {
+		return right, true
+	}
+	if right == nil {
+		return left, true
+	}
+	leftType, rightType := left.Type(), right.Type()
+	if right.Tilde() {
+		leftType = leftType.Underlying()
+	}
+	if left.Tilde() {
+		rightType = rightType.Underlying()
+	}
+	if !types.Identical(leftType, rightType) {
+		return nil, false
+	}
+	if !left.Tilde() || right.Tilde() {
+		return left, true
+	}
+	return right, true
+}
+
+func unionTerm(terms []*types.Term, term *types.Term) []*types.Term {
+	for index := 0; index < len(terms); {
+		held := terms[index]
+		if _, overlap := intersectTerms(held, term); !overlap {
+			index++
+			continue
+		}
+		if held == nil || term != nil && (held.Tilde() || !term.Tilde()) {
+			return terms
+		}
+		terms = append(terms[:index], terms[index+1:]...)
+	}
+	return append(terms, term)
 }

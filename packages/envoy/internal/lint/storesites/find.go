@@ -215,6 +215,7 @@ type request struct {
 	subject bool
 	t       template
 	verbs   []register.Verb
+	linked  bool
 }
 
 // read is each site in body, the declaration of function, and each request among them whose
@@ -256,16 +257,13 @@ func (s *scope) read(body ast.Node, function string) ([]found, []Entry) {
 		}
 		return true
 	})
-	slices.SortFunc(sites, func(a, b found) int { return cmp.Or(cmp.Compare(a.pos, b.pos), cmp.Compare(a.store, b.store)) })
+	slices.SortStableFunc(sites, func(a, b found) int { return cmp.Or(cmp.Compare(a.pos, b.pos), cmp.Compare(a.store, b.store)) })
 	return sites, dedupeEntries(entries)
 }
 
-// found is the sites of the requests a call, or a value, at pos sends: one for each store that
-// folds to a constant, and one for those that fold to none. A request whose store or subject a
-// parameter gives is an entry.
 func (s *scope) found(function, callee string, pos token.Pos, requests []request, entries *[]Entry) []found {
 	stores := map[string][]register.Verb{}
-	var unfolded []register.Verb
+	var unfolded, linked []register.Verb
 	var sites []found
 	for _, req := range requests {
 		for _, store := range s.classify(req, entries) {
@@ -273,6 +271,8 @@ func (s *scope) found(function, callee string, pos token.Pos, requests []request
 				sites = append(sites, found{function: function, call: callee, unclassified: store.unclassified, pos: pos})
 			} else if store.folded {
 				stores[store.name] = mergeVerbs(stores[store.name], req.verbsOf(store))
+			} else if req.linked {
+				linked = mergeVerbs(linked, req.verbsOf(store))
 			} else {
 				unfolded = mergeVerbs(unfolded, req.verbsOf(store))
 			}
@@ -281,8 +281,10 @@ func (s *scope) found(function, callee string, pos token.Pos, requests []request
 	for name, verbs := range stores {
 		sites = append(sites, found{function: function, call: callee, store: name, folded: true, verbs: verbs, pos: pos})
 	}
-	if unfolded != nil {
-		sites = append(sites, found{function: function, call: callee, verbs: unfolded, pos: pos})
+	for _, verbs := range [2][]register.Verb{unfolded, linked} {
+		if verbs != nil {
+			sites = append(sites, found{function: function, call: callee, verbs: verbs, pos: pos})
+		}
 	}
 	return sites
 }
@@ -460,7 +462,7 @@ func (s *scope) methodRequests(stores []template, method register.Method) []requ
 		for index, store := range stores {
 			out[index] = request{t: store, verbs: objectGetReceiverVerbs}
 		}
-		out[len(stores)] = request{t: unknownValue[0], verbs: method.Verbs}
+		out[len(stores)] = request{t: unknownValue[0], verbs: method.Verbs, linked: true}
 		return out
 	}
 	return s.storeRequests(stores, method.Verbs)

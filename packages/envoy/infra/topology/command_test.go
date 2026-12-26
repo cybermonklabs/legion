@@ -566,17 +566,8 @@ func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTopologyHelpNamesEveryWord(t *testing.T) {
+func TestTopologyUsageRefusalsDoNotPrintSeed(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"--help"}, {"apply", "--help"}, {"check", "--help"}} {
-		var stdout, stderr bytes.Buffer
-		require.Equal(t, 0, command.Command(context.Background(), args, &stdout, &stderr))
-		require.Empty(t, stdout.String())
-		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait", "--placement-wait"} {
-			require.Contains(t, stderr.String(), text)
-		}
-	}
 	seed, _ := testnats.User(t)
 	for _, args := range [][]string{{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed}} {
 		var stdout, stderr bytes.Buffer

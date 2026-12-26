@@ -30,6 +30,7 @@ go_test(
     srcs = [
         "acquisition_blocked_linux_test.go",
         "acquisition_dialer_test.go",
+        "acquisition_file_darwin_test.go",
         "acquisition_file_linux_test.go",
         "acquisition_wait_test.go",
         "command_test.go",

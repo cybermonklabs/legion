@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -54,10 +53,10 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     and apply's wait for a grant together. Authorization refusals are logged with the time and
     retried every 10 seconds until it passes. After a refusal, retry credential acquisition and
     connection use the remaining bound. At the bound the command stops waiting, cancels
-    interruptible acquisition and discards late results, even if the operating system cannot
-    interrupt the underlying file operation. An acquisition ending at or after the bound starts
-    no apply. The first acquisition before any refusal and already admitted work gain no deadline
-    from this flag. Any other connection error ends the command at once.
+    interruptible reads and discards late results. Opaque connection or TLS work, or file work
+    the operating system cannot interrupt, may finish later unused. An acquisition ending at or
+    after the bound starts no apply. The first acquisition before any refusal and already admitted
+    work gain no deadline from this flag. Any other connection error ends the command at once.
     A request or a subscription of apply's that the grant refuses is logged as
     "<time> refused: <subject>"; apply then closes the connection and, 10 seconds later, connects
     again, which takes the auth service's grant at that moment, and applies again from the first
@@ -159,9 +158,6 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 
 	readToken := func(ctx context.Context, bounded bool) (string, error) {
 		if googleAudience != "" {
-			if err := acquisitionPhase(ctx, true); err != nil {
-				return "", err
-			}
 			return natscred.ReadServiceGoogle(ctx, googleAudience, "--google-audience")
 		}
 		if bounded {
@@ -240,8 +236,8 @@ func admitted(ctx context.Context, c admissionClock, servers, seedFile string, r
 }
 
 func (a *attempt) close() {
-	a.conn.Close()
 	a.cancel(nil)
+	disposeConnection(a.conn)
 }
 
 // violationSubject reads the subject nats-server's permissions violation quotes: Permissions
@@ -338,12 +334,12 @@ func connect(ctx context.Context, servers, seedFile string, readToken func(conte
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dialer := acquisitionDialer{ctx: ctx, dialer: net.Dialer{Timeout: connectTimeout}}
+	dialer := acquisitionDialer{state: ctx.Value(acquisitionStateKey{}).(*acquisitionState), dialer: net.Dialer{Timeout: connectTimeout}}
 	options := []nats.Option{nats.Name("envoy-infra-topology"), nats.CustomInboxPrefix(natsgrant.TopologyInbox),
 		nats.Timeout(connectTimeout), nats.MaxReconnects(0), handler,
 		nats.SetCustomDialer(&dialer), nats.SkipHostLookup()}
 	if seedFile != "" {
-		credential, err := acquisitionSeed(ctx, &dialer, seedFile, bounded)
+		credential, err := acquisitionSeed(ctx, seedFile, bounded)
 		if err != nil {
 			if errors.As(err, new(*fs.PathError)) {
 				err = redact.File(err)
@@ -358,60 +354,27 @@ func connect(ctx context.Context, servers, seedFile string, readToken func(conte
 		}
 		options = append(options, nats.UserInfo(natscred.ServiceUser, token))
 	}
-	if err := acquisitionPhase(ctx, true); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	conn, err := nats.Connect(servers, options...)
-	dialer.detach()
-	if canceled := ctx.Err(); canceled != nil {
-		if conn != nil {
-			conn.Close()
-		}
-		return nil, canceled
-	}
-	return conn, err
+	return nats.Connect(servers, options...)
 }
 
 type acquisitionDialer struct {
-	mu     sync.Mutex
-	ctx    context.Context
+	state  *acquisitionState
 	dialer net.Dialer
-	stop   func() bool
 }
 
 func (d *acquisitionDialer) Dial(network, address string) (net.Conn, error) {
-	d.mu.Lock()
-	if err := acquisitionPhase(d.ctx, true); err != nil {
-		d.mu.Unlock()
-		return nil, err
-	}
-	defer d.mu.Unlock()
-	if d.stop != nil {
-		d.stop()
-		d.stop = nil
-	}
-	conn, err := d.dialer.DialContext(d.ctx, network, address)
+	conn, err := d.dialer.DialContext(d.state.ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
-	d.stop = context.AfterFunc(d.ctx, func() { _ = conn.Close() })
-	return conn, nil
-}
-
-func (d *acquisitionDialer) context() context.Context {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.ctx
-}
-
-func (d *acquisitionDialer) detach() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.stop != nil {
-		d.stop()
-		d.stop = nil
+	if err := d.state.ownSocket(conn); err != nil {
+		_ = conn.Close()
+		return nil, err
 	}
-	d.ctx = context.Background()
+	return conn, nil
 }
 
 var errAcquisitionBoundEnded = errors.New("the admission wait ended")
@@ -434,27 +397,29 @@ func awaitAdmission(ctx context.Context, c admissionClock, servers, seedFile str
 		if bounded {
 			acquire, release = c.WithDeadline(ctx, end)
 		}
+		state := newAcquisition(acquire)
 		var conn *nats.Conn
 		var err error
 		if bounded {
-			conn, err = waitForAcquisition(acquire, servers, seedFile, readToken, handler)
+			conn, err = waitForAcquisition(state, servers, seedFile, readToken, handler)
 		} else {
-			conn, err = connect(acquire, servers, seedFile, readToken, handler, false)
+			conn, err = connect(state.ctx, servers, seedFile, readToken, handler, false)
+			state.finish(conn, err)
 		}
+		if err == nil && state.accept(c, end, bounded) {
+			release()
+			return conn, nil
+		}
+		state.abandon()
+		state.reads.Wait()
 		timedOut := bounded && acquire.Err() != nil
 		release()
 		stopped := ctx.Err()
-		if stopped == nil && bounded && (timedOut || !c.Now().Before(end)) {
+		if stopped == nil && bounded && (err == nil || timedOut || !c.Now().Before(end)) {
 			stopped = ended
 		}
 		if stopped != nil {
-			if conn != nil {
-				conn.Close()
-			}
 			return nil, stopped
-		}
-		if err == nil {
-			return conn, nil
 		}
 		if !authorizationRefusal(err) {
 			return nil, err

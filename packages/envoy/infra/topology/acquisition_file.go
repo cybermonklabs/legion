@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
@@ -16,30 +13,37 @@ import (
 )
 
 func readAcquisitionFile(ctx context.Context, path string) ([]byte, error) {
-	if err := acquisitionPhase(ctx, false); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, namedPipe, err := openAcquisitionFile(path)
 	if err != nil {
 		return nil, err
+	}
+	if namedPipe {
+		done, err := ownAcquisitionRead(ctx)
+		if err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+		defer done()
+		stop := context.AfterFunc(ctx, func() { _ = file.Close() })
+		defer stop()
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	namedPipe := info.Mode()&os.ModeNamedPipe != 0
-	interruptible := namedPipe && file.SetReadDeadline(time.Time{}) == nil
-	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
-	defer stop()
-	if err := acquisitionPhase(ctx, interruptible); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	contents, err := readAcquisitionContents(file, namedPipe)
 	if canceled := ctx.Err(); canceled != nil {
+		clear(contents)
 		return nil, canceled
 	}
-	return contents, err
+	if err != nil {
+		clear(contents)
+		return nil, err
+	}
+	return contents, nil
 }
 
 func readAcquisitionToken(ctx context.Context, path string) (string, error) {
@@ -54,7 +58,7 @@ func readAcquisitionToken(ctx context.Context, path string) (string, error) {
 	return token, nil
 }
 
-func acquisitionSeed(ctx context.Context, dialer *acquisitionDialer, path string, bounded bool) (nats.Option, error) {
+func acquisitionSeed(ctx context.Context, path string, bounded bool) (nats.Option, error) {
 	if !bounded {
 		return nats.NkeyOptionFromSeed(path)
 	}
@@ -79,13 +83,12 @@ func acquisitionSeed(ctx context.Context, dialer *acquisitionDialer, path string
 		return nil, errors.New("nats: Not a valid nkey user seed")
 	}
 	return nats.Nkey(public, func(nonce []byte) ([]byte, error) {
-		signCtx := dialer.context()
-		key, err := read(signCtx)
+		key, err := read(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("unable to extract key pair from file %q: %w", path, err)
 		}
 		defer key.Wipe()
-		if err := acquisitionPhase(signCtx, true); err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		return key.Sign(nonce)

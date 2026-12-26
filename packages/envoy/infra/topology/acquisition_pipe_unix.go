@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && !darwin && !ios
 
 package topology
 
@@ -7,6 +7,19 @@ import (
 	"os"
 	"syscall"
 )
+
+func openAcquisitionFile(path string) (*os.File, bool, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, false, err
+	}
+	return file, info.Mode()&os.ModeNamedPipe != 0, nil
+}
 
 func readAcquisitionContents(file *os.File, namedPipe bool) ([]byte, error) {
 	if !namedPipe {
