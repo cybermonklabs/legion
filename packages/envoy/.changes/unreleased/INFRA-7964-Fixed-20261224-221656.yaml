@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  The `merge-bot-check required-set` command requires the `ci.yaml` that merge bot staging needs.
+  The workflow must trigger on pull requests and on pushes to `automation/merge-bot/**`, with
+  that branch pattern as the push trigger's whole filter, and `ci` must be its one job. Before,
+  the command required pushes to `main` alone and a `main-cache` job, a layout in which no staging
+  push starts a run and a staging run would list a skipped `main-cache` beside `ci`, which the bot
+  does not judge. It now fails a missing staging trigger, a push trigger for any other branch, tag
+  or path, and any job but `ci`, `main-cache` and `ci-ok` among them. `ci` must run on every
+  staging push and every pull request: with no `if`, or skipping only a draft under `main`'s name
+  expression, which GitHub evaluates only when the job runs. It fails the draft condition under
+  the name `ci`, which GitHub reports as a passing check when it skips a draft, and the draft name
+  with any other `if`. It also fails `pull_request` types that leave out `opened`, `synchronize`
+  or `reopened`, or `ready_for_review` for the job that skips drafts, since a draft marked ready
+  with no new commit starts only a `ready_for_review` run. Since `ci` must run for every pull
+  request into `main`, it fails any `branches`, `branches-ignore`, `paths` or `paths-ignore` filter
+  on the `pull_request` trigger, whatever its value, without reading its patterns. A trigger shape
+  it cannot read, or any other key under the trigger, is UNKNOWN.
+time: 2026-12-24T22:16:56Z
+custom:
+    Issue: INFRA-7964

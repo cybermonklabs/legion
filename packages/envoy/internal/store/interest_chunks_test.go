@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -138,7 +137,7 @@ func TestARecordUnderTheMaxPayloadIsStoredWholeAsBefore(t *testing.T) {
 	}
 }
 
-func TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk(t *testing.T) {
+func TestARewriteThatShrinksOrGrowsARecordLeavesNoStaleChunk(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
@@ -181,14 +180,34 @@ func TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk(t *testing.T
 	if generations := kvchunktest.Generations(further); len(generations) != 1 {
 		t.Fatalf("the bucket holds chunks of %d records %v, want the one stored", len(generations), generations)
 	}
+}
 
-	if err := reg.removeInterestTopics(t.Context(), "ses_shrink", nil, nil); err != nil {
-		t.Fatalf("deregister: %v", err)
-	}
-	for key, op := range kvchunktest.LiveKeys(t, kv) {
-		if op == natsgo.KeyValuePut {
-			t.Fatalf("after the deregistration the bucket still holds %s", key)
-		}
+// A removal that takes every topic of a chunked record, an unsubscribe naming each of them or a
+// deregistration, stores the session's row with no topics in one message and deletes every chunk
+// the record had, once that row landed over the manifest (putInterestAt).
+func TestARemovalThatEmptiesAChunkedRecordStoresTheRowWithNoTopicsAndLeavesNoChunk(t *testing.T) {
+	t.Parallel()
+	topics := kvchunktest.Topics("emptied", 400)
+	for removal, named := range map[string][]string{"an unsubscribe naming every topic": topics, "a deregistration": nil} {
+		t.Run(removal, func(t *testing.T) {
+			t.Parallel()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			reg := openRegistry(t, conn)
+			kv := rawInterests(t, conn)
+			if _, err := reg.Upsert(Interest{SessionID: "ses_emptied", MachineID: "m1"}, topics); err != nil {
+				t.Fatalf("store the chunked record: %v", err)
+			}
+			if chunks := kvchunktest.LiveChunkKeys(t, kv); len(chunks) == 0 {
+				t.Fatal("the record past the max payload was stored with no chunk")
+			}
+			if _, err := reg.Remove(t.Context(), "ses_emptied", named, RoleReleaseAuthority{}, nil); err != nil {
+				t.Fatalf("%s: %v", removal, err)
+			}
+			if chunks := kvchunktest.LiveChunkKeys(t, kv); len(chunks) != 0 {
+				t.Fatalf("after %s the bucket still holds chunks %v", removal, chunks)
+			}
+			requireRowWithNoTopics(t, kv, "ses_emptied", "m1", removal)
+		})
 	}
 }
 
@@ -198,6 +217,7 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
 	writer := openRegistry(t, conn)
 	other := openRegistry(t, conn)
+	bucket := rawInterests(t, conn)
 	base, extra := kvchunktest.Topics("base", 400), kvchunktest.Topics("extra", 400)
 	small, large := sortedTopics(base), sortedTopics(base, extra)
 	if _, err := writer.Upsert(Interest{SessionID: "ses_rewritten", MachineID: "m1"}, base); err != nil {
@@ -207,6 +227,10 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 
 	ctx, stop := context.WithCancel(t.Context())
 	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		stop()
+		wg.Wait()
+	})
 	type reading struct {
 		small, large int
 		failure      string
@@ -221,6 +245,13 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 			return item, true, err
 		},
 		"another listener's cache": func() (Interest, bool, error) {
+			progress, err := other.watcher.WaitCaughtUp(ctx, untilGiveUp(t))
+			if err != nil {
+				return Interest{}, true, err
+			}
+			if !progress.CaughtUp {
+				return Interest{}, true, fmt.Errorf("interest view at revision %d has not caught up through revision %d", progress.Applied, progress.LastSeq)
+			}
 			item, ok := other.Cached("ses_rewritten")
 			return item, ok, nil
 		},
@@ -230,6 +261,7 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 	for name, read := range readers {
 		got := &reading{}
 		readings[name] = got
+		moved := bucketMoves(t, bucket)
 		wg.Go(func() {
 			for ctx.Err() == nil {
 				item, ok, err := read()
@@ -258,14 +290,12 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 					got.large++
 				}
 				mu.Unlock()
-				runtime.Gosched()
+				if !nextMove(ctx, moved) {
+					return
+				}
 			}
 		})
 	}
-	t.Cleanup(func() {
-		stop()
-		wg.Wait()
-	})
 	counts := func(count func(*reading) int) map[string]int {
 		mu.Lock()
 		defer mu.Unlock()
@@ -315,6 +345,32 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 		}
 		if got.small == 0 || got.large == 0 {
 			t.Fatalf("%s read the small record %d times and the large one %d times, want both", name, got.small, got.large)
+		}
+	}
+}
+
+func bucketMoves(t *testing.T, bucket natsgo.KeyValue) <-chan natsgo.KeyValueEntry {
+	t.Helper()
+	watcher, err := bucket.Watch(natsgo.AllKeys, natsgo.UpdatesOnly(), natsgo.MetaOnly())
+	if err != nil {
+		t.Fatalf("watch the interest bucket: %v", err)
+	}
+	t.Cleanup(func() { _ = watcher.Stop() })
+	return watcher.Updates()
+}
+
+func nextMove(ctx context.Context, moved <-chan natsgo.KeyValueEntry) bool {
+	for woke := false; ; woke = true {
+		if woke && len(moved) == 0 {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case _, open := <-moved:
+			if !open {
+				return false
+			}
 		}
 	}
 }
@@ -594,29 +650,12 @@ func TestAWriteTheBucketRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 	requireTopics(t, "the record both writes merged into", stored, sortedTopics(base, kvchunktest.Topics("other", 10), kvchunktest.Topics("mine", 10)))
 }
 
-func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
+func TestTheReapersDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: registryClockStart}
 	reg := openRegistry(t, conn, WithClock(clock.Now))
 	kv := rawInterests(t, conn)
-	requireNoKey := func(how string) {
-		t.Helper()
-		for key, op := range kvchunktest.LiveKeys(t, kv) {
-			if op == natsgo.KeyValuePut {
-				t.Fatalf("after %s the bucket still holds %s", how, key)
-			}
-		}
-	}
-
-	topics := kvchunktest.Topics("unsubscribed", 400)
-	if _, err := reg.Upsert(Interest{SessionID: "ses_unsubscribed", MachineID: "m1"}, topics); err != nil {
-		t.Fatalf("store the record: %v", err)
-	}
-	if err := reg.removeInterestTopics(t.Context(), "ses_unsubscribed", topics, nil); err != nil {
-		t.Fatalf("remove every topic the record holds: %v", err)
-	}
-	requireNoKey("an unsubscribe of every topic")
 
 	const gone = "ses_reaped"
 	staleTopics := kvchunktest.Topics("reaped", 400)
@@ -640,7 +679,11 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	if err != nil || sweep != (InterestSweep{Reaped: 1}) {
 		t.Fatalf("Reap = %+v, %v; want only the gone session's row deleted", sweep, err)
 	}
-	requireNoKey("the reaper's delete")
+	for key, op := range kvchunktest.LiveKeys(t, kv) {
+		if op == natsgo.KeyValuePut {
+			t.Fatalf("after the reaper's delete the bucket still holds %s", key)
+		}
+	}
 }
 
 type laggingCopyKeyValue struct{ natsgo.KeyValue }
