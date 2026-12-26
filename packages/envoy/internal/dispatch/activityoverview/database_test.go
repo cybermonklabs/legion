@@ -108,6 +108,61 @@ func TestOverviewCursorWaitsPastTheRolesDefault(t *testing.T) {
 	})
 }
 
+func TestFirstPassWaitsForAProvenEventSeed(t *testing.T) {
+	seed := openSeeded(t)
+	ctx := t.Context()
+	project := seed.project(t, "SEED")
+	older := seed.issue(t, project, "SEED-1", "open")
+	newer := seed.issue(t, project, "SEED-2", "open")
+	seed.moved(t, newer, "open", time.Now().UTC(), 1)
+
+	tx, err := seed.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	held, err := events.NewBroker().Append(ctx, tx, model.Event{
+		IssueKey: &older, Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "seed"},
+		Payload: map[string]any{"status": "open", "changed": []string{"status"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed.moved(t, newer, "open", time.Now().UTC(), 2)
+	changed, backlog, err := seed.fill(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proven, newest := seed.horizon.Proven(), seed.horizon.Newest()
+	if proven != 0 || newest <= held.ID {
+		t.Fatalf("first observation proved %d and saw %d, want an unproven horizon with a visible event above held event %d", proven, newest, held.ID)
+	}
+	var initialized bool
+	if err := seed.database.Pool.QueryRow(ctx, `select exists (
+		select from activity_overview_cursor where event_id is not null)`).Scan(&initialized); err != nil {
+		t.Fatal(err)
+	}
+	if changed != 0 || !backlog || initialized {
+		t.Errorf("first pass with a held writer changed %d issues, backlog=%v, seeded=%v, want a retry without a seed or scan",
+			changed, backlog, initialized)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	changed, backlog, err = seed.fill(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cursorID int64
+	if err := seed.database.Pool.QueryRow(ctx, `select event_id from activity_overview_cursor`).Scan(&cursorID); err != nil {
+		t.Fatal(err)
+	}
+	if changed != 2 || backlog || cursorID != newest {
+		t.Errorf("first pass after release changed %d issues, backlog=%v, cursor=%d, want two scanned issues and seed %d",
+			changed, backlog, cursorID, newest)
+	}
+}
+
 // TestBlockedIsALinkWhoseTargetIsStillOpen holds the blocker rule against the real issue_links:
 // a prerequisite stops blocking when its own issue is done, and when the link is removed, because
 // this schema has no cleared column.

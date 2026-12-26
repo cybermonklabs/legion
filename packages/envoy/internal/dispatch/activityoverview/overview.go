@@ -173,11 +173,13 @@ type Overview struct {
 // every statement of this package filters by it before it aggregates, because a count, a key or a
 // rank of a project the caller cannot see is a leak whether or not its rows are returned.
 type Selection struct {
-	Project    string
-	Checkpoint time.Time
-	To         time.Time
-	Historical bool
-	Reads      Access
+	Project       string
+	Checkpoint    time.Time
+	To            time.Time
+	DefaultWindow time.Duration
+	Current       bool
+	Historical    bool
+	Reads         Access
 }
 
 // Access is the caller's visibility, as this server resolves it (model.Viewer): All is a caller
@@ -301,6 +303,16 @@ func (r *Reader) Read(ctx context.Context, selection Selection) (Overview, error
 		pass, err := tables.LastPass(ctx)
 		if err != nil {
 			return fmt.Errorf("read the overview's last pass: %w", err)
+		}
+		if selection.Current {
+			// A worker may publish while the request is opening its snapshot.
+			selection.To = time.Now().UTC()
+			if pass.Observed.After(selection.To) {
+				selection.To = pass.Observed
+			}
+		}
+		if selection.DefaultWindow > 0 {
+			selection.Checkpoint = selection.To.Add(-selection.DefaultWindow)
 		}
 		var counts counts
 		if unavailableIssues(selection, pass) == "" {

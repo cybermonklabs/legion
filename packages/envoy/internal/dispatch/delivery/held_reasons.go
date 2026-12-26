@@ -74,12 +74,12 @@ func HeldReasons(ctx context.Context, q store.Queryer, pulls []PullRequestRef) (
 		)
 		select a.repo, h.number, f.draft, c.failed_checks,
 			(select count(*) from pull_request_reviews r
-				where r.repo = h.repo and r.number = h.number and r.state = 'CHANGES_REQUESTED') as changes,
+				where r.repo = a.repo and r.number = h.number and r.state = 'CHANGES_REQUESTED') as changes,
 			(select r.reviewer from pull_request_reviews r
-				where r.repo = h.repo and r.number = h.number and r.state = 'CHANGES_REQUESTED'
+				where r.repo = a.repo and r.number = h.number and r.state = 'CHANGES_REQUESTED'
 				order by r.submitted_at desc, r.reviewer limit 1) as changed_by,
 			(select count(*) from pull_request_reviews r
-				where r.repo = h.repo and r.number = h.number and r.state = 'APPROVED' and r.write_access) as approvals,
+				where r.repo = a.repo and r.number = h.number and r.state = 'APPROVED' and r.write_access) as approvals,
 			(select count(*) from pull_request_closes x
 				where x.repo = h.repo and x.number = h.number and x.dropped_at is not null) as dropped
 		from pull_request_heads h join asked a on a.repo = lower(h.repo) and a.number = h.number

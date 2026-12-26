@@ -158,6 +158,11 @@ func (t *Tables) fillThrough(ctx context.Context, clock func() time.Time, safe i
 	if err != nil {
 		return 0, false, err
 	}
+	if from.eventID == nil && safe == 0 && heldBack {
+		// An open writer can leave the first observation at zero even with retained events.
+		// Establish the replay boundary before scanning any issue keys.
+		return 0, true, nil
+	}
 	now := clock().UTC()
 	batch, backlog, err := from.next(ctx, tx, safe)
 	if err != nil {

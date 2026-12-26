@@ -472,3 +472,84 @@ func TestOverviewKeepsBlockersAndReasonsForCanonicalPulls(t *testing.T) {
 		t.Errorf("GET Overview with a malformed cut = %d, want 400: %s", malformed.Code, malformed.Body.String())
 	}
 }
+
+func TestOverviewReadsReviewsInTheCanonicalRepository(t *testing.T) {
+	database := storetest.Open(t)
+	seedOverviewRoute(t, database, `
+		insert into projects (key, name, default_assignee) values ('ROUTE', 'Overview route', $1)`, overviewReader)
+	seedOverviewRoute(t, database, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('ROUTE-1', 'ROUTE', 1, 'Pull requests under review', 'open', '{"kind":"user","id":"seed"}'::jsonb, 'a');
+		insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at, checked_at)
+		values ('Acme/Widgets', 51, 'head-51', 'open', 'ROUTE-1', now(), now()),
+		       ('Acme/Widgets', 52, 'head-52', 'open', 'ROUTE-1', now(), now()),
+		       ('Acme/Widgets', 53, 'head-53', 'open', 'ROUTE-1', now(), now());
+		insert into pull_request_window_facts (repo, number, head_sha, draft)
+		values ('acme/widgets', 51, 'head-51', false), ('acme/widgets', 52, 'head-52', false),
+		       ('acme/widgets', 53, 'head-53', false);
+		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+		values ('acme/widgets', 51, 'reviewer-who-requested-changes', 51, 'CHANGES_REQUESTED', 'head-51', now(), true),
+		       ('acme/widgets', 52, 'reviewer-who-approved', 52, 'APPROVED', 'head-52', now(), true);
+		insert into pull_request_closes (repo, number, issue_key, rule, status, entered_at, dropped_at)
+		values ('Acme/Widgets', 53, 'ROUTE-1', 'done', 'done', now(), now());`)
+	fillOverview(t, database)
+	answer := readOverview(t, mountOverview(t, database), "")
+	if answer.NotMerged == nil || answer.NotMerged.Total != 3 {
+		t.Fatalf("Not merged = %+v, want three open pulls", answer.NotMerged)
+	}
+	want := map[int]activityoverview.NotMergedReason{51: "changes_requested", 52: "approved", 53: "out_of_queue"}
+	for _, group := range answer.NotMerged.Groups {
+		for _, pull := range group.Rows {
+			if pull.Repository != "acme/widgets" || pull.Reason != want[pull.Number] {
+				t.Errorf("pull %d has repository %q and reason %q, want acme/widgets and %q",
+					pull.Number, pull.Repository, pull.Reason, want[pull.Number])
+			}
+			if pull.Number == 51 && (pull.Hold == nil || *pull.Hold != "reviewer-who-requested-changes") {
+				t.Errorf("pull 51 hold is %v, want the reviewer who requested changes", pull.Hold)
+			}
+			delete(want, pull.Number)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("missing pulls: %v", want)
+	}
+}
+
+func TestOverviewCurrentReadUsesThePassVisibleInItsSnapshot(t *testing.T) {
+	database := storetest.Open(t)
+	seedOverviewRoute(t, database, `
+		insert into projects (key, name, default_assignee) values ('ROUTE', 'Overview route', $1)`, overviewReader)
+	gate := storetest.NewStatementGate()
+	handler := mountOverview(t, storetest.TracedStore(t, database, gate))
+	before := time.Now().UTC()
+	var published time.Time
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(strings.ToLower(query.SQL), "begin isolation level repeatable read read only deferrable")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		seedOverviewRoute(t, database, `
+			insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('ROUTE-1', 'ROUTE', 1, 'Created before the snapshot', 'open', '{"kind":"user","id":"seed"}'::jsonb, 'a');
+			insert into pull_request_heads (repo, number, head_sha, state, issue_key, attribution_source, event_at, checked_at, merged_at)
+			values ('acme/widgets', 54, 'head-54', 'merged', 'ROUTE-1', 'title_body', now(), now(), now());`)
+		fillOverview(t, database)
+		tables := activityoverview.Tables{Pool: database.Pool}
+		pass, err := tables.LastPass(ctx)
+		if err != nil || pass.Missing || !pass.Observed.After(before) {
+			t.Fatalf("the pass inside the request's snapshot gate = %+v, %v", pass, err)
+		}
+		published = pass.Observed
+	})
+	answer := readOverview(t, handler, "")
+	if published.IsZero() {
+		t.Fatal("the overview request did not reach the snapshot gate")
+	}
+	if answer.OpenWork == nil || answer.OpenWork.Open != 1 || answer.Done == nil || answer.Done.Merged != 1 {
+		t.Errorf("current read got Open work %+v and Done %+v, want the new issue and merge before its snapshot", answer.OpenWork, answer.Done)
+	}
+	if answer.AsOf.Before(published) || answer.AsOf.Sub(answer.Checkpoint) != 24*time.Hour {
+		t.Errorf("current cut %s and checkpoint %s, want a cut at or above pass %s with a 24-hour window",
+			answer.AsOf, answer.Checkpoint, published)
+	}
+	historical := readOverview(t, handler, "&to="+url.QueryEscape(before.Format(time.RFC3339Nano)))
+	assertUnknownPopulation(t, historical)
+}

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// overviewWindow is the period a read covers when it names no checkpoint: the day before its
-// cut, which is the Overview's own default.
 const overviewWindow = 24 * time.Hour
 
 // overviewQuery is what a read of the Overview takes. Declaring the three here is what makes the
@@ -59,9 +57,11 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	if query.To != nil {
 		to = query.To.UTC()
 	}
-	checkpoint := to.Add(-overviewWindow)
+	window := overviewWindow
+	checkpoint := to.Add(-window)
 	if query.Since != nil {
 		checkpoint = query.Since.UTC()
+		window = 0
 	}
 	if !checkpoint.Before(to) {
 		writeError(w, r, apicode.InvalidQuery, "since is before to: the lists start at the checkpoint and end at the cut")
@@ -80,8 +80,10 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, err := reader.Read(r.Context(), activityoverview.Selection{
 		Project: project, Checkpoint: checkpoint, To: to,
-		Historical: query.To != nil && to.Before(now),
-		Reads:      activityoverview.Access{All: viewer.All, Sees: viewer.Sees},
+		DefaultWindow: window,
+		Current:       query.To == nil,
+		Historical:    query.To != nil && to.Before(now),
+		Reads:         activityoverview.Access{All: viewer.All, Sees: viewer.Sees},
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
