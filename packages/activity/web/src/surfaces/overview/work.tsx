@@ -396,7 +396,9 @@ export function WorkCards({
                   first={{ rows: work.shouldMove.rows, next: work.shouldMove.next }}
                   claim={claims.shouldMove}
                   empty="No critical or high issue of this selection is standing still"
-                  more={`Show all ${formatCount(count)}`}
+                  // The summary card above states the count, so this control only opens the
+                  // rest: one figure, one place.
+                  more="Show all"
                   all
                   reload={reload}
                   render={(issue) => <ShouldMoveIssue key={issue.key} issue={issue} />}

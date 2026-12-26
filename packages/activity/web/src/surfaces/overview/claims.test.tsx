@@ -173,6 +173,65 @@ test("the state cards come first, whole, then the issue rows, then Done beside N
   expect([...(columns?.children ?? [])].map((node) => node.id)).toEqual(["done", "not-merged"]);
 });
 
+test("no figure's number is stated in two cards: a summary card's count, and its card's own words", () => {
+  const { overview } = pages.ready;
+  const count = 382;
+  const issue = overview.work.issues.rows[0] ?? expect.unreachable();
+  // A page whose should-move card carries a distinctive count, and a row and a next page so
+  // that its "Show all" control is rendered at all: a sweep over a card with no control would
+  // pass while reading nothing.
+  const container = show({
+    ...pages.ready,
+    overview: {
+      ...overview,
+      work: {
+        ...overview.work,
+        shouldMove: {
+          ...overview.work.shouldMove,
+          count,
+          unclaimed: count + 1,
+          rows: [
+            {
+              key: issue.key,
+              title: issue.title,
+              status: issue.status,
+              href: issue.href,
+              priority: 0,
+              priorityFrom: "own",
+              lastChangeAt: overview.work.shouldMove.checkpoint,
+            },
+          ],
+          next: "should-move-cursor",
+        },
+      },
+    },
+  });
+  const numbers = (text: string | null) =>
+    (text?.match(/\d[\d,]*/g) ?? []).map((found) => found.replaceAll(",", ""));
+  let checked = 0;
+  for (const tile of container.querySelectorAll<HTMLElement>(".overview-kpi")) {
+    const href = tile.querySelector("a[href^='#']")?.getAttribute("href");
+    const card = href ? container.querySelector<HTMLElement>(href) : null;
+    if (!card) continue;
+    const label = tile.querySelector("dt")?.textContent ?? "";
+    const stated = new Set(numbers(tile.textContent));
+    // A card states its own rows; what it may not do is repeat, in its headings or its
+    // controls, a number its summary card already gives.
+    for (const node of card.querySelectorAll("h3, button"))
+      for (const found of numbers(node.textContent)) {
+        checked++;
+        expect([label, node.textContent, found, stated.has(found)]).toEqual([
+          label,
+          node.textContent,
+          found,
+          false,
+        ]);
+      }
+  }
+  // The sweep read something: one that enumerated nothing would pass while saying nothing.
+  expect(checked).toBeGreaterThan(0);
+});
+
 test("the Not merged figure gives each reason with its count, the largest first, and each count links to its group", () => {
   const container = show(pages.ready);
   const { notMerged } = pages.ready.checkin;
