@@ -345,7 +345,7 @@ func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.
 	if err != nil {
 		return OneSourceSeedBatch{}, fmt.Errorf("begin a one source seed batch: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var batch OneSourceSeedBatch
 	var after *string
 	switch err := tx.QueryRow(ctx, oneSourceSeedCursorQuery).Scan(&batch.Kind, &after); {
@@ -421,7 +421,7 @@ func CatchUpOneSourceAsksBatch(ctx context.Context, pool Pool, limit int, origin
 	if err != nil {
 		return OneSourceSeedBatch{}, fmt.Errorf("begin a one source ask catch-up batch: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var batch OneSourceSeedBatch
 	var after *string
 	switch err := tx.QueryRow(ctx, oneSourceAskCatchUpCursorQuery).Scan(&after); {
