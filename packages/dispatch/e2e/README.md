@@ -601,7 +601,8 @@ The `e2e_multiprocess_two_builds_*` targets use only the declared previous relea
 served by this tree's server. To supply B's web app outside Bazel:
 
 ```bash
-DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
+  bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
@@ -614,6 +615,13 @@ Outside Bazel, where the pair lacks a witness in either direction, the retention
 witnesses both ways. The tool prints the pair's verdict and builds candidate release tags from newest
 to oldest with `build-dispatch-build.sh`. Its last line is the selected build directory, or empty
 when the supplied pair already qualifies.
+
+Both direct walks and outgoing retained-tab walks select interactions from the page's actual dist, including R when retention rows run.
+When that dist emits GoingCard, the first Inbox visit opens Search, queries `rollout canary`, waits for the scripted answer to finish and dismisses Search.
+Those walks require the isolated harness with `DISPATCH_E2E_MODELS=fake`; the native two-build targets set it.
+When the page dist emits DeliveryPage, the walk opens the June 1–2, 2024 window, requires the timeline heading and chart canvas, then clicks List and checks both seeded PR identities and titles.
+The current page instead must redirect `/delivery` to Inbox.
+The manual interaction inventory supplements the unchanged requirement that every emitted JavaScript and CSS file answer 200.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
@@ -809,6 +817,7 @@ DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
 env -u DISPATCH_E2E_BINARY_B \
+  DISPATCH_E2E_MODELS=fake \
   DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-two-builds two-builds.multiprocess
