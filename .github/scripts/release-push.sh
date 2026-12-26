@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Release support for archive validation, private-name checks, the pinned AWS
-# provider, the Dispatch comparison branch and changelog validation.
-# GitHub Releases, npm and image publication are driven by release.yaml.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a
@@ -14,7 +11,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
+command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|reserve-tag|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -451,7 +448,6 @@ handed_tag() {
   printf '%s\n' "$prefix$version"
 }
 
-# `tag` and `checkout_run_commit` use the same pin and refuse a different source claim.
 run_commit_sha() {
   is_commit_sha "${GITHUB_SHA:-}" ||
     fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
@@ -459,6 +455,19 @@ run_commit_sha() {
   [[ "$sha" == "$GITHUB_SHA" ]] ||
     fail_error "RELEASE_SHA does not match GITHUB_SHA, the run's source commit"
   printf '%s\n' "$sha"
+}
+
+remote_tag_commit() {
+  local tag=$1 refs object ref direct='' peeled=''
+  refs=$(git ls-remote "$remote" "refs/tags/$tag" "refs/tags/$tag^{}") ||
+    fail_error "reading the remote tag $(quote_all "$tag") failed"
+  while IFS=$'\t' read -r object ref; do
+    case $ref in
+      "refs/tags/$tag") direct=$object ;;
+      "refs/tags/$tag^{}") peeled=$object ;;
+    esac
+  done <<< "$refs"
+  tagged_commit=${peeled:-$direct}
 }
 
 readonly pin_branch=release-pin
@@ -790,6 +799,29 @@ case "$command" in
       fail_error "tag $tag names $tagged_commit, not $GITHUB_SHA, the commit this run builds, and its published release lacks $(quote_all "${missing[@]}"): only a run at $tagged_commit finishes it, so nothing was built"
     echo "The published release $tag lacks $(quote_all "${missing[@]}"): this run builds it at its tag's commit and uploads those files alone" >&2
     echo action=finish
+    ;;
+  reserve-tag)
+    [ $# -eq 2 ] || fail_error "usage: release-push.sh reserve-tag <tag>"
+    tag=$2
+    [[ $tag =~ ^(pi-envoy-v|pi-legion-v|claude-envoy-v|legion-v|legion-envoy-v|envoy-infra-v|envoy-infra-aws-v)(.*)$ ]] ||
+      fail_error "the tag $(quote_all "$tag") has no supported release prefix; refusing it"
+    prefix=${BASH_REMATCH[1]} version=${BASH_REMATCH[2]}
+    handed_version "$prefix" "$version"
+    run_commit_sha >/dev/null
+    deploy_key_env
+    remote_tag_commit "$tag"
+    if [ -n "$tagged_commit" ]; then
+      [ "$tagged_commit" = "$GITHUB_SHA" ] ||
+        fail_error "the remote tag $tag names $tagged_commit, not the run's commit $GITHUB_SHA; it was not changed"
+      echo "tag $tag already reserves $GITHUB_SHA"
+      exit 0
+    fi
+    pushed=0
+    git push "$remote" "$GITHUB_SHA:refs/tags/$tag" || pushed=$?
+    remote_tag_commit "$tag"
+    [ "$tagged_commit" = "$GITHUB_SHA" ] ||
+      fail_error "reserving $tag failed (push exited $pushed): the remote tag names ${tagged_commit:-no commit}, not the run's commit $GITHUB_SHA"
+    echo "reserved $tag at $GITHUB_SHA"
     ;;
   push-pin)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"

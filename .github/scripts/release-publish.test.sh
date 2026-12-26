@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset OMP_SESSION_ID PI_SESSION_FILE
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
@@ -24,24 +26,11 @@ cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
 case "$1 $2" in
-  'api repos/example/project/git/refs')
-    case $STATE in
-      reserve-missing) tag=legion-v1.2.3 ;;
-      missing) tag=widget-v1.2.3 ;;
-      provider-missing) tag=$PROVIDER ;;
-      tag-race) echo 'gh: Reference already exists (HTTP 422)' >&2; exit 1 ;;
-      *) exit 2 ;;
-    esac
-    [ "$*" = "api repos/example/project/git/refs --method POST -f ref=refs/tags/$tag -f sha=$GITHUB_SHA" ] ;;
   'api repos/example/project/releases/tags/widget-v1.2.3')
-    if [ "${3:-}" = --jq ] && [[ "$STATE" =~ ^(published|incomplete)$ ]]; then
-      echo false
-      exit
-    fi
     case "$STATE" in
       published) printf '{"draft":false,"assets":[{"name":"example.tgz"}]}\n' ;;
       incomplete) printf '{"draft":false,"assets":[]}\n' ;;
-      missing|tag-race) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+      missing) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
       offline) echo 'gh: Service Unavailable (HTTP 503)' >&2; exit 1 ;;
     esac ;;
   "api repos/example/project/releases/tags/$PROVIDER")
@@ -65,18 +54,6 @@ case "$1 $2" in
       done
     fi ;;
   *) exit 2 ;;
-esac
-SH
-cat > "$work/bin/git" <<'SH'
-#!/usr/bin/env bash
-[ "$1" = ls-remote ] || exit 2
-case $STATE in published|incomplete) printf '%s\trefs/tags/widget-v1.2.3\n' "$GITHUB_SHA" ;; esac
-case $STATE in
-  reserve-same) printf '%s\trefs/tags/legion-v1.2.3\n' "$GITHUB_SHA" ;;
-  reserve-other) printf '%040d\trefs/tags/legion-v1.2.3\n' 1 ;;
-esac
-case $STATE in provider-*)
-  [ "$STATE" = provider-missing ] || printf '%s\trefs/tags/%s\n' "$GITHUB_SHA" "$PROVIDER"
 esac
 SH
 cat > "$work/bin/npm" <<'SH'
@@ -104,16 +81,32 @@ cat > "$work/bin/leak-check" <<'SH'
 cat >/dev/null
 SH
 chmod +x "$work/bin/"*
-sha=8888888888888888888888888888888888888888
+git init -q -b main "$work/repo"
+git -C "$work/repo" config user.name "publication fixture"
+git -C "$work/repo" config user.email "publication-fixture@example.invalid"
+git -C "$work/repo" commit -q --allow-empty -m "release source"
+sha=$(git -C "$work/repo" rev-parse HEAD)
+git -C "$work/repo" commit -q --allow-empty -m "another source"
+other_sha=$(git -C "$work/repo" rev-parse HEAD)
+git clone -q --bare "$work/repo" "$work/origin.git"
+git -C "$work/repo" remote add origin "$work/origin.git"
+git -C "$work/origin.git" config user.name "publication fixture"
+git -C "$work/origin.git" config user.email "publication-fixture@example.invalid"
+for tag in widget-v1.2.3 "$provider"; do
+  git -C "$work/origin.git" update-ref "refs/tags/$tag" "$sha"
+  git -C "$work/repo" tag "$tag" "$sha"
+done
 integrity="sha512-$(openssl dgst -sha512 -binary "$work/example.tgz" | openssl base64 -A)"
-run() {
+run() (
   local script=$1
   shift
-  env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project GITHUB_SHA="$sha" \
+  cd "$work/repo"
+  env -u DEPLOY_KEY -u GIT_SSH_COMMAND PATH="$work/bin:$PATH" \
+    GITHUB_REPOSITORY=example/project GITHUB_SHA="$sha" \
     RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-check" STATE="$state" CALLS="$work/calls" INTEGRITY="$integrity" \
     PROVIDER="$provider" HELD="$work/held" COPIED_SUMS="$work/copied-sums" \
     bash "$script_dir/$script" "$@"
-}
+)
 for state in missing published offline; do
   : > "$work/calls"
   case $state in
@@ -126,19 +119,52 @@ for state in missing published offline; do
   esac
   if [ "$state" = missing ]; then
     grep -Fx "publish --ignore-scripts --access public --provenance $work/example.tgz" "$work/calls"
-    mapfile -t writes < <(grep -E '^(api repos/example/project/git/refs |release create )' "$work/calls")
-    [ "${#writes[@]}" -eq 2 ]
-    [ "${writes[0]}" = "api repos/example/project/git/refs --method POST -f ref=refs/tags/widget-v1.2.3 -f sha=$sha" ]
-    [ "${writes[1]}" = "release create widget-v1.2.3 --repo example/project --verify-tag --target $sha --title widget-v1.2.3 --notes-file $work/notes $work/example.tgz" ]
+    mapfile -t writes < <(grep '^release create ' "$work/calls")
+    [ "${#writes[@]}" -eq 1 ]
+    [ "${writes[0]}" = "release create widget-v1.2.3 --repo example/project --verify-tag --target $sha --title widget-v1.2.3 --notes-file $work/notes $work/example.tgz" ]
   else
     ! grep -qE '^(release create|publish) ' "$work/calls" || exit 1
   fi
 done
-state=tag-race
+for tag in widget-v1.2.3 "$provider"; do
+  if [ "$tag" = "$provider" ]; then
+    args=(--provider "$tag" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz")
+    states=(provider-missing provider-partial)
+  else
+    args=("$tag" "$work/notes" "$work/example.tgz")
+    states=(missing published)
+  fi
+  for kind in missing lightweight annotated; do
+    git -C "$work/origin.git" update-ref -d "refs/tags/$tag"
+    case $kind in
+      lightweight) git -C "$work/origin.git" update-ref "refs/tags/$tag" "$other_sha" ;;
+      annotated) git -C "$work/origin.git" tag -a "$tag" "$other_sha" -m "wrong source" ;;
+    esac
+    held=$(git -C "$work/origin.git" rev-parse -q --verify "refs/tags/$tag" || echo none)
+    for state in "${states[@]}"; do
+      : > "$work/calls"
+      if run release-create.sh "${args[@]}"; then
+        printf 'FAIL: %s remote tag allowed %s publication of %s\n' "$kind" "$state" "$tag" >&2
+        exit 1
+      fi
+      [ ! -s "$work/calls" ]
+      [ "$(git -C "$work/origin.git" rev-parse -q --verify "refs/tags/$tag" || echo none)" = "$held" ]
+    done
+  done
+  git -C "$work/origin.git" update-ref -d "refs/tags/$tag"
+  git -C "$work/origin.git" tag -a "$tag" "$sha" -m "reserved source"
+done
+state=published
+: > "$work/calls"
+annotated=$(git -C "$work/origin.git" rev-parse refs/tags/widget-v1.2.3)
+run release-create.sh widget-v1.2.3 "$work/notes" "$work/example.tgz"
+! grep -q '^release ' "$work/calls" || exit 1
+[ "$(git -C "$work/origin.git" rev-parse refs/tags/widget-v1.2.3)" = "$annotated" ]
+git -C "$work/repo" remote set-url origin "$work/unreachable.git"
 : > "$work/calls"
 if run release-create.sh widget-v1.2.3 "$work/notes" "$work/example.tgz"; then exit 1; fi
-grep -F "api repos/example/project/git/refs --method POST -f ref=refs/tags/widget-v1.2.3 -f sha=$sha" "$work/calls"
-! grep -q '^release create ' "$work/calls" || exit 1
+[ ! -s "$work/calls" ]
+git -C "$work/repo" remote set-url origin "$work/origin.git"
 state=different
 : > "$work/calls"
 ! run release-publish-npm.sh example 1.2.3 "$work/example.tgz" || exit 1
@@ -164,7 +190,6 @@ state='provider-no-sums'
 : > "$work/calls"
 run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
 cmp "$work/held/SHA256SUMS" "$work/copied-sums"
-# A failed archive upload must leave no public checksum for an archive that never arrived.
 mapfile -t uploads < <(grep '^release upload ' "$work/calls")
 [ "${#uploads[@]}" -eq 2 ]
 [ "${uploads[0]}" = "release upload --repo example/project $provider $work/new.tar.gz" ]
@@ -175,22 +200,6 @@ state='provider-missing'
 run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
 grep -qF "release create $provider --repo example/project --verify-tag --target $sha" "$work/calls"
 (cd "$work" && sha256sum -- old.tar.gz new.tar.gz) | cmp - "$work/copied-sums"
-for state in reserve-missing reserve-same reserve-other; do
-  : > "$work/calls"
-  case "$state" in
-    reserve-missing)
-      run release-create.sh --reserve legion-v1.2.3
-      grep -Fx "api repos/example/project/git/refs --method POST -f ref=refs/tags/legion-v1.2.3 -f sha=$sha" "$work/calls"
-      [ "$(wc -l < "$work/calls")" -eq 1 ] ;;
-    reserve-same)
-      run release-create.sh --reserve legion-v1.2.3
-      [ ! -s "$work/calls" ] ;;
-    reserve-other)
-      if run release-create.sh --reserve legion-v1.2.3; then exit 1; fi
-      [ ! -s "$work/calls" ] ;;
-  esac
-done
-echo 'PASS: image version reservation creates only a missing Git tag and never moves it'
 printf '%s\n' 'PASS: publishing uses standard commands and only adds missing provider assets'
 
 python3 - "$script_dir/../workflows" "$work" <<'PY'
@@ -200,6 +209,7 @@ import hashlib
 import subprocess
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -230,6 +240,106 @@ print("PASS: every publisher checksums the assets by bare name")
 
 def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
+
+
+def reservation_gates():
+    root = work / "gates"
+    scripts = root / ".github/scripts"
+    scripts.mkdir(parents=True)
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    for path, event in (
+        (scripts / "release-push.sh", 'reserve "$2"'),
+        (scripts / "release-create.sh", '[ "$1" != --provider ] || shift; release "$1"'),
+        (scripts / "release-publish-npm.sh", 'npm "$1" "$2"'),
+        (scripts / "release-registry-image.sh", ""),
+        (bin_dir / "docker", '[ "$3" != create ] || for a; do [ "$p" != --tag ] || image "$a"; p=$a; done'),
+        (bin_dir / "skopeo", ""),
+    ):
+        path.write_text(
+            '#!/usr/bin/env bash\n'
+            'reserve() { echo "reserve $1" >> "$EVENTS"; [ "$1" != "${REFUSED:-}" ]; }\n'
+            'release() { echo "publish $1" >> "$EVENTS"; }\n'
+            'npm() { local name=${1#@sjawhar/}; echo "publish ${name/codex/claude}-v$2" >> "$EVENTS"; }\n'
+            'image() { case $1 in */listener:$VERSION) echo "publish legion-envoy-v$VERSION" ;;\n'
+            '  */worker:$LEGION) echo "publish legion-v$LEGION" ;; esac >> "$EVENTS"; }\n'
+            'p=\n'
+            f'{event}\n'
+        )
+        path.chmod(0o755)
+    (root / "assets").mkdir()
+    (root / "assets/legion-linux-amd64.tar.gz").write_text("legion")
+    (root / "assets/dispatch-grant.json").write_text("grant")
+    (root / "infra-assets").mkdir()
+    (root / "infra-assets/envoy-infra-linux-amd64.tar.gz").write_text("infra")
+    events = root / "events"
+    versions = {"PI_ENVOY": "1.0.1", "PI_LEGION": "2.0.1", "CLAUDE": "3.0.1", "LEGION": "4.0.1",
+                "VERSION": "5.0.1", "AWS_VERSION": "7.36.0-infra8591.1", "ACCEPTED_PI_ENVOY": "1.0.1", "ACCEPTED_PI_LEGION": "2.0.1"}
+    env = dict(os.environ, **versions, PATH=f"{bin_dir}:{os.environ['PATH']}", EVENTS=str(events),
+               GITHUB_WORKSPACE=str(root), RUNNER_TEMP=str(root), GITHUB_REPOSITORY="example/project",
+               GITHUB_SHA="8" * 40, GITHUB_OUTPUT=str(root / "output"), DIGEST="sha256:" + "8" * 64,
+               WORKER_IMAGE="example.invalid/worker", WORKER_DIGEST="sha256:" + "8" * 64, PRESENT="true",
+               IMAGE="example.invalid/listener")
+    publishes = re.compile(r"release-create\.sh|release-publish-npm\.sh|release-push\.sh\" reserve-tag|:\$(LEGION|VERSION)\b")
+
+    def holds(condition, outcomes, inputs):
+        text = str(condition).strip().removeprefix("${{").removesuffix("}}")
+        status = "cancelled()" in text or "always()" in text
+
+        def value(match):
+            path = match.group(0)
+            if path.startswith("steps.") and path.endswith(".outcome"):
+                return repr(outcomes.get(path.split(".")[1], "skipped"))
+            if path.startswith("env."):
+                return repr(versions.get(path[4:], ""))
+            if path.endswith(".result"):
+                return "'success'"
+            return repr(inputs.get(path, ""))
+
+        text = re.sub(r"(fromJSON\(inputs\.builds\)|steps|env|inputs)(\.[\w-]+)+", value, text)
+        text = text.replace("!cancelled()", "True").replace("&&", " and ").replace("||", " or ")
+        return status, bool(eval(text, {}, {}))
+
+    workflows_under_test = (
+        ("worker-image.yaml", {}, {"pi-envoy-v1.0.1", "pi-legion-v2.0.1", "claude-envoy-v3.0.1", "legion-v4.0.1"}),
+        ("release-envoy-listener.yaml", {"inputs.version": "5.0.1"}, {"legion-envoy-v5.0.1"}),
+        ("release-envoy-infra.yaml", {"inputs.infra_version": "5.0.1", "inputs.provider_identity": "f" * 64},
+         {"envoy-infra-v5.0.1", "envoy-infra-aws-v7.36.0-infra8591.1"}),
+    )
+    for name, inputs, expected in workflows_under_test:
+        steps = publish_steps(name)
+
+        def run(refused):
+            events.write_text("")
+            outcomes, failed = {}, False
+            for index, step in enumerate(steps):
+                condition = step.get("if")
+                status, met = holds(condition, outcomes, inputs) if condition is not None else (False, True)
+                if not met or (failed and not status):
+                    outcome = "skipped"
+                else:
+                    outcome = "success"
+                    body = step.get("run", "")
+                    if publishes.search(body):
+                        step_env = env | {"REFUSED": refused or ""} | {
+                            k: str(v) for k, v in step.get("env", {}).items() if "${{" not in str(v)
+                        }
+                        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
+                                                cwd=root, env=step_env)
+                        if result.returncode:
+                            outcome, failed = "failure", True
+                outcomes[step.get("id", f"#{index}")] = outcome
+            return events.read_text().splitlines()
+
+        happy = run(None)
+        published = [line.split()[1] for line in happy if line.startswith("publish ")]
+        assert set(published) == expected, (name, happy)
+        for position, line in enumerate(happy):
+            if line.startswith("publish "):
+                assert f"reserve {line.split()[1]}" in happy[:position], (name, "published before reservation", line, happy)
+        for tag in sorted(set(published)):
+            refused = run(tag)
+            assert f"publish {tag}" not in refused, (name, "published after a refused reservation", tag, refused)
 
 
 def combined_publication():
@@ -457,7 +567,7 @@ esac
 
 
 errors = []
-for check in (combined_publication, latest_tag, writer_archive):
+for check in (reservation_gates, combined_publication, latest_tag, writer_archive):
     try:
         check()
     except (AssertionError, ValueError) as error:

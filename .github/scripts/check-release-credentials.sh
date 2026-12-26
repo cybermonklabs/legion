@@ -4,8 +4,8 @@
 # smoke) and holds no write scope and no secret, and published by a publish job, which holds the
 # credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
 # npm view and npm publish and a handful of pinned actions, with no cache restored and the deploy
-# key only in the env of the steps that push. (release.yaml's one publish job publishes the
-# packages of its four build jobs, one after another.)
+# key only in the env of the steps that reserve tags or advance release pins. (release.yaml's one
+# publish job publishes the packages of its four build jobs, one after another.)
 # This check pins that shape, so a later edit cannot undo it quietly:
 #
 # 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
@@ -16,8 +16,8 @@
 #    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
 #    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
 #    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    in the step-level `env:` of a step that runs only the checkout's `release-push.sh push-pin`.
-#    A workflow or job `env:` would expose the key to other steps.
+#    in the step-level `env:` of a step that runs only the checkout's `release-push.sh push-pin` or
+#    `reserve-tag`. A workflow or job `env:` would expose the key to other steps.
 # 2. A build job — one that runs dependency code — holds none of those five write scopes and no
 #    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
 #    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
@@ -204,7 +204,7 @@ NOT_DEPENDENCY_SCRIPTS = (
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-KEY_STEP = "only the checkout's release-push.sh push-pin"
+KEY_STEP = "only the checkout's release-push.sh push-pin or reserve-tag"
 # The workflows this check reads, in this order: a workflow joins the check here.
 WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
@@ -499,12 +499,12 @@ def deploy_key_step(run: str) -> bool:
     command, *args = commands[0]
     return (
         any(command == anchor + RELEASE_PUSH for anchor in WORKSPACE_ANCHORS)
-        and args[:1] == ["push-pin"]
+        and args[:1] in (["push-pin"], ["reserve-tag"])
     )
 
 
 def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
-    """Allow the key only in the env of the step that advances the release pin."""
+    """Allow the key only in an isolated tag reservation or release pin step."""
     if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
         return False
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
@@ -951,11 +951,11 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
 def check_production() -> None:
     signer_secrets = {
         LISTENER: ("PRIVATE_NAME_TERMS", "DEPLOY_KEY"),
-        INFRA: (),
-        WORKER: ("PRIVATE_NAME_TERMS",),
+        INFRA: ("DEPLOY_KEY",),
+        WORKER: ("PRIVATE_NAME_TERMS", "DEPLOY_KEY"),
     }
     publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
-    signer_label = {LISTENER: "Listener", WORKER: "worker"}
+    signer_label = {LISTENER: "Listener", INFRA: "infrastructure", WORKER: "worker"}
     for path, events in {RELEASE: {"push"}, **dict.fromkeys(signer_secrets, {"workflow_call"})}.items():
         if path not in loaded:
             continue
@@ -965,7 +965,7 @@ def check_production() -> None:
                     f"producer may only declare these triggers: {', '.join(sorted(events))}")
         if path in signer_secrets and "concurrency" in doc:
             problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
-        if signer_secrets.get(path):
+        if path in signer_secrets:
             on = doc.get("on", doc.get(True))
             call = on.get("workflow_call") if isinstance(on, Mapping) else None
             declared = call.get("secrets") if isinstance(call, Mapping) else None
@@ -1004,10 +1004,10 @@ def check_production() -> None:
                 if signer == INFRA:
                     callers.add(Path(".github/workflows/aws-provider.yaml"))
                 expected = {name: f"${{{{ secrets.{name} }}}}" for name in names}
-                if names and job.get("secrets") != expected:
+                if job.get("secrets") != expected:
                     problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),
                             f"job '{name}' must pass exactly the {signer_label[signer]} release secrets by name")
-                if (path not in callers or uses != f"./{signer}" or (not names and "secrets" in job)
+                if (path not in callers or uses != f"./{signer}"
                         or "concurrency" in job or job.get("permissions") != publishing_scopes):
                     problem(path, job.lines.get("uses", 1),
                             f"job '{name}' must call the signer from its production workflow with publishing scopes only")

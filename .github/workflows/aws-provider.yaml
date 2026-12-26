@@ -221,6 +221,8 @@ jobs:
   publish:
     needs: [targets, assemble]
     uses: ./.github/workflows/release-envoy-infra.yaml
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       contents: write
       packages: write

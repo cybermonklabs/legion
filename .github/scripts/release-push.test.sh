@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tests for release support: validated assets, provider releases, comparison pins,
-# notices, private-name checks and Changie fragment checks.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -162,6 +160,134 @@ deploy_run() {
   seen=$(<"$dir/seen")
   left=$(find "$dir/tmp" -mindepth 1 | wc -l)
 }
+
+echo "Case: reserve-tag binds a release tag to the run's source without replacing a remote tag"
+reservation="$work/reservation"
+setup "$reservation"
+reserved_source=$(git -C "$reservation/a" rev-parse HEAD)
+change "$reservation/b" README.md "another remote source"
+other_source=$(git -C "$reservation/b" rev-parse HEAD)
+git -C "$reservation/b" push -q origin main
+change "$reservation/a" README.md "the checkout is ahead of this run"
+checkout_source=$(git -C "$reservation/a" rev-parse HEAD)
+identity "$reservation/origin.git"
+record_hook "$reservation/origin.git"
+mkdir "$reservation/bin"
+cat > "$reservation/bin/git" <<'GIT'
+#!/usr/bin/env bash
+set -euo pipefail
+case $1 in
+  ls-remote)
+    reads=$(<"$RESERVE_DIR/reads")
+    reads=$((reads + 1))
+    printf '%s\n' "$reads" > "$RESERVE_DIR/reads"
+    find "$TMPDIR" -type f -printf '%m %f\n' | sort > "$RESERVE_DIR/transport-seen"
+    case ${RESERVE_MODE:-}:$reads in
+      read-fail:1|readback-fail:2)
+        "$RESERVE_REAL_GIT" "$@"
+        echo 'fixture: remote ref transport failed' >&2
+        exit 7 ;;
+    esac
+    ;;
+  push)
+    if [ "${RESERVE_MODE:-}" = race ]; then
+      "$RESERVE_REAL_GIT" -C "$RESERVE_DIR/b" push -q "$RESERVE_DIR/origin.git" \
+        "refs/tags/$RESERVE_TAG:refs/tags/$RESERVE_TAG"
+    fi
+    "$RESERVE_REAL_GIT" "$@"
+    case ${RESERVE_MODE:-} in
+      readback-moved)
+        "$RESERVE_REAL_GIT" -C "$RESERVE_DIR/origin.git" update-ref \
+          "refs/tags/$RESERVE_TAG" "$RESERVE_OTHER" ;;
+      readback-missing)
+        "$RESERVE_REAL_GIT" -C "$RESERVE_DIR/origin.git" update-ref -d "refs/tags/$RESERVE_TAG" ;;
+    esac
+    exit 0
+    ;;
+esac
+exec "$RESERVE_REAL_GIT" "$@"
+GIT
+chmod +x "$reservation/bin/git"
+reserve_real_git=$(command -v git)
+reserve_run() {
+  local tag=$1
+  shift
+  printf '0\n' > "$reservation/reads"
+  : > "$reservation/transport-seen"
+  deploy_run "$reservation/a" GITHUB_SHA="$reserved_source" RELEASE_SHA="$reserved_source" \
+    PATH="$reservation/bin:$PATH" RESERVE_REAL_GIT="$reserve_real_git" RESERVE_DIR="$reservation" \
+    RESERVE_TAG="$tag" RESERVE_OTHER="$other_source" RESERVE_MODE= "$@" -- reserve-tag "$tag"
+  reads=$(<"$reservation/reads")
+  transport_seen=$(<"$reservation/transport-seen")
+}
+for tag in pi-envoy-v1.2.3 pi-legion-v1.2.3 claude-envoy-v1.2.3 legion-v1.2.3 \
+  legion-envoy-v1.2.3 envoy-infra-v1.2.3 envoy-infra-aws-v1.2.3-infra8591.1; do
+  reserve_run "$tag"
+  check "$tag absent: creates a lightweight remote tag at GITHUB_SHA and reads it back" \
+    "$(is "$rc|$(git -C "$reservation/origin.git" rev-parse "refs/tags/$tag")|$reads" "0|$reserved_source|2")"
+  check "$tag absent: key and known_hosts are owner-only during transport, and both are removed" \
+    "$(is "$(contains "$seen" '^600 key$')|$(contains "$transport_seen" '^600 known_hosts$')|$left" 'true|true|0')"
+done
+check "reservation leaves the checkout, index and working tree unchanged" \
+  "$(is "$(git -C "$reservation/a" rev-parse HEAD)|$(git -C "$reservation/a" status --porcelain)" "$checkout_source|")"
+reserve_run legion-v1.2.3
+check "the same lightweight tag: succeeds without a push, leaving no temporary key" \
+  "$(is "$rc|$reads|$seen|$left|$(contains "$transport_seen" '^600 key$')|$(git -C "$reservation/origin.git" rev-parse refs/tags/legion-v1.2.3)" "0|1||0|true|$reserved_source")"
+git -C "$reservation/origin.git" tag -a legion-v1.2.4 "$reserved_source" -m "annotated release"
+annotated=$(git -C "$reservation/origin.git" rev-parse refs/tags/legion-v1.2.4)
+reserve_run legion-v1.2.4
+check "an annotated tag peeled to the run's source: succeeds without replacing the tag object" \
+  "$(is "$rc|$reads|$seen|$left|$(git -C "$reservation/origin.git" rev-parse refs/tags/legion-v1.2.4)" "0|1||0|$annotated")"
+for kind in lightweight annotated; do
+  tag=legion-v1.2.5
+  if [ "$kind" = lightweight ]; then
+    git -C "$reservation/origin.git" update-ref "refs/tags/$tag" "$other_source"
+  else
+    git -C "$reservation/origin.git" tag -a -f "$tag" "$other_source" -m "another source"
+  fi
+  held=$(git -C "$reservation/origin.git" rev-parse "refs/tags/$tag")
+  reserve_run "$tag"
+  check "a $kind tag on another source: refuses without pushing, replacing it or retaining the key" \
+    "$(is "$rc|$reads|$seen|$left|$(git -C "$reservation/origin.git" rev-parse "refs/tags/$tag")" "1|1||0|$held")"
+done
+git -C "$reservation/a" tag legion-v1.2.6 "$checkout_source"
+reserve_run legion-v1.2.6
+check "a conflicting local tag: reserves the run's SHA, leaving the local tag unchanged" \
+  "$(is "$rc|$(git -C "$reservation/origin.git" rev-parse refs/tags/legion-v1.2.6)|$(git -C "$reservation/a" rev-parse refs/tags/legion-v1.2.6)" "0|$reserved_source|$checkout_source")"
+for source in "$reserved_source" "$other_source"; do
+  if [ "$source" = "$reserved_source" ]; then tag=legion-v1.2.7; want=0; else tag=legion-v1.2.8; want=1; fi
+  git -C "$reservation/b" tag -a "$tag" "$source" -m "concurrent reservation"
+  raced=$(git -C "$reservation/b" rev-parse "refs/tags/$tag")
+  reserve_run "$tag" RESERVE_MODE=race
+  check "a concurrent annotated tag at $source: exit $want after the rejected push, preserving the winner" \
+    "$(is "$rc|$reads|$left|$(contains "$seen" '^600 key$')|$(git -C "$reservation/origin.git" rev-parse "refs/tags/$tag")" "$want|2|0|true|$raced")"
+done
+reserve_run legion-v1.2.9 PUSH_REJECT=1
+check "a rejected push with no concurrent tag: refuses after readback and removes the key" \
+  "$(is "$rc|$reads|$left|$(contains "$seen" '^600 key$')|$(git -C "$reservation/origin.git" rev-parse -q --verify refs/tags/legion-v1.2.9 || echo none)" '1|2|0|true|none')"
+reserve_run legion-v1.2.10 RESERVE_MODE=read-fail
+check "an initial remote read failure: refuses without a push and removes the key" \
+  "$(is "$rc|$reads|$seen|$left|$(git -C "$reservation/origin.git" rev-parse -q --verify refs/tags/legion-v1.2.10 || echo none)" '1|1||0|none')"
+reserve_run legion-v1.2.11 RESERVE_MODE=readback-fail
+check "a readback failure after a successful push: refuses even when the failed read printed the expected ref" \
+  "$(is "$rc|$reads|$left|$(git -C "$reservation/origin.git" rev-parse refs/tags/legion-v1.2.11)" "1|2|0|$reserved_source")"
+reserve_run legion-v1.2.12 RESERVE_MODE=readback-moved
+check "a successful push whose readback finds another source: refuses without moving it back" \
+  "$(is "$rc|$reads|$left|$(git -C "$reservation/origin.git" rev-parse refs/tags/legion-v1.2.12)" "1|2|0|$other_source")"
+reserve_run legion-v1.2.13 RESERVE_MODE=readback-missing
+check "a successful push whose readback finds no tag: refuses without recreating it" \
+  "$(is "$rc|$reads|$left|$(git -C "$reservation/origin.git" rev-parse -q --verify refs/tags/legion-v1.2.13 || echo none)" '1|2|0|none')"
+for tag in other-v1.2.3 legion-v01.2.3 legion-v1.2.3-rc.1 envoy-infra-aws-v1.2.3-infra8591.0; do
+  reserve_run "$tag"
+  check "an unsupported or malformed release tag ($tag): refuses before transport or key creation" \
+    "$(is "$rc|$reads|$seen|$left" '1|0||0')"
+done
+reserve_run legion-v1.2.14 GITHUB_SHA=not-a-sha
+check "an invalid run SHA: refuses before transport or key creation" "$(is "$rc|$reads|$seen|$left" '1|0||0')"
+reserve_run legion-v1.2.14 RELEASE_SHA="$other_source"
+check "a source override unlike GITHUB_SHA: refuses before transport or key creation" "$(is "$rc|$reads|$seen|$left" '1|0||0')"
+reserve_run legion-v1.2.14 DEPLOY_KEY=
+check "no deploy key: refuses before transport and leaves no temporary files" "$(is "$rc|$reads|$seen|$left" '1|0||0')"
 
 echo "Case 11: release creates a missing release, publishes a draft, and reuses a published one"
 # The stub gh, first on PATH. It logs each call to $GH_TEST_DIR/calls as one

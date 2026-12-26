@@ -105,15 +105,20 @@ jobs:
           tag_commit "$IMAGE" "$LISTENER_DIGEST" "$LISTENER_SIGNED"
           tag_commit "$IMAGE-merge-window" "$MERGE_WINDOW_DIGEST" "$MERGE_WINDOW_SIGNED"
           tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
-      - name: Tag the verified Listener image
+      - name: Reserve the Listener release tag
+        id: listener_reserve
         if: inputs.version != ''
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "legion-envoy-v$VERSION"'
+      - name: Tag the verified Listener image
+        if: inputs.version != '' && steps.listener_reserve.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ steps.image.outputs.name }}
           DIGEST: ${{ steps.listener.outputs.digest }}
         run: |
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$IMAGE:$VERSION" release-envoy-listener.yaml "$DIGEST")
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "legion-envoy-v$VERSION"
           if [ -z "$held" ]; then
             docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           fi
@@ -143,7 +148,7 @@ jobs:
         with:
           subject-path: assets/agent-secrets-*.tar.gz
       - name: Publish the Listener archives and Dispatch grant
-        if: inputs.version != ''
+        if: inputs.version != '' && steps.listener_reserve.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -7,6 +7,10 @@ When a bundled tool changes its notice bytes, update the source digest in `bazel
 The protected job in `worker-image.yaml` publishes and attests the worker digest after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
 Claude Envoy or Codex Envoy publication failures do not stop the worker.
 It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
+Each versioned release first reserves its Git tag at the run's exact `GITHUB_SHA`.
+Only isolated `release-push.sh reserve-tag` and `push-pin` steps hold the release Environment's `DEPLOY_KEY`; npm, image and GitHub release publication retain their own credentials.
+Reservation reads the remote tag back and refuses another source without moving the tag.
+The GitHub release helper requires that remote tag to exist and still name the same commit.
 
 For a test image, run `gh workflow run worker-image-build.yaml --ref <branch>`.
 It publishes `test-<full commit SHA>` without a production attestation.

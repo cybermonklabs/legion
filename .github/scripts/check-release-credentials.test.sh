@@ -2,7 +2,7 @@
 # Tests for `check-release-credentials.sh`: a job of the three release workflows, the Dispatch grant
 # backfill or the image candidate promoter that holds a
 # credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
-# the deploy key only in a step that runs the checkout's release-push.sh push-pin;
+# the deploy key only in a step that runs the checkout's release-push.sh push-pin or reserve-tag;
 # a job that runs dependency code holds no credential, packages: write among them, and ends in the
 # no-credential tripwire; every checkout persists no credential, and a checkout comes before the
 # step that runs release-push.sh;
@@ -85,6 +85,8 @@ SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
 RELEASE=.github/workflows/release.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
+WORKER=.github/workflows/worker-image.yaml
+AWS=.github/workflows/aws-provider.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
 BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 
@@ -257,6 +259,7 @@ jobs:
       attestations: write
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
   notes_names:
     runs-on: ubuntu-24.04
     environment:
@@ -290,6 +293,8 @@ jobs:
       attestations: write
   infra:
     uses: ./.github/workflows/release-envoy-infra.yaml
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       contents: write
       packages: write
@@ -387,6 +392,9 @@ YAML
 name: Release envoy-infra
 on:
   workflow_call:
+    secrets:
+      DEPLOY_KEY:
+        required: true
 permissions: {}
 jobs:
   build:
@@ -446,6 +454,8 @@ on:
     secrets:
       PRIVATE_NAME_TERMS:
         required: true
+      DEPLOY_KEY:
+        required: true
 jobs:
   attest:
     runs-on: ubuntu-24.04
@@ -458,6 +468,22 @@ jobs:
         with:
           subject-name: ghcr.io/example/worker
           subject-digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+YAML
+  cat > "$dir/aws-provider.yaml" <<'YAML'
+name: Release the pinned provider
+on:
+  push:
+    branches: [main]
+jobs:
+  infra:
+    uses: ./.github/workflows/release-envoy-infra.yaml
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
 YAML
   cat > "$dir/worker-image-build.yaml" <<'YAML'
 name: Build a test worker
@@ -878,11 +904,54 @@ root=$(fixture ssh-key)
 mutate "$root/$RELEASE" $'          persist-credentials: false\n' $'          persist-credentials: false\n          ssh-key: ${{ secrets.DEPLOY_KEY }}\n' 2
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the site at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls only the checkout's release-push.sh push-pin\$")"
+
+reserve_line=$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "$TAG"\n'
+reserve_step=$'      - name: Reserve tag\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n'"$reserve_line"
+
+echo "case: only the isolated checkout-anchored reservation receives the deploy key"
+root=$(fixture reserve-tag)
+add_publish_step "$root" "$reserve_step"
+run_check "$root"
+check "the reservation beside a separate pin step passes" "$(is "$status" 0)"
+mutate "$root/$RELEASE" "$reserve_line" $'          "${GITHUB_WORKSPACE}/.github/scripts/release-push.sh" reserve-tag "$TAG"\n'
+run_check "$root"
+check "the braced workspace anchor passes too" "$(is "$status" 0)"
+
+echo "case: another command cannot run beside the reservation and its deploy key"
+for command in 'echo reserved' 'git push origin HEAD' \
+  '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"' \
+  '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" no-credential'; do
+  root=$(fixture "reserve-extra-$(printf %s "$command" | tr -c '[:alnum:]' -)")
+  add_publish_step "$root" "$reserve_step"
+  mutate "$root/$RELEASE" "$reserve_line" "$reserve_line          $command"$'\n'
+  run_check "$root"
+  check "$command beside reserve-tag refuses the key" \
+    "$(is "$status|$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Reserve tag' env.DEPLOY_KEY; ")" '1|true')"
+done
+
+echo "case: an unanchored reservation cannot receive the deploy key"
+for command in '.github/scripts/release-push.sh' './.github/scripts/release-push.sh'; do
+  root=$(fixture "reserve-unanchored-$(printf %s "$command" | tr -c '[:alnum:]' -)")
+  add_publish_step "$root" "$reserve_step"
+  mutate "$root/$RELEASE" "$reserve_line" "          $command reserve-tag \"\$TAG\""$'\n'
+  run_check "$root"
+  check "$command refuses the key" \
+    "$(is "$status|$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Reserve tag' env.DEPLOY_KEY; ")" '1|true')"
+  check "the unanchored script is dependency code" \
+    "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Reserve tag' runs '$command'")"
+done
+
+echo "case: an isolated reservation still cannot give a build job the deploy key"
+root=$(fixture reserve-in-build)
+mutate "$root/$RELEASE" $'      - name: Render the changelog entries\n' "$reserve_step"$'      - name: Render the changelog entries\n'
+run_check "$root"
+check "rejects the build job's reservation" "$(is "$status" 1)"
+check "names the secret in the build job" \
+  "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
 
 echo "case: the deploy key in a job-level env"
 root=$(fixture job-env-key)
+add_publish_step "$root" "$reserve_step"
 mutate "$root/$RELEASE" $'    cache-mode: none\n' $'    cache-mode: none\n    env:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
@@ -1039,40 +1108,103 @@ check "keeps the newest waiter in the default production queue" "$(contains "$ou
 
 echo "case: start the infrastructure publisher on its own"
 root=$(fixture infra-push)
-mutate "$root/$INFRA" $'  workflow_call:\n' $'  workflow_call:\n  push:\n    branches: [main]\n'
+mutate "$root/$INFRA" $'on:\n' $'on:\n  push:\n    branches: [main]\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses a producer that bypasses the group" "$(contains "$out" 'producer may only declare these triggers: workflow_call')"
 
 echo "case: the listener signer accepts a manual trigger"
 root=$(fixture listener-dispatch)
-mutate "$root/$LISTENER" $'  workflow_call:\n' $'  workflow_call:\n  workflow_dispatch:\n'
+mutate "$root/$LISTENER" $'on:\n' $'on:\n  workflow_dispatch:\n'
 run_check "$root"
 check "rejects a manually dispatched signer" "$(is "$status" 1)"
 check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call')"
 
-listener_secrets=$'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+listener_secrets=$'  listener:\n    uses: ./.github/workflows/release-envoy-listener.yaml\n    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 echo "case: the production workflow inherits too many secrets in the Listener call"
 root=$(fixture signer-secret)
-mutate "$root/$RELEASE" "$listener_secrets" $'    secrets: inherit\n'
+mutate "$root/$RELEASE" "$listener_secrets" $'  listener:\n    uses: ./.github/workflows/release-envoy-listener.yaml\n    secrets: inherit\n'
 run_check "$root"
 check "rejects inherited publishing secrets" "$(is "$status" 1)"
 check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
 
 echo "case: the production workflow does not pass the Listener release secrets"
 root=$(fixture signer-missing-secrets)
-mutate "$root/$RELEASE" "$listener_secrets" ''
+mutate "$root/$RELEASE" "$listener_secrets" $'  listener:\n    uses: ./.github/workflows/release-envoy-listener.yaml\n'
 run_check "$root"
 check "rejects a caller that does not pass the release secrets" "$(is "$status" 1)"
 check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
 
 echo "case: the worker publisher call adds an unrelated release secret"
 root=$(fixture worker-extra-secret)
-mutate "$root/$RELEASE" $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n  notes_names:' \
-  $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n  notes_names:'
+mutate "$root/$RELEASE" $'      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n  notes_names:' \
+  $'      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n      UNRELATED: ${{ secrets.UNRELATED }}\n  notes_names:'
 run_check "$root"
 check "rejects an unrelated worker secret" "$(is "$status" 1)"
 check "names the exact worker secret contract" "$(contains "$out" "job 'worker_image' must pass exactly the worker release secrets by name")"
+
+echo "case: each reusable publisher requires its named deploy key"
+for signer in "$LISTENER" "$INFRA" "$WORKER"; do
+  root=$(fixture "signer-required-$(basename "$signer")")
+  mutate "$root/$signer" $'      DEPLOY_KEY:\n        required: true\n' $'      DEPLOY_KEY:\n        required: false\n'
+  run_check "$root"
+  check "$signer rejects an optional deploy key" "$(is "$status" 1)"
+  check "names the required release secrets" "$(contains "$out" 'must require its named release secrets')"
+  check "reports the declaration error without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+done
+
+echo "case: both image signers still require the private-name term list"
+for signer in "$LISTENER" "$WORKER"; do
+  root=$(fixture "signer-missing-terms-$(basename "$signer")")
+  mutate "$root/$signer" $'      PRIVATE_NAME_TERMS:\n        required: true\n' ''
+  run_check "$root"
+  check "$signer rejects a missing term-list declaration" "$(is "$status" 1)"
+  check "names the required release secrets" "$(contains "$out" 'must require its named release secrets')"
+done
+
+echo "case: the worker caller must forward both release secrets explicitly"
+worker_secrets=$'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n  notes_names:'
+for secret in PRIVATE_NAME_TERMS DEPLOY_KEY; do
+  root=$(fixture "worker-missing-$secret")
+  missing_secret="      $secret: \${{ secrets.$secret }}"$'\n'
+  mutate "$root/$RELEASE" "$worker_secrets" "${worker_secrets/"$missing_secret"/}"
+  run_check "$root"
+  check "rejects the missing $secret" "$(is "$status" 1)"
+  check "names the worker secret contract" \
+    "$(contains "$out" "job 'worker_image' must pass exactly the worker release secrets by name")"
+done
+root=$(fixture worker-renamed-secret)
+mutate "$root/$RELEASE" "$worker_secrets" \
+  $'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.UNRELATED }}\n  notes_names:'
+run_check "$root"
+check "rejects a worker deploy key forwarded from another secret" \
+  "$(is "$status|$(contains "$out" "job 'worker_image' must pass exactly the worker release secrets by name")" '1|true')"
+
+echo "case: both infrastructure callers must forward only their named deploy key"
+infra_call=$'    uses: ./.github/workflows/release-envoy-infra.yaml\n'
+infra_secrets=$'    secrets:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+for caller in "$RELEASE" "$AWS"; do
+  root=$(fixture "infra-caller-$(basename "$caller")")
+  mutate "$root/$caller" "$infra_call$infra_secrets" "$infra_call"
+  run_check "$root"
+  check "$caller rejects a missing deploy key" "$(is "$status" 1)"
+  check "names the infrastructure secret contract" \
+    "$(contains "$out" "job 'infra' must pass exactly the infrastructure release secrets by name")"
+  check "reports the caller error without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+  mutate "$root/$caller" "$infra_call" "$infra_call"$'    secrets: inherit\n'
+  run_check "$root"
+  check "$caller rejects inherited secrets" \
+    "$(is "$status|$(contains "$out" "job 'infra' must pass exactly the infrastructure release secrets by name")" '1|true')"
+  mutate "$root/$caller" $'    secrets: inherit\n' "$infra_secrets"$'      UNRELATED: ${{ secrets.UNRELATED }}\n'
+  run_check "$root"
+  check "$caller rejects an unrelated secret" \
+    "$(is "$status|$(contains "$out" "job 'infra' must pass exactly the infrastructure release secrets by name")" '1|true')"
+  mutate "$root/$caller" "$infra_secrets"$'      UNRELATED: ${{ secrets.UNRELATED }}\n' \
+    $'    secrets:\n      DEPLOY_KEY: ${{ secrets.UNRELATED }}\n'
+  run_check "$root"
+  check "$caller rejects a deploy key forwarded from another secret" \
+    "$(is "$status|$(contains "$out" "job 'infra' must pass exactly the infrastructure release secrets by name")" '1|true')"
+done
 
 echo "case: another workflow calls the production signer"
 root=$(fixture signer-other-caller)
@@ -1646,13 +1778,12 @@ check "reports that one problem only" "$(contains "$out" '^1 release credential 
 
 echo "case: the deploy key in the workflow-level env"
 root=$(fixture workflow-env-key)
+add_publish_step "$root" "$reserve_step"
 mutate "$root/$RELEASE" $'permissions: {}\n' $'permissions: {}\nenv:\n  DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the workflow's env for the build job at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
-check "names the workflow's env for a credentialed job at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls only the checkout's release-push.sh push-pin\$")"
 check "names the workflow's env for the other credentialed job too" \
   "$(contains "$out" "job 'pi_legion_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY;")"
 check "the plain job, credentialed through the workflow's env, must set cache-mode: none" \

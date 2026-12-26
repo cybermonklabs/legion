@@ -914,6 +914,8 @@ jobs:
       !cancelled() && (needs.nats_hub_build.result == 'success' ||
       (needs.infra_build.result == 'success' && needs.infra_build.outputs.version != ''))
     uses: ./.github/workflows/release-envoy-infra.yaml
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       contents: write
       packages: write
@@ -936,5 +938,6 @@ jobs:
       id-token: write
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     with:
       builds: ${{ toJSON(needs) }}

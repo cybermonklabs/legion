@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-provider=false reserve=false
+provider=false
 case ${1:-} in
   --provider) provider=true; shift ;;
-  --reserve) reserve=true; shift ;;
 esac
 tag=${1:?release tag}
 repo=${GITHUB_REPOSITORY:?repository}
@@ -12,25 +11,14 @@ sha=${GITHUB_SHA:?source commit}
 [[ $tag =~ ^[a-zA-Z0-9._-]+$ && $sha =~ ^[0-9a-f]{40}$ ]]
 
 refs=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
-if [ -n "$refs" ]; then
-  commit=$(awk '$2 ~ /\^\{\}$/ { peeled=$1 } NR == 1 { first=$1 } END { print (peeled ? peeled : first) }' <<< "$refs")
-  if [ "$commit" != "$sha" ]; then
-    printf 'Tag %s already refers to %s, not %s.\n' "$tag" "$commit" "$sha" >&2
-    exit 1
-  fi
+if [ -z "$refs" ]; then
+  printf 'Tag %s is not reserved on origin; no release was read or changed.\n' "$tag" >&2
+  exit 1
 fi
-
-reserve_tag() {
-  if [ -z "$refs" ]; then
-    gh api "repos/$repo/git/refs" --method POST -f "ref=refs/tags/$tag" -f "sha=$sha" >/dev/null
-  fi
-}
-
-if $reserve; then
-  [ "$#" -eq 1 ]
-  [[ $tag =~ ^legion(-envoy)?-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-  reserve_tag
-  exit 0
+commit=$(awk '$2 ~ /\^\{\}$/ { peeled=$1 } NR == 1 { first=$1 } END { print (peeled ? peeled : first) }' <<< "$refs")
+if [ "$commit" != "$sha" ]; then
+  printf 'Tag %s already refers to %s, not %s.\n' "$tag" "$commit" "$sha" >&2
+  exit 1
 fi
 
 notes=${2:?notes file}
@@ -59,7 +47,7 @@ write_sums() {
 }
 
 if release=$(gh api "repos/$repo/releases/tags/$tag" 2>"$work/github-error"); then
-  if jq -e '.draft == false and (.assets | type == "array")' <<< "$release" >/dev/null && [ -n "$refs" ]; then
+  if jq -e '.draft == false and (.assets | type == "array")' <<< "$release" >/dev/null; then
     missing=() held=() patterns=()
     for asset in "$@"; do
       name=${asset##*/}
@@ -123,5 +111,4 @@ if $provider; then
   set -- "$@" "$work/SHA256SUMS"
 fi
 scan "$@"
-reserve_tag
 gh release create "$tag" --repo "$repo" --verify-tag --target "$sha" --title "$tag" --notes-file "$notes" "$@"

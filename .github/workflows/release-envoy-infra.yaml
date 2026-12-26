@@ -14,6 +14,9 @@ on:
       nats_digest:
         type: string
         default: ''
+    secrets:
+      DEPLOY_KEY:
+        required: true
 
 permissions: {}
 
@@ -111,8 +114,14 @@ jobs:
         if: inputs.infra_version != ''
         with:
           subject-path: infra-assets/*.tar.gz
-      - name: Publish the Pulumi component
+      - name: Reserve the Pulumi component release tag
+        id: infra_reserve
         if: inputs.infra_version != ''
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "envoy-infra-v$VERSION"'
+      - name: Publish the Pulumi component
+        if: inputs.infra_version != '' && steps.infra_reserve.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -132,8 +141,14 @@ jobs:
         if: inputs.provider_identity != ''
         with:
           subject-path: provider-assets/*
-      - name: Publish the pinned AWS provider
+      - name: Reserve the pinned AWS provider release tag
+        id: provider_reserve
         if: inputs.provider_identity != ''
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "envoy-infra-aws-v$AWS_VERSION"'
+      - name: Publish the pinned AWS provider
+        if: inputs.provider_identity != '' && steps.provider_reserve.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
