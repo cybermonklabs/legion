@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -56,7 +57,16 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the empty database's pool to come back, so the pool closes", store.Pool.Close)
 	})
-	return store
+	return withTestDeadline(t, store)
+}
+
+func withTestDeadline(t testing.TB, s *Store) *Store {
+	s.SetLockingDeadlineForTest(testDeadline(t))
+	return s
+}
+
+func testDeadline(t testing.TB) clock.Deadline {
+	return pgmigrate.DeadlineForTest(testwait.GiveUpAt(t))
 }
 
 func randomDatabaseSuffix(t *testing.T) string {
@@ -867,7 +877,7 @@ func storeWithPool(t *testing.T, databaseURL string, configure func(*pgxpool.Con
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the isolated pool to come back, so the pool closes", pool.Close)
 	})
-	return &Store{Pool: NewPool(pool)}
+	return withTestDeadline(t, &Store{Pool: NewPool(pool)})
 }
 
 func poolOf(maxConns int32) func(*pgxpool.Config) {
@@ -1057,7 +1067,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			store := openIsolatedStoreWithPool(t, poolOf(4))
-			store.locking = threeAttempts
+			store.locking.RetryBudget = threeAttempts
 			fake := underLocking(store, 0)
 			if _, err := store.Pool.Exec(ctx, "create table schema_migrations (version "+tc.versionType+" primary key, applied_at timestamptz not null default now())"); err != nil {
 				t.Fatalf("seed an earlier runner's schema_migrations: %v", err)
@@ -1366,12 +1376,13 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err != nil {
 		t.Fatalf("open template database %s: %v", rung.name, err)
 	}
+	database.SetLockingDeadlineForTest(pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
 	defer database.Pool.Close()
 	if l.migrateHead != nil && rung.version == latestVersion {
 		l.migrateHead(t, database)
 	} else if base == nil && useBaseline {
 		migrations := l.migrations(t)
-		if err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
+		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
 		}
 		versions := make([]int64, 0, len(migrations))
@@ -1419,7 +1430,7 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 	})
-	return store
+	return withTestDeadline(t, store)
 }
 
 func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
@@ -1470,6 +1481,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
 		os.Exit(1)
 	}

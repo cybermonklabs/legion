@@ -184,7 +184,6 @@ spec:
               value: ${CONFIG_GENERATION}
             - name: CONFIG_SHA256
               value: ${CONFIG_SHA256}
-            # Caller-provided environment
             - name: JOB_NAME
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
             - name: POD_NAME

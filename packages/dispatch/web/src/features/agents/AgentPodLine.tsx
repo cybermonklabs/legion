@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import type { AgentPodRow } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
-import { Timestamp } from "../refs/Timestamp";
 
 const STATE_LABELS: Record<AgentPodRow["state"], string> = {
   ended: "ended",
