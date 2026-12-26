@@ -1,4 +1,0 @@
-{
-  "natsUrls": ["nats://envoy-nats.internal.example:4222"],
-  "issues": []
-}

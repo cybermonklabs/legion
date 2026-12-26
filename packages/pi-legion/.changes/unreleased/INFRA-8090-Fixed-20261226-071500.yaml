@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The real-host test cache builds in its Bazel action's private output without waiting for a shared-cache lock or requiring a test deadline. Runtime consumers keep shared-cache locking and leave the build output unchanged.
+time: 2026-12-26T07:15:00Z
+custom:
+  Issue: INFRA-8090

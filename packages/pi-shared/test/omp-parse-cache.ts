@@ -19,20 +19,46 @@ export async function seedParseCache(kept: string, home: string): Promise<void> 
 }
 
 export async function keepParseCache(kept: string, home: string): Promise<void> {
+  await snapshotParseCache(
+    kept,
+    home,
+    () => keptAnswers(kept),
+    async (staging, count) => {
+      const release = await holdLock(`${kept}.lock`);
+      try {
+        if (count > (await keptAnswers(kept))) await rename(staging, kept);
+      } finally {
+        await release();
+      }
+    }
+  );
+}
+
+/** Snapshots into one Bazel action's exclusively owned output, not a shared runtime cache. */
+export async function snapshotPrivateBuildParseCache(kept: string, home: string): Promise<void> {
+  await snapshotParseCache(
+    kept,
+    home,
+    async () => 0,
+    (staging) => rename(staging, kept)
+  );
+}
+
+async function snapshotParseCache(
+  kept: string,
+  home: string,
+  keptCount: () => Promise<number>,
+  publish: (staging: string, count: number) => Promise<void>
+): Promise<void> {
   const from = path.join(home, PARSE_CACHE);
   if (!(await exists(from))) return;
   const staging = `${kept}.${process.pid}.${randomUUID()}.tmp`;
   const database = new Database(from);
   try {
     const count = answers(database);
-    if (count <= (await keptAnswers(kept))) return;
+    if (count <= (await keptCount())) return;
     database.run("VACUUM INTO ?", [staging]);
-    const release = await holdLock(`${kept}.lock`);
-    try {
-      if (count > (await keptAnswers(kept))) await rename(staging, kept);
-    } finally {
-      await release();
-    }
+    await publish(staging, count);
   } finally {
     database.close();
     await rm(staging, { force: true });

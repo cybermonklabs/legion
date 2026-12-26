@@ -181,6 +181,10 @@
       "types": "./test/omp-natives.ts",
       "bun": "./test/omp-natives.ts"
     },
+    "./test/omp-parse-cache": {
+      "types": "./test/omp-parse-cache.ts",
+      "bun": "./test/omp-parse-cache.ts"
+    },
     "./test/skills-guard": {
       "types": "./test/skills-guard.ts",
       "bun": "./test/skills-guard.ts"

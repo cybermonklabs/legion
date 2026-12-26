@@ -1,1 +1,0 @@
-web/tsconfig.test.json(3,3): error TS6379: Composite projects may not disable incremental compilation.
