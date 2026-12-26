@@ -21,6 +21,8 @@ E2E_SPEC_PARTS = {
     "e2e/bare-references.e2e.ts": 2,
     "e2e/csp.e2e.ts": 2,
     "e2e/deep-links.e2e.ts": 3,
+    "e2e/editor-flush.e2e.ts": 3,
+    "e2e/focus-after-landing.e2e.ts": 2,
     "e2e/foot-sweep.e2e.ts": 6,
     "e2e/inbox-phone.e2e.ts": 2,
     "e2e/inbox.e2e.ts": 2,
@@ -40,12 +42,42 @@ E2E_SPEC_PARTS = {
     "e2e/markdown-table-width.e2e.ts": 3,
     "e2e/phone-conversation.e2e.ts": 2,
     "e2e/priorities.e2e.ts": 5,
+    "e2e/push-device.e2e.ts": 3,
+    "e2e/reference-picker.e2e.ts": 2,
+    "e2e/scroll-box-names.e2e.ts": 6,
     "e2e/table-controls-interactions.e2e.ts": 13,
     "e2e/table-controls.e2e.ts": 13,
     "e2e/table-controls.stub.e2e.ts": 3,
     "e2e/textarea-list-tab.e2e.ts": 2,
     "e2e/textarea-undo.e2e.ts": 11,
     "e2e/writing-surfaces.e2e.ts": 3,
+}
+
+E2E_SPEC_BUDGETS = {
+    "e2e_spec_agent_tokens": ("medium", "moderate"),
+    "e2e_spec_agent_workspace": ("medium", "moderate"),
+    "e2e_spec_approval": ("medium", "moderate"),
+    "e2e_spec_ask_card_define_ends": ("medium", "moderate"),
+    "e2e_spec_ask_card_quote": ("medium", "moderate"),
+    "e2e_spec_ask_card_rewrite_instructions": ("medium", "moderate"),
+    "e2e_spec_board": ("medium", "moderate"),
+    "e2e_spec_compose_wait": ("medium", "moderate"),
+    "e2e_spec_conversation": ("medium", "moderate"),
+    "e2e_spec_document_table_edit": ("medium", "moderate"),
+    "e2e_spec_done": ("medium", "moderate"),
+    "e2e_spec_inbox_reading_pane": ("medium", "moderate"),
+    "e2e_spec_insert_menu_items": ("medium", "moderate"),
+    "e2e_spec_issue": ("medium", "moderate"),
+    "e2e_spec_issue_page_q": ("medium", "moderate"),
+    "e2e_spec_kept_edits": ("medium", "moderate"),
+    "e2e_spec_keyed_writes_part_2": ("medium", "moderate"),
+    "e2e_spec_refetch_budget": ("medium", "moderate"),
+    "e2e_spec_search": ("medium", "moderate"),
+    "e2e_spec_spec_form": ("medium", "moderate"),
+    "e2e_spec_task_comment_drawing": ("medium", "moderate"),
+    "e2e_spec_task_form": ("medium", "moderate"),
+    "e2e_spec_textarea_list_continue": ("medium", "moderate"),
+    "e2e_spec_whole_text_input": ("medium", "moderate"),
 }
 
 def spec_id(path):
@@ -72,8 +104,12 @@ def spec_targets(specs):
         parts = E2E_SPEC_PARTS.get(spec, 1)
         for part in range(1, parts + 1):
             suffix = "_part_%d" % part if parts > 1 else ""
+            name = "e2e_spec_" + spec_id(spec) + suffix
+            size, timeout = E2E_SPEC_BUDGETS.get(name, ("small", "short"))
             targets.append({
-                "name": "e2e_spec_" + spec_id(spec) + suffix,
+                "name": name,
+                "size": size,
+                "timeout": timeout,
                 "number": spec_number(spec, suffix),
                 "spec": spec,
                 "split": "%d/%d" % (part, parts) if parts > 1 else None,

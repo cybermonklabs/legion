@@ -715,7 +715,8 @@ _BROWSER_BUILT_RUNFILES = {
 [
     bun_script_test(
         name = target["name"],
-        size = "medium",
+        size = target["size"],
+        timeout = target["timeout"],
         command = [
             "e2e/run-browser-shard.sh",
         ] + (_BUILT if target["mode"] == "real" else []) + [
