@@ -45,6 +45,7 @@
         "issue_link",
         "result",
         "design_gate",
+        "approval",
         "group_started",
         "group_ended",
         "peer_read_decision"

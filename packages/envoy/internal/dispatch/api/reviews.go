@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -29,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var approvalAskOptions = []model.AskOption{
@@ -99,14 +98,6 @@ var (
 	openApprovalAsksAtCutStatement = inboxsql.OpenApprovalAsksAtCutFor(`$1::text[]`)
 )
 
-type openApprovalRequest struct {
-	id               string
-	author           model.Actor
-	waitingOn        string
-	documents        []model.AskApprovalDocument
-	documentsUnknown bool
-}
-
 func approvalTargets(artifacts []*model.Artifact) []string {
 	ids := make([]string, 0, len(artifacts))
 	for _, artifact := range artifacts {
@@ -115,100 +106,6 @@ func approvalTargets(artifacts []*model.Artifact) []string {
 		}
 	}
 	return ids
-}
-
-func scanLatestReviews(rows pgx.Rows, latestReviews map[string]model.ArtifactReview) error {
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("load latest reviews: %w", err)
-	}
-	for rows.Next() {
-		review, err := docs.ScanReview(rows)
-		if err != nil {
-			return err
-		}
-		latestReviews[review.ArtifactID] = review
-	}
-	return rows.Err()
-}
-
-func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalRequest) error {
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("load open approval asks: %w", err)
-	}
-	for rows.Next() {
-		artifactID, request, err := scanOpenApprovalRequest(rows)
-		if err != nil {
-			return err
-		}
-		requests[artifactID] = request
-	}
-	return rows.Err()
-}
-
-func scanOpenApprovalRequest(row pgx.Row) (string, openApprovalRequest, error) {
-	var id, artifactID, waitingOn string
-	var author, documents []byte
-	if err := row.Scan(&id, &author, &artifactID, &documents, &waitingOn); err != nil {
-		return "", openApprovalRequest{}, err
-	}
-	var actor model.Actor
-	if err := json.Unmarshal(author, &actor); err != nil {
-		return "", openApprovalRequest{}, fmt.Errorf("decode approval ask author: %w", err)
-	}
-	request := openApprovalRequest{id: id, author: actor, waitingOn: waitingOn, documentsUnknown: documents == nil}
-	var named []model.AskApprovalDocument
-	if documents != nil {
-		if err := json.Unmarshal(documents, &named); err != nil {
-			return "", openApprovalRequest{}, fmt.Errorf("decode approval ask documents: %w", err)
-		}
-	}
-	if len(named) > 1 {
-		request.documents = named
-	}
-	return artifactID, request, nil
-}
-
-type approvalFacts struct {
-	reviews  map[string]model.ArtifactReview
-	requests map[string]openApprovalRequest
-}
-
-func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *model.ArtifactApproval {
-	approval := &model.ArtifactApproval{State: "draft", LatestVersion: latest}
-	if review, ok := facts.reviews[id]; ok {
-		version := review.Version
-		at := review.CreatedAt.UTC().Format(time.RFC3339Nano)
-		actor := review.Actor
-		approval.Version = &version
-		approval.By = &actor
-		approval.At = &at
-		approval.Seq = review.EventSeq
-		approval.Reason = review.Reason
-		approval.AskID = review.AskID
-		approval.Kind = review.Kind
-		approval.CarriesVersion = review.CarriesVersion
-		approval.ContentSHA256 = review.ContentSHA256
-		approval.ContentSHA256Source = review.ContentSHA256Source
-		switch {
-		case review.State == "changes_requested":
-			approval.State = "changes_requested"
-		case review.Version == latest && !retired:
-			approval.State = "approved"
-		default:
-			approval.State = "stale"
-		}
-	}
-	if request, ok := facts.requests[id]; ok && (approval.State != "approved" || approval.Kind == docs.ReviewKindParentOwner) {
-		author := request.author
-		askID := request.id
-		approval.State = "awaiting"
-		approval.RequestedBy = &author
-		approval.AskID = &askID
-		approval.WaitingOn = request.waitingOn
-		approval.Documents = request.documents
-		approval.DocumentsUnknown = request.documentsUnknown
-	}
-	return approval
 }
 
 func newestListedVersion(artifact *model.Artifact) int {
@@ -224,30 +121,16 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 	if len(ids) == 0 {
 		return func() {}
 	}
-	facts := queueApprovalFacts(ctx, b, ids, latestReviewsStatement, openApprovalAsksStatement, openApprovalAsksAtCutStatement)
+	facts := workflowstore.QueueApprovalFacts(ctx, b, ids, latestReviewsStatement, openApprovalAsksStatement, openApprovalAsksAtCutStatement)
 	return func() {
 		for _, artifact := range artifacts {
 			if artifact.Kind != "doc" {
 				continue
 			}
 			latest := newest(artifact)
-			artifact.Approval = applyApprovals(artifact.ID, latest, artifact.Retired, facts)
+			artifact.Approval = workflowstore.ApplyApprovals(artifact.ID, latest, artifact.Retired, facts)
 		}
 	}
-}
-
-func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, reviews, requests, requestsAtCut string) approvalFacts {
-	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
-	b.Queue(reviews, keys).Query(func(rows pgx.Rows) error {
-		return scanLatestReviews(rows, facts.reviews)
-	})
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		requests = requestsAtCut
-	}
-	b.Queue(requests, keys).Query(func(rows pgx.Rows) error {
-		return scanOpenApprovalRequests(rows, facts.requests)
-	})
-	return facts
 }
 
 func reviewFromAnswer(selected []string, text *string) (string, *string, error) {

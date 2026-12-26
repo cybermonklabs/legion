@@ -106,8 +106,6 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	r.h.Exec(`insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		select 'ACME-' || n, 'ACME', n, 'ACME-' || n, 'todo', 2, '{"kind":"system","id":"merge-window-test"}', lpad(n::text, 4, '0')
 		from generate_series(1, $1::int) n`, open)
-	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
-		select 'ACME-' || n, now(), true, true from generate_series(1, $1::int) n`, open)
 	began := time.Now()
 	for n := 1; n <= open; n++ {
 		head := fmt.Sprintf("%040x", n)
