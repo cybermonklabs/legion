@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 ISOLATED = {
     "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+    "store_migration_source_census_test": "TestNoGoSourceNamesTheMigrationFile",
 }
 
 go_library(
@@ -170,6 +171,10 @@ go_test(
             "-test.run",
             anchored([test]),
         ],
+        data = [
+            "//packages/envoy:go_import_tree",
+            "//packages/envoy:go_tree",
+        ] if name == "store_migration_source_census_test" else None,
         deadline = 120,
         shared = True,
         tags = ["cpu:3"],
