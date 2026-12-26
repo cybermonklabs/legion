@@ -1,6 +1,6 @@
 """Build the earlier Dispatch server, CLI and daemon reader from the same release."""
 
-load("//packages/envoy/scripts:defs.bzl", "DispatchReleaseSourceInfo")
+load("//packages/envoy/scripts:defs.bzl", "DISPATCH_RELEASE_RECIPE", "DispatchReleaseSourceInfo")
 
 _BUILD = """
 set -euo pipefail
@@ -47,6 +47,7 @@ _readers = rule(
     attrs = {
         "release": attr.label(providers = [DispatchReleaseSourceInfo]),
         "overlay": attr.label(allow_single_file = True),
+        "_recipe": attr.label(default = DISPATCH_RELEASE_RECIPE),
     },
     toolchains = ["@rules_go//go:toolchain"],
 )

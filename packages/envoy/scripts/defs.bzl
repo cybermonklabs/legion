@@ -183,6 +183,9 @@ def _inner_data(inner):
 def _is_commit(text):
     return len(text) == 40 and all([c in "0123456789abcdef" for c in text.elems()])
 
+# Bazel-diff does not follow these edges from rules in generated repositories.
+DISPATCH_RELEASE_RECIPE = Label("//packages/envoy/scripts:dispatch_release_recipe")
+
 DispatchReleaseSourceInfo = provider(
     doc = "The pinned release inputs for an offline build.",
     fields = {"archive": "The commit's source.tar.", "commit": "The full sha.", "files": "The archive, frozen install and Go proxy files.", "install": "The commit's node_modules.tar."},
@@ -204,6 +207,18 @@ dispatch_release_inputs = rule(
         "proxy": attr.label_list(allow_files = True, mandatory = True),
     },
     doc = "The files fetched by a Dispatch release source repository.",
+)
+
+def _dispatch_release_archive_impl(ctx):
+    return [DefaultInfo(files = depset([ctx.file.archive]))]
+
+dispatch_release_archive = rule(
+    implementation = _dispatch_release_archive_impl,
+    attrs = {
+        "archive": attr.label(allow_single_file = True, mandatory = True),
+        "_recipe": attr.label(default = DISPATCH_RELEASE_RECIPE),
+    },
+    doc = "One prepared archive, with its repository setup inputs visible to target selection.",
 )
 
 _RELEASE_COMMAND = """
@@ -266,6 +281,7 @@ dispatch_release_build = rule(
         "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
         "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_recipe": attr.label(default = DISPATCH_RELEASE_RECIPE),
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",

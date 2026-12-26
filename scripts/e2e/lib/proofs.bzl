@@ -29,6 +29,7 @@ and tmux, so it too builds nothing and reaches no network.
 """
 
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_release_archive")
 load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
@@ -239,8 +240,16 @@ def live_proofs():
         services = ["postgres"],
         tools = ["jq", "postgresql", "tmux"],
     )
-    owner_archive = "@dispatch_owner_source//:source.tar"
-    owner_install = "@dispatch_owner_source//:node_modules.tar"
+    dispatch_release_archive(
+        name = "owner_source_archive",
+        archive = "@dispatch_owner_source//:source.tar",
+    )
+    dispatch_release_archive(
+        name = "owner_node_modules_archive",
+        archive = "@dispatch_owner_source//:node_modules.tar",
+    )
+    owner_archive = ":owner_source_archive"
+    owner_install = ":owner_node_modules_archive"
     daemon_proof_test(
         script = "owner-steps-client.sh",
         size = "medium",

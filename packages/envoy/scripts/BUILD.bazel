@@ -1,5 +1,6 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel:dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
@@ -608,6 +609,12 @@ exports_files(
 exports_files(
     ["dispatch-build-pins.txt"],
     visibility = ["//:__pkg__"],
+)
+
+filegroup(
+    name = "dispatch_release_recipe",
+    srcs = DISPATCH_RELEASE_RECIPE_FILES.values(),
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
