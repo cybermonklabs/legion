@@ -548,7 +548,7 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 	releaseForWait := func(t *testing.T, key string) func(context.Context, pgx.Tx) {
 		return func(ctx context.Context, tx pgx.Tx) {
 			t.Helper()
-			if err := r.records.ReleaseSlotForWait(ctx, tx, key, admitted.Add(time.Hour)); err != nil {
+			if err := r.records.ReleaseSlotForWait(ctx, tx, key, admitted.Add(time.Hour), record.TakenLinkWait); err != nil {
 				t.Fatalf("release the slot of %s for its wait: %v", key, err)
 			}
 		}
