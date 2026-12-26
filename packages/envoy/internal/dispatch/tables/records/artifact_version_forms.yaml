@@ -1,0 +1,8 @@
+table: artifact_version_forms
+owner: documents
+class: projection
+lifecycle: lasting
+as_of: cut-read
+triggers: []
+functions: []
+written_by: []

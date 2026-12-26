@@ -1,0 +1,18 @@
+table: server_build_announcements
+owner: platform
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: server_build_announcements_notify
+    function: server_build_announcements_notify
+    owner: platform
+    notifies:
+      - dispatch_build_announced
+functions:
+  - server_build_announcements_notify
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Measure the size and row count of the build announcement table.
+written_by: []

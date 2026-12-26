@@ -1,0 +1,62 @@
+table: events
+owner: platform
+class: log
+lifecycle: lasting
+as_of: shadowed
+triggers:
+  - name: events_issue_sessions_deleted
+    function: events_issue_sessions_deleted
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_issue_sessions_inserted
+    function: events_issue_sessions_inserted
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_issue_sessions_truncated
+    function: events_issue_sessions_truncated
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_issue_sessions_updated
+    function: events_issue_sessions_updated
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_notify
+    function: events_notify
+    owner: platform
+    notifies:
+      - dispatch_events
+  - name: events_session_title
+    function: events_session_title
+    owner: agents
+    writes:
+      - session_titles
+  - name: merge_window_event_rows
+    function: merge_window_event_rows
+    owner: deploys
+    writes:
+      - merge_window_dispatch_changes
+functions:
+  - events_issue_sessions_deleted
+  - events_issue_sessions_inserted
+  - events_issue_sessions_truncated
+  - events_issue_sessions_updated
+  - events_notify
+  - events_session_title
+  - merge_window_dispatch_rows
+  - merge_window_event_rows
+  - priority_members_lock
+  - priority_members_lock_shared
+  - recompute_issue_session
+readers:
+  - package: packages/envoy/internal/dispatch/deliveryaudit
+    reason: >-
+      Read publication outcomes and reconstruct routing, claim, and follower changes at delivery time.
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Find the events behind graph rows, the sessions and roles the log names, and the event rates
+      used for sizing.
+written_by: []

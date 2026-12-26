@@ -1,0 +1,8 @@
+table: merge_window_readiness_check_runs
+owner: deploys
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

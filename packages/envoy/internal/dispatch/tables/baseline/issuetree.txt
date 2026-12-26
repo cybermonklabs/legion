@@ -1,0 +1,16 @@
+dynamic func StoreSource.Children sites=1 writes=
+dynamic func StoreSource.Documents sites=1 writes=
+dynamic func StoreSource.LoadCommentWindow sites=1 writes=
+dynamic func StoreSource.Plan sites=3 writes=
+dynamic func StoreSource.ResolveBranch sites=1 writes=
+dynamic func StoreSource.counts sites=1 writes=
+dynamic func StoreSource.planDocuments sites=1 writes=
+import package . sites=1 writes=
+place func StoreSource.Children sites=1 writes=
+place func StoreSource.Documents sites=1 writes=
+place func StoreSource.LoadCommentWindow sites=1 writes=
+place func StoreSource.Plan sites=3 writes=
+place func StoreSource.PlanWords sites=1 writes=
+place func StoreSource.ResolveBranch sites=1 writes=
+place func StoreSource.counts sites=1 writes=
+place func StoreSource.planDocuments sites=1 writes=

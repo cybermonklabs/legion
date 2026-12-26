@@ -1,0 +1,60 @@
+table: message_block_refs
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: backlink_mark_message_block_refs_delete
+    function: backlink_mark_message_block_refs
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_message_block_refs_insert
+    function: backlink_mark_message_block_refs
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_message_block_refs_truncate
+    function: backlink_mark_truncate
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_message_block_refs_update
+    function: backlink_mark_message_block_refs
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: message_block_refs_decisions_forms_owed_insert
+    function: refs_decisions_forms_owe_inserted_message_block_refs
+    owner: graph
+    writes:
+      - refs_decisions_forms_owed
+  - name: message_block_refs_refs_forms_owed_delete
+    function: refs_forms_owe_deleted_message_block_refs
+    owner: graph
+    writes:
+      - refs_forms_owed
+functions:
+  - backlink_ask_of_part
+  - backlink_mark_links
+  - backlink_mark_message_block_refs
+  - backlink_mark_pending
+  - backlink_mark_truncate
+  - refs_decisions_forms_owe_inserted_message_block_refs
+  - refs_forms_owe_deleted_message_block_refs
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count link assertions and retractions from message blocks for graph sizing.
+written_by: []

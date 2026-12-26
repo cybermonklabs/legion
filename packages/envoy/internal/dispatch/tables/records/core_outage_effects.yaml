@@ -1,0 +1,8 @@
+table: core_outage_effects
+owner: legion
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

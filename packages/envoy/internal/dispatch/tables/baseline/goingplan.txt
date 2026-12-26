@@ -1,0 +1,9 @@
+import package . sites=3 writes=
+place func KeepLanding sites=3 writes=going_plan_landings,going_plan_rows,going_plans
+place func KeepPlan sites=2 writes=
+place func KeepReversal sites=1 writes=going_plan_landings
+place func Landings sites=1 writes=
+place func UndoOf sites=1 writes=
+place func UpdateReview sites=2 writes=going_plan_rows,going_plans
+place func insertPlan sites=2 writes=going_plan_rows,going_plans
+place func readGoingPlan sites=1 writes=

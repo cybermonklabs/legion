@@ -1,0 +1,9 @@
+owner: projects
+functions:
+  - projects_owner_from_default
+  - projects_owner_kept
+  - projects_session_projects_swept
+  - record_project_made_private
+  - session_clause_visible
+  - session_content_visible
+  - sync_route_roster_session_projects

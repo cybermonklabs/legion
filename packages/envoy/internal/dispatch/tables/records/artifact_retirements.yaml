@@ -1,0 +1,8 @@
+table: artifact_retirements
+owner: documents
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []
+written_by: []

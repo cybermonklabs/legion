@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Dispatch's table records cover every non-partition table in its migrated schema. The catalog
+  check validates each table's module, lifecycle, past-time treatment and generated trigger and
+  function effects, and each schema function, view, free sequence and type has one owner.
+  Generate a missing record with `go run ./internal/dispatch/tables/cmd/tables -new -migrate -dsn
+  "$DISPATCH_TEST_DATABASE_URL"` from packages/envoy, then fill its owner and hand-written fields.
+  A small CI test refuses new SQL outside its owner's stores, unreadable SQL calls and writes to
+  another owner's table. Existing sites stay on an exact list that only shrinks, with a cutoff
+  for pull requests already open when the rule starts. Added migrations run as their owner's
+  PostgreSQL role, including deferred SQL paths. Cascading drops are refused; cascading
+  foreign-key actions remain allowed. A contraction names a released schema contract and
+  must pass static checks of the previous release's and base's SQL, including ON CONFLICT
+  assignment targets and whole-row reads, plus a previous-release boot, read and write test.
+time: 2026-12-25T16:55:00Z
+custom:
+  Issue: INFRA-7373

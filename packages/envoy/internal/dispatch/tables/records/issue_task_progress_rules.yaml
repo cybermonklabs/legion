@@ -1,0 +1,8 @@
+table: issue_task_progress_rules
+owner: documents
+class: projection
+lifecycle: lasting
+as_of: machinery
+triggers: []
+functions: []
+written_by: []

@@ -1,0 +1,24 @@
+table: search_items
+owner: search
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: search_items_bm25_terms_insert
+    function: search_items_bm25_terms_write
+    owner: search
+    writes:
+      - search_items_bm25_terms
+  - name: search_items_bm25_terms_update
+    function: search_items_bm25_terms_write
+    owner: search
+    writes:
+      - search_items_bm25_terms
+functions:
+  - search_items_bm25_config
+  - search_items_bm25_fieldnorm
+  - search_items_bm25_fingerprint
+  - search_items_bm25_min_bytes
+  - search_items_bm25_terms_of
+  - search_items_bm25_terms_write
+written_by: []

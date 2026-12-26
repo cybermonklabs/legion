@@ -1,0 +1,12 @@
+table: graph_backfill_horizon
+owner: graph
+class: cursor
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Measure the size and row count of the backfill horizon table.
+written_by: []

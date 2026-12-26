@@ -2295,7 +2295,10 @@ first-rollout build and the step rows against the pinned rollback floor. It,
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
-`PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
+`PREVIOUS_RELEASE_COMMIT`.
+When that commit differs from the checked-in pin, `TWO_BUILDS_PREVIOUS_TAG=legion-envoy-v<major>.<minor>.<patch>`
+gives its release tag; without it, `//packages/envoy:edited_migrations` refuses each added contraction.
+Bazel fetches that release in the repository phase, before the offline build.
 
 ## capture-stored-formats.sh
 

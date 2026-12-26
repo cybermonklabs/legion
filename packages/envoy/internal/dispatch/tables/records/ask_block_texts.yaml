@@ -1,0 +1,8 @@
+table: ask_block_texts
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: cut-read
+triggers: []
+functions: []
+written_by: []

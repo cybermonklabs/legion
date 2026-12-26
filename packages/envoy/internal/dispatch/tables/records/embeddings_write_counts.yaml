@@ -1,0 +1,9 @@
+table: embeddings_write_counts
+owner: search
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - embeddings_write_counts_append

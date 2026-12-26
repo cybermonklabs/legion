@@ -17,9 +17,8 @@ source .github/scripts/ci-tools.sh
 ci_tools_fetch "$bazel_row" "$work/bazel"
 chmod +x "$work/bazel"
 bazel=("$work/bazel" "--output_base=$work/bazel-output")
-# Publishing must use source assembly even when the archive consumer has a matching pin.
 flags=(--config=ci --remote_cache= "--repository_cache=$work/downloads" "--repo_contents_cache=$work/contents"
-  --repo_env=LEGION_BUILD_DISPATCH_CI_INPUTS=1 --repo_env=TWO_BUILDS_PREVIOUS=)
+  --repo_env=LEGION_BUILD_DISPATCH_CI_INPUTS=1 --repo_env=TWO_BUILDS_PREVIOUS= --repo_env=TWO_BUILDS_PREVIOUS_TAG=)
 
 rows=$(python3 .github/scripts/dispatch-ci-input-inventory.py rows)
 names=()
@@ -30,7 +29,6 @@ while IFS=$'\t' read -r name commit variant; do
   variants[$name]=$variant
 done <<< "$rows"
 
-# Limit concurrent source assembly, not the cold-fetch benchmark or Bazel's timeout.
 for ((index=0; index<${#names[@]}; index+=2)); do
   pair=("${names[@]:index:2}")
   repos=()

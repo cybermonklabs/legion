@@ -1,0 +1,10 @@
+table: owner_lock_legacy_mark
+owner: platform
+class: machinery
+lifecycle: one-time
+retire: >-
+  No build older than the owner lock's legacy window runs.
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

@@ -1,0 +1,8 @@
+table: access_group_members
+owner: projects
+class: entity
+lifecycle: lasting
+as_of: cut-read
+triggers: []
+functions: []
+written_by: []

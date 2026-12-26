@@ -1,0 +1,187 @@
+table: issues
+owner: issues
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers:
+  - name: check_states_owe_issue_tree
+    function: check_states_owe_issue_tree
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: check_states_owe_reparented_approval
+    function: check_states_owe_reparented_approval
+    owner: checks
+    writes:
+      - check_state_serials
+    notifies:
+      - dispatch_check_states_owed
+  - name: delivery_rank_issue_revision
+    function: delivery_rank_issue_revision
+    owner: issues
+    writes:
+      - delivery_rank_issue_revisions
+  - name: issues_embeddings_enqueue
+    function: embeddings_enqueue_issue
+    owner: search
+    writes:
+      - embeddings
+    notifies:
+      - dispatch_embeddings
+  - name: issues_issue_resolved_insert
+    function: issues_issue_resolved
+    owner: issues
+    writes:
+      - issue_resolved
+  - name: issues_issue_resolved_insert_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
+  - name: issues_issue_resolved_update
+    function: issues_issue_resolved
+    owner: issues
+    writes:
+      - issue_resolved
+  - name: issues_issue_resolved_update_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
+  - name: issues_open_notify
+    function: issues_open_notify
+    owner: issues
+    notifies:
+      - dispatch_issue_open_changed
+  - name: issues_priority_members_delete
+    function: issues_priority_members_delete
+    owner: graph
+    writes:
+      - priority_members
+  - name: issues_priority_members_fields
+    function: issues_priority_members_fields
+    owner: graph
+    writes:
+      - priority_members
+  - name: issues_priority_members_insert
+    function: issues_priority_members_recompute
+    owner: graph
+    writes:
+      - priority_members
+  - name: issues_priority_members_insert_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
+  - name: issues_priority_members_pair
+    function: issues_priority_members_pair
+    owner: graph
+    writes:
+      - priority_members
+  - name: issues_priority_members_parent
+    function: issues_priority_members_recompute
+    owner: graph
+    writes:
+      - priority_members
+  - name: issues_priority_members_parent_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
+  - name: issues_priority_members_rank
+    function: issues_priority_members_rank
+    owner: graph
+    writes:
+      - priority_members
+  - name: issues_search
+    function: issues_search
+    owner: issues
+  - name: issues_search_items_queue
+    function: issues_search_items_queue
+    owner: search
+    writes:
+      - search_items_queue
+  - name: issues_search_term_queue
+    function: issues_search_term_queue
+    owner: search
+    writes:
+      - search_term_queue
+  - name: meaning_vectors_issue_changed
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_issue_deleted
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_issue_insert
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: search_coverage_issues_rows
+    function: search_coverage_issues_refresh
+    owner: search
+    writes:
+      - search_coverage_issues
+  - name: search_coverage_issues_truncate
+    function: search_coverage_truncated
+    owner: search
+    writes:
+      - search_coverage_counts
+      - search_coverage_deltas
+      - search_coverage_issues
+  - name: task_progress_owe_issues
+    function: task_progress_owe
+    owner: documents
+    writes:
+      - task_progress_owed
+    notifies:
+      - dispatch_task_progress_owed
+functions:
+  - check_states_owe
+  - check_states_owe_issue_tree
+  - check_states_owe_reparented_approval
+  - delivery_rank_advance_issue
+  - delivery_rank_issue_revision
+  - embeddings_enqueue
+  - embeddings_enqueue_issue
+  - embeddings_owner_project_key
+  - issue_embedding_spec
+  - issue_embedding_text
+  - issue_resolved_recompute
+  - issue_search_vector
+  - issues_issue_resolved
+  - issues_open_notify
+  - issues_priority_members_delete
+  - issues_priority_members_fields
+  - issues_priority_members_pair
+  - issues_priority_members_rank
+  - issues_priority_members_recompute
+  - issues_search
+  - issues_search_items_queue
+  - issues_search_term_queue
+  - meaning_vectors_owner_changed
+  - meaning_vectors_queue_owner_if_source
+  - meaning_vectors_sync_owner
+  - priority_members_lock
+  - priority_members_lock_shared
+  - priority_members_mark_exclusive
+  - priority_members_recompute
+  - priority_members_trigger_lock
+  - search_coverage_issue_inputs
+  - search_coverage_issue_refresh
+  - search_coverage_issues_refresh
+  - search_coverage_truncated
+  - search_document_text
+  - search_text
+  - search_vector
+  - task_progress_owe
+  - title_lexemes
+readers:
+  - package: packages/envoy/internal/dispatch/deliveryaudit
+    reason: >-
+      Find an audited comment’s issue and read its route and claim when the event history does not
+      supply them.
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Compare issue node scope with the issue rows, resolve route roles and owners, and count issue
+      graph writes.
+written_by:
+  - artifact_versions_issues_search

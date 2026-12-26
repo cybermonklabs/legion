@@ -1,0 +1,15 @@
+owner: issues
+functions:
+  - artifact_versions_issues_search
+  - delivery_rank_advance_issue
+  - delivery_rank_advance_project
+  - delivery_rank_issue_revision
+  - delivery_rank_link_revision
+  - delivery_rank_setting_revision
+  - delivery_rank_visibility_revision
+  - issue_components_issue_resolved
+  - issue_resolved_recompute
+  - issue_search_vector
+  - issues_issue_resolved
+  - issues_open_notify
+  - issues_search

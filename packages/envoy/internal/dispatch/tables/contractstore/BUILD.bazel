@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "contractstore",
+    srcs = [
+        "report.go",
+        "schema.go",
+        "uses.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/contractstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/dispatch/tables/catalogstore",
+        "//packages/envoy/internal/dispatch/tables/sqltree",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_test(
+    name = "contractstore_test",
+    size = "small",  # keep
+    srcs = [
+        "report_test.go",
+        "schema_test.go",
+        "uses_test.go",
+    ],
+    embed = [":contractstore"],
+)

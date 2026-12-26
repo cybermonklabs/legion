@@ -1,0 +1,20 @@
+table: artifact_deletions
+owner: documents
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers:
+  - name: artifact_deletions_question_revisions_changed
+    function: artifact_deletions_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+  - name: artifact_deletions_question_revisions_written
+    function: artifact_deletions_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+functions:
+  - artifact_deletions_question_revisions
+  - question_document_bump
+written_by: []

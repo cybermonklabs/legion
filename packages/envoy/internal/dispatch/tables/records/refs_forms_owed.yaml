@@ -1,0 +1,42 @@
+table: refs_forms_owed
+owner: graph
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: refs_forms_owed_decisions_relay
+    function: refs_decisions_forms_relay
+    owner: graph
+    writes:
+      - refs_decisions_forms_owed
+  - name: refs_forms_owed_one_source_relay
+    function: refs_one_source_relay
+    owner: graph
+    writes:
+      - refs_one_source_owed
+  - name: refs_forms_owed_result_relay
+    function: refs_result_forms_relay
+    owner: graph
+    writes:
+      - refs_result_forms_owed
+  - name: refs_forms_owed_store_relay
+    function: refs_store_forms_relay
+    owner: graph
+    writes:
+      - refs_store_forms_owed
+functions:
+  - refs_decisions_forms_relay
+  - refs_one_source_relay
+  - refs_result_forms_relay
+  - refs_store_forms_relay
+written_by:
+  - document_blocks_owe_asks_added
+  - document_blocks_owe_asks_gone
+  - document_blocks_owe_asks_moved
+  - refs_forms_owe
+  - refs_forms_owe_deleted
+  - refs_forms_owe_deleted_ask_block_refs
+  - refs_forms_owe_deleted_block_refs
+  - refs_forms_owe_deleted_comment_block_refs
+  - refs_forms_owe_deleted_message_block_refs
+  - refs_forms_owe_version

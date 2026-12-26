@@ -141,10 +141,12 @@ jobs:
           fi
           kind=merged-range
           registry_mode=merged-range
+          pull_requests=$(python3 .github/scripts/ci-pull-requests.py "$base" "$head" "")
           printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
             printf 'LEGION_BASE_KIND=%s\n' "$kind"
+            printf 'LEGION_PULL_REQUESTS=%s\n' "$pull_requests"
             printf 'REGISTRY_MODE=%s\n' "$registry_mode"
             printf 'REGISTRY_BASE_SHA=%s\n' "$base"
             printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
@@ -425,6 +427,7 @@ jobs:
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
             "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+            "--repo_env=LEGION_PULL_REQUESTS=$LEGION_PULL_REQUESTS"
             "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
             "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
             "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"

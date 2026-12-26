@@ -1,0 +1,8 @@
+table: commit_holds
+owner: deploys
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

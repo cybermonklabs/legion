@@ -1,0 +1,69 @@
+table: graph_tuples
+owner: graph
+class: log
+lifecycle: lasting
+as_of: shadowed
+triggers:
+  - name: backlink_mark_graph_tuples_delete
+    function: backlink_mark_graph_tuples
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_graph_tuples_insert
+    function: backlink_mark_graph_tuples
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_graph_tuples_truncate
+    function: backlink_mark_truncate
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_graph_tuples_update
+    function: backlink_mark_graph_tuples
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: graph_tuples_question_revisions_changed
+    function: graph_tuples_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+  - name: graph_tuples_question_revisions_deleted
+    function: graph_tuples_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+  - name: graph_tuples_question_revisions_inserted
+    function: graph_tuples_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+functions:
+  - backlink_ask_of_part
+  - backlink_mark_graph_tuples
+  - backlink_mark_links
+  - backlink_mark_pending
+  - backlink_mark_truncate
+  - graph_tuples_question_revisions
+  - question_document_bump
+readers:
+  - package: packages/envoy/internal/dispatch/deliveryaudit
+    reason: >-
+      Read the facts of an ask thread that is already represented in the graph.
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Compare graph links with the source rows, find historical answerers, and measure the existing
+      tuple store for sizing.
+written_by: []

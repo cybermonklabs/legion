@@ -1,0 +1,11 @@
+table: session_projects_filled
+owner: projects
+class: backfill
+lifecycle: one-time
+retire: >-
+  The session project backfill has written its marker in every database, and no running or
+  rollback build needs the marker.
+as_of: machinery
+triggers: []
+functions: []
+written_by: []

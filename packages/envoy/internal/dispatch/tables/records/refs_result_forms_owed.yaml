@@ -1,0 +1,14 @@
+table: refs_result_forms_owed
+owner: graph
+class: queue
+lifecycle: one-time
+retire: >-
+  Kept for one release (result-forms-ref-repair, packages/dispatch/e2e/acceptance/root-deletes.txt):
+  once no build that cannot index `dispatch://result/<uuid>` can serve or be used for rollback,
+  and this queue is empty, the root's own pull request drops the table with its relay trigger and
+  its drain.
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - refs_result_forms_relay

@@ -1,0 +1,15 @@
+dynamic func List sites=3 writes=
+dynamic func readTouched sites=1 writes=
+dynamic func renderTouched sites=2 writes=
+import package . sites=2 writes=
+place decl cursorCheckQuery sites=1 writes=
+place decl destinationColumns sites=1 writes=
+place decl legacyShellOutcome sites=1 writes=
+place decl positionQuery sites=1 writes=
+place func List sites=3 writes=
+place func PositionAt sites=1 writes=
+place func checkCursor sites=1 writes=
+place func itemSources sites=2 writes=
+place func reachStatement sites=1 writes=
+place func readTouched sites=1 writes=
+place func renderTouched sites=4 writes=

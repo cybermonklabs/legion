@@ -1,0 +1,5 @@
+import package . sites=1 writes=
+place decl ReadStatement sites=1 writes=
+place decl storeTreesQuery sites=1 writes=text_trees
+place func Table.ReadKeys sites=1 writes=
+place func Table.storeTrees sites=1 writes=text_trees

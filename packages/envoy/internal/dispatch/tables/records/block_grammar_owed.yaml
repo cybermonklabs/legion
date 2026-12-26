@@ -1,0 +1,9 @@
+table: block_grammar_owed
+owner: graph
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - block_grammar_owe

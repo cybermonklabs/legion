@@ -1,0 +1,8 @@
+table: post_body_history
+owner: posts
+class: log
+lifecycle: lasting
+as_of: cut-read
+triggers: []
+functions: []
+written_by: []

@@ -1,0 +1,48 @@
+table: ask_blocks
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: cut-read
+triggers:
+  - name: backlink_mark_ask_blocks_delete
+    function: backlink_mark_ask_blocks
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_ask_blocks_insert
+    function: backlink_mark_ask_blocks
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_ask_blocks_truncate
+    function: backlink_mark_truncate
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_ask_blocks_update
+    function: backlink_mark_ask_blocks
+    owner: graph
+    writes:
+      - backlink_marks
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+functions:
+  - backlink_ask_of_part
+  - backlink_mark_ask_blocks
+  - backlink_mark_links
+  - backlink_mark_pending
+  - backlink_mark_truncate
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count ask parts created or removed for graph sizing.
+written_by: []

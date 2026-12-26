@@ -1,0 +1,13 @@
+table: issue_sessions
+owner: legion
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - events_issue_sessions_deleted
+  - events_issue_sessions_inserted
+  - events_issue_sessions_truncated
+  - events_issue_sessions_updated
+  - recompute_issue_session

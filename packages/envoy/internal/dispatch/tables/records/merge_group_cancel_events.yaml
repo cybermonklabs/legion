@@ -1,0 +1,8 @@
+table: merge_group_cancel_events
+owner: deploys
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

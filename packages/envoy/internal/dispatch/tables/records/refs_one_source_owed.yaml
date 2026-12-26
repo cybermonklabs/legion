@@ -1,0 +1,9 @@
+table: refs_one_source_owed
+owner: graph
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - refs_one_source_relay

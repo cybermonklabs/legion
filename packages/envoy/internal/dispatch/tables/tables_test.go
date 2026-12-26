@@ -1,6 +1,7 @@
 package tables
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -122,5 +123,25 @@ func TestEachLintMarkerHoldsItsPattern(t *testing.T) {
 				t.Errorf("ReadLintPackages = %v, %v, want an error that names %s/going", got, err, dir)
 			}
 		})
+	}
+}
+
+func TestEachModuleHoldsTheStoresOfTheFilesItClaims(t *testing.T) {
+	repo := moduleFixture()
+	putNote(repo, "dispatch-alpha", "dispatch-server", "code")
+	putNote(repo, "dispatch-beta", "dispatch-server", "code/deep", "code/cistore/read.go")
+	for _, name := range []string{"code/deep/main.go", "code/graphstore/io.go", "code/cistore/read.go", "code/cistore/write.go"} {
+		repo[name] = &fstest.MapFile{}
+	}
+	empty := fstest.MapFS{".": {Mode: os.ModeDir}}
+	set, err := LoadFS(repo, empty, empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"code/cistore", "code/graphstore"}; !slices.Equal(set.StorePackages("alpha"), want) {
+		t.Errorf("alpha store packages: got %v, want %v", set.StorePackages("alpha"), want)
+	}
+	if want := []string{"code/cistore"}; !slices.Equal(set.StorePackages("beta"), want) {
+		t.Errorf("beta store packages: got %v, want %v", set.StorePackages("beta"), want)
 	}
 }

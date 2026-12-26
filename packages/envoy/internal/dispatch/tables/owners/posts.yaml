@@ -1,0 +1,21 @@
+owner: posts
+functions:
+  - artifacts_scope_marks
+  - asks_scope_marks
+  - comment_list_mark
+  - comment_list_mark_below
+  - comment_list_mark_document
+  - comment_list_mark_scope
+  - comment_list_marks_guard
+  - comment_quoted_item
+  - comment_side_table_watermark
+  - comment_watermark_bump
+  - comment_watermarks_guard
+  - comments_scope_marks
+  - comments_search
+  - comments_watermark
+  - comments_written_version
+  - delivery_intents_notify
+  - graph_nodes_scope_marks
+  - messages_scope_marks
+  - messages_search

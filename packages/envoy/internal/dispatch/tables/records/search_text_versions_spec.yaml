@@ -1,0 +1,8 @@
+table: search_text_versions_spec
+owner: search
+class: projection
+lifecycle: lasting
+as_of: cut-read
+triggers: []
+functions: []
+written_by: []

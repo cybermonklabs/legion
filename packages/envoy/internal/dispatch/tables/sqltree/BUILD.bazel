@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "sqltree",
+    srcs = [
+        "plpgsql.go",
+        "tree.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/sqltree",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)

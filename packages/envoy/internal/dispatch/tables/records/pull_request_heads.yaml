@@ -1,0 +1,77 @@
+table: pull_request_heads
+owner: deploys
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: check_states_owe_head_delete
+    function: check_states_owe_head
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: check_states_owe_head_insert
+    function: check_states_owe_head
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: check_states_owe_head_update
+    function: check_states_owe_head
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: pull_request_former_heads_close
+    function: pull_request_former_heads_close
+    owner: deploys
+    writes:
+      - pull_request_former_heads
+  - name: pull_request_heads_ci_record_expiry
+    function: pull_request_heads_ci_record_expiry
+    owner: deploys
+  - name: pull_request_heads_ci_version
+    function: pull_request_heads_ci_version
+    owner: deploys
+  - name: pull_request_heads_closed_at
+    function: pull_request_heads_closed_at
+    owner: deploys
+  - name: pull_request_heads_older_read
+    function: pull_request_heads_older_read
+    owner: deploys
+    writes:
+      - pull_request_reads_owed
+  - name: pull_request_heads_unread_write
+    function: pull_request_heads_unread_write
+    owner: deploys
+    writes:
+      - pull_request_reads_owed
+  - name: pull_request_moves_owe_insert
+    function: pull_request_moves_owe
+    owner: deploys
+    writes:
+      - pull_request_moves_owed
+  - name: pull_request_moves_owe_update
+    function: pull_request_moves_owe
+    owner: deploys
+    writes:
+      - pull_request_moves_owed
+functions:
+  - check_states_head_holders
+  - check_states_issue_repo
+  - check_states_link_holders
+  - check_states_owe
+  - check_states_owe_head
+  - check_states_repo_spellings
+  - pull_request_former_heads_close
+  - pull_request_heads_ci_record_expiry
+  - pull_request_heads_ci_version
+  - pull_request_heads_closed_at
+  - pull_request_heads_older_read
+  - pull_request_heads_unread_write
+  - pull_request_moves_owe
+written_by:
+  - check_states_rekey_former_heads

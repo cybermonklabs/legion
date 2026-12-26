@@ -26,6 +26,9 @@ A change_base repository holds:
   names      with names: the filename patterns, one per line;
   named      under `base`, with names: the byte-sorted, NUL-terminated paths of files anywhere
              in the base whose own names match one of the patterns (change-base.sh --name).
+  blobs      with blobs = True, byte-sorted `<oid>\\t<path>\\n` for matching files, without their bytes;
+  suffixes   when nonempty, keep only files whose own names end with one of these suffixes before
+             checking their regular-file mode.
 The :base target holds state as its file and the other outputs as runfiles. None of the outputs
 holds the commit id, so changing to a base with the same contents preserves the test key.
 
@@ -61,10 +64,12 @@ def _extract_snapshot(rctx, commit):
         fail("change_base: %s has no snapshot.json" % archive)
     expected = {
         "archive": rctx.attr.archive,
+        "blobs": rctx.attr.blobs,
         "commit": commit,
         "name": name,
         "names": rctx.attr.names,
         "paths": rctx.attr.paths,
+        "suffixes": rctx.attr.suffixes,
     }
     actual = json.decode(rctx.read(manifest, watch = "no"))
     if actual != expected:
@@ -72,6 +77,11 @@ def _extract_snapshot(rctx, commit):
     rctx.delete(manifest)
 
 def _change_base_impl(rctx):
+    if rctx.attr.blobs and rctx.attr.archive:
+        fail("change_base: blobs and archive cannot both be True")
+    for suffix in rctx.attr.suffixes:
+        if not suffix or "/" in suffix or "\n" in suffix:
+            fail("change_base: suffixes holds %r: each suffix must be nonempty and hold no / or newline" % suffix)
     for pattern in rctx.attr.names:
         if not pattern or "/" in pattern or "\n" in pattern:
             fail("change_base: names holds %r: a pattern of a file's own name holds no / and no newline" % pattern)
@@ -93,6 +103,11 @@ def _change_base_impl(rctx):
     data = ["paths"]
     if state == "base" and rctx.attr.archive:
         data.append("files.tar")
+    if state == "base" and rctx.attr.blobs:
+        data.append("blobs")
+    if rctx.attr.suffixes:
+        rctx.file("suffixes", "".join([suffix + "\n" for suffix in rctx.attr.suffixes]), executable = False)
+        data.append("suffixes")
     if rctx.attr.names:
         rctx.file("names", "".join([pattern + "\n" for pattern in rctx.attr.names]), executable = False)
         data.append("names")
@@ -104,8 +119,10 @@ change_base = repository_rule(
     implementation = _change_base_impl,
     attrs = {
         "archive": attr.bool(doc = "Hold the files as files.tar (bazel/change-base-archive.sh) in place of files/, for paths whose directories hold BUILD files."),
+        "blobs": attr.bool(doc = "Hold a sorted Git blob-OID and path listing in blobs, without fetching or materializing blob contents. Cannot combine with archive."),
         "names": attr.string_list(doc = "Patterns of a file's own name, as bash's [[ == ]] matches them, each with no / and no newline: the repository holds them in names and, under a base, named, the path of every file the base holds whose own name matches one. Empty: neither file."),
         "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
+        "suffixes": attr.string_list(doc = "When nonempty, keep only file names ending with one of these suffixes, before checking their regular-file mode."),
     },
     doc = "The bytes the change base, LEGION_BASE_SHA, holds at paths, or the no-base fact, as the target :base.",
 )

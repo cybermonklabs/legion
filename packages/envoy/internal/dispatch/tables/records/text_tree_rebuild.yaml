@@ -1,0 +1,8 @@
+table: text_tree_rebuild
+owner: documents
+class: backfill
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

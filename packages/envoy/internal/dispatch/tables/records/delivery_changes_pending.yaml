@@ -1,0 +1,12 @@
+table: delivery_changes_pending
+owner: deploys
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - delivery_change_log_pending
+  - delivery_changes_drain
+  - issue_facts_changed
+  - issue_filings_changed

@@ -1,0 +1,11 @@
+table: session_titles_backfill
+owner: agents
+class: backfill
+lifecycle: one-time
+retire: >-
+  The fill finished in production, and a release without its reads is the previous release of the
+  two-build tests. The task table-drops of dispatch://INFRA-7373 then drops the table.
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

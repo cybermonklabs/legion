@@ -1,0 +1,9 @@
+table: session_projects
+owner: projects
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - projects_session_projects_swept

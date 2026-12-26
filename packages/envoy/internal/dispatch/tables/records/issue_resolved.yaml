@@ -1,0 +1,11 @@
+table: issue_resolved
+owner: issues
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - issue_components_issue_resolved
+  - issue_resolved_recompute
+  - issues_issue_resolved

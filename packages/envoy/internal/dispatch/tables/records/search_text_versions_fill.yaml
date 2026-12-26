@@ -1,0 +1,8 @@
+table: search_text_versions_fill
+owner: search
+class: backfill
+lifecycle: lasting
+as_of: machinery
+triggers: []
+functions: []
+written_by: []

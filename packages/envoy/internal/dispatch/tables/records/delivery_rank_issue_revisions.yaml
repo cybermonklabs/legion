@@ -1,0 +1,11 @@
+table: delivery_rank_issue_revisions
+owner: issues
+class: machinery
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []
+written_by:
+  - delivery_rank_advance_issue
+  - delivery_rank_issue_revision
+  - delivery_rank_link_revision

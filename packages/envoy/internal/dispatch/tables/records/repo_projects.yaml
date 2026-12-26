@@ -1,0 +1,8 @@
+table: repo_projects
+owner: github
+class: settings
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

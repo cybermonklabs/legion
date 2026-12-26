@@ -1,7 +1,7 @@
 """Expose the compiler's export data so a source-walk test need not compile its dependencies again."""
 
-load("@rules_go//go:def.bzl", "GoArchive")
 load("@rules_go//go/private:providers.bzl", "GoStdLib")
+load(":srcs.bzl", "GoSrcsInfo")
 
 def _runfiles_path(ctx, file):
     if file.short_path.startswith("../"):
@@ -12,11 +12,14 @@ def _runfiles_path(ctx, file):
 def _go_export_data_impl(ctx):
     packages = {}
     files = []
-    for data in ctx.attr.dep[GoArchive].transitive.to_list():
-        if data.export_file == None or data.importpath in packages:
+    for dep in ctx.attr.deps:
+        if GoSrcsInfo not in dep:
             continue
-        packages[data.importpath] = _runfiles_path(ctx, data.export_file)
-        files.append(data.export_file)
+        for data in dep[GoSrcsInfo].packages.to_list():
+            if data.export_file == None or data.importpath in packages or data.export_file.root.path != ctx.bin_dir.path:
+                continue
+            packages[data.importpath] = _runfiles_path(ctx, data.export_file)
+            files.append(data.export_file)
     stdlib = ctx.attr._stdlib[GoStdLib].root_file
     manifest = ctx.actions.declare_file(ctx.label.name + ".json")
     ctx.actions.write(manifest, json.encode({
@@ -32,7 +35,10 @@ def _go_export_data_impl(ctx):
 go_export_data = rule(
     implementation = _go_export_data_impl,
     attrs = {
-        "dep": attr.label(mandatory = True, providers = [GoArchive]),
+        "deps": attr.label_list(
+            mandatory = True,
+            doc = "The go_tree_srcs of the packages read from source. One with no Go target declares none.",
+        ),
         "_stdlib": attr.label(default = "@rules_go//:stdlib", providers = [GoStdLib]),
     },
 )

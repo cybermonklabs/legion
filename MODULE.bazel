@@ -450,6 +450,36 @@ change_base(
 )
 
 change_base(
+    name = "dispatch_tables_base",
+    paths = [
+        "packages/envoy/internal/dispatch/tables/baseline/",
+        "packages/envoy/internal/dispatch/tables/owners/",
+        "packages/envoy/internal/dispatch/tables/records/",
+    ],
+)
+
+change_base(
+    name = "dispatch_contract_base",
+    archive = True,
+    paths = ["packages/envoy/"],
+    suffixes = [".go", ".sql"],
+)
+
+change_base(
+    name = "dispatch_sql_sources_base",
+    blobs = True,
+    paths = ["packages/envoy/"],
+    suffixes = [".go", ".sql"],
+)
+
+dispatch_change = use_repo_rule("//bazel:dispatch_change.bzl", "dispatch_change")
+
+dispatch_change(
+    name = "dispatch_change",
+    base_state = "@dispatch_tables_base//:state",
+)
+
+change_base(
     name = "envoy_migrations_base",
     names = ["*.up.sql"],
     paths = [

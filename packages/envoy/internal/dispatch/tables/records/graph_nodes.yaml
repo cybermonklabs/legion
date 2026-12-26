@@ -1,0 +1,100 @@
+table: graph_nodes
+owner: graph
+class: entity
+lifecycle: lasting
+as_of: cut-read
+triggers:
+  - name: backlink_mark_graph_nodes_delete
+    function: backlink_mark_graph_nodes
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_graph_nodes_insert
+    function: backlink_mark_graph_nodes
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_graph_nodes_truncate
+    function: backlink_mark_truncate
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_graph_nodes_update
+    function: backlink_mark_graph_nodes
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: graph_nodes_block_schema_removed
+    function: block_schema_changed
+    owner: graph
+    notifies:
+      - dispatch_block_schema
+  - name: graph_nodes_block_schema_written
+    function: block_schema_changed
+    owner: graph
+    notifies:
+      - dispatch_block_schema
+  - name: graph_nodes_question_revisions_changed
+    function: graph_nodes_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: graph_nodes_question_revisions_deleted
+    function: graph_nodes_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: graph_nodes_question_revisions_inserted
+    function: graph_nodes_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: graph_nodes_scope_marks_delete
+    function: graph_nodes_scope_marks
+    owner: posts
+    writes:
+      - comment_list_marks
+      - comment_watermarks
+  - name: graph_nodes_scope_marks_insert
+    function: graph_nodes_scope_marks
+    owner: posts
+    writes:
+      - comment_list_marks
+      - comment_watermarks
+  - name: graph_nodes_scope_marks_update
+    function: graph_nodes_scope_marks
+    owner: posts
+    writes:
+      - comment_list_marks
+      - comment_watermarks
+functions:
+  - backlink_mark_graph_nodes
+  - backlink_mark_pending
+  - backlink_mark_truncate
+  - block_schema_changed
+  - comment_list_mark
+  - comment_list_mark_below
+  - comment_list_mark_document
+  - comment_list_mark_scope
+  - comment_quoted_item
+  - graph_nodes_question_revisions
+  - graph_nodes_scope_marks
+  - question_document_bump
+  - question_owner_bump
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Compare graph nodes with source rows, check node scope, and measure the existing node store for
+      sizing.
+written_by: []

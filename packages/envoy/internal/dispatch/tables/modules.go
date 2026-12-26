@@ -7,6 +7,7 @@ import (
 	"math"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
@@ -20,9 +21,17 @@ const PackageDir = dispatchDir + "/tables"
 type Set struct {
 	Modules []Module
 
+	Records        map[string]Record
+	Owners         map[string]Owner
+	FunctionOwners map[string]string
+	ViewOwners     map[string]string
+	SequenceOwners map[string]string
+	TypeOwners     map[string]string
+
 	repo      fs.FS
 	claims    []claim
 	notePaths map[string][]string
+	stores    func() map[string][]string
 }
 
 type Module struct {
@@ -67,6 +76,7 @@ func readArchitectureNotes(repo fs.FS) (notes.Model, error) {
 
 func (s *Set) setModules(repo fs.FS, model notes.Model) error {
 	s.repo = repo
+	s.stores = sync.OnceValue(s.findStorePackages)
 	var problems []error
 	parents := make(map[string]string, len(model.Components))
 	modules := make(map[string]int)

@@ -1,3 +1,4 @@
+load("@dispatch_build_pins//:pins.bzl", "PINS")  # keep
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")  # keep
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")  # keep
@@ -395,6 +396,7 @@ sh_binary(
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/tables:owner_files",
         "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
@@ -408,15 +410,75 @@ with_tools_test(
         "$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
         "--base-state",
         "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
+        "--tables-base-state",
+        "$${TEST_SRCDIR}/$(rlocationpath @dispatch_tables_base//:base)",
+        "--postgres",
+        "$${PGBIN}/postgres",
     ],
     data = [
         "//:bazel_pins",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+        "@dispatch_change//:context",
+        "@dispatch_tables_base//:base",
         "@envoy_migrations_base//:base",
     ],
+    deadline = 60,
+    env = {
+        "DISPATCH_CHANGE_PULL_REQUESTS": "$(rlocationpath @dispatch_change//:context)",
+        "DISPATCH_PREVIOUS_RELEASE_TAG": PINS["PREVIOUS_RELEASE_TAG"],
+    },
     tags = ["x86_64"],
     test = ":edited_migrations_command",
-    tools = ["source_tree"],
+    tools = [
+        "postgresql_server",
+        "source_tree",
+    ],
+)
+
+# keep
+sh_binary(
+    name = "contract_migrations_command",
+    srcs = ["//bazel/sh:checkout.sh"],
+    data = [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/tables:owner_files",
+        "//packages/envoy/internal/dispatch/tables/cmd/contractcheck",
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "contract_migrations",
+    size = "small",
+    args = [
+        "$(rootpath //packages/envoy/internal/dispatch/tables/cmd/contractcheck)",
+        "--edited-migrations",
+        "$${TEST_SRCDIR}/$(rlocationpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
+        "--postgres",
+        "$${PGBIN}/postgres",
+        "--migrations-base",
+        "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
+        "--contract-base",
+        "$${TEST_SRCDIR}/$(rlocationpath @dispatch_contract_base//:base)",
+        "--pinned-source",
+        "$${TEST_SRCDIR}/$(rlocationpath @dispatch_previous_release_source//:source.tar)",
+    ],
+    data = [
+        "//:bazel_pins",
+        "//packages/envoy/internal/dispatch/tables/cmd/contractcheck",
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+        "@dispatch_contract_base//:base",
+        "@dispatch_previous_release_source//:source.tar",
+        "@envoy_migrations_base//:base",
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
+    test = ":contract_migrations_command",
+    tools = [
+        "postgresql_server",
+        "source_tree",
+    ],
 )
 
 # keep

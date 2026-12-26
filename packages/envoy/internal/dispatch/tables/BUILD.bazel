@@ -3,30 +3,56 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "tables",
     srcs = [
+        "baseline.go",
         "claims.go",
         "coverage.go",
+        "generator.go",
         "lintmarkers.go",
         "modules.go",
         "order.go",
         "packages.go",
         "places.go",
+        "tables.go",
     ],
+    embedsrcs = glob([
+        "owners/**",
+        "records/**",
+    ]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/tables",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/architecture/notes"],
+    deps = [
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# keep
+filegroup(
+    name = "owner_files",
+    srcs = glob([
+        "baseline/**",
+        "owners/**",
+        "records/**",
+    ]),
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# keep
+filegroup(
+    name = "function_baseline",
+    srcs = ["baseline/_functions.txt"],
+    visibility = ["//packages/envoy/internal/dispatch/tables/catalogstore:__pkg__"],
 )
 
 go_test(
     name = "tables_test",
     srcs = [
+        "baseline_test.go",
         "inventory_test.go",
         "order_test.go",
         "tables_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/tables/tables_test.tsv",
-    # Its tests read the module notes of the checkout (testcheckout) and run the declared go's
-    # `go tool dist list`, in the tree of the files declared here (source_tree), so they run in the
-    # sandbox and Bazel can reuse their result.
     data = [
         "//:dispatch_architecture",  # keep
         "//:go_work",  # keep

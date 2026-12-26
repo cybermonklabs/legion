@@ -1,0 +1,12 @@
+table: document_block_texts
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: cut-read
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Replay indexed versions and count new, removed, or restored blocks for graph sizing.
+written_by: []

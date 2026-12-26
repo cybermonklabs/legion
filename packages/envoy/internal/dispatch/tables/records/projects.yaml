@@ -1,0 +1,60 @@
+table: projects
+owner: projects
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers:
+  - name: check_states_owe_project
+    function: check_states_owe_project
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: check_states_owe_project_approval_requirement
+    function: check_states_owe_project_approval_requirement
+    owner: checks
+    writes:
+      - check_state_serials
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: delivery_rank_visibility_revision
+    function: delivery_rank_visibility_revision
+    owner: issues
+    writes:
+      - delivery_rank_project_revisions
+  - name: projects_made_private_reached
+    function: record_project_made_private
+    owner: projects
+    writes:
+      - session_reached_projects
+  - name: projects_owner_from_default
+    function: projects_owner_from_default
+    owner: projects
+  - name: projects_owner_kept
+    function: projects_owner_kept
+    owner: projects
+  - name: projects_question_revisions_changed
+    function: projects_question_revisions
+    owner: graph
+    writes:
+      - question_project_revisions
+  - name: projects_session_projects_swept
+    function: projects_session_projects_swept
+    owner: projects
+    writes:
+      - session_projects
+functions:
+  - check_states_owe
+  - check_states_owe_project
+  - check_states_owe_project_approval_requirement
+  - delivery_rank_advance_project
+  - delivery_rank_visibility_revision
+  - projects_owner_from_default
+  - projects_owner_kept
+  - projects_question_revisions
+  - projects_session_projects_swept
+  - question_project_bump
+  - record_project_made_private
+written_by: []

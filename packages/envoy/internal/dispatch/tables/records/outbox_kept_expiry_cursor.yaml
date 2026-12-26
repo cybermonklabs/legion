@@ -1,0 +1,8 @@
+table: outbox_kept_expiry_cursor
+owner: platform
+class: cursor
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

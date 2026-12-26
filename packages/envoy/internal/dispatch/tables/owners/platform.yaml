@@ -1,0 +1,12 @@
+owner: platform
+functions:
+  - dashboard_builds_last_live
+  - events_notify
+  - owner_lock
+  - owner_lock_fleet
+  - owner_lock_fleet_read
+  - owner_lock_legacy_arrival
+  - owner_lock_legacy_registration
+  - request_keys_wire_answer
+  - server_build_announcements_notify
+  - server_processes_membership_notify

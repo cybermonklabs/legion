@@ -1,0 +1,8 @@
+table: suggestion_outcome_cursor
+owner: search
+class: cursor
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

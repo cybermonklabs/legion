@@ -1,0 +1,9 @@
+table: search_coverage_counts
+owner: search
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - search_coverage_truncated

@@ -1,0 +1,8 @@
+table: issue_facts_cursor
+owner: legion
+class: cursor
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

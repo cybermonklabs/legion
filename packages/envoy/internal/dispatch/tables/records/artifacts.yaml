@@ -1,0 +1,126 @@
+table: artifacts
+owner: documents
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers:
+  - name: artifacts_question_revisions_changed
+    function: artifacts_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: artifacts_question_revisions_deleted
+    function: artifacts_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: artifacts_question_revisions_inserted
+    function: artifacts_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: artifacts_ref_key
+    function: artifacts_ref_key
+    owner: documents
+  - name: artifacts_scope_marks
+    function: artifacts_scope_marks
+    owner: posts
+    writes:
+      - comment_list_marks
+      - comment_watermarks
+  - name: artifacts_search_items_queue
+    function: search_items_queue_by_id
+    owner: search
+    writes:
+      - search_items_queue
+  - name: backlink_mark_artifacts_delete
+    function: backlink_mark_artifacts
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_artifacts_insert
+    function: backlink_mark_artifacts
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_artifacts_truncate
+    function: backlink_mark_truncate
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_artifacts_update
+    function: backlink_mark_artifacts
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: meaning_vectors_artifact_changed
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_artifact_deleted
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_artifact_insert
+    function: meaning_vectors_owner_changed
+    owner: search
+    writes:
+      - meaning_vectors_owner_repairs
+  - name: search_coverage_artifacts_rows
+    function: search_coverage_artifacts_refresh
+    owner: search
+    writes:
+      - search_coverage_issues
+  - name: search_coverage_artifacts_truncate
+    function: search_coverage_truncated
+    owner: search
+    writes:
+      - search_coverage_counts
+      - search_coverage_deltas
+      - search_coverage_issues
+functions:
+  - artifacts_question_revisions
+  - artifacts_ref_key
+  - artifacts_scope_marks
+  - backlink_mark_artifacts
+  - backlink_mark_pending
+  - backlink_mark_truncate
+  - comment_list_mark
+  - comment_list_mark_below
+  - comment_list_mark_document
+  - comment_list_mark_scope
+  - comment_quoted_item
+  - issue_embedding_spec
+  - issue_embedding_text
+  - meaning_vectors_owner_changed
+  - meaning_vectors_queue_owner_if_source
+  - meaning_vectors_sync_owner
+  - question_document_bump
+  - question_owner_bump
+  - search_coverage_artifacts_refresh
+  - search_coverage_issue_inputs
+  - search_coverage_issue_refresh
+  - search_coverage_truncated
+  - search_items_queue_by_id
+readers:
+  - package: packages/envoy/internal/dispatch/deliveryaudit
+    reason: >-
+      Find the document and owning issue of a comment.
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Compare document nodes and their ownership with the source rows, match anchors and owners, and
+      count document graph writes.
+written_by: []

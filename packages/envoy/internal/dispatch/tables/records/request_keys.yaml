@@ -1,0 +1,12 @@
+table: request_keys
+owner: platform
+class: machinery
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: request_keys_wire_answer
+    function: request_keys_wire_answer
+    owner: platform
+functions:
+  - request_keys_wire_answer
+written_by: []
