@@ -242,13 +242,6 @@ func (p Plan) Len() int {
 
 func PlanRun(migrations []Migration, recorded map[int]bool, selected func(version int) bool) Plan {
 	var plan Plan
-	if len(recorded) == 0 {
-		for i := range migrations {
-			if m := &migrations[i]; m.Baseline != nil && selectsAllOf(migrations, m, selected) {
-				plan.Baseline = m
-			}
-		}
-	}
 	var covered map[int]bool
 	if plan.Baseline != nil {
 		covered = make(map[int]bool, len(plan.Baseline.Baseline.Covers))
