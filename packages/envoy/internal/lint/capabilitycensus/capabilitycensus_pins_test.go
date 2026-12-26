@@ -73,6 +73,138 @@ func TestAnEditOfAPackageLevelQueryBeneathAWriterReadsEntryMovesItsBeneathPin(t 
 	}
 }
 
+func TestBuiltReadFunctionsPinReturnedDeclarationsBehindACallback(t *testing.T) {
+	t.Parallel()
+	const rows = "internal/dispatch/api/rows_callback.go"
+	const source = `package api
+
+import "context"
+
+const callbackMarker = "true"
+const callbackTail = "true"
+
+var callbackPredicate = callbackPredicateSQL()
+
+func callbackPredicateSQL() string { return callbackTail }
+
+func callbackSQL() string {
+	return callbackMarker + " and " + callbackPredicate
+}
+
+func callbackStatement(visible func() string) string {
+	return "select 1 where " + visible()
+}
+
+func callbackRead(ctx context.Context, q queryer, visible func() string) error {
+	_, err := q.Exec(ctx, callbackStatement(visible))
+	return err
+}
+`
+	tree := editedTree(t, "writetexts", textsRows,
+		"func (s *server) judgeCommentWrite(ctx context.Context, q queryer, step ruleStep) (*ruleAtCall, error) {\n\treturn nil, nil",
+		"func (s *server) judgeCommentWrite(ctx context.Context, q queryer, step ruleStep) (*ruleAtCall, error) {\n\treturn nil, callbackRead(ctx, q, callbackSQL)")
+	writeSource := func(t *testing.T, dir, text string) {
+		t.Helper()
+		path := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy", filepath.FromSlash(rows))
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSource(t, tree, source)
+	key := SiteKey{Function: "api.callbackRead", Form: "Exec", Ordinal: 1}
+	entry := BuiltRead{Code: "0000000000000000", Reason: "the callback returns boolean predicates from the pinned declarations",
+		Functions: []string{apiTree + ".callbackSQL"}, Leaves: []string{"the call visible in " + apiTree + ".callbackStatement"}}
+	table := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping},
+		BuiltReads: map[SiteKey]BuiltRead{key: entry}}, "writetexts")
+	reports := func(t *testing.T, dir string, table Census) []string {
+		t.Helper()
+		var found []string
+		for _, line := range linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, apiTree) {
+			if strings.HasPrefix(line, pass) && strings.Contains(line, "capabilitycensus: writes: api.callbackRead:") {
+				found = append(found, line)
+			}
+		}
+		return found
+	}
+	got := reports(t, tree, table)
+	const prefix = "Census.BuiltReads pins the code that builds its statement as 0000000000000000, and that code now hashes to "
+	if len(got) != 1 {
+		t.Fatalf("the unpinned callback read reports %q, want one stale-pin diagnostic", got)
+	}
+	_, now, found := strings.Cut(got[0], prefix)
+	if !found {
+		t.Fatalf("the unpinned callback read reports %q, want a stale-pin diagnostic", got)
+	}
+	entry.Code, _, _ = strings.Cut(now, ": ")
+	if len(entry.Code) != 16 || strings.ContainsAny(entry.Code, " \n") {
+		t.Fatalf("the callback read's diagnostic gives an invalid code pin %q", entry.Code)
+	}
+	table.BuiltReads[key] = entry
+	linttest.Expect(t, reports(t, tree, table))
+	for _, row := range []struct {
+		name, from, to, extra, want string
+		leaves                      []string
+	}{
+		{name: "returned-constant-lock", from: `const callbackMarker = "true"`,
+			to: `const callbackMarker = "pg_try_advisory_lock(1) and true"`, want: "pg_try_advisory_lock"},
+		{name: "transitive-returned-constant", from: `const callbackTail = "true"`,
+			to: `const callbackTail = "false"`, want: "and that code now hashes to "},
+		{name: "transitive-returned-constant-lock", from: `const callbackTail = "true"`,
+			to: `const callbackTail = "pg_try_advisory_lock(1) and true"`, want: "pg_try_advisory_lock"},
+		{name: "transitive-returned-function", from: `func callbackPredicateSQL() string { return callbackTail }`,
+			to: `func callbackPredicateSQL() string { return "false" }`, want: "and that code now hashes to "},
+		{name: "assigned-declaration", extra: "\nfunc assignCallbackPredicate() { callbackPredicate = \"false\" }\n",
+			want: "the package-level variable " + apiTree + ".callbackPredicate, which a function of the module assigns"},
+		{name: "dynamic-declaration", from: "var callbackPredicate = callbackPredicateSQL()",
+			to: `var callbackPredicate = (func() string { return "true" })()`, want: "which no hash of code holds"},
+		{name: "missing-return-summary", from: "var callbackPredicate = callbackPredicateSQL()",
+			to: "var callbackPredicate = callbackMissing()", extra: "\nfunc callbackMissing() string\n",
+			want: "a call of " + apiTree + ".callbackMissing, whose result the census holds no text of"},
+		{name: "recursive-return", from: `func callbackPredicateSQL() string { return callbackTail }`,
+			to:   `func callbackPredicateSQL() string { return callbackPredicateSQL() + callbackPredicateSQL() }`,
+			want: "nested deeper than the census follows"},
+		{name: "opaque-return-without-a-leaf", from: `func callbackPredicateSQL() string { return callbackTail }`,
+			to:    `func callbackPredicateSQL() string { return callbackOpaque() }`,
+			extra: "\nvar callbackOpaque func() string\n", want: "the call callbackOpaque in " + apiTree + ".callbackPredicateSQL"},
+		{name: "opaque-return-with-a-leaf", from: `func callbackPredicateSQL() string { return callbackTail }`,
+			to: `func callbackPredicateSQL() string { return callbackOpaque() }`, extra: "\nvar callbackOpaque func() string\n",
+			leaves: []string{"the call callbackOpaque in " + apiTree + ".callbackPredicateSQL"}, want: "and that code now hashes to "},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := copiedTree(t, tree)
+			changed := source
+			if row.from != "" {
+				if strings.Count(changed, row.from) != 1 {
+					t.Fatalf("the callback source holds no unique %q", row.from)
+				}
+				changed = strings.Replace(changed, row.from, row.to, 1)
+			}
+			writeSource(t, dir, changed+row.extra)
+			table := table
+			table.BuiltReads = map[SiteKey]BuiltRead{key: entry}
+			if len(row.leaves) > 0 {
+				changed := entry
+				changed.Leaves = append(slices.Clone(entry.Leaves), row.leaves...)
+				table.BuiltReads[key] = changed
+			}
+			got := reports(t, dir, table)
+			if len(got) != 1 || !strings.Contains(got[0], row.want) {
+				t.Fatalf("the callback read reports %q, want one diagnostic containing %q", got, row.want)
+			}
+			if len(row.leaves) > 0 {
+				_, now, found := strings.Cut(got[0], "and that code now hashes to ")
+				if !found {
+					t.Fatal("the explicitly named opaque return did not reach its code pin")
+				}
+				changed := table.BuiltReads[key]
+				changed.Code, _, _ = strings.Cut(now, ": ")
+				table.BuiltReads[key] = changed
+				linttest.Expect(t, reports(t, dir, table))
+			}
+		})
+	}
+}
+
 func TestAReadBeneathADepsFieldMainFillsWithACallsResultIsPinned(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

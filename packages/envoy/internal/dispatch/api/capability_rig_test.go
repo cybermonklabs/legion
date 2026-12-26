@@ -124,7 +124,11 @@ func capabilityTwins(t *testing.T, fill storetest.Filled, options testServerOpti
 	broker = append([]func(*ciphertoken.Options){serveDelegationForTest}, broker...)
 	twin := func(options testServerOptions) *brokerTokenRig {
 		options.store = storetest.OpenFilled(t, fill)
-		options.identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(options.store.Pool)}
+		pool := options.store.Pool
+		if options.tracer != nil {
+			pool = storetest.Traced(t, pool, options.tracer, nil)
+		}
+		options.identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(pool)}
 		return newBrokerTokenRigOn(t, options, broker...)
 	}
 	check = twin(options)
@@ -305,7 +309,13 @@ func (rig capabilityRig) tracedAsk(t *testing.T, class credentialClass, command 
 	trace := &capabilityTrace{}
 	request := class.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(class, command, targets, policy))
 	response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
-	requireCapabilityReadOnlyTransaction(t, trace.read())
+	statements := trace.read()
+	requireCapabilityReadOnlyTransaction(t, statements)
+	if class.name == "browser" && !slices.ContainsFunc(statements[:checkBegins(statements)], func(statement capabilityStatement) bool {
+		return normalizedStatement(statement.sql) == "select generation from user_sessions where login = $1"
+	}) {
+		t.Errorf("the browser's check traced no caller session-generation lookup before its transaction: %+v", statements)
+	}
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s's check of %s answered %d %s, want 200", class.name, command, response.Code, response.Body)
 	}
@@ -507,32 +517,37 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityS
 	if begun < 0 {
 		t.Fatalf("the check began no transaction: %+v", statements)
 	}
-	if begin := normalizedStatement(statements[begun].sql); begin != "begin isolation level repeatable read read only" || !statements[begun].inTx {
-		t.Errorf("the check began %q (in transaction %t), want a repeatable read, read only transaction", statements[begun].sql, statements[begun].inTx)
+	if begin := statements[begun]; normalizedStatement(begin.sql) != "begin isolation level repeatable read read only" || begin.before != 'I' || begin.after != 'T' {
+		t.Errorf("the check began %q (transaction status %c -> %c), want an idle connection opening a healthy repeatable read, read only transaction", begin.sql, begin.before, begin.after)
 	}
 	for _, statement := range statements[:begun] {
-		if statement.inTx || !callerResolutionStatement(statement.sql) {
-			t.Errorf("before its transaction the check ran %q (in transaction %t), which is no statement of the caller's resolution", statement.sql, statement.inTx)
+		if statement.before != 'I' || statement.after != 'I' || !callerResolutionStatement(statement.sql) {
+			t.Errorf("before its transaction the check ran %q (transaction status %c -> %c), which is no idle statement of the caller's resolution", statement.sql, statement.before, statement.after)
 		}
+	}
+	if !slices.ContainsFunc(statements[begun+1:], func(statement capabilityStatement) bool {
+		return normalizedStatement(statement.sql) == normalizedStatement(access.VisibleProjectsSQL)
+	}) {
+		t.Errorf("the check traced no caller visibility read inside its transaction: %+v", statements)
 	}
 	ended := false
 	for _, statement := range statements[begun+1:] {
-		lower := strings.ToLower(strings.TrimSpace(statement.sql))
+		lower := normalizedStatement(statement.sql)
 		switch {
 		case ended:
-			t.Errorf("after its transaction the check ran %q", statement.sql)
+			t.Errorf("after its transaction the check ran %q (transaction status %c -> %c)", statement.sql, statement.before, statement.after)
 		case lower == "rollback" || lower == "commit":
-			if statement.inTx {
-				t.Errorf("the check ended its transaction with %q but remained in a transaction", statement.sql)
+			if statement.before != 'T' || statement.after != 'I' {
+				t.Errorf("the check ended its transaction with %q (transaction status %c -> %c), want a healthy transaction becoming idle", statement.sql, statement.before, statement.after)
 			}
 			ended = true
-		case !statement.inTx:
-			t.Errorf("the check ran %q outside its transaction", statement.sql)
-		case lower == "begin" || strings.HasPrefix(lower, "begin "):
-			t.Errorf("the check began a second transaction: %q", statement.sql)
+		case capabilityTransactionStatement.MatchString(strings.ToLower(statement.sql)):
+			t.Errorf("the check changed its transaction: %q", statement.sql)
+		case statement.before != 'T' || statement.after != 'T':
+			t.Errorf("the check ran %q outside a healthy transaction (transaction status %c -> %c)", statement.sql, statement.before, statement.after)
 		case writeStatement.MatchString(lower):
 			t.Errorf("the check wrote: %q", statement.sql)
-		case capabilityLockStatement.MatchString(lower):
+		case capabilityLockStatement.MatchString(strings.ToLower(statement.sql)):
 			t.Errorf("the check took a lock: %q", statement.sql)
 		}
 	}
@@ -546,8 +561,8 @@ type capabilityTraceKey struct{}
 type capabilityStatementKey struct{}
 
 type capabilityStatement struct {
-	sql  string
-	inTx bool
+	sql           string
+	before, after byte
 }
 
 type capabilityTrace struct {
@@ -563,18 +578,76 @@ func (trace *capabilityTrace) read() []capabilityStatement {
 
 type capabilityTracer struct{}
 
-func (capabilityTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, capabilityStatementKey{}, data.SQL)
+func (capabilityTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if _, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace); !traced {
+		return ctx
+	}
+	return context.WithValue(ctx, capabilityStatementKey{}, capabilityStatement{sql: data.SQL, before: conn.PgConn().TxStatus()})
 }
 
 func (capabilityTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	statement, _ := ctx.Value(capabilityStatementKey{}).(capabilityStatement)
+	recordCapabilityStatement(ctx, conn, statement)
+}
+
+type capabilityBatchKey struct{}
+
+type capabilityBatch struct {
+	before byte
+	last   int
+}
+
+func (capabilityTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	if _, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace); !traced {
+		return ctx
+	}
+	return context.WithValue(ctx, capabilityBatchKey{}, &capabilityBatch{before: conn.PgConn().TxStatus(), last: -1})
+}
+
+func (capabilityTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	batch, traced := ctx.Value(capabilityBatchKey{}).(*capabilityBatch)
+	if !traced {
+		return
+	}
+	batch.last = recordCapabilityStatement(ctx, conn, capabilityStatement{sql: data.SQL, before: batch.before})
+	batch.before = conn.PgConn().TxStatus()
+}
+
+func (capabilityTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
 	trace, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace)
 	if !traced {
 		return
 	}
-	sql, _ := ctx.Value(capabilityStatementKey{}).(string)
-	status := conn.PgConn().TxStatus()
+	batch := ctx.Value(capabilityBatchKey{}).(*capabilityBatch)
+	// pgx receives ReadyForQuery after the last batch query callback.
+	if batch.last >= 0 {
+		trace.mu.Lock()
+		defer trace.mu.Unlock()
+		trace.statements[batch.last].after = conn.PgConn().TxStatus()
+	}
+}
+
+func (capabilityTracer) TraceCopyFromStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	if _, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace); !traced {
+		return ctx
+	}
+	statement := capabilityStatement{sql: "insert into " + data.TableName.Sanitize() + " (copy from)", before: conn.PgConn().TxStatus()}
+	return context.WithValue(ctx, capabilityStatementKey{}, statement)
+}
+
+func (capabilityTracer) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceCopyFromEndData) {
+	statement, _ := ctx.Value(capabilityStatementKey{}).(capabilityStatement)
+	recordCapabilityStatement(ctx, conn, statement)
+}
+
+func recordCapabilityStatement(ctx context.Context, conn *pgx.Conn, statement capabilityStatement) int {
+	trace, traced := ctx.Value(capabilityTraceKey{}).(*capabilityTrace)
+	if !traced {
+		return -1
+	}
+	statement.after = conn.PgConn().TxStatus()
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
-	trace.statements = append(trace.statements, capabilityStatement{sql: sql, inTx: status == 'T' || status == 'E'})
+	trace.statements = append(trace.statements, statement)
+	return len(trace.statements) - 1
 }

@@ -34,11 +34,11 @@ func (s *server) ciReadBound(ctx context.Context) (context.Context, context.Canc
 	return s.clock().WithTimeout(ctx, ciReadDeadline)
 }
 
-func (d Deps) eventCIServing(ctx context.Context) (bool, error) {
+func (d Deps) eventCIServing(ctx context.Context, q queryer) (bool, error) {
 	if !d.StagedCI {
 		return true, nil
 	}
-	return cievents.Serving(ctx, d.Store.Pool)
+	return cievents.Serving(ctx, q)
 }
 
 type legacyCIHead struct {

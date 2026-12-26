@@ -25,7 +25,9 @@ import (
 var writeStatement = regexp.MustCompile(
 	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
 
-var capabilityLockStatement = regexp.MustCompile(`\b(?:pg_advisory\w*|owner_lock)\b|\bfor\s+(?:(?:no\s+key|key)\s+)?(?:update|share)\b|^\s*lock\b`)
+var capabilityLockStatement = regexp.MustCompile(`(?s)\b(?:pg_(?:try_)?advisory\w*|owner_lock)\b|\bfor\s+(?:(?:no\s+key|key)\s+)?(?:update|share)\b|(?:^|;)(?:\s|--[^\n]*|/\*.*?\*/)*lock\b`)
+
+var capabilityTransactionStatement = regexp.MustCompile(`(?s)(?:^|;)(?:\s|--[^\n]*|/\*.*?\*/)*(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release|prepare\s+transaction|set\s+(?:(?:local|session)\s+)?transaction|set\s+session\s+characteristics)\b`)
 
 func TestTheCapabilityRouteNamesNoDeclarationForAToolTheCatalogueLeavesOut(t *testing.T) {
 	t.Parallel()
@@ -344,6 +346,10 @@ func (sent *statementRecorder) QueryRow(_ context.Context, sql string, _ ...any)
 	return refusedRow{err: pgx.ErrNoRows}
 }
 
+func (*statementRecorder) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return errorBatch{err: pgx.ErrNoRows}
+}
+
 func checkBegins(statements []capabilityStatement) int {
 	return slices.IndexFunc(statements, func(statement capabilityStatement) bool {
 		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(statement.sql)), "begin")
@@ -582,7 +588,7 @@ func TestThePatchStillLocksTheControllerBindingItRechecks(t *testing.T) {
 	}
 	if !slices.ContainsFunc(trace.read(), func(statement capabilityStatement) bool {
 		sql := strings.ToLower(statement.sql)
-		return statement.inTx && strings.Contains(sql, "from project_controllers") && strings.Contains(sql, "for share")
+		return statement.before == 'T' && statement.after == 'T' && strings.Contains(sql, "from project_controllers") && strings.Contains(sql, "for share")
 	}) {
 		t.Errorf("the controller's P0 PATCH read its binding with no for share lock in its transaction: %+v", trace.read())
 	}

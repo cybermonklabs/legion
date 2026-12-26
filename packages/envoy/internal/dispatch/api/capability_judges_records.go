@@ -86,8 +86,21 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 			"the ci_check of an unpinned check that no approved Verification version holds is the check block's live attribute, which only the call reads through the document service"), nil
 	}
 	ci, err := isCIResultCheck(ctx, q, check)
+	outside := false
 	if err == nil && ci {
-		_, err = s.resultCISubject(ctx, q, check, input.Commit)
+		var tested checkStateSubject
+		tested, err = s.resultCISubject(ctx, q, check, input.Commit)
+		if err == nil {
+			var event bool
+			event, err = s.deps.eventCIServing(ctx, q)
+			outside = !event || !s.deps.storedCIEvidence()
+			if err == nil && !outside {
+				err = s.requireStoredCIAbsence(ctx, q, check, tested)
+				if err == nil {
+					err = refuseSupersededCIResult(ctx, q, check, tested.repo, input.Commit)
+				}
+			}
+		}
 	}
 	if accessErr := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); accessErr != nil {
 		return nil, accessErr
@@ -95,16 +108,18 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 	if err != nil {
 		return nil, err
 	}
-	if ci {
+	if outside {
 		return ruleAtCallOf(apicode.CheckProvedByCI,
-			"Dispatch accepts an agent result for a CI job only after the call verifies the job's absence at the commit through its CI service; a counted run or missing absence evidence refuses the result"), nil
+			"the call verifies the CI job's absence through the legacy listener or the configured external CI reader"), nil
 	}
-	lookup, err := s.lookUpResultCommit(ctx, q, check.IssueKey, s.resultCheckRepository(ctx, q, check.IssueKey), input.Commit)
-	if err != nil {
-		return nil, err
-	}
-	if lookup.asksGitHub {
-		return ruleAtCallOf(apicode.ResultCommitUnknown, "GitHub answers whether a repository holds the commit, which only the call asks"), nil
+	if !ci {
+		lookup, err := s.lookUpResultCommit(ctx, q, check.IssueKey, s.resultCheckRepository(ctx, q, check.IssueKey), input.Commit)
+		if err != nil {
+			return nil, err
+		}
+		if lookup.asksGitHub {
+			return ruleAtCallOf(apicode.ResultCommitUnknown, "GitHub answers whether a repository holds the commit, which only the call asks"), nil
+		}
 	}
 	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, q, key, check.IssueKey)
 	if err != nil {

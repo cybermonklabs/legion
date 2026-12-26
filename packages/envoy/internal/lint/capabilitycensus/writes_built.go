@@ -151,6 +151,7 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 		for _, name := range functions {
 			if pinned := code.funcs[name]; pinned != nil {
 				lines["func "+pinned.Name+" "+pinned.Code] = true
+				built.others = append(built.others, code.follow(pinned, program.Text{Kind: program.TextAll, Of: pinned.Returns}, lines)...)
 			} else {
 				built.missing = append(built.missing, name)
 			}
@@ -192,6 +193,8 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 				}
 			}
 		}
+		slices.Sort(built.others)
+		built.others = slices.Compact(built.others)
 		slices.Sort(built.pieces)
 		built.pieces = slices.Compact(built.pieces)
 		slices.Sort(built.writes)

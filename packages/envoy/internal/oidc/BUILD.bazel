@@ -64,6 +64,7 @@ go_test(
     race = "on",  # keep
     shard_count = 3,  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/oidc/oidctest",

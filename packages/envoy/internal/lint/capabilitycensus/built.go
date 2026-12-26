@@ -237,6 +237,7 @@ func linesHash(lines map[string]bool) string {
 func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map[string]bool) []string {
 	var others []string
 	seen := map[string]bool{}
+	visited, exhausted := 0, false
 	type frame struct {
 		fn     *program.TextFunc
 		args   []program.Text
@@ -245,6 +246,15 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 	}
 	var visit func(at *frame, text program.Text)
 	visit = func(at *frame, text program.Text) {
+		if exhausted {
+			return
+		}
+		visited++
+		if visited > 1<<16 {
+			others = append(others, "text in "+in.Name+" whose dependencies exceed the census's traversal bound")
+			exhausted = true
+			return
+		}
 		switch text.Kind {
 		case program.TextDecl:
 			declared := code.decls[text.Name]

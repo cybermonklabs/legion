@@ -765,15 +765,15 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 	if len(repos) > 0 {
 		rows, err := q.Query(ctx, `
 			with pulls as (
-				select p.repo, p.number, p.branch, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
+				select p.repo, p.number, p.branch, p.row_repo
 				from unnest($1::text[], $2::int[], $3::text[], $4::text[]) as p (repo, number, branch, row_repo)
 			)
 			select p.repo, p.number, f.head_sha, p.branch, p.row_repo
 			from pulls p
-			join pull_request_former_heads f on lower(f.repo) = any(p.spellings) and f.number = p.number
+			join pull_request_former_heads f on lower(f.repo) = lower(p.row_repo) and f.number = p.number
 			cross join lateral (
 				select max(greatest(h.closed_at, h.opened_at)) as cutoff
-				from pull_request_heads h where lower(h.repo) = any(p.spellings) and h.number = p.number
+				from pull_request_heads h where lower(h.repo) = lower(p.row_repo) and h.number = p.number
 			) lifetime
 			where lifetime.cutoff is null or (f.event_at is not null and f.event_at > lifetime.cutoff)
 			order by p.repo, p.number, f.head_sha`, repos, numbers, branches, rowRepos)

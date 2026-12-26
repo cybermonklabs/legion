@@ -114,10 +114,10 @@ var depsFields = map[string]string{
 var mainHashes = map[string]string{
 	"agentloop.Endpoint.Token":               "bd828ca544440a4f",
 	"api.Deps.ResolveWriteDestinations":      "2b1210b590c250e2",
-	"api.Deps.BeforeDeliveryCommit":          "d37a92f5e46c402c",
-	"api.DepsInput.ResultsGitHubTokenSource": "59fbefc13cc8e3b5",
-	"ciphertoken.Options.Address":            "4e3f4c835c789660",
-	"identity.CookieIdentity.RecordRequest":  "f5b62e0c3c1065f2",
+	"api.Deps.BeforeDeliveryCommit":          "64fc583fa4003035",
+	"api.DepsInput.ResultsGitHubTokenSource": "eb7227693b2cc5bf",
+	"ciphertoken.Options.Address":            "cf500e4535981796",
+	"identity.CookieIdentity.RecordRequest":  "a223a11d31fbf674",
 	"outbox.Deps.Listen":                     "fc64b887017ea875",
 	"pglisten.Hub.Dial":                      "2b1210b590c250e2",
 	"api.Deps.LiveSocketAge":                 "",
@@ -263,7 +263,6 @@ var testSeams = map[string]string{
 	"modelpace.Config.Now":                         "only tests set it; main leaves it nil, which New reads as time.Now",
 	"modelpace.Config.Sleep":                       "only tests set it; main leaves it nil, which New reads as the real clock's Sleep",
 	"oidc.Keys.Now":                                "only test files of internal/oidc set it; keysWithArm leaves it nil, which Keys.now reads as time.Now",
-	"oidc.lazyOptions.arm":                         "only WithWaitArm sets it, and no package of api's non-test import closure calls that: tests, the helpers ciphertest and identitytest and the broker's identity/kubernetes do; the fields copied from it are read through their writes",
 	"pglisten.Hub.backoff":                         "only test files of internal/pglisten set it",
 	"pglisten.Hub.disconnected":                    "only OnDisconnected sets it, and only tests call that",
 	"pmdoc.blockIDGenerator.mint":                  "only SetBlockIDGenerator sets it, and only tests call that",
@@ -831,8 +830,8 @@ var atCallReasons = map[string]string{
 		"only the call writes",
 	"api.refuseBoardRank": "a close plans its move on the board only after statements the check cannot read, so only the call decides " +
 		"whether the plan refuses the move",
-	"api.refuseCheckProvedByCI": "the call rechecks CI eligibility and any CI supersession after verifying absence through the CI service, " +
-		"which only the call reads; for an unpinned check no approved Verification holds, its live ci_check is also read only at the call",
+	"api.refuseCheckProvedByCI": "the call rechecks CI eligibility and supersession under its owner locks; an unpinned check no approved " +
+		"Verification holds supplies its live ci_check only at the call, and a legacy or custom CI reader's absence decision precedes the recheck",
 	"api.prepareResultCarry": "the ci_check and subject of an unpinned check that no approved Verification version holds are live attributes " +
 		"read through the document service only at the call, and decide whether a CI or live-system check may be carried",
 	"api.refuseResultOnClosedIssue": "a carry whose live check attributes the judge cannot read reaches its closed-issue check after " +
@@ -859,10 +858,11 @@ var atCallReasons = map[string]string{
 		"only the call reads",
 	"api.server.resultCISubject": "an unpinned check no approved Verification holds supplies its ci_check and ci_repo through the live document " +
 		"service only at the call; those attributes decide whether and in which repository the call selects a CI subject",
-	"api.server.requireCIAbsence": "the call asks the CI evidence service or listener records whether the named job is absent at the selected " +
-		"repository and commit, which the read-only capability check does not contact",
-	"api.refuseSupersededCIResult": "after the call verifies CI absence through the CI service, it refuses a counted run already observed " +
-		"at that repository and commit; the step stops at the preceding external decision",
+	"api.server.requireCIAbsence": "an unpinned check no approved Verification holds supplies its live ci_check and ci_repo only at the call; " +
+		"for a pinned or approved check, only the legacy listener or a genuinely custom CI reader remains outside the capability transaction, " +
+		"while a StoreReader's absence and map predicates are shared on that transaction",
+	"api.refuseSupersededCIResult": "the call checks stored supersession after the unpinned live-check or external legacy/custom-reader " +
+		"decision at which that step stopped; a pinned or approved check's database-only path shares this predicate on its transaction",
 	"api.server.refuseUnknownCommit": "GitHub answers whether a repository holds the result's commit, which only the call asks",
 	"api.specFormMarkdown": "it reads the markdown of the version the write itself queued (docs.QueuedVersionMarkdown), or stored, which " +
 		"only the call's transaction holds",

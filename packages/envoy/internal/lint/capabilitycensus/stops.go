@@ -201,10 +201,10 @@ type Mapping struct {
 // census words it, and the reason says why the text is a read whatever the leaf holds: the census
 // reads the text the leaf stands in as one token, and the code behind it, its string literals one
 // by one, for a write, a lock or a transaction's begin or end alone, so what that code calls rests
-// on the reason, which Code pins. Code then also holds the code of each function of Functions,
-// which builds the text behind those leaves, and the entry holds only while no non-test file of
-// the program calls, or takes as a value, any function of Uncalled. Functions and Uncalled name
-// functions as program.TextName does.
+// on the reason, which Code pins. Code also holds each function of Functions and the functions
+// and declarations its returned text uses transitively, which build the text behind those leaves.
+// The entry holds only while no non-test file of the program calls, or takes as a value, any
+// function of Uncalled. Functions and Uncalled name functions as program.TextName does.
 type BuiltRead struct {
 	Code, Reason string
 	Functions    []string

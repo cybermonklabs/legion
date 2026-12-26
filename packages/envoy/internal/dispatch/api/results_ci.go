@@ -173,7 +173,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	}
 	var atHeads []ciAtHead
 	var legacy []legacyCIHead
-	event, err := s.deps.eventCIServing(ctx)
+	event, err := s.deps.eventCIServing(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return nil, fmt.Errorf("read the CI serving mode: %w", err)
 	}

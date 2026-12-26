@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,8 +9,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -117,6 +121,223 @@ func TestCapabilityMatrixRecords(t *testing.T) {
 				}
 			}
 		}
+	})
+}
+
+func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
+	const repo = "acme/matrix-records"
+	issue := matrixRecord(matrixCIChecks)
+	targets := map[string]string{"issue": issue}
+	check := "dispatch://" + issue + "/artifact/verification-md#b-scoped@v1"
+	fixture := capabilityMatrixFixture(t)
+	policy := func(commit string) map[string]any {
+		return map[string]any{"check": check, "verdict": "fail", "commit": commit}
+	}
+	pair := func(t *testing.T, rig capabilityMatrixRig, input map[string]any, want matrixWant, status int, staged bool, beforeCall func()) {
+		t.Helper()
+		trace := &capabilityTrace{}
+		request := rig.class.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(rig.class, "dispatch_result", targets, input))
+		response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
+		requireTaken(t, "check the CI result capability", response, http.StatusOK)
+		statements := trace.read()
+		requireCapabilityReadOnlyTransaction(t, statements)
+		if staged {
+			readMode := false
+			for _, statement := range statements {
+				if strings.Contains(normalizedStatement(statement.sql), "from ci_lane_serving") {
+					readMode = true
+				}
+			}
+			if !readMode {
+				t.Error("the staged capability read no stored CI serving mode")
+			}
+		}
+		answer := decodeBody[capabilityAnswerForTest](t, response)
+		step := oneStep(t, "the CI result capability", answer)
+		if answer.Command != "dispatch_result" || answer.Decision != want.verdict || len(answer.Gaps) != 0 ||
+			step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/results" ||
+			step.Path != "/api/v2/issues/"+issue+"/results" || step.Verdict != want.verdict ||
+			step.Reason != want.reason || step.Code != want.code || step.Input != "" {
+			t.Errorf("the CI result capability answered %+v, want %s on POST /api/v2/issues/%s/results", answer, want, issue)
+		}
+		if want.verdict == "at-call" && step.Message == "" {
+			t.Error("the at-call CI result capability named no rule")
+		}
+		if beforeCall != nil {
+			beforeCall()
+		}
+		call := rig.makeCall(t, rig.class, "dispatch_result", callArguments(targets, input), nil)
+		code := ""
+		if status >= http.StatusBadRequest {
+			code = want.code
+		}
+		if call.status != status || call.code != code {
+			t.Fatalf("the paired CI result call answered %d %s, want %d %s", call.status, call.body, status, code)
+		}
+		requireStepAsCall(t, "the CI result capability", step, call, want)
+	}
+	requireStored := func(t *testing.T, twin *brokerTokenRig, commit string, want int) {
+		t.Helper()
+		var total, absent int
+		err := twin.database.Pool.QueryRow(t.Context(), `select count(*),
+			count(*) filter (where ci_absent and commit_repo = $3)
+			from check_results where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`,
+			issue, commit, repo).Scan(&total, &absent)
+		if err != nil || total != want || absent != want {
+			t.Fatalf("stored %d results, %d with verified absence in %s at %s (%v), want %d of each",
+				total, absent, repo, commit, err, want)
+		}
+	}
+	for _, reader := range []struct {
+		name   string
+		staged bool
+	}{
+		{name: "default"},
+		{name: "store-value"},
+		{name: "store-pointer"},
+		{name: "staged-event", staged: true},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			family := capabilityMatrixFamilies["records"]
+			family.options = func(t *testing.T) testServerOptions {
+				options := matrixRecordsServers(t, nil)
+				options.stagedCI = reader.staged
+				return options
+			}
+			rig := newCapabilityMatrixRig(t, fixture, family, "browser")
+			twins := []*brokerTokenRig{rig.check, rig.call}
+			var records []*ciRecordRig
+			for _, twin := range twins {
+				ci := newCIRecordRig(t)
+				ci.attach(twin.database.Pool)
+				records = append(records, ci)
+				switch reader.name {
+				case "store-value":
+					twin.served.deps.CIEvidence = cievents.StoreReader{Queryer: twin.database.Pool}
+				case "store-pointer":
+					twin.served.deps.CIEvidence = &cievents.StoreReader{Queryer: twin.database.Pool}
+				}
+				if reader.staged {
+					cieventstest.ServeForTest(t, twin.database.Pool)
+				}
+			}
+			t.Run("missing-evidence", func(t *testing.T) {
+				pair(t, rig, policy(newHeadCommit), wantDenied("CHECK_PROVED_BY_CI"), http.StatusConflict, reader.staged, nil)
+				requireStored(t, rig.check, newHeadCommit, 0)
+				requireStored(t, rig.call, newHeadCommit, 0)
+			})
+			for index, twin := range twins {
+				writeHeadOf(t, twin.database, repo, 713, issue, prEventOf("opened", headCommit, 0))
+				records[index].w().Head(cieventstest.Run{Repo: repo, SHA: headCommit, Name: ciCheckRun, ID: 31, SuiteID: 301,
+					Conclusion: "failure", StartedAt: ciTime(t, ciRunStartedAt), CompletedAt: ciTime(t, ciRunCompletedAt)})
+			}
+			t.Run("counted-evidence", func(t *testing.T) {
+				pair(t, rig, policy(headCommit), wantDenied("CHECK_PROVED_BY_CI"), http.StatusConflict, reader.staged, nil)
+				requireStored(t, rig.check, headCommit, 0)
+				requireStored(t, rig.call, headCommit, 0)
+			})
+			for _, ci := range records {
+				ci.w().Head(cieventstest.Run{Repo: repo, SHA: newHeadCommit, Name: "lint", ID: 32, SuiteID: 302,
+					Conclusion: "success", StartedAt: ciTime(t, ciRunStartedAt), CompletedAt: ciTime(t, ciRunCompletedAt)})
+			}
+			t.Run("later-negative-control-rule", func(t *testing.T) {
+				input := policy(newHeadCommit)
+				input["verdict"] = "pass"
+				pair(t, rig, input, wantDenied("NEGATIVE_CONTROL_REQUIRED"), http.StatusBadRequest, reader.staged, nil)
+				requireStored(t, rig.check, newHeadCommit, 0)
+				requireStored(t, rig.call, newHeadCommit, 0)
+			})
+			t.Run("settled-absence", func(t *testing.T) {
+				pair(t, rig, policy(newHeadCommit), wantAllowed(), http.StatusCreated, reader.staged, nil)
+				requireStored(t, rig.check, newHeadCommit, 0)
+				requireStored(t, rig.call, newHeadCommit, 1)
+			})
+			requireTaken(t, "record the check twin's prior absent-job result",
+				rig.check.serve(rig.class.request(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", policy(newHeadCommit))), http.StatusCreated)
+			for _, twin := range twins {
+				requireStored(t, twin, newHeadCommit, 1)
+				seedExec(t, twin.database, "the prior fallback's stored CI supersession", `update check_results
+					set ci_superseded = 2, ci_superseding_run_id = 99
+					where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2 and ci_absent and commit_repo = $3`,
+					issue, newHeadCommit, repo)
+			}
+			t.Run("stored-supersession", func(t *testing.T) {
+				pair(t, rig, policy(newHeadCommit), wantDenied("CHECK_PROVED_BY_CI"), http.StatusConflict, reader.staged, nil)
+				for _, twin := range twins {
+					requireStored(t, twin, newHeadCommit, 1)
+					var superseded int16
+					var run int64
+					err := twin.database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id
+						from check_results where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`,
+						issue, newHeadCommit).Scan(&superseded, &run)
+					if err != nil || superseded != 2 || run != 99 {
+						t.Errorf("the stored supersession is %d by run %d (%v), want 2 by run 99", superseded, run, err)
+					}
+				}
+			})
+		})
+	}
+	t.Run("custom-reader", func(t *testing.T) {
+		rig := newCapabilityMatrixRig(t, fixture, capabilityMatrixFamilies["records"], "browser")
+		var readers []*countingCIReader
+		for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+			ci := newCIRecordRig(t)
+			ci.attach(twin.database.Pool)
+			ci.w().Head(cieventstest.Run{Repo: repo, SHA: newHeadCommit, Name: "lint", ID: 32, SuiteID: 302,
+				Conclusion: "success", StartedAt: ciTime(t, ciRunStartedAt), CompletedAt: ciTime(t, ciRunCompletedAt)})
+			reads := &countingCIReader{reader: cievents.StoreReader{Queryer: twin.database.Pool}}
+			readers = append(readers, reads)
+			twin.served.deps.CIEvidence = reads
+		}
+		pair(t, rig, policy(newHeadCommit), wantRuleAtCall("CHECK_PROVED_BY_CI"), http.StatusCreated, false, func() {
+			for _, reads := range readers {
+				if got := reads.reads.Load(); got != 0 {
+					t.Fatalf("the capability invoked the custom CI reader %d times, want none", got)
+				}
+			}
+		})
+		if readers[0].reads.Load() != 0 || readers[1].reads.Load() == 0 {
+			t.Fatalf("custom CI reads: check=%d call=%d, want none for the capability and a configured read for the write",
+				readers[0].reads.Load(), readers[1].reads.Load())
+		}
+		requireStored(t, rig.check, newHeadCommit, 0)
+		requireStored(t, rig.call, newHeadCommit, 1)
+	})
+	t.Run("legacy-listener", func(t *testing.T) {
+		var reads atomic.Int64
+		listener := &listenerBridgeFixture{repository: repo, commit: headCommit, beforeRead: func(context.Context) {
+			reads.Add(1)
+		}}
+		state := cistore.State{Owner: "acme", Repo: "matrix-records", Number: "70", SHA: headCommit}
+		state.SettledHash = state.Hash()
+		listener.set(state, true, nil)
+		family := capabilityMatrixFamilies["records"]
+		family.options = func(t *testing.T) testServerOptions {
+			options := matrixRecordsServers(t, nil)
+			options.stagedCI, options.ciRecords = true, listener
+			return options
+		}
+		rig := newCapabilityMatrixRig(t, fixture, family, "browser")
+		for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+			writeHeadOf(t, twin.database, repo, 70, issue, prEventOf("opened", headCommit, 0))
+			ci := newCIRecordRig(t)
+			ci.attach(twin.database.Pool)
+			ci.w().Head(cieventstest.Run{Repo: repo, SHA: headCommit, Name: ciCheckRun, ID: 31, SuiteID: 301,
+				Conclusion: "failure", StartedAt: ciTime(t, ciRunStartedAt), CompletedAt: ciTime(t, ciRunCompletedAt)})
+			if err := cievents.SetServing(t.Context(), twin.database.Pool, 1, false); err != nil {
+				t.Fatalf("select legacy CI serving: %v", err)
+			}
+		}
+		pair(t, rig, policy(headCommit), wantRuleAtCall("CHECK_PROVED_BY_CI"), http.StatusCreated, true, func() {
+			if got := reads.Load(); got != 0 {
+				t.Fatalf("the capability invoked the legacy listener %d times, want none", got)
+			}
+		})
+		if reads.Load() == 0 {
+			t.Fatal("the real write invoked no configured legacy listener")
+		}
+		requireStored(t, rig.check, headCommit, 0)
+		requireStored(t, rig.call, headCommit, 1)
 	})
 }
 
@@ -461,16 +682,16 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-c1@v1",
 			"verdict": "fail", "commit": headCommit},
 		want: matrixRecordsWant(wantDenied("CHECK_PROVED_BY_CI"))},
-	{tool: "dispatch_result", state: "a-pinned-ci-check-with-an-ambiguous-commit",
+	{tool: "dispatch_result", state: "a-pinned-ci-check-with-an-ambiguous-commit", route: "POST /api/v2/issues/{key}/results", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-c1@v1",
 			"verdict": "fail", "commit": newHeadCommit},
 		want: matrixRecordsWant(wantDenied("CHECK_PROVED_BY_CI"))},
-	{tool: "dispatch_result", state: "a-pinned-ci-check-scoped-to-one-commit-repository",
+	{tool: "dispatch_result", state: "a-pinned-ci-check-scoped-to-one-commit-repository", route: "POST /api/v2/issues/{key}/results", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-scoped@v1",
 			"verdict": "fail", "commit": newHeadCommit},
-		want: matrixRecordsWant(wantRuleAtCallAnswering("CHECK_PROVED_BY_CI", http.StatusConflict))},
+		want: matrixRecordsWant(wantDenied("CHECK_PROVED_BY_CI"))},
 	{tool: "dispatch_result", state: "a-pinned-check-ci-does-not-prove",
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-k1@v1",
@@ -585,7 +806,7 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_result", state: "carry-a-private-parents-unpinned-check", route: "POST /api/v2/issues/{key}/result-carries", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixPrivateCheckResults)},
 		policy:  map[string]any{"check": "k1", "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
-		want:    matrixRecordsWant(wantDenied("UNKNOWN_CHECK"), map[string]matrixWant{"browser": wantRuleAtCall("CHECK_PROVED_BY_CI")}),
+		want:    matrixRecordsWant(wantDenied("UNKNOWN_CHECK"), map[string]matrixWant{"browser": wantRuleAtCallAnswering("CHECK_PROVED_BY_CI", http.StatusCreated)}),
 		unseen:  &matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusCreated}},
 	{tool: "dispatch_result", state: "carry-a-check-its-private-parent-shares", route: "POST /api/v2/issues/{key}/result-carries", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)},
