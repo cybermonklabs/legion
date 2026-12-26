@@ -846,8 +846,39 @@ jobs:
 
 
 
-  envoy_publish:
+  envoy_pin_lock:
     needs: [envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    cache-mode: none
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Generate the previous-release pin's Go module lock
+        run: |
+          commit_lines=$(.github/scripts/release-push.sh pin-lock-commits "$GITHUB_SHA")
+          mapfile -t commits <<< "$commit_lines"
+          bash packages/envoy/scripts/dispatch-release-go-modules-lock.sh "${commits[@]}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dispatch-release-go-modules-lock
+          path: packages/envoy/scripts/dispatch-release-go-modules.lock
+          if-no-files-found: error
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  envoy_publish:
+    needs: [envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build, envoy_pin_lock]
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}

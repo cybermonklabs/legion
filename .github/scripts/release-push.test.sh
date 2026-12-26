@@ -591,12 +591,7 @@ apd_run "$y" "$apd_tag" "$apd_identity" "$apd_record"
 check "no file: refused naming what is needed" \
   "$(is "$rc|$out|$(contains "$err" 'a tag, a source identity, a record and at least one file are needed')" "1||true")"
 
-echo "Case: push-pin pushes release-pin, which moves the two-build tests' previous release to the tag's commit"
-# The run's commit R carries the pins file; the tag names R. The branch's one commit, on R, moves
-# PREVIOUS_RELEASE_COMMIT to R and changes nothing else, and the clone's HEAD, index and work tree
-# stay as they were. The push goes with the deploy key, as the tag push does: the origin's
-# pre-receive hook lists what lies under TMPDIR while it runs, so the case reads that the key was
-# there owner-only and is gone after.
+echo "Case: release-pin moves the previous-release pin and carries the matching Go module lock"
 pp="$work/pp"
 mkdir -p "$pp/tmp" "$pp/a/packages/envoy/scripts"
 git init -q --bare "$pp/origin.git"
@@ -606,20 +601,62 @@ git init -q -b main "$pp/a"
 git -C "$pp/a" config user.name "pin fixture"
 git -C "$pp/a" config user.email "pin-fixture@example.com"
 old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
-printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
-  > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
+rollout_pin=edb69e0d7588ec037847182e74a04a343a0664c9
+explicit_pin=8d2eb38266121b187acf5710b430b5fb2e18a838
+floor_pin=0fde2dcff6e4eb08a172d6fe7309151dabe011b1
+pins_path=packages/envoy/scripts/dispatch-build-pins.txt
+lock_path=packages/envoy/scripts/dispatch-release-go-modules.lock
+pin_lock="$pp/release.lock"
+write_pin_lock() {
+  local path=$1 body digest
+  shift
+  body=$(printf 'commit %s\n' "$@"; printf 'file %064d example.com/module/@v/v1.0.0.mod\n' 0)
+  digest=$(printf '%s\n' "$body" | sha256sum)
+  printf 'digest %s\n%s\n' "${digest%% *}" "$body" > "$path"
+}
+sorted_pin_set() { printf '%s\n' "$1" "$explicit_pin" "$rollout_pin" | LC_ALL=C sort; }
+printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=%s\nFIRST_ROLLOUT_TAG=legion-envoy-v1.0.0\nFLOOR_COMMIT=%s\n\n' \
+  "$old_pin" "$rollout_pin" "$floor_pin" > "$pp/a/$pins_path"
+cat > "$pp/a/MODULE.bazel" <<MODULE
+dispatch_release_sources.release(
+    name = "rollout",
+    pin = "FIRST_ROLLOUT_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "previous",
+    pin = "PREVIOUS_RELEASE_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "explicit",
+    commit = "$explicit_pin",
+)
+dispatch_release_sources.release(
+    name = "same_explicit",
+    commit = "$explicit_pin",
+)
+MODULE
+mapfile -t old_commits < <(sorted_pin_set "$old_pin")
+write_pin_lock "$pp/a/$lock_path" "${old_commits[@]}"
+chmod +x "$pp/a/$lock_path"
 git -C "$pp/a" add -A
 git -C "$pp/a" commit -q -m "the release"
 release=$(git -C "$pp/a" rev-parse HEAD)
 git -C "$pp/a" tag legion-envoy-v9.9.9
+mapfile -t release_commits < <(sorted_pin_set "$release")
+write_pin_lock "$pin_lock" "${release_commits[@]}"
+pin_lock_commits() {
+  rc=0
+  out=$(cd "$pp/a" && "$release_push" pin-lock-commits "$@" 2>&1) || rc=$?
+}
+pin_lock_commits "$release"
+check "pin-lock-commits: prints the sorted unique release set, with the moved pin and without the floor" \
+  "$(is "$rc|$out" "0|$(sorted_pin_set "$release")")"
 record_hook "$pp/origin.git"
 push_pin() {
   local tag=$1
   shift
-  deploy_run "$pp/a" GITHUB_SHA="$release" "$@" -- push-pin "$tag"
+  deploy_run "$pp/a" GITHUB_SHA="$release" "$@" -- push-pin "$tag" "$pin_lock"
 }
-# The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
-# and takes one with the key there.
 hook_push() {
   rm -rf "$pp/hook-tmp" && mkdir "$pp/hook-tmp"
   [ "$1" = keyless ] || (umask 077 && : > "$pp/hook-tmp/key")
@@ -642,8 +679,12 @@ pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin) |
 check "pushes: exits 0, and origin holds release-pin" "$([ "$rc" = 0 ] && [ -n "$pinned" ] && echo true || echo false)"
 check "pushes: the branch's commit is on the release commit" \
   "$(is "$(git -C "$pp/origin.git" rev-parse "$pinned^")" "$release")"
-check "pushes: it changes the PREVIOUS_RELEASE_COMMIT line alone, to the release commit" \
-  "$(is "$(git -C "$pp/origin.git" diff "$release" "$pinned" | grep -E '^[-+][^-+]')" "-PREVIOUS_RELEASE_COMMIT=$old_pin"$'\n'"+PREVIOUS_RELEASE_COMMIT=$release")"
+check "pushes: the pins file and the module lock are the only changed paths" \
+  "$(is "$(git -C "$pp/origin.git" diff --name-only "$release" "$pinned")" "$pins_path"$'\n'"$lock_path")"
+check "pushes: the pins file changes only the PREVIOUS_RELEASE_COMMIT line" \
+  "$(is "$(git -C "$pp/origin.git" diff "$release" "$pinned" -- "$pins_path" | grep -E '^[-+]([^-+]|$)')" "-PREVIOUS_RELEASE_COMMIT=$old_pin"$'\n'"+PREVIOUS_RELEASE_COMMIT=$release")"
+check "pushes: the lock blob is the supplied file and keeps the release tree's executable mode" \
+  "$(is "$(git -C "$pp/origin.git" ls-tree "$pinned" -- "$lock_path")" "100755 blob $(git hash-object -- "$pin_lock")"$'\t'"$lock_path")"
 check "pushes: github-actions[bot] wrote it, and its message names the release" \
   "$(is "$(git -C "$pp/origin.git" log -1 --format='%an|%s' "$pinned")" "github-actions[bot]|ci(dispatch): the two-build tests' previous release is legion-envoy-v9.9.9")"
 check "pushes: the clone's HEAD, index and work tree are as they were" \
@@ -655,8 +696,7 @@ push_pin legion-envoy-v9.9.9
 check "a re-run writes the same commit, so its push exits 0 and leaves the branch where it was" \
   "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|$pinned")"
 pin_head=$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)
-# pin-commit prints the commit push-pin writes for a release, with no key and no GITHUB_SHA, so a
-# reader can compare the branch's head with it.
+git -C "$pp/origin.git" cat-file blob "$pin_head:$lock_path" > "$pp/held.lock"
 pin_commit() {
   rm -rf "$pp/tmp" && mkdir "$pp/tmp"
   set +e
@@ -665,18 +705,35 @@ pin_commit() {
   set -e
   left=$(find "$pp/tmp" -mindepth 1 | wc -l)
 }
-pin_commit legion-envoy-v9.9.9
+pin_commit legion-envoy-v9.9.9 "$pp/held.lock"
 check "pin-commit: exits 0 printing the commit push-pin pushed for the release, leaving nothing in TMPDIR" \
   "$(is "$rc|$out|$left" "0|$pinned|0")"
-pin_commit legion-envoy-v0.0.0
+pin_commit legion-envoy-v0.0.0 "$pin_lock"
 check "pin-commit: a tag the clone lacks: exits non-zero with an ::error:: naming it" \
   "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: this clone has no tag legion-envoy-v0.0.0' || echo false)"
-pin_commit legion-envoy-v9.9.9 extra
-check "pin-commit: a second argument: exits non-zero with its usage" \
-  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: usage: release-push.sh pin-commit <tag>$' || echo false)"
+pin_commit legion-envoy-v9.9.9
+check "pin-commit: a missing lock file argument: exits non-zero with its usage" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: usage: release-push.sh pin-commit <tag> <lock file>$' || echo false)"
+deploy_run "$pp/a" GITHUB_SHA="$release" -- push-pin legion-envoy-v9.9.9
+check "push-pin: a missing lock file argument: exits non-zero with its usage and pushes nothing" \
+  "$(is "$rc|$(contains "$out" '^::error::release-push.sh push-pin: usage: release-push.sh push-pin <tag> <lock file>$')|$seen" '1|true|')"
+deploy_run "$pp/a" GITHUB_SHA="$release" -- push-pin legion-envoy-v9.9.9 "$pp/missing.lock"
+check "push-pin: an unreadable lock file is refused before any push" \
+  "$(is "$rc|$(contains "$out" '^::error::.*supplied module lock blob failed$')|$seen|$left" '1|true||0')"
 push_pin legion-envoy-v0.0.0
 check "a tag the clone lacks: exits non-zero with an ::error:: naming it, pushing nothing and writing no key" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: this clone has no tag legion-envoy-v0.0.0')|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||0|$pin_head" || echo false)"
+write_pin_lock "$pp/wrong-set.lock" "$release" "$rollout_pin"
+write_pin_lock "$pp/wrong-order.lock" "${release_commits[2]}" "${release_commits[1]}" "${release_commits[0]}"
+sed 's|example.com/module/|example.com/other/|' "$pin_lock" > "$pp/broken-digest.lock"
+for bad_lock in wrong-set wrong-order broken-digest; do
+  rule='commit lines'
+  [ "$bad_lock" != broken-digest ] || rule='digest line'
+  deploy_run "$pp/a" GITHUB_SHA="$release" -- push-pin legion-envoy-v9.9.9 "$pp/$bad_lock.lock"
+  check "push-pin: $bad_lock is refused over its $rule before any push" \
+    "$(is "$rc|$(contains "$out" "^::error::release-push.sh push-pin: .*$rule")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "1|true||0|$pin_head")"
+  git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+done
 git -C "$pp/a" commit -q --allow-empty -m "after the release"
 git -C "$pp/a" tag legion-envoy-v9.9.10
 push_pin legion-envoy-v9.9.10
@@ -686,10 +743,10 @@ printf 'PREVIOUS_RELEASE_COMMIT=%s\n' "$old_pin" >> "$pp/a/packages/envoy/script
 git -C "$pp/a" commit -q -am "two pins"
 twice=$(git -C "$pp/a" rev-parse HEAD)
 git -C "$pp/a" tag legion-envoy-v9.9.11
-deploy_run "$pp/a" GITHUB_SHA="$twice" -- push-pin legion-envoy-v9.9.11
+deploy_run "$pp/a" GITHUB_SHA="$twice" -- push-pin legion-envoy-v9.9.11 "$pin_lock"
 check "a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::, pushing nothing" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: .*gives PREVIOUS_RELEASE_COMMIT no single commit')|$seen" 'true|' || echo false)"
-pin_commit legion-envoy-v9.9.11
+pin_commit legion-envoy-v9.9.11 "$pin_lock"
 check "pin-commit, a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::" \
   "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: .*gives PREVIOUS_RELEASE_COMMIT no single commit' || echo false)"
 push_pin legion-envoy-v9.9.9 DEPLOY_KEY=
@@ -703,29 +760,38 @@ PUSH_REJECT=1 push_pin legion-envoy-v9.9.9
 check "a refused push: exits non-zero with an ::error:: naming the head the branch still holds" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is $release,")|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true|$release" || echo false)"
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
-# The branch pins the release; v9.9.10's commit, after it, is a later release. That later release
-# moves the branch, and a re-run of the earlier release's job then leaves the branch where the
-# later one put it, pushing nothing.
 after=$(git -C "$pp/a" rev-parse "legion-envoy-v9.9.10^{commit}")
-pin_commit legion-envoy-v9.9.10
+mapfile -t later_commits < <(sorted_pin_set "$after")
+write_pin_lock "$pp/later.lock" "${later_commits[@]}"
+pin_commit legion-envoy-v9.9.10 "$pp/later.lock"
 after_pin=$out
-deploy_run "$pp/a" GITHUB_SHA="$after" -- push-pin legion-envoy-v9.9.10
+deploy_run "$pp/a" GITHUB_SHA="$after" -- push-pin legion-envoy-v9.9.10 "$pp/later.lock"
 check "a later release: moves the branch, which pins the release before it, to the later release's pin-commit" \
   "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(git -C "$pp/origin.git" rev-parse "$after_pin^")" "0|$after_pin|$after")"
 push_pin legion-envoy-v9.9.9
 check "a re-run of the earlier release after it: exits 0 with a ::notice::, pushes nothing, and leaves the branch at the later release's commit" \
   "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
-# A head someone else wrote that pins a later commit is not a later release's pin: the earlier
-# release's job replaces it. Here the head holds the later release's tree but is not its pin-commit.
 forged=$(GIT_AUTHOR_NAME=forger GIT_AUTHOR_EMAIL=forger@example.invalid GIT_COMMITTER_NAME=forger \
   GIT_COMMITTER_EMAIL=forger@example.invalid git -C "$pp/origin.git" commit-tree "$after_pin^{tree}" -p "$after" -m "a pin no release wrote")
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$forged"
 push_pin legion-envoy-v9.9.9
 check "a forged head pinning a later commit: replaced by the release's pin-commit, exit 0, the key there while the push ran" \
   "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(contains "$seen" '^600 key$')" "0|false|$pin_head|true")"
-# After the pin pull request merged, its branch is deleted and main pins the later release: a re-run
-# of the earlier release's job recreates no branch.
+write_pin_lock "$pp/later-wrong-set.lock" "$after" "$rollout_pin"
+sed 's|example.com/module/|example.com/other/|' "$pp/later.lock" > "$pp/later-broken-digest.lock"
+for bad_lock in wrong-set broken-digest; do
+  bad_blob=$(git -C "$pp/origin.git" hash-object -w -- "$pp/later-$bad_lock.lock")
+  GIT_INDEX_FILE="$pp/forged-index" git -C "$pp/origin.git" read-tree "$after_pin"
+  GIT_INDEX_FILE="$pp/forged-index" git -C "$pp/origin.git" update-index --cacheinfo "100755,$bad_blob,$lock_path"
+  bad_tree=$(GIT_INDEX_FILE="$pp/forged-index" git -C "$pp/origin.git" write-tree)
+  bad_head=$(git -C "$pp/origin.git" cat-file commit "$after_pin" | sed "1s/^tree .*/tree $bad_tree/" |
+    git -C "$pp/origin.git" hash-object -t commit -w --stdin)
+  git -C "$pp/origin.git" update-ref refs/heads/release-pin "$bad_head"
+  push_pin legion-envoy-v9.9.9
+  check "a later pin with a $bad_lock lock is replaced by the earlier release's genuine pin" \
+    "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(contains "$seen" '^600 key$')|$left" "0|false|$pin_head|true|0")"
+done
 git -C "$pp/origin.git" update-ref refs/heads/main "$after_pin"
 git -C "$pp/origin.git" update-ref -d refs/heads/release-pin
 push_pin legion-envoy-v9.9.9
@@ -738,7 +804,7 @@ git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
 set +e
 out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_AUTHOR_NAME=pane GIT_AUTHOR_EMAIL=pane@example.invalid \
   GIT_COMMITTER_NAME=pane GIT_COMMITTER_EMAIL=pane@example.invalid GIT_CONFIG_COUNT=1 \
-  GIT_CONFIG_KEY_0=i18n.commitEncoding GIT_CONFIG_VALUE_0=ISO-8859-1 "$release_push" pin-commit legion-envoy-v9.9.9 2>&1)
+  GIT_CONFIG_KEY_0=i18n.commitEncoding GIT_CONFIG_VALUE_0=ISO-8859-1 "$release_push" pin-commit legion-envoy-v9.9.9 "$pin_lock" 2>&1)
 rc=$?
 set -e
 check "pin-commit under another git identity and encoding: prints the commit push-pin pushed" "$(is "$rc|$out" "0|$pinned")"
@@ -750,11 +816,13 @@ signed=$(printf 'tree %s\nparent %s\nauthor a <a@example.invalid> 1700000000 +00
 git -C "$pp/a" tag legion-envoy-v9.9.12 "$signed"
 printf '#!/bin/sh\necho "gpg: Good signature from a stand-in" >&2\necho "[GNUPG:] GOODSIG 0 stand-in"\n' > "$work/gpg-stand-in"
 chmod +x "$work/gpg-stand-in"
-pin_commit legion-envoy-v9.9.12
+mapfile -t signed_commits < <(sorted_pin_set "$signed")
+write_pin_lock "$pp/signed.lock" "${signed_commits[@]}"
+pin_commit legion-envoy-v9.9.12 "$pp/signed.lock"
 plain_rc=$rc plain=$out
 set +e
 out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=log.showSignature GIT_CONFIG_VALUE_0=true \
-  GIT_CONFIG_KEY_1=gpg.program GIT_CONFIG_VALUE_1="$work/gpg-stand-in" "$release_push" pin-commit legion-envoy-v9.9.12 2>&1)
+  GIT_CONFIG_KEY_1=gpg.program GIT_CONFIG_VALUE_1="$work/gpg-stand-in" "$release_push" pin-commit legion-envoy-v9.9.12 "$pp/signed.lock" 2>&1)
 rc=$?
 set -e
 check "pin-commit with log.showSignature on a signed release: prints the commit it prints without" \
@@ -763,6 +831,54 @@ git -C "$pp/a" tag other-v1.0.0 "$release"
 push_pin other-v1.0.0
 check "a tag outside legion-envoy-v*: exits non-zero with an ::error::, pushing nothing" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: the tag other-v1.0.0 is no legion-envoy-v\* release')|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+
+module_case() {
+  local desc=$1 line=$2 reason=$3
+  shift 3
+  {
+    printf 'dispatch_release_sources.release(\n    name = "bad",\n'
+    printf '%s\n' "$@"
+    printf ')\n'
+  } > "$pp/a/MODULE.bazel"
+  git -C "$pp/a" commit -q -m "$desc" -- MODULE.bazel
+  pin_lock_commits "$(git -C "$pp/a" rev-parse HEAD)"
+  check "pin-lock-commits: refuses $desc, naming the MODULE.bazel line" \
+    "$(is "$rc|$(contains "$out" "^::error::.*MODULE.bazel:$line: .*$reason")" '1|true')"
+}
+module_case 'a block with neither pin nor commit' 1 'give a pin or commit'
+module_case 'a block with both pin and commit' 4 'more than one pin or commit' \
+  '    pin = "PREVIOUS_RELEASE_COMMIT",' "    commit = \"$explicit_pin\","
+module_case 'an unknown key' 3 'unknown pin' '    pin = "UNKNOWN_COMMIT",'
+module_case 'a pin whose value is not a commit' 3 '40 lower-case hex' '    pin = "FIRST_ROLLOUT_TAG",'
+module_case 'an explicit commit with upper-case hex' 3 '40 lower-case hex' "    commit = \"${explicit_pin^^}\","
+module_case 'a non-string commit' 3 'quoted string' '    commit = 123,'
+printf 'dispatch_release_sources.release(\n    pin = "PREVIOUS_RELEASE_COMMIT",\n' > "$pp/a/MODULE.bazel"
+git -C "$pp/a" commit -q -m "unclosed release block" -- MODULE.bazel
+pin_lock_commits "$(git -C "$pp/a" rev-parse HEAD)"
+check "pin-lock-commits: refuses an unclosed block, naming the MODULE.bazel line" \
+  "$(is "$rc|$(contains "$out" '^::error::.*MODULE.bazel:1: unclosed release block')" '1|true')"
+pin_lock_commits
+check "pin-lock-commits: requires a release commit argument" \
+  "$(is "$rc|$(contains "$out" '^::error::.*usage: release-push.sh pin-lock-commits <release commit>$')" '1|true')"
+pin_lock_commits HEAD
+check "pin-lock-commits: requires a full lower-case commit rather than a ref name" \
+  "$(is "$rc|$(contains "$out" '^::error::.*release commit must be 40 lower-case hex$')" '1|true')"
+printf 'FIRST_ROLLOUT_COMMIT=%s\n' "$floor_pin" > "$pp/a/$pins_path"
+pin_lock_commits "$release"
+check "pin-lock-commits: reads pins and MODULE.bazel at the requested commit" \
+  "$(is "$rc|$out" "0|$(sorted_pin_set "$release")")"
+
+git -C "$pp/a" cat-file blob "$release:$pins_path" > "$pp/a/$pins_path"
+git -C "$pp/a" cat-file blob "$release:MODULE.bazel" > "$pp/a/MODULE.bazel"
+rm -- "$pp/a/$lock_path"
+git -C "$pp/a" commit -qam "no lock at the release commit"
+no_lock=$(git -C "$pp/a" rev-parse HEAD)
+git -C "$pp/a" tag legion-envoy-v9.9.13
+mapfile -t no_lock_commits < <(sorted_pin_set "$no_lock")
+write_pin_lock "$pp/no-lock-release.lock" "${no_lock_commits[@]}"
+pin_commit legion-envoy-v9.9.13 "$pp/no-lock-release.lock"
+check "pin-commit: refuses a release tree with no regular lock file to replace" \
+  "$(is "$rc|$(contains "$out" "^::error::.*$no_lock holds no regular file .*dispatch-release-go-modules.lock")|$left" '1|true|0')"
 
 echo
 echo "Case: the leak guard refuses each write to GitHub, and lets a clean one through"
@@ -1493,6 +1609,7 @@ chmod +x "$work/git-fail-bin/git"
 REAL_GIT=$(command -v git)
 export REAL_GIT
 for tool in sort mktemp; do
+  # shellcheck disable=SC2016
   printf '#!/usr/bin/env bash\nif [ "${TOOL_FAIL:-}" = %s ]; then echo "%s: the stub failed" >&2; exit 1; fi\nexec %q "$@"\n' \
     "$tool" "$tool" "$(command -v "$tool")" > "$work/tool-fail-bin/$tool"
   chmod +x "$work/tool-fail-bin/$tool"
