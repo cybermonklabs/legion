@@ -29,13 +29,8 @@ type rawLine struct {
 	IDs     string   `json:"ids"`
 }
 
-// testName is what tells one test of a run from another: the package it belongs to and its name
-// parts joined by a byte no part holds, so that a subtest whose own name has a slash is not the
-// test a nesting of that name would be.
 type testName struct{ pkg, key string }
 
-// results are the results of the words a test line ends with. The core has no kind for a test that
-// skipped itself, which is no pass, because its body did not run to its end, and no failure.
 var results = map[string]reuse.Result{
 	"pass": {Kind: reuse.ResultPass},
 	"fail": {Kind: reuse.ResultFailure},
@@ -52,7 +47,6 @@ type testLine struct {
 	fault  string
 }
 
-// name is the test's name as a run prints it, for a note a person reads.
 func (l testLine) name() string { return strings.Join(l.parts, "/") }
 
 type rawFile struct {
@@ -190,9 +184,6 @@ func (f *rawFile) reads(line testLine) ([]reuse.Read, []string) {
 	if len(missing) > 0 {
 		causes = append(causes, fmt.Sprintf("marks %d declarations that no package line of the file names, the first %d", len(missing), missing[0]))
 	}
-	// The test's own marks, not those of the file's unattributed lines, which every record of the
-	// file holds alike: a test that marked none of its own ran nothing this recorder can see, and
-	// a record of it would name reads the test never made.
 	if len(line.ids) == 0 {
 		causes = append(causes, "marks no declaration")
 	}

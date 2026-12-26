@@ -5,13 +5,24 @@
 // top-level declaration it is written in: the function, or the variable whose initializer holds the
 // literal. Go holds statements nowhere else, so what carries no mark is known and counted: the
 // declarations of a cgo file and its C code, a function with no body, which another language or
-// another package holds, and a function under a directive that limits what its body may do. Each
-// package gets a generated file that registers the table the marks index and that count, and each
-// test, fuzz target and subtest gets a record of its own.
+// another package holds, and a function under a directive that limits what its body may do or that
+// a //go:linkname of the package names. Each package gets a generated file that registers the table
+// the marks index and that count, and each test, fuzz target and subtest gets a record of its own.
+//
+// A literal belongs to the declaration it is written in and not to whatever calls it, because a test
+// can run a literal that another test, or the start of the process, left in a variable. Only a
+// variable's initializer holds one at the top level that can ever run: the compiler works out what a
+// constant or a type holds and runs none of it. Where one call gives several variables their
+// values, its literals belong to the first of them.
 //
 // What a variable's initializer runs outside a literal runs once, before any test, and no mark
 // says so. It is part of how the process starts, which every test depends on alike, and not of
 // what one test ran.
+//
+// An identity names a declaration wherever a run of it is read: the import path and the name, with
+// the receiver's type for a method. An init function and a variable named _ have the file and
+// their place among their kind there in place of a name. A function named _ has no identity and no
+// place in the count, because nothing can call it.
 //
 // The caller compiles the generated files before the rewritten ones. Go initializes a package's
 // variables in declaration order, save where one refers to another. It follows a reference through

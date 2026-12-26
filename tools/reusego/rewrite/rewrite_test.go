@@ -133,7 +133,6 @@ func TestAFunctionNamedBlankIsLeftOutOfTheTable(t *testing.T) {
 	}
 }
 
-// answerOf is the answer the rewriter gives example.com/p.F in that source.
 func answerOf(t *testing.T, source string) string {
 	t.Helper()
 	dir := t.TempDir()

@@ -101,12 +101,14 @@ _rewritten_srcs = rule(
 )
 
 def _identifier(name):
+    """What the generated files and the registration of a target are named after.
+
+    It ends in a word of its own: Go reads the last underscore-separated word of a file name as a
+    build constraint, so the file of a target named after a platform would be left out of a build."""
     out = ""
     for ch in name.elems():
         out += ch if (ch.isalnum() or ch == "_") else "_"
 
-    # The generated file is named after this, and Go reads the last underscore-separated word of
-    # a file name as a build constraint, so a target named after a platform would lose it.
     return out + "_rec"
 
 def records_itself():
@@ -122,7 +124,8 @@ def record_selects(name, srcs, deps, unrecorded = None, importpath = None, libra
     the target's srcs still names its files. Without unrecorded such a select goes into a filegroup.
 
     srcs becomes the rewritten sources, the generated registration first; deps gains the hooks
-    the rewritten code calls. Outside that configuration both are as given. The import path the
+    the rewritten code calls. The hooks are added to deps, which can itself be a select that no branch
+    of another may hold. Outside that configuration both are as given. The import path the
     declarations are named under comes from importpath, or from the library the test embeds,
     whose provider holds it, so that the order of the rules in a BUILD file decides nothing.
     """
@@ -148,7 +151,6 @@ def record_selects(name, srcs, deps, unrecorded = None, importpath = None, libra
         unrecorded = {"//conditions:default": srcs}
     return {
         "srcs": select({RECORD_SETTING: [":" + rewritten]} | unrecorded),
-        # deps can itself be a select, which no branch of another select may hold, so add to it.
         "deps": deps + select({
             RECORD_SETTING: RECORD_HOOKS,
             "//conditions:default": [],

@@ -16,13 +16,8 @@ import (
 	"github.com/sjawhar/legion/tools/reusego/rechook/rectest"
 )
 
-// marks stands for the registration a rewritten package's generated file holds. It registers
-// before any test runs, as a package variable does, and gives nothing in the process that runs
-// the tests of this file itself, which does not record.
 var marks = rechook.Package("example.com/rectest", declarations(), hashes(), 0)
 
-// elsewhere stands for the registration of a helper package, which registers subtests of tests
-// that belong to another package.
 var elsewhere = rechook.Package("example.com/helper", []string{"example.com/helper.Helped"}, []string{"h-helped"}, 0)
 
 func declarations() []string {
@@ -41,7 +36,6 @@ func hashes() []string {
 	return held
 }
 
-// line is one line of a raw file.
 type line struct {
 	Kind    string   `json:"kind"`
 	Base    int      `json:"base"`
@@ -55,9 +49,6 @@ type line struct {
 	IDs     string   `json:"ids"`
 }
 
-// child runs the tests that pattern names in a process of this binary that records, and returns
-// the lines of the raw file it wrote. A test of this file runs in that process too, so each one
-// that starts a child stops where it is the child.
 func child(t *testing.T, pattern string, pass bool) []line {
 	t.Helper()
 	if rechook.Recording() {
@@ -99,7 +90,6 @@ func child(t *testing.T, pattern string, pass bool) []line {
 	return lines
 }
 
-// records are the declarations each test of the file holds, by the name a run prints.
 func records(t *testing.T, lines []line) map[string][]int {
 	t.Helper()
 	held := map[string][]int{}
@@ -178,8 +168,6 @@ func TestTheNameOfASubtestIsTheNameTheRunPrints(t *testing.T) {
 		"TestRecordedNames/holds/part": {3},
 	}
 	compare(t, records(t, lines), want)
-	// A subtest whose own name holds a slash is one part, not two, so it is not the unit a
-	// nesting of that name would be.
 	parts := map[string][]string{}
 	for _, held := range lines {
 		if held.Kind == "test" {
@@ -295,9 +283,6 @@ func compare(t *testing.T, held, want map[string][]int) {
 	}
 }
 
-// The tests below are the ones a child runs. Each is written as the rewriter writes it: Start
-// first in the body, and every subtest registered through Run.
-
 func TestRecordedFirst(t *testing.T) {
 	rectest.Start(marks, t)
 	marks.F(0)
@@ -307,7 +292,6 @@ func TestRecordedFirst(t *testing.T) {
 	markFrom(t)
 }
 
-// markFrom is a helper the test hands its own testing.T to, whose marks are the test's own.
 func markFrom(t *testing.T) {
 	t.Helper()
 	marks.F(2)
@@ -349,8 +333,6 @@ func TestRecordedNames(t *testing.T) {
 	rectest.Run(t, "holds/part", func(t *testing.T) { marks.F(3) })
 }
 
-// childOnly stops a test that is written to fail where this process is not the recorded child
-// that another test reads the record of.
 func childOnly(t *testing.T) {
 	t.Helper()
 	if !rechook.Recording() {

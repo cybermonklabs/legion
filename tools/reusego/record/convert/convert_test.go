@@ -60,7 +60,6 @@ func pkgJSON(t *testing.T, base int, path string, reads ...reuse.Read) string {
 	return rawJSON(t, map[string]any{"kind": "pkg", "base": base, "path": path, "decls": decls, "hashes": hashes})
 }
 
-// holesJSON is the line of a package some of whose declarations carry no mark.
 func holesJSON(t *testing.T, base int, path string, skipped int, reads ...reuse.Read) string {
 	t.Helper()
 	decls, hashes := []string{}, []string{}
@@ -79,7 +78,6 @@ func testJSONOf(t *testing.T, pkg, name, result string, ids ...uint64) string {
 	return partsJSON(t, pkg, parts, result, ids...)
 }
 
-// partsJSON is a test line that names its test by its parts, as a run writes it.
 func partsJSON(t *testing.T, pkg string, parts []string, result string, ids ...uint64) string {
 	t.Helper()
 	return rawJSON(t, map[string]any{"kind": "test", "parts": parts, "package": pkg, "result": result, "ids": encodeIDs(ids...)})
@@ -253,8 +251,6 @@ func TestAFaultOfOneTestLineLeavesItsRecordAloneIncomplete(t *testing.T) {
 		"a mark that does not rise":    {falling, pkgPath, "holds marks that do not decode (mark 2 does not rise from 0)", []reuse.Read{combine, readAll}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// Every real run has marks that no record held, so the fixture has them too: a guard
-			// over the test's own marks and the file's together could not fail without them.
 			path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), tc.line, testJSON(t, "TestBar", "pass", 2), unattributedJSON(t, 1))
 			store := converted(t, path+": TestFoo "+tc.cause+", so its record is incomplete\n", path)
 			wantRecord(t, store, unitIn(tc.pkg, "TestFoo"), false, tc.reads...)
@@ -468,7 +464,6 @@ func TestARawFileOfADirectoryThatCannotBeReadIsNamed(t *testing.T) {
 	}
 }
 
-// refusing is a store that takes no record of one unit.
 type refusing struct {
 	reuse.Store
 	unit reuse.Unit
