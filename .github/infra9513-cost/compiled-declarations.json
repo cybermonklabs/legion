@@ -1,42 +1,42 @@
 {
-  "372": {
+  "307": {
     "declared": [
       "TestTheStoreNamesTheNewestCopyReadLPlusMBefore",
-      "TestEveryKeyReaderChecksTheIndexOnAMissPart2Of7"
+      "TestAStoredReadTakesTheVisibilityOfAPassWhoseCipherReadFailed"
     ],
     "selected": [
       "TestTheStoreNamesTheNewestCopyReadLPlusMBefore",
-      "TestEveryKeyReaderChecksTheIndexOnAMissPart2Of7"
+      "TestAStoredReadTakesTheVisibilityOfAPassWhoseCipherReadFailed"
     ]
   },
-  "381": {
+  "316": {
     "declared": [
       "TestAnUnansweredConfirmationIsStoredAgainOnlyWhereTheNewestRecordIsBelowIt",
-      "TestAReplayWhoseIdentityChangesDuringItStartsAgain"
+      "TestAStoredGitHubReadReadsTheIndexAndTheRecordBySequence"
     ],
     "selected": [
       "TestAnUnansweredConfirmationIsStoredAgainOnlyWhereTheNewestRecordIsBelowIt",
-      "TestAReplayWhoseIdentityChangesDuringItStartsAgain"
+      "TestAStoredGitHubReadReadsTheIndexAndTheRecordBySequence"
     ]
   },
-  "382": {
+  "317": {
     "declared": [
       "TestAnUnansweredConfirmationAfterAWriterHoldNamesOnlyTheNewerCopy",
-      "TestAnInheritedReadWhoseIdentityRecaptureFailsIsUnavailable"
+      "TestAStoredGitHubReadSettlesTheIndexedRecordsClaimByAScan"
     ],
     "selected": [
       "TestAnUnansweredConfirmationAfterAWriterHoldNamesOnlyTheNewerCopy",
-      "TestAnInheritedReadWhoseIdentityRecaptureFailsIsUnavailable"
+      "TestAStoredGitHubReadSettlesTheIndexedRecordsClaimByAScan"
     ]
   },
-  "440": {
+  "384": {
     "declared": [
       "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt",
-      "TestATailCheckReportsTheSessionLatchAfterTheActivatingDescriptorWasReplaced"
+      "TestEveryReaderAnswersTheResolutionCase25iLostHeadWithAFailedHistoryRead"
     ],
     "selected": [
       "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt",
-      "TestATailCheckReportsTheSessionLatchAfterTheActivatingDescriptorWasReplaced"
+      "TestEveryReaderAnswersTheResolutionCase25iLostHeadWithAFailedHistoryRead"
     ]
   }
 }
