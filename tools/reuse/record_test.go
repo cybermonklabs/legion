@@ -306,3 +306,21 @@ func TestAnswerEqualComparesAbsenceAndHash(t *testing.T) {
 		})
 	}
 }
+
+func TestNewRecordKeepsItsOwnCopyOfTheSlicesItWasGiven(t *testing.T) {
+	t.Parallel()
+	name := []string{"//pkg:target", "pkg", "TestX"}
+	reads := []Read{{Question: qFile, Answer: Answer{Hash: "f1"}}}
+	rec := NewRecord(Unit{Kind: UnitTest, Name: name}, Result{Kind: ResultPass, Hash: "p"}, "r1", "c1", "full-suite", reads, true)
+	name[len(name)-1] = "TestOther"
+	reads[0].Answer = Answer{Hash: "moved"}
+	if err := rec.Valid(); err != nil {
+		t.Fatalf("after its caller edited the slices it gave, the record is refused: %v", err)
+	}
+	if got := rec.Unit.Name[len(rec.Unit.Name)-1]; got != "TestX" {
+		t.Fatalf("the record is of the unit part %q, want TestX", got)
+	}
+	if got := rec.Reads[0].Answer; got != (Answer{Hash: "f1"}) {
+		t.Fatalf("the record's read answers %v, want f1", got)
+	}
+}

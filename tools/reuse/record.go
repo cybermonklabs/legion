@@ -6,11 +6,12 @@
 // report are the parts of that cycle; the decision itself is the rule the Lean proof in
 // tools/reuse/proof models.
 //
-// What this package holds itself to: it takes its own copy of every record and unit a caller hands
-// it, and answers one decision or one invalidation from the copy it took and the answers it read
-// before its first call back into the caller. An Answers that edits those values, or the records a
-// lookup returned, changes nothing the operation already judged, and each question is asked at
-// most once per operation.
+// What this package holds itself to: it copies every value a caller hands it — the unit, the
+// records, the invalidation list and the trusted writers — before its first call back into the
+// caller, and judges one decision or one invalidation from those copies alone, without exception.
+// It asks each question when it first needs the answer, not before, and remembers that answer for
+// the rest of the operation, so no question is asked twice. An Answers that edits the values it
+// was given, or the records a lookup returned, changes nothing the operation has judged.
 //
 // What a caller holds itself to: a record marked Complete describes a run that has ended, with its
 // final result and every read it made. Nothing here can see a producer, so nothing here can check
@@ -121,9 +122,10 @@ type Record struct {
 // RecordFormat is the version of the stored form of a record. A store reads no other version.
 const RecordFormat = 1
 
-// NewRecord returns the record of one run of a unit, with the identity its content gives it.
+// NewRecord returns the record of one run of a unit, with the identity its content gives it. It
+// takes its own copy of the unit name and the reads it is given.
 func NewRecord(unit Unit, result Result, run, commit, writer string, reads []Read, complete bool) Record {
-	rec := Record{Unit: unit, Result: result, Run: run, Commit: commit, Reads: reads, Writer: writer, Complete: complete}
+	rec := Record{Unit: unit.clone(), Result: result, Run: run, Commit: commit, Reads: slices.Clone(reads), Writer: writer, Complete: complete}
 	rec.ID = rec.identity()
 	return rec
 }

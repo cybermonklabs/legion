@@ -683,83 +683,79 @@ func TestInvalidateStopsWhenItsContextIsCancelled(t *testing.T) {
 	})
 }
 
+type addingOnEachQuestion struct {
+	t     *testing.T
+	store Store
+	limit int64
+	asked atomic.Int64
+}
+
+func (a *addingOnEachQuestion) Answer(Question) Answer {
+	n := a.asked.Add(1)
+	if a.limit == 0 || n <= a.limit {
+		run := "run-added-" + strconv.FormatInt(n, 10)
+		if err := a.store.Add(context.Background(), recordReading(int(n), run)); err != nil {
+			a.t.Errorf("Add of %s while the invalidation ran: %v", run, err)
+		}
+	}
+	return Answer{Hash: "h"}
+}
+
+func recordReading(question int, run string) Record {
+	asked := Question{Kind: "file", Name: "data-" + strconv.Itoa(question) + ".json"}
+	reads := []Read{{Question: asked, Answer: Answer{Hash: "h"}}}
+	return NewRecord(testUnit(), Result{Kind: ResultPass}, run, "commit-"+run, "full-suite", reads, true)
+}
+
 func TestInvalidateKeepsAnUnreadableRecordWhenTheRescanRunsOut(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	store := Dir(root)
-	mustAdd(t, store, recordOf("run-1", "h"))
+	mustAdd(t, store, recordReading(0, "run-0"))
 	writeRecordFile(t, root, "damaged.json", "{not json")
-	stop := make(chan struct{})
-	ready := make(chan struct{})
-	var added atomic.Int64
-	var writing sync.WaitGroup
-	writing.Go(func() {
-		for n := 0; ; n++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			if err := store.Add(context.Background(), recordOf("run-added-"+strconv.Itoa(n), "h")); err != nil {
-				return
-			}
-			if added.Add(1) == 4 {
-				close(ready)
-			}
-		}
-	})
-	<-ready
-	_, err := store.Invalidate(t.Context(), testUnit(), AnswerMap{fileQ: {Hash: "h"}}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
-	close(stop)
-	writing.Wait()
+	answers := &addingOnEachQuestion{t: t, store: store, limit: invalidationRescans + 2}
+	marked, err := store.Invalidate(t.Context(), testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
 	if err == nil || !strings.Contains(err.Error(), "damaged.json") {
-		t.Fatalf("Invalidate over a damaged record gave the error %v while %d records arrived, want one naming damaged.json", err, added.Load())
+		t.Fatalf("Invalidate gave the error %v after a record arrived between each of its scans, want one naming damaged.json", err)
+	}
+	if len(marked) != invalidationRescans+1 {
+		t.Fatalf("Invalidate marked %d records over %d questions, want one for each of its %d scans", len(marked), answers.asked.Load(), invalidationRescans+1)
 	}
 }
 
-func TestInvalidateReturnsWhileRecordsKeepArriving(t *testing.T) {
+func TestInvalidateStopsAtItsRescanBoundWhileRecordsKeepArriving(t *testing.T) {
 	t.Parallel()
 	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
-		mustAdd(t, store, recordOf("run-1", "h"))
-		stop := make(chan struct{})
-		ready := make(chan struct{})
-		var added atomic.Int64
-		var writing sync.WaitGroup
-		writing.Go(func() {
-			for n := 0; ; n++ {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				if err := store.Add(context.Background(), recordOf("run-added-"+strconv.Itoa(n), "h")); err != nil {
-					return
-				}
-				if added.Add(1) == 4 {
-					close(ready)
-				}
-			}
-		})
-		<-ready
-		done := make(chan int, 1)
+		mustAdd(t, store, recordReading(0, "run-0"))
+		answers := &addingOnEachQuestion{t: t, store: store}
+		done := make(chan []RecordID, 1)
 		go func() {
-			marked, err := store.Invalidate(t.Context(), testUnit(), &addingAnswers{}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+			marked, err := store.Invalidate(t.Context(), testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
 			if err != nil {
 				t.Errorf("Invalidate: %v", err)
 			}
-			done <- len(marked)
+			done <- marked
 		}()
 		select {
 		case marked := <-done:
-			close(stop)
-			writing.Wait()
-			if marked == 0 {
-				t.Fatalf("Invalidate withdrew nothing while %d records arrived", added.Load())
+			if len(marked) != invalidationRescans+1 {
+				t.Fatalf("Invalidate marked %d records while one arrived between every scan, want one for each of its %d scans", len(marked), invalidationRescans+1)
 			}
-		case <-time.After(20 * time.Second):
-			close(stop)
-			writing.Wait()
-			t.Fatalf("Invalidate did not return while records kept arriving; %d had arrived", added.Load())
+			held := mustInvalidations(t, store)
+			if len(held) != len(marked) {
+				t.Fatalf("Invalidate withdrew %d records and named %d", len(held), len(marked))
+			}
+			for _, id := range marked {
+				if !held.Has(id) {
+					t.Fatalf("Invalidate named %v, which it did not withdraw", id)
+				}
+			}
+			set := mustRecords(t, store)
+			if len(set.Records()) != len(marked)+1 {
+				t.Fatalf("the store holds %d records, want the %d withdrawn and the one that arrived during the last scan", len(set.Records()), len(marked))
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("Invalidate did not return while a record arrived between every scan; it had asked %d questions", answers.asked.Load())
 		}
 	})
 }
@@ -792,4 +788,119 @@ func TestInvalidateKeepsTheUnitItWasGiven(t *testing.T) {
 			t.Fatalf("after an invalidation whose answers edited the unit name, the record is reused for %q", dec.Reason)
 		}
 	})
+}
+
+func TestInvalidateReadsOneStateOfTheWorldPerOperation(t *testing.T) {
+	t.Parallel()
+	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+		first, second := recordOf("run-1", "h"), recordOf("run-2", "h")
+		mustAdd(t, store, first, second)
+		answers := &movingAnswers{answers: AnswerMap{fileQ: {Hash: "h"}}}
+		marked, err := store.Invalidate(t.Context(), testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+		if err != nil {
+			t.Fatalf("Invalidate: %v", err)
+		}
+		want := []RecordID{first.ID, second.ID}
+		slices.Sort(want)
+		slices.Sort(marked)
+		if !slices.Equal(marked, want) {
+			t.Fatalf("with an answer set that moves after each read, Invalidate marked %v, want both records %v", marked, want)
+		}
+		if asked := answers.asked[fileQ]; asked != 1 {
+			t.Fatalf("the invalidation asked the question of both records %d times, want once", asked)
+		}
+		held := mustInvalidations(t, store)
+		if !held.Has(first.ID) || !held.Has(second.ID) {
+			t.Fatalf("the store withdrew %d records, want both", len(held))
+		}
+		if dec := decideFrom(t, store, "h"); dec.Reuse || dec.Reason != ReasonInvalidated {
+			t.Fatalf("after the invalidation the decision is reuse=%t for %q, want a run for %q", dec.Reuse, dec.Reason, ReasonInvalidated)
+		}
+	})
+}
+
+func TestInvalidateRefusesACauseItCannotStoreUnchanged(t *testing.T) {
+	t.Parallel()
+	for name, cause := range map[string]Cause{
+		"the run":    {Run: "weekly\xff", Commit: "c", Reason: "the test failed"},
+		"the commit": {Run: "weekly-9", Commit: "c\xff", Reason: "the test failed"},
+		"the reason": {Run: "weekly-9", Commit: "c", Reason: "the test failed\xff"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+				rec := recordOf("run-1", "h")
+				mustAdd(t, store, rec)
+				marked, err := store.Invalidate(t.Context(), testUnit(), AnswerMap{fileQ: {Hash: "h"}}, cause)
+				if err == nil {
+					t.Fatalf("Invalidate under a cause whose %s holds an invalid byte is nil", name)
+				}
+				if len(marked) != 0 {
+					t.Fatalf("Invalidate named %d records under the cause it refused, want none", len(marked))
+				}
+				if held := mustInvalidations(t, store); len(held) != 0 {
+					t.Fatalf("Invalidate withdrew %d records under the cause it refused, want none", len(held))
+				}
+				if dec := decideFrom(t, store, "h"); !dec.Reuse || dec.Record.ID != rec.ID {
+					t.Fatalf("after the refused cause the record gives reuse=%t for %q, want it still reused", dec.Reuse, dec.Reason)
+				}
+			})
+		})
+	}
+}
+
+func TestInvalidateKeepsTheCausePublishedFirstOfTwoRunningAtOnce(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	rec := recordOf("run-1", "h")
+	mustAdd(t, Dir(root), rec)
+	first := Cause{Run: "weekly-1", Commit: "c1", Reason: "the test failed"}
+	second := Cause{Run: "weekly-2", Commit: "c2", Reason: "the test failed again"}
+	answers := AnswerMap{fileQ: {Hash: "h"}}
+	clock := startClock()
+	var once sync.Once
+	var firstMarked []RecordID
+	var firstErr error
+	paused := dir{root: root, now: func() time.Time {
+		once.Do(func() {
+			firstMarked, firstErr = Dir(root).Invalidate(context.Background(), testUnit(), answers, first)
+		})
+		return clock.now
+	}}
+	marked, err := paused.Invalidate(t.Context(), testUnit(), answers, second)
+	if firstErr != nil || !slices.Equal(firstMarked, []RecordID{rec.ID}) {
+		t.Fatalf("the invalidation that published first marked (%v, %v), want %v", firstMarked, firstErr, rec.ID)
+	}
+	if err != nil || !slices.Equal(marked, []RecordID{rec.ID}) {
+		t.Fatalf("the invalidation that found the cause published marked (%v, %v), want %v", marked, err, rec.ID)
+	}
+	if got, ok := mustInvalidations(t, Dir(root)).Cause(rec.ID); !ok || got != first {
+		t.Fatalf("the cause is (%+v, %t), want the one published first %+v", got, ok, first)
+	}
+	if dec := decideFrom(t, Dir(root), "h"); dec.Reuse || dec.Reason != ReasonInvalidated {
+		t.Fatalf("a store opened afresh gives reuse=%t for %q, want a run for %q", dec.Reuse, dec.Reason, ReasonInvalidated)
+	}
+}
+
+func TestRecordSetOfKeepsItsOwnCopyOfTheRecordsItWasGiven(t *testing.T) {
+	t.Parallel()
+	rec := recordOf("run-1", "h")
+	records := []Record{rec}
+	set := RecordSetOf(records...)
+	records[0].Run = "run-2"
+	records[0].Reads[0].Answer = Answer{Hash: "moved"}
+	held := set.Records()
+	if held[0].Run != "run-1" || held[0].Valid() != nil {
+		t.Fatalf("after its caller edited the records it was given, the set holds the record of %s, valid=%v", held[0].Run, held[0].Valid())
+	}
+	dec := Decide(Request{
+		Unit:      testUnit(),
+		Records:   set,
+		Answers:   AnswerMap{fileQ: {Hash: "h"}},
+		Trust:     TrustedWriters{"full-suite"},
+		Invalid:   NoInvalidations(),
+		Freshness: Freshness{Newest: time.Now(), Complete: true, Now: time.Now()},
+	})
+	if !dec.Reuse || dec.Record == nil || dec.Record.ID != rec.ID {
+		t.Fatalf("the set's record gives reuse=%t for %q, want it reused", dec.Reuse, dec.Reason)
+	}
 }

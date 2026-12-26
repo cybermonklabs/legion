@@ -109,14 +109,15 @@ type Decision struct {
 // by; a record the decision cannot read, whether the store said so or its content left its
 // identity, runs the unit and examines no record.
 //
-// Decide copies the unit, the records and the invalidation list it is given, and asks each question
-// and each writer's trust at most once, all before its first call back into the caller. An Answers
-// or a Trust that edits any of those midway therefore changes nothing it has judged, and the unit a
-// decision reports is the unit of the record it reused.
+// Decide copies every value it is given before its first call back into the caller: the unit, the
+// records, the invalidation list and the trusted writers. It asks each question when it first
+// needs the answer and remembers it, and asks each writer's trust at most once. An Answers or a
+// Trust that edits any of those values midway therefore changes nothing it has judged, and the
+// unit a decision reports is the unit of the record it reused.
 func Decide(req Request) Decision {
 	req.Unit = req.Unit.clone()
 	req.Invalid = maps.Clone(req.Invalid)
-	req.Trust = &trustedOnce{from: req.Trust}
+	req.Trust = &trustedOnce{from: clonedTrust(req.Trust)}
 	req.Answers = &askedOnce{from: req.Answers}
 	decision := Decision{Unit: req.Unit}
 	records := clonedRecords(req.Records.Records())
@@ -140,6 +141,13 @@ func Decide(req Request) Decision {
 	}
 	decision.Reason = decision.Verdicts[0].Reason
 	return decision
+}
+
+func clonedTrust(trust Trust) Trust {
+	if writers, ok := trust.(TrustedWriters); ok {
+		return slices.Clone(writers)
+	}
+	return trust
 }
 
 type trustedOnce struct {

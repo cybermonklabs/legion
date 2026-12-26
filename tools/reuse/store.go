@@ -21,9 +21,11 @@ import (
 // write a record of one unit at the same time both land. It keeps the invalidation list apart from
 // the records, by record identity, so a reader that starts afresh sees it.
 //
-// A store copies every record and unit a caller hands it, and answers each operation from the copy
-// it took before its first call back into the caller, so an Answers that edits those values, or the
-// records a lookup returned, changes nothing the operation already read.
+// A store copies every value a caller hands it — the unit, the records and the cause — before its
+// first call back into the caller, and answers each operation from those copies alone, without
+// exception. It asks each question when it first needs the answer and remembers it, so an Answers
+// that edits those values, or the records a lookup returned, changes nothing the operation has
+// read, and no question is asked twice.
 //
 // Invalidate withdraws every record that holds at the given answers and existed when it started,
 // and any later one it happens to see while re-reading; a record added after it began may survive,
@@ -46,9 +48,10 @@ type RecordSet struct {
 	unreadable []string
 }
 
-// RecordSetOf returns a set in walk order: a decision considers records[0] first.
+// RecordSetOf returns a set in walk order: a decision considers records[0] first. It takes its
+// own copy of the records it is given.
 func RecordSetOf(records ...Record) RecordSet {
-	return RecordSet{records: records}
+	return RecordSet{records: clonedRecords(records)}
 }
 
 // Records returns the readable records in walk order, newest first.
@@ -70,6 +73,21 @@ type Cause struct {
 	Run    string `json:"run"`
 	Commit string `json:"commit"`
 	Reason string `json:"reason"`
+}
+
+// Valid reports what refuses a cause: a run, a commit or a reason that is not valid UTF-8, which
+// the stored form of an invalidation cannot carry back unchanged.
+func (c Cause) Valid() error {
+	for what, text := range map[string]string{
+		"cause run":    c.Run,
+		"cause commit": c.Commit,
+		"cause reason": c.Reason,
+	} {
+		if err := storable(what, text); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Invalidations holds the cause of each record an invalidation withdrew.
@@ -173,6 +191,9 @@ func (m *memory) Add(_ context.Context, rec Record) error {
 
 func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cause Cause) ([]RecordID, error) {
 	if err := unit.Valid(); err != nil {
+		return nil, err
+	}
+	if err := cause.Valid(); err != nil {
 		return nil, err
 	}
 	unit = unit.clone()
@@ -356,7 +377,11 @@ func (d dir) Add(_ context.Context, rec Record) error {
 	return writeWhole(path, data)
 }
 
-func writeWhole(path string, data []byte) error {
+func writeWhole(path string, data []byte) error { return writeThen(path, data, os.Rename) }
+
+func writeNew(path string, data []byte) error { return writeThen(path, data, os.Link) }
+
+func writeThen(path string, data []byte, land func(from, to string) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -372,11 +397,14 @@ func writeWhole(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return land(tmp.Name(), path)
 }
 
 func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause Cause) ([]RecordID, error) {
 	if err := unit.Valid(); err != nil {
+		return nil, err
+	}
+	if err := cause.Valid(); err != nil {
 		return nil, err
 	}
 	unit = unit.clone()
@@ -403,16 +431,7 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 			if err := ctx.Err(); err != nil {
 				return marked, err
 			}
-			path := d.invalidPath(unit, rec.ID)
-			if held, err := os.Stat(path); err == nil && held.Mode().IsRegular() {
-				marked = append(marked, rec.ID)
-				continue
-			}
-			data, err := json.Marshal(storedInvalidation{Version: InvalidationFormat, At: d.now().UTC(), Cause: cause})
-			if err != nil {
-				return marked, err
-			}
-			if err := writeWhole(path, data); err != nil {
+			if err := d.publish(unit, rec.ID, cause); err != nil {
 				return marked, err
 			}
 			marked = append(marked, rec.ID)
@@ -420,6 +439,29 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 		unreadable = set.unreadableError()
 	}
 	return marked, errors.Join(ctx.Err(), unreadable)
+}
+
+func (d dir) publish(unit Unit, id RecordID, cause Cause) error {
+	path := d.invalidPath(unit, id)
+	if published(path) {
+		return nil
+	}
+	data, err := json.Marshal(storedInvalidation{Version: InvalidationFormat, At: d.now().UTC(), Cause: cause})
+	if err != nil {
+		return err
+	}
+	if err := writeNew(path, data); err != nil {
+		if errors.Is(err, os.ErrExist) && published(path) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func published(path string) bool {
+	held, err := os.Stat(path)
+	return err == nil && held.Mode().IsRegular()
 }
 
 func (d dir) Invalidations(_ context.Context, unit Unit) (Invalidations, error) {

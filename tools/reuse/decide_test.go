@@ -471,3 +471,33 @@ func TestDecideTreatsNilAnswersAsAbsent(t *testing.T) {
 		t.Fatalf("nil answers gives reuse=%t reason=%q, want a run and %q", dec.Reuse, dec.Reason, ReasonAnswerDiffers)
 	}
 }
+
+type writerEditingAnswers struct {
+	answers AnswerMap
+	writers TrustedWriters
+}
+
+func (w *writerEditingAnswers) Answer(q Question) Answer {
+	w.writers[len(w.writers)-1] = "nobody"
+	return w.answers.Answer(q)
+}
+
+func TestDecideKeepsTheTrustedWritersItWasGiven(t *testing.T) {
+	t.Parallel()
+	stale := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "gone"}}}, "weekly", true, "r-stale")
+	rec := passRecord(holdingReads(), "full-suite", true, "r1")
+	writers := TrustedWriters{"weekly", "full-suite"}
+	req := baseRequest(stale, rec)
+	req.Trust = writers
+	req.Answers = &writerEditingAnswers{answers: AnswerMap{qFile: {Hash: "f1"}, qDecl: {Hash: "d1"}}, writers: writers}
+	dec := Decide(req)
+	if !dec.Reuse || dec.Record == nil || dec.Record.ID != rec.ID {
+		t.Fatalf("a decision whose answers edit the trusted writers gives reuse=%t for %q, want the holding record", dec.Reuse, dec.Reason)
+	}
+	if got := writers[len(writers)-1]; got != "nobody" {
+		t.Fatalf("the caller's own list of writers reads %q, want the edit its answers made", got)
+	}
+	if len(dec.Verdicts) != 2 || dec.Verdicts[0].Reason != ReasonAnswerDiffers || dec.Verdicts[1].Reason != ReasonReused {
+		t.Fatalf("the verdicts are %v, want the stale record refused for a differing answer and the second reused", dec.Verdicts)
+	}
+}
