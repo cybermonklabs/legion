@@ -11,6 +11,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | Program | Built from | Shipped in |
 | --- | --- | --- |
 | `envoy-listener` | `cmd/listener` | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
+| `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
@@ -18,10 +19,10 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | `event-jobs` | `cmd/event-jobs` | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
-| `spec-check` and `architecture-check` | `cmd/spec-check` and `cmd/architecture-check` | the composite actions `.github/actions/spec-check` and `.github/actions/architecture-check`, which build the command from this repository |
 
-`.github/workflows/release-envoy-listener.yaml` builds the Envoy image from `docker/Dockerfile`, the merge window's image from `docker/merge-window.Dockerfile`, and the archives of each `legion-envoy-v` release.
+`.github/workflows/release.yaml` builds the Envoy image and release archives. `.github/workflows/release-envoy-listener.yaml` publishes and attests them.
 Development, test and operator tools also live in these modules, but are not deployment programs.
+Bazel uses `cmd/spec-check` and `cmd/architecture-check` to check the repository's spec files and architecture notes.
 
 ## Secrets
 
@@ -91,26 +92,34 @@ go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
 go run ./cmd/dispatch-modules lint
-dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
+bash scripts/code-rules-vet.sh
 ```
 
-`go run ./cmd/dispatch-modules lint` is the boundary lint ("Dispatch reaches Envoy through public packages"): `check`, then golangci-lint at the pinned release, which it builds from `tools/pinned/golangci-lint` unless `--golangci-lint <path>` names one, with a copy of `.golangci-boundaries.yml` whose module rules and baseline exclusions it fills from the module notes and `cmd/dispatch-modules/baseline.txt`.
-CI runs the same command, with `--exact` where `.github/scripts/dispatch-modules-mode.sh` chooses it, and then `prove`; pass `--exact` locally after a change that can change `write`'s outputs.
-The committed file holds nothing between those markers, so `golangci-lint run -c .golangci-boundaries.yml` alone loads no module rule.
+Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
+`go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
+It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.
+Pass `--exact` after changing inputs that can affect the output of `write`.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
-Plain `go vet ./...` runs none of the code rules under `internal/lint`, so the last line builds
-their vet tool `cmd/code-rules` and vets the module with it. That vet starts from an empty
-`GOCACHE`, because a vet result's cache key holds only the files the build compiles: with a warm
-cache, go vet reuses a package's result after a change to a file its build leaves out, which some
-analyzers also read (`pass.IgnoredFiles`). Bazel runs the same analyzers beside each non-race
-compile of a package in this module (`//bazel/go:nogo`). The package's result includes its
-declared files even if the build leaves them out. `//packages/envoy:code_rules_vet` fails on
-findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those
-sets against the source build constraints.
+Plain `go vet ./...` runs none of the code rules under `internal/lint`.
+`bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out because some analyzers read them too.
+The script needs `jq`, `shasum` and Python 3.
+It does not accept `-overlay` in `GOFLAGS` because the checkout can differ from the files that Go reads through an overlay.
+Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
+Bazel runs the same analyzers beside each non-race compile of a package in this module (`//bazel/go:nogo`).
+The package's result includes its declared files even if the build leaves them out.
+`//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
+
+The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file of the repository, whatever Go module holds it, by its syntax.
+A Bazel package whose Go tests keep a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each file and category, `<path> <count> <category> <reason>`, with the path relative to that directory.
+Each Bazel package that holds a Go file, in its own directory or in a subdirectory with no BUILD file, or a list, has a Bazel test `:go_sleep_test` that judges the package's files against its list, and `//packages/envoy/internal/lint/testsleep:testsleep_test` judges every list and `seed.txt` by their form and against those at the change's base.
+A sleep that stays is a line with its reason.
+A change that removes sleeps runs `sleeplist prune -root <checkout>`, which lowers or deletes the lines of the files that lost them, and deletes a list left with no line, and commits the lists it rewrote; no change adds a line or raises a count.
+Run the lists' test with `--repo_env=LEGION_BASE_SHA=<commit>` to compare the lists with that commit's; without a base it judges them against `seed.txt` alone.
+`sleeplist check -root <checkout> [-base <commit>]` makes the same judgments over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints the census `seed.txt` is held to.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -121,19 +130,29 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 `scripts/dev-postgres.sh` starts a pgvector Postgres that allows 10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with the commands that move its databases to a new container (`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
 `scripts/database-skips.sh` (`scripts/README.md`) reads one package's `go test -json` report and fails on any skip its table does not expect.
 
-Build tags hold the slow and live suites, which `go test ./...` does not build: among them `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image), `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory` (`cmd/dispatch/README.md`, "Tests").
-The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
+Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites (`cmd/dispatch/README.md`, "Tests").
+The `natsgrant` live suite uses an in-process broker.
+The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies.
+For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
+The release workflow still runs its Docker smoke tests against the image it builds for publication.
+GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
+
+`bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
+`bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
+The intake receiver checks its image archive on both Linux architectures. On amd64 the test also starts the packaged receiver and checks help, readiness and a signed delivery.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
 
-Model replays run with the pinned Quint CLI and Rust evaluator. The daemon's replays also import
-`modelreplay`. Bazel replay targets put the CLI on `PATH`, set `QUINT_HOME`, and declare the pin
-rows as `QUINT_ROW` and `QUINT_EVALUATOR_ROW`.
+Model replays run with the pinned Quint CLI and Rust evaluator.
+The daemon's replays also import `modelreplay`.
+Bazel replay targets put the CLI on `PATH`, set `QUINT_HOME`, and declare the pin rows as `QUINT_ROW` and `QUINT_EVALUATOR_ROW`.
 
-For a direct run, use `bash .github/actions/install-model-tools/install.sh <tools dir>` from the
-repository root on a host the script supports. Add the printed CLI's directory to `PATH` and
-export `QUINT_HOME`. The replays fail if a required tool or pin is missing.
+Run a model replay through its Bazel target so it uses those declared tools and pins. For example, from the repository root:
+
+```sh
+bazel test //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
+```
 
 `internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `requireR3RestoreTools` says where it looks for them.
 
@@ -164,18 +183,33 @@ A commit beside a parent the branch already holds brings no `base` commit in: bo
 `base_merges_only` accepts each such merge whatever tree it records: one whose parents conflict when re-merged, and one whose tree differs from the tree a clean re-merge writes.
 Both rules reject ordinary commits and merges of three or more parents.
 
-A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
-For a future deadline, the worker returns all completed pairs `deadlineMargin` before it, or sooner if every pair has finished.
+A conflicts request and a forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
+For a future deadline, the worker returns all completed questions or pairs `deadlineMargin` before it, or sooner if every one has finished.
 It responds immediately if less than `deadlineMargin` remains.
-Each unfinished pair gets an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
-The worker cancels the remaining pair work, which stops at its next cancellation point; a stopped re-merge keeps no verdict.
-A request with no deadline, or one already past, waits for every pair as before.
+Each unfinished question gets an `error` answer naming the deadline, which the worker does not keep, and each unfinished pair an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
+The worker cancels the remaining work, which stops at its next cancellation point; a stopped landing, merge or re-merge keeps no result.
+A request with no deadline, or one already past, waits for every question or pair as before.
 A worker built before `deadline` was added ignores it.
-The Go client sends its context's deadline and retains completed requests' answers.
+The Go client sends a conflicts request's `deadline` as its caller sets it; the merge window sets its pass's own, five minutes after the pass starts on the evaluator's clock.
+A pass sends its questions 64 to a request, four requests at once, subject by subject, each subject with every question its verdict reads, in two tiers.
+The first tier is the members of a group in flight and the ready pull requests the merge bot would take (every ready one where the repository has no bot), in the order the window may admit them: each goes whole where it fits what is left of the budget, so a pass the deadline cuts fully answers the top subjects, and a lower one that does not fit waits.
+The budget left goes to the second tier, the other subjects, least recently served first and in the admission order among equals: each goes whole where it fits what is left, so a subject that fits is never split, and only a subject larger than the budget left is split, taking that whole budget on its turn from the place after the last of its questions the pass sent.
+The budget is the worker's measured pace: it changes only on a pass its own deadline cut, where its deadline or its five-second send margin stopped it sending, a request ended with the pass's context's error because that deadline had ended the context, or an answer is the worker's deadline reply, and then becomes the number of usable verdicts the pass received, in any place among the questions sent and at least one, since the worker answers four requests at once and in no fixed order; an error reply of any kind is no verdict, and every other failure (a git error, an HTTP 503, a transport error, a token that could not be minted, a parent context's cancellation or earlier deadline) keeps the budget. The pass's context carries its deadline as its cause, and each stop is classified by that cause when it happens, so a parent's deadline never reads as the pass's, however late its requests return. Whether a subject fits is judged against that pace, so a ready subject larger than it goes to the second tier and the next one that fits goes whole; before any pace is known the budget is one request's worth, 64.
+A subject's turn ends with its attempt, whatever the answers: answers keep at the pass's base, a deadline error never, and the subject's next turn sends its unanswered questions only.
+The pass sends no request once less than the worker's five-second margin remains before its deadline, since the worker would answer it at once without working on it.
+Which answers arrive by the deadline is the worker's, so no subject is promised a verdict.
+A subject with a conflict question unanswered is not judged: never held by the holders its answered questions name, since a hold names every holder, and never given its verdict by another subject at its head whose answers stand in for its own.
+Where the repository has a queue cap, the window gives its places once for each way the missing answers at this base may come: each head with a subject waiting on answers may take no place, or the places of any set of those subjects with the head's other free subjects.
+A candidate is freed only where every way frees it, and waits only where every way makes it wait alike, else it is not judged, so a pass missing answers judges fewer subjects and never gives another verdict.
+Every subject at such a head is not judged, the free ones included, since a whole pass would give each a place or a wait.
+With more than four subjects waiting on answers, every candidate under the cap is not judged, unless the queue has a place for every candidate and every such subject at once.
+For forward merges the client sends its context's deadline and retains completed requests' answers.
 Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
 The worker kills a git command when its context ends.
 After cancellation or the command's own exit, it waits at most `gitWaitDelay` for output pipes held by a descendant, such as a lazy blob fetch.
 If those pipes remain open, it closes them and treats even a successful exit as a failure because the output may be incomplete.
+A lazy blob fetch that moves less than a byte a second for 30 seconds gives up (git's `http.lowSpeedLimit` and `http.lowSpeedTime`), so a fetch the origin never answers fails its question within that bound, and the next question that needs the same landing or merge computes it again.
+The bound covers every git the worker runs against the origin but its own `fetch` and `push`: the lazy fetches of comparisons, staging builds and forward-merge re-merges, and staging's `ls-remote`.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`.
 `files` holds the first `maxAnswerFiles` of the files git names, sorted, up to `maxAnswerFileBytes` of names, and `file_count` counts them all, so a response stays within the size the client reads.
@@ -191,8 +225,12 @@ A commit the origin no longer serves then fails only the questions that name it.
 The worker merges with `git merge-tree` and checks out no tree.
 Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
 After every `maintainEvery` fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the `keepFetchedRefs` fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
-The landings and merges it keeps for a base, and the loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
+The clone's own objects are only what its fetches brought. What its comparisons, landings, stagings and forward-merge answers write, and the blobs their merges fetch from the origin, go into a comparison store beside the clone (`comparison-objects/`), an object directory with the clone's objects as its alternate.
+The landings and merges it keeps for a base, and the store's loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
+An answer from the cache counts as no work, so after every `storeCheckEvery` (128) units of work it also checks the clone's store, trash and packs. Where the store and `maintenance-trash` take more than `storeBudget` (2 GiB) or the store holds more than `storePackLimit` (1,024) packs, it runs a pass that also clears the kept landings and merges and deletes the whole store, packs too, and the trash; a base move deletes only the store's loose objects. Where the clone holds more than `clonePackLimit` (256) packs of its own, it runs a pass that rolls them.
 A forward-merge request moves no base, since its answer reads only the base it names.
+The worker refuses new Git work when the space available to it is at or below the smaller of one fifth of the cache volume and 4 GiB.
+The existing maintenance pass can still reclaim comparison data. The worker accepts new work when space returns.
 The method needs git 2.43 or later.
 
 Each request carries the token the fetch uses, and git gets it only through its environment, lazy blob reads included: no argument, configuration file or answer holds it.
@@ -201,8 +239,9 @@ The worker has no authentication of its own, so its deployment admits Dispatch's
 `maxQuestions`, `shaRule`, `deadlineMargin`, `gitWaitDelay`, `maxAnswerFiles`, `maxAnswerFileBytes`, `cacheSize`, `maintainEvery` and `keepFetchedRefs` are in `internal/dispatch/mergewindow/conflicts`.
 `run` in `cmd/merge-window/main.go` reads the settings `MERGE_WINDOW_LISTEN`, `MERGE_WINDOW_GIT_DIR`, `MERGE_WINDOW_ORIGIN` and `MERGE_WINDOW_PARALLEL` (the comparisons that run at once), and gives each its default.
 
-The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`; CI builds that file too, in its image target `//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
+The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from `docker/merge-window.Dockerfile`.
+To build the worker image without Docker, run `bazel build //packages/envoy:merge_window_image`.
+Bazel builds the executable and adds it to digest-pinned Debian with the checksum-pinned Git packages in `bazel/deb/packages.lock.json`.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`).
 The release's first push creates the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential, so an organization owner sets that package public after that first push.
 
@@ -222,6 +261,8 @@ The job reads pull request facts from `events.github_pull_messages`.
 For older commits with no stored message, those before the oldest stored message, it reads GitHub's pull request list twice, one whole read after the other, and asks GitHub about none of those commits one by one: a pull request reopened during a read can move another past a page boundary so that read skips it, and the other read names it unless a second reopen moves it again; a commit neither read names merged no pull request.
 For a missing message at or after the oldest stored one, it asks GitHub about the commit.
 It saves each answer in `events.code_commit_pulls`, including when the commit merged no pull request, in batches of at most 500 answers to per-commit questions (50,000 rows in all) while it asks, so a run that fails or is cut off keeps all but its last batch and the next run asks only about the rest.
+An answer that a commit merged no pull request stands only while no stored merged message names the commit as its merge commit: a message stored later replaces it, so a pull request that both reads of the list missed is measured once the store holds its message.
+The run that measures it also measures again each earlier measured pull request on the first-parent chain whose 30-day mark is at or after the commit's committer time, so the lines the commit removed from them are attributed to its pull request; once the commit's own row is written, no later run repeats this.
 The job also fetches a body marked truncated when it needs it.
 When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Remaining: 0`), the job waits as long as the answer says, at most an hour at a time, and reads again.
 The deployment installs the job's views and result tables before the first run.
@@ -241,8 +282,14 @@ So no run's rows share a stamp with an earlier run's, whether the clock went bac
 | `EVENT_JOBS_CLICKHOUSE_URL` | ClickHouse's HTTP or HTTPS endpoint, by a name that resolves to every replica's address, such as the store's headless Service. |
 | `EVENT_JOBS_CLICKHOUSE_USER` | The job's scoped ClickHouse login. |
 | `EVENT_JOBS_CLICKHOUSE_PASSWORD` | That login's password. |
-| `GITHUB_TOKEN_FILE` or `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. `GITHUB_TOKEN_FILE` names a file that holds it, either the minter's one-line JSON object with a `token` field or the token alone; the job reads the file again before each repository's clone and at each GitHub request, a request sent again after a wait included, so a run that outlives one token uses the next one the minter writes. A file whose JSON object has no `token` fails that repository with an error naming the file. Where `GITHUB_TOKEN_FILE` is unset, the job uses `GITHUB_TOKEN`'s value for the whole run. The job logs neither the token nor the file's content. |
+| `GITHUB_TOKEN_FILE` or `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. |
 | `EVENT_JOBS_WORK_DIR` | Writable directory with space for the largest listed repository. |
+
+`GITHUB_TOKEN_FILE` names a file that holds either the minter's one-line JSON object with a `token` field or the token alone.
+The job reads the file again before each repository's clone and at each GitHub request, retries included, so a run that outlives one token uses the next one the minter writes.
+A file whose JSON object has no `token` fails that repository with an error naming the file.
+Where `GITHUB_TOKEN_FILE` is unset, the job uses `GITHUB_TOKEN`'s value for the whole run.
+The job logs neither the token nor the file's content.
 
 The token's GitHub rate limit is shared: every token minted from one GitHub App installation spends the installation's one hourly budget, which Dispatch and agents use too.
 The job leaves `EVENT_JOBS_GITHUB_RESERVE` calls of it (default 5000; 0 leaves none) to those other users.
@@ -263,21 +310,45 @@ It reads GitHub's list of pull requests: each one created on or after 2026-11-01
 For each pull request created before the store's oldest `pr` or `review` item of the repository, it also reads GitHub's reviews from before that item.
 Every later run reads nothing from GitHub.
 A backfill can need more GitHub reads than one hour's rate limit allows; it waits out the limit as code survival does.
-It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after their newest `events.git_pr_runs` row.
+It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after the state of their newest `events.git_pr_runs` row.
+An item replaces that row's state only when the listener sent it (`received_at`) after the row's `state_at`, the time of the state's source.
+Each run takes each pull request's newest item, whenever the store came to hold it, so a close sent before a run's start that the store held only after the run read the items is read by the next run.
+An item sent before the stamp of the backfill run that read a pull request from GitHub never replaces the state GitHub gave; the item's time is the listener's clock and the stamp the job's, so a skew between the two clocks moves that boundary by as much.
+A distinct item sent in the same millisecond as the state's source is taken as already read, and changes nothing until a newer item comes.
+It also reads each pull request with a newest `events.git_pr_runs` row and a stored `review` item that `events.git_return_fixes` counts and the store holds no fact of: an approving or changes-requested review of a commit by a `legion-reviewer` login, with no `events.git_return_fixes` or `events.git_approvals` row of its review ID.
+That run keeps the row's state and `state_at`, so a review delivered after a closed pull request's last run gets its return fix, and ends the same login's fix before it at its commit, whenever the store came to hold the review.
+A changes-requested review whose commit the remote lacks gets no `events.git_return_fixes` row, so its pull request is read again at every run.
 Stored items come from `events.github_pull_items`.
 
 Each run writes these tables:
 
-| Table | Rows |
-| --- | --- |
-| `events.git_base_commits` | Each new first-parent commit of the default branch: each one after the last `ok` run's tip, or on the first run each one committed at or after `backfill_from`. A row holds the commit's committer time, the pull request its subject names as `(#N)` or `Merge pull request #N` (0 for none), and the files it changed. |
-| `events.git_merges` | Each merge commit on a pull request head's first-parent chain down to its merge base with the default branch. For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges. A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`). |
-| `events.git_pr_runs` | Each pull request the run read, with its head and the state the run found: `open`, `closed` or `merged`. |
-| `events.git_conflicts` | Each open pull request's head against the default branch's tip. When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head. The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back. |
-| `events.git_pair_conflicts` | For each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository. A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`. A store without that view gets no rows, and the run still succeeds. |
-| `events.git_return_fixes` | For each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`: the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head. The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest). |
-| `events.git_approvals` | Each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`. When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`. A later run rebuilds each reviewer's reviews from the stored items, these rows and the `events.git_return_fixes` rows, so a fix that the backfill ended at a later review keeps that end. |
-| `events.git_runs` | One row for each repository and run: the tip the run read, `ok`, the error of a repository that failed, and `backfill_from` (2026-11-01, or the creation time of the oldest pull request that `EVENT_JOBS_GIT_BACKFILL_PRS` names when that is earlier). |
+- `events.git_base_commits` records each new first-parent commit of the default branch: each one after the last `ok` run's tip, or on the first run each one committed at or after `backfill_from`.
+  A row holds the commit's committer time, the pull request its subject names as `(#N)` or `Merge pull request #N` (0 for none), and the files it changed.
+
+- `events.git_merges` records each merge commit on a pull request head's first-parent chain down to its merge base with the default branch.
+  For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges.
+  A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`).
+
+- `events.git_pr_runs` records each pull request the run read, with its head, the state the run found (`open`, `closed` or `merged`), and `state_at`, the time of that state's source: the `received_at` of the item the state came from, the run's start for a state a backfill read from GitHub, or the `state_at` of the row before for a state the run kept from it.
+  A row of a job that wrote no `state_at` reads its `run_at` there, the column's default, so a close that such a run missed is read only when a newer item of the pull request comes.
+  The job refuses a store whose `events.git_pr_runs` has no `state_at`.
+
+- `events.git_conflicts` records each open pull request's head against the default branch's tip.
+  When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head.
+  The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back.
+
+- `events.git_pair_conflicts` records, for each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository.
+  A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`.
+  A store without that view gets no rows, and the run still succeeds.
+
+- `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
+  The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+
+- `events.git_approvals` records each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`.
+  When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`.
+  A later run rebuilds each reviewer's reviews from the stored items, these rows and the `events.git_return_fixes` rows, so a fix that the backfill ended at a later review keeps that end.
+
+- `events.git_runs` records one row for each repository and run: the tip the run read, `ok`, the error of a repository that failed, and `backfill_from` (2026-11-01, or the creation time of the oldest pull request that `EVENT_JOBS_GIT_BACKFILL_PRS` names when that is earlier).
 
 Each pull request's `events.git_pr_runs` row goes in after every other fact of the run, so a run that stops before it leaves the pull request on the next run's list.
 The merge rows go in first, with `insert_quorum` set to every replica that `system.replicas` names for `events.git_merges`, read at the start of the run.
@@ -288,11 +359,12 @@ A repository that fails on its own, at its fetch, a git command, or a read from 
 A reviewed commit the clone lacks is fetched; the job skips its fix only where the remote answers that it does not have the commit, and any other failed fetch fails the repository.
 The job checks the columns it uses at startup, and sends every statement to one replica, the first address the store's host resolves to.
 
-It reads the settings that code survival reads, with its own login, and one more. It reads the GitHub token again before each git fetch and at each GitHub request, as code survival does.
+It reads the settings that code survival reads, with its own login, and one more.
+It reads the GitHub token again before each git fetch and at each GitHub request, as code survival does.
 
 | Setting | Value |
 | --- | --- |
-| `EVENT_JOBS_GIT_BACKFILL_PRS` | Optional. More pull requests for a repository's first run to read, as `owner/name#number` entries separated by commas or white space. |
+| `EVENT_JOBS_GIT_BACKFILL_PRS` | Optional list of more pull requests for a repository's first run to read, as `owner/name#number` entries separated by commas or white space. |
 
 An isolated test can set `GITHUB_API_URL` and `GIT_FACTS_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
 
@@ -327,16 +399,25 @@ Every listener that is not an edge listener holds a request made with a broker t
 A token sees no private project unless it names it, whatever its project scope.
 
 - **Roles**: `POST /v1/roles/set` and `GET /v1/roles/{role}` refuse a role that works for a private project the token does not name, in either form of its name, with `403 role_not_in_project`.
-  A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim; a lapsed holder whose session entry is gone is judged by its known-session record.
+  A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim;
+  a lapsed holder whose session entry is gone is judged by its known-session record.
   A claim's `503` for a takeover record that did not store names no such holder either, nor the record's failure.
-  A publish to the lane of a role whose holder the rule hides is still forwarded to that holder, and its answer names no holder, as the edge's answer names none it does not show; one handed to a stopped Legion agent names that agent as `recipient` only where the rule shows it.
+  A publish to the lane of a role whose holder the rule hides is still forwarded to that holder, and its answer names no holder, as the edge's answer names none it does not show;
+  one handed to a stopped Legion agent names that agent as `recipient` only where the rule shows it.
   While the rule may hide anything from the token, a read of a holder's session that did not answer is the `503` in the listener's own words, naming no holder, since that read is the one that would tell whether the token may see it.
   A role claim writes its credential only once it lands - a hard claim taken, a soft or conditional claim granted - and a refused claim (`409`) leaves the session's credential as it was.
-  A claim that lands with a broker token writes that token's projects and broker-token mark on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed; a claim made with no broker token keeps the entry's own credential and the record's scope, so it neither widens a broker token's session to a service's nor drops the projects the edge shows the session by.
+  A claim that lands with a broker token writes that token's projects and broker-token mark on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed;
+  a claim made with no broker token keeps the entry's own credential and the record's scope, so it neither widens a broker token's session to a service's nor drops the projects the edge shows the session by.
   Both writes are fenced to the registration the claim's refresh left - its admission token, which every registration mints afresh, and the registration time the refresh stamped - so a registration that replaced it since, a broker registration after a service claim or a narrower registration after a broad claim, keeps its own credential and scope, whatever millisecond it was stamped in.
   The known-session record's write reads the record from the bucket's leader first, then the session's live entry, then writes at the revision read, so a registration landing at any point between is caught by the live read or by the compare-and-swap, and judged again, never written over.
-  A heartbeat that takes the unchanged path, the one entry write of a heartbeat that changed nothing, writes its token's projects and broker-token mark with its own registration time as the credential's, so the session keeps its credential; a heartbeat whose token's projects or broker-token mark differ from the registration the listener kept, or whose known-session record does not hold the token's projects as its scope, takes the full path, which writes both again.
-  A clean stop reads the live entry at the bucket's leader and judges its conditions on that revision; only for a revision they admit does it copy that revision's credential - a claim's that landed on it included - and its admission token onto the known-session record, and then delete that same revision, fenced on it, so a registration or a claim's credential write landing between the copy and the delete makes the delete lose and the stop read, judge, copy and delete the newer revision. The copy reads the live entry again after it reads the record and writes only while the leader still holds that revision, whatever registration the record names; otherwise it writes nothing and the stop reads again, and a stop that then finds no live entry - a newer registration registered and stopped while it paused - has nothing left to stop. A stop its conditions keep never reads the record, a copy that fails answers the stop's retryable failure with nothing deleted, and a known-session record no reader can decode is left as it is. A claim whose record write comes after the delete writes only where the record names its own registration's token, so a stopped session keeps the scope of its last claim, and no stop or claim of an older registration writes over a newer registration's record.
+  A heartbeat that takes the unchanged path, the one entry write of a heartbeat that changed nothing, writes its token's projects and broker-token mark with its own registration time as the credential's, so the session keeps its credential;
+  a heartbeat whose token's projects or broker-token mark differ from the registration the listener kept, or whose known-session record does not hold the token's projects as its scope, takes the full path, which writes both again.
+  A clean stop reads the live entry at the bucket's leader and judges its conditions on that revision;
+  only for a revision they admit does it copy that revision's credential - a claim's that landed on it included - and its admission token onto the known-session record, and then delete that same revision, fenced on it, so a registration or a claim's credential write landing between the copy and the delete makes the delete lose and the stop read, judge, copy and delete the newer revision.
+  The copy reads the live entry again after it reads the record and writes only while the leader still holds that revision, whatever registration the record names;
+  otherwise it writes nothing and the stop reads again, and a stop that then finds no live entry - a newer registration registered and stopped while it paused - has nothing left to stop.
+  A stop its conditions keep never reads the record, a copy that fails answers the stop's retryable failure with nothing deleted, and a known-session record no reader can decode is left as it is.
+  A claim whose record write comes after the delete writes only where the record names its own registration's token, so a stopped session keeps the scope of its last claim, and no stop or claim of an older registration writes over a newer registration's record.
 
 - **Publishes**: `POST /v1/messages/publish` refuses a subject of such a project, a role lane in either form among them, with `403 topic_not_in_project`, and nothing is stored or delivered.
 
@@ -344,6 +425,14 @@ A token sees no private project unless it names it, whatever its project scope.
   The listener's kept, resume and takeover lanes, and the failed-delivery reports of agent and team subjects, are refused to every session by the rule that keeps another session's inbox out of every row (`bus.ReachesPrivateStreamSubject`).
   The topics the session's stored row already holds are held to the same rule at each registration, a registration refused `403` for its topics included: each one refused is removed from the row and from the session's consumer, and a stored registration's `warnings` name it.
   A refused registration decides what to remove on the row as the interest bucket's leader holds it, and reconciles the session's consumer filter and known-session record with the row each time, a row already clean included; a removal, a filter repair or a record write that fails - for the filter, a session lock that was not free or an update the server refused or the listener's grant denied among them - answers `503 registration_repair_failed` with `Retry-After: 1` in place of the `403`, naming no cause, which the listener logs, and the client's next registration repairs it, while the unsubscribe route keeps leaving such a filter failure to the session's next heartbeat.
+  Where only a copy of the interest bucket misses the session's row, the known-session record is written from the row the bucket's leader holds; where the leader confirms the row missing while the session is not gone, the record keeps the topics it names, the consumer's filter is held as it was, and the refusal still answers `403`.
+  Such a refusal then narrows the projects the session's registration entry records to those its token names, never adding one, so the relay of every listener withholds a private project that token does not name once its session cache holds the write, though the held filter still matches its topics.
+  A missing row from the refusal's leader read is judged before either repair: consumer delivery records its hold, alert signals and full-registration request, while non-consumer delivery records no consumer hold. The entry that establishes the session is not gone supplies that delivery mode, including when the listener's cache misses and the leader supplies the entry.
+  A confirmed hold skips both the filter repair and the known-session topic write, including when the filter repair itself first confirms the loss, by its own read or by its read after its filter write; it ends a strict repair before an earlier lost connection can trigger a retry, so a stale direct get cannot override that hold. The strict repair records consumer hold signals only when the entry its own judgement read is on consumer delivery; a bare entry still ends the repair held and is narrowed.
+  If the first row read succeeds but the row is lost before the record stage, that stage judges the missing row even when the listener's session cache misses. It returns the judged entry's delivery mode to the refusal, which records a consumer hold once, skips the record and narrows the entry; other record writers keep their cache-miss behavior.
+  An entry a service credential wrote names no project to narrow, and its session is relayed every frame as before, and an entry left with none of its projects reads as one whose scope nothing recorded, hidden as a private project's and given back its private frames until a registration, or a role claim that lands with a broker token, records a scope, never shown as a token of no project's is.
+  The narrowing ends before the refusal answers, and the refusal's line names it (`narrowed_projects`); it is fenced to the credential it read, so a registration admitted meanwhile, or a role claim's credential naming other projects recorded meanwhile, keeps its own token's projects, while one naming the same projects is narrowed with them; it changes nothing the session's state or its relay's owner reads, and a narrowing that fails answers the same `503 registration_repair_failed`.
+  A refusal over a stored row narrows no entry: the consumer's filter no longer matches the refused topics, and the entry's projects wait for the session's next admitted registration.
   A registration, refused for its topics or not, also releases each claim the session holds of a role of such a project, one taken before the project became private among them, and a stored registration names it in `warnings`.
 
 - **Reads**: the rule hides a session that is a private project's alone, every project its registering token listed being a private project the reader's token does not name.
@@ -359,9 +448,16 @@ A token sees no private project unless it names it, whatever its project scope.
   While the rule may hide anything, a target whose Legion agent registry entry cannot be read - the registry not open, or its read failing or refused by the listener's NATS grant - is the `503` with `Retry-After: 1` before any hand-off, store or wake, whatever the read's failure, which the listener logs; a service credential's send keeps answering as without the entry.
 
 - **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
-  The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
+  The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
   A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
+  The edge requires the token to list that project. The shared listener applies its private-project rule to it.
+  Both listeners remove issue relationships the session cannot read from delivered `issue.*` events.
+  They keep a result event on a visible check but omit the recording issue if the session cannot read it.
+  They apply the same check to older generated status comments, without changing a person's text or the stored event.
+  New comment reply events name the projects required to read the embedded quote.
+  A listener that cannot verify access to an older reply's source still delivers the reply body, but omits the embedded preview and quote.
   A frame of a listener lane is judged by the subject it is stored on: a failed-delivery report is the project's of the subject it reports on.
   A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
@@ -384,10 +480,10 @@ Before Dispatch writes a complete list there is no list to enforce, so exposure 
 After the first synced listing, a missing, unsynced or refused bucket leaves no list the listener may act on until another synced listing.
 A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.
-Other failed reads keep the last list for 30 seconds.
+Other failed reads keep the last list for 30 seconds, but not a reading that found the bucket missing or unsynced before the first synced listing: a failed read after such a reading leaves no list at once.
 Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
-No alert rule on a listener metric is defined in this repository (the AWS listener's alarms read log lines), so the gauges have none here; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
+No alert rule in this repository reads either private-projects gauge; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
 A list route answers that `503` when a row it holds needs the list, rather than a list short of a row, and the bus-unavailable `503` when a row needs a known-session record the store did not answer for.
 Each decision of a request reads the list as it stands then, so a list that changes or expires while a request runs holds the rest of it.
 The provisioner, auth service, Dispatch and the listeners may roll out in any order, and enforcement starts at the first synced listing: `deploy/README.md` (Private projects rollout) gives the states and checks.
@@ -403,6 +499,40 @@ So a project private at a write's last read of the private projects holds its ke
 `scripts/e2e-local.sh` runs the listener end to end against a NATS server of this checkout's own build, with no container runtime.
 `scripts/README.md`, "e2e-local.sh", says what it checks and the evidence it leaves in `out/e2e/`.
 CI runs it as `//packages/envoy/scripts:e2e_local`, a Bazel target the build graph selects.
+
+## The hub's nats-server build
+
+nats-server v2.15.4 answers "not found" for a block it cannot read, so a write that expects an empty subject can be stored over a live one ([nats-io/nats-server#9072](https://github.com/nats-io/nats-server/issues/9072)).
+`natsversion`'s hub rule names the builds that carry the fix in two forms: a minimum NATS release, which every later release by semver passes, a prerelease counting as before its release; and the builds patched for the hub, each named as its server's INFO names it, `version` with `git_commit` (a patched build's version need not differ from a release's).
+It also holds the releases refused whatever the minimum, for a release whose fault cases show harm, and the hold, which names services (`catch-up`, `fan-out`, `role-service`).
+A listed patched build checks no service by itself: the rule's general value (`General`) has the list check every service, and a hold the services it names, ahead of the minimum; a service neither names is not checked until the minimum is set, and a checked service passes only the listed builds until then.
+Once the minimum is set every service passes the minimum's releases and the listed patched builds.
+A hold or a general value rests on at least one listed patched build, and a hold names catch-up and fan-out together (`HubRule.Invalid`); a unit test holds the compiled rule to that.
+The rule is unset until the first hold, general value or minimum, and while it does not check a service, that service's check passes every hub and reads nothing.
+
+A service on the hub serves only while `bus.HubGate`'s `Serving` answers nil; each gate is made for one service and every connection it holds to the hub (`bus.NewHubGate(natsversion.ServiceFanOut, connections...)`), and a refusal wraps `natsversion.ErrHubNotFixed` for a build the rule does not pass, or `natsversion.ErrHubUnread` for a build it could not read or a gate with no connection.
+`bus.NewHubGateForTest` is the same gate checking a rule a test gives, in place of the hub's own (`natsversion.CurrentHubRule`).
+A binary built with the tag `hubruletest` takes its hub rule from `ENVOY_TEST_HUB_RULE`, a `HubRule` as JSON such as `{"General":true,"Patched":[{"Version":"2.15.4","GitCommit":"abc1234"}]}`, logs that it did, and stops at its start on a value it cannot read or a rule no release may carry; a build without the tag has no such code, for a test that runs a service's built binary.
+The gate checks the server its connection is on, at start and again once a reconnect, or a client's replacement connection, puts it on another server; it reads no other server.
+So during a hub rollout a service can serve while a server that is not fixed leads the streams it uses.
+Each service asks `Serving` before any write to a store, its start and periodic passes included, and before any lease, claim, consumer or NATS Services endpoint subscription, so a replica that may not serve holds no endpoint subscription and answers no `$SRV` ping.
+A service with more than one connection to the hub passes each one to its gate, which serves only while the server every one of them is on passes.
+Its readiness reports the hub check beside the replica's own health (starting, disconnected, draining) and no other start fact, calling `Serving(ctx)` with the probe's own deadline, since `Serving` waits up to `natsversion.VersionWait` while the connection is away.
+A replica that waits on another service's fact holds back only the work that fact gates: it serves the rest and reports ready.
+Its workload rolls with `maxUnavailable: 0`, and each service wires these itself.
+A service first serves a stack with the pull request that first adds its workload there, or raises its replicas from 0.
+
+nats.go keeps no `git_commit` of the INFO it reads, so the bus keeps the first line each socket it dials receives.
+Every connection of `bus.Connect`, `bus.ConnectOwningStream` and `bus.Dial` dials so, and its INFO comes before any TLS: the bus never sets nats.go's TLS-first handshake, and the hub's servers configure no TLS.
+A service on the hub therefore connects through one of them.
+A connection the bus did not dial, or whose INFO came inside TLS, has no INFO kept, and the gate refuses it as unread once the rule checks its service.
+
+Harm Envoy's own code shows under the fault rests on a record in `internal/lastseqfault/asks` (`packages/envoy/scripts/README.md`, the LoadLastSeq fault targets): an answered ask, under its Dispatch link, or the check's minimum, under its NATS release's page, `https://github.com/nats-io/nats-server/releases/tag/v<version>`.
+In a row catch-up, fan-out or the role service writes, a harm declared against a patch fails unless the hub's rule holds that service on a listed patched build, and one against a minimum record, which names its release's build and all three kinds, fails unless the rule's own minimum passes that release: a listed patched build alone does not.
+A row only the listener writes holds no service, so its declarations need no rule while no minimum is set (`asks.Declaration.Writer`); once the rule has a minimum, a listener row's declaration against a minimum record fails too where that minimum does not pass the record's release, below it or refused.
+A varying trial's kinds are declared harms under each of these rules, and its declaration names a file of two recorded runs at one head that show it varies (`asks.Declaration.SeenIn`), which a unit test of `asks` reads.
+A rule no release may carry fails every trial of Envoy's code.
+Once the run's own linked nats-server is a patched build the rule lists, by its version and the commit of the pseudo-version that forced-order.sh hands the run as `ENVOY_FORCED_ORDER_NATS_VERSION`, or is at or above the rule's minimum, or, with no minimum set, the release of a minimum record, every declared harm fails, a varying one included, since a build with the fix has none to declare; a release reads no commit and is listed nowhere.
 
 ## Contract source of truth
 

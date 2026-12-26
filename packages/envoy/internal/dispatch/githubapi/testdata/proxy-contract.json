@@ -62,7 +62,7 @@
       {
         "check_suite_id": "integer",
         "event": "string",
-        "name": "string"
+        "path": "string"
       }
     ]
   }

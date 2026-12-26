@@ -14,41 +14,42 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// Reader reads the listener's CI record bucket (bus.CIStateBucket), one head at a time: it
-// holds no watcher and writes nothing. Dispatch's merge window reads failed checks through it
-// (delivery.WindowReconcile), and Dispatch's check states settler and its intake, which keeps a
-// merged head's runs, read each head's CI through one opened WithSettlerLookup.
 type Reader struct {
 	bucket  bus.KeyValue
 	settler bool
+	clock   clock.Clock
 	maxAge  atomic.Int64
 }
 
 type readerOpts struct {
 	settler bool
+	clock   clock.Clock
 }
 
-// ReaderOption configures OpenReader.
 type ReaderOption func(*readerOpts)
 
-// WithSettlerLookup makes Head read a head as Dispatch's check states settler needs it read
-// (Reader.Head): every key of the head under the repository asked, in any case, folded into one
-// State with the time its keys expire. The merge window's reader is opened without it, and keeps
-// its read of the one key the head's identity builds.
 func WithSettlerLookup() ReaderOption {
 	return func(o *readerOpts) {
 		o.settler = true
 	}
 }
 
-// OpenReader binds the CI record bucket on conn and js. A read logs nothing of its own, and
-// answers its failures instead.
+// WithReaderClock sets the clock a settler lookup's key scan, bounded by RecordWait, is timed on,
+// clock.Real() by default and when c is nil.
+func WithReaderClock(c clock.Clock) ReaderOption {
+	return func(o *readerOpts) {
+		if c != nil {
+			o.clock = c
+		}
+	}
+}
+
 func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption) (*Reader, error) {
-	var o readerOpts
+	o := readerOpts{clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
@@ -56,15 +57,9 @@ func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption)
 	if err != nil {
 		return nil, err
 	}
-	return &Reader{bucket: bucket, settler: o.settler}, nil
+	return &Reader{bucket: bucket, settler: o.settler, clock: o.clock}, nil
 }
 
-// ClientReader is a read of the CI record bucket through a bus client, bound as Dispatch's CI
-// reconcile binds its writer: through the client's own connection and JetStream context, so a read
-// after a reconnect binds the connection the client now holds. It binds once per connection rather
-// than once per read, with its options (OpenReader). A client that is not connected answers an
-// error, which Dispatch's merge window reads as the head's checks unread, its check states settler
-// as a failed read and its intake as a merged head's runs not kept, and stops no boot.
 type ClientReader struct {
 	client *bus.Client
 	opts   []ReaderOption
@@ -85,9 +80,6 @@ func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string
 	return reader.Head(ctx, owner, repo, number, sha)
 }
 
-// BoundedHeadReads gives each read the broker's request allowance so a silent
-// broker cannot consume a retrying caller's whole deadline in one attempt.
-// The view shares this reader's connection and cache.
 func (r *ClientReader) BoundedHeadReads() boundedHeadRead {
 	return r.Head
 }
@@ -126,20 +118,6 @@ func (r *ClientReader) bind() (*Reader, error) {
 	return r.reader, nil
 }
 
-// Head answers the record of one pull request head, and false where the bucket holds none. An
-// error is a read that failed, never an absent record: a record that names another head, or one
-// that overflowed, is an error too, since neither says what failed at this head. It reads from the
-// stream's leader, so a record a replica has not caught up with is not answered as absent.
-//
-// A reader opened without WithSettlerLookup reads the one key the head's identity builds
-// (Key(owner, repo, number, sha)), whose record must name that identity exactly.
-//
-// A reader opened WithSettlerLookup reads every key of the head instead (settlerHead): the
-// listener keys a record by the repository as each webhook or read spells it, so one head can be
-// held under several keys, and none of them is the one to prefer. It answers what all of them
-// hold folded into one State (MergeStates), with the time the first and the last of them expire
-// and whether there were several (State.ExpiresAt, LastExpiresAt, MultiKey). An overflowed record
-// among them is an *OverflowError, which carries the same three.
 func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	if r.settler {
 		return r.settlerHead(ctx, owner, repo, number, sha)
@@ -162,7 +140,7 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 }
 
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	scanned, err := headKeys(ctx, clock.Real(), r.bucket, number, sha, Key(owner, repo, number, sha))
+	scanned, err := headKeys(ctx, r.clock, r.bucket, number, sha, Key(owner, repo, number, sha))
 	if err != nil || len(scanned) == 0 {
 		return State{}, false, err
 	}

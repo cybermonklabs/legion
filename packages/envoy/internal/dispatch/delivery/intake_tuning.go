@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -7,8 +8,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 type intakeTuning struct {
@@ -17,8 +18,11 @@ type intakeTuning struct {
 	ackLanding              time.Duration
 	stopBudget              time.Duration
 	takeDeadline            clock.Deadline
+	shortHolds              bool
+	reportEveryStandby      bool
 	clock                   intakeClock
 	callClock               intakeClock
+	mergedHeadClock         clock.Clock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
 	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
@@ -44,6 +48,7 @@ func newIntakeTuning() *intakeTuning {
 		stopBudget:              intakeStopBudget,
 		clock:                   clock.Real(),
 		callClock:               clock.Real(),
+		mergedHeadClock:         clock.Real(),
 		headWriteMaxDeliveries:  headWriteMaxDeliveries,
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
 		createDurable:           addDurable,
@@ -72,6 +77,37 @@ func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
 }
 
+// WithMergedHeadClock sets the clock that the merged-head reader's settler key scan, bounded by
+// cistore.RecordWait, runs on: clock.Real() unless a test gives one, and when c is nil.
+func WithMergedHeadClock(c clock.Clock) IntakeOption {
+	return func(tuning *intakeTuning) {
+		if c != nil {
+			tuning.mergedHeadClock = c
+		}
+	}
+}
+
+// ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
+const ShortTestIntakeRenewal = intakeHoldRenew / 2
+
+// WithShortTestHolds halves the expiry, renewal and standby poll intervals together, so a
+// subprocess test need not move the database's clock ahead of the stopped holder's loss timer.
+// The loss margin, statement budgets and ownership checks are unchanged.
+func WithShortTestHolds(enabled bool) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.shortHolds = enabled }
+}
+
+// WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
+func WithTestStandbyReports(enabled bool) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
+}
+
+func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
+	if t.shortHolds {
+		return intakeHoldTTL / 2, ShortTestIntakeRenewal, durableBindInterval / 2
+	}
+	return intakeHoldTTL, intakeHoldRenew, durableBindInterval
+}
 func tunedBy(options []IntakeOption) *intakeTuning {
 	tuning := newIntakeTuning()
 	for _, option := range options {

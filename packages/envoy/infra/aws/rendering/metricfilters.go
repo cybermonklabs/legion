@@ -5,9 +5,6 @@ import (
 	"unicode/utf8"
 )
 
-// MetricFilter is one log metric filter a component registers on its log group: the pattern of
-// the log lines it counts and the metric it counts them into. `envoy-infra render metric-filters
-// --json` prints a component's filters under these fields' JSON names.
 type MetricFilter struct {
 	LogicalName     string `json:"logicalName"`
 	Pattern         string `json:"pattern"`
@@ -22,10 +19,6 @@ var natsMetricFilters = []struct{ name, pattern, metric string }{
 	{"auth-error", `?"authentication error" ?"Subscription Violation" ?"Publish Violation"`, "AuthErrors"},
 }
 
-// NatsMetricFilters returns the log metric filters a NatsService whose
-// metricFilterLogicalNamePrefix is prefix and whose metricNamespace is namespace registers, in the
-// order it registers them: <prefix>-route-disconnect-filter, <prefix>-slow-consumer-filter,
-// <prefix>-jetstream-error-filter and <prefix>-auth-error-filter.
 func NatsMetricFilters(prefix, namespace string) []MetricFilter {
 	filters := make([]MetricFilter, len(natsMetricFilters))
 	for i, f := range natsMetricFilters {
@@ -36,8 +29,6 @@ func NatsMetricFilters(prefix, namespace string) []MetricFilter {
 	return filters
 }
 
-// LogSignal is one kind of listener log line that pages: its filters count the line's shapes into
-// one metric, and one alarm pages on that metric.
 type LogSignal struct {
 	alarm, metric string
 	filters       []struct{ name, pattern string }
@@ -45,27 +36,10 @@ type LogSignal struct {
 }
 
 const (
-	// MaxListenerLogGroupName is the most characters a WebhookListener's logGroupName holds: each
-	// alarm's description names the log group, and with a name this long the longest of them,
-	// reconnect-hooks-stalled's, still fits MaxAlarmDescription.
 	MaxListenerLogGroupName = 100
-	// MaxAlarmDescription is the most characters CloudWatch takes in an alarm's description
-	// (PutMetricAlarm's AlarmDescription, 0 to 1024).
-	MaxAlarmDescription = 1024
+	MaxAlarmDescription     = 1024
 )
 
-// ListenerLogSignals are the listener's log lines that page. Each alarm pages on one matching line
-// in five minutes and delivers the OK transition too, so the channel sees the signal stop: the
-// next period is 0 (lines arrived, none matched, the filters' default value) or missing (no lines,
-// not breaching), and either clears it. A stopped listener is not these alarms' signal. Each
-// description names the log group and fits MaxAlarmDescription with a name of
-// MaxListenerLogGroupName characters.
-//
-// The JSON lines are matched by field selectors and the plain lines are anchored on their date and
-// time: a quoted or unanchored term would also match an INFO line whose payload quotes the phrase.
-// CloudWatch Logs takes at most five filters whose patterns hold a regular expression (`%…%`) on
-// one log group and refuses a sixth, and the listener's filters share one log group, so at most
-// five of them hold one.
 var ListenerLogSignals = []LogSignal{
 	{
 		alarm:  "publish-failure",
@@ -176,25 +150,48 @@ var ListenerLogSignals = []LogSignal{
 			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, " +
 			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read %s for the bucket.",
 	},
+	{
+		alarm:  "interest-row-held",
+		metric: "InterestRowsHeld",
+		filters: []struct{ name, pattern string }{
+			{"interest-row-held-filter", `{ $.level = "ERROR" && $.msg = "listener held a session consumer filter: the session's interest row is missing" }`},
+		},
+		description: "An Envoy listener held a session consumer's filter (`listener held a session consumer " +
+			"filter: the session's interest row is missing`): its rebuild found the session's row in " +
+			"envoy_interests missing while the session is not gone, so the consumer keeps the filter it " +
+			"had and starts no pull, skipping no followed-topic message. The line is logged at the held " +
+			"rebuild and each minute while the session stays held, so the alarm stays raised meanwhile. " +
+			"The hold ends within two heartbeats, or when the session is gone. Many sessions at once mean " +
+			"envoy_interests lost rows (a restore, an expiry, damage); during a rolling release a listener " +
+			"of the earlier build deletes the row at a deregistration, holding that session until its next " +
+			"registration, or until it is gone after an unclean stop. Read the session's registration " +
+			"errors and the interest bucket's health, and %s for the line's session_id, writer and cause.",
+	},
+	{
+		alarm:  "handover-pending",
+		metric: "HandoversPending",
+		filters: []struct{ name, pattern string }{
+			{"handover-pending-filter", `{ $.level = "ERROR" && $.msg = "listener held a handover: the replaced session has no known-session record" }`},
+		},
+		description: "An Envoy listener held a role handover (`listener held a handover: the replaced session " +
+			"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
+			"record while its subject holds unread messages. Nothing verifies that both sessions are one " +
+			"principal, so the messages wait until the handover record ends or the replaced session " +
+			"registers again as the successor's principal; the successor was told once. Each five-minute " +
+			"pass that finds mail logs it again, so the alarm stays raised; mail_check \"did not finish\" " +
+			"means the pass could not read the subject in time: mail may wait, or a long subject with none " +
+			"repeats it until the record ends. Find why envoy_known_sessions lost the record, and write no " +
+			"known-session record by hand: nothing verifies that a written copy is the session's last " +
+			"registration. Read %s for the line's role, session ids, record_ends_at and mail_check.",
+	},
 }
 
-// AlarmName is the signal's alarm's logical name in a WebhookListener named name.
 func (s LogSignal) AlarmName(name string) string { return name + "-" + s.alarm }
 
-// MetricName is the metric the signal's filters count into and its alarm pages on.
 func (s LogSignal) MetricName() string { return s.metric }
 
-// Description is the alarm's description for a listener logging to the log group logGroup.
 func (s LogSignal) Description(logGroup string) string { return fmt.Sprintf(s.description, logGroup) }
 
-// CheckListenerLogGroup refuses logGroup, a listener's log group name, when an alarm's description
-// naming it (Description) would be longer than CloudWatch takes (MaxAlarmDescription), naming the
-// alarm and the length. CloudWatch takes a log group name of up to 512 characters, so a name it
-// takes can still make the longest description, reconnect-hooks-stalled's, too long: CloudWatch
-// would refuse that alarm at the apply, after the rest of the listener's resources. A
-// WebhookListener's validate holds logGroupName to MaxListenerLogGroupName before it, a length
-// every description fits with, so this refuses a name validate reaches only once a description
-// grows past that fit.
 func CheckListenerLogGroup(logGroup string) error {
 	for _, s := range ListenerLogSignals {
 		if n := utf8.RuneCountInString(s.Description(logGroup)); n > MaxAlarmDescription {
@@ -205,8 +202,6 @@ func CheckListenerLogGroup(logGroup string) error {
 	return nil
 }
 
-// MetricFilters returns the signal's filters as a WebhookListener named name, whose
-// metricNamespace is namespace, registers them: <name>-<filter's name>.
 func (s LogSignal) MetricFilters(name, namespace string) []MetricFilter {
 	filters := make([]MetricFilter, len(s.filters))
 	for i, f := range s.filters {
@@ -215,12 +210,44 @@ func (s LogSignal) MetricFilters(name, namespace string) []MetricFilter {
 	return filters
 }
 
-// ListenerMetricFilters returns the log metric filters a WebhookListener named name, whose
-// metricNamespace is namespace, registers, in the order it registers them.
 func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	var filters []MetricFilter
 	for _, s := range ListenerLogSignals {
 		filters = append(filters, s.MetricFilters(name, namespace)...)
+	}
+	return filters
+}
+
+// The stream warning is from Dispatch binaries that owned the stream; the pool
+// error is from Dispatch's text log. The broker caller writes an unstructured line.
+var dispatchMetricFilters = []struct {
+	name, pattern, metric string
+	broker                bool
+}{
+	{
+		name:    "stream-subject-dropped-filter",
+		pattern: "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]",
+		metric:  "StreamSubjectsDropped",
+	},
+	{
+		name:    "nested-pool-acquire-filter",
+		pattern: "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second, w3=pooled, w4=connection, w5=requested, w6=while, w7=one, w8=is, w9=held*, ...]",
+		metric:  "NestedPoolAcquire",
+	},
+	{name: "broker-caller-token-written-filter", pattern: `"dispatch-broker-caller: token written"`, metric: "BrokerCallerTokenWritten", broker: true},
+}
+
+// DispatchMetricFilters returns the log metric filters an aws:Dispatch named name, whose
+// metricNamespace is namespace, registers, in the order it registers them:
+// <name>-stream-subject-dropped-filter, <name>-nested-pool-acquire-filter and, when broker (the
+// component's broker input is set), <name>-broker-caller-token-written-filter.
+func DispatchMetricFilters(name, namespace string, broker bool) []MetricFilter {
+	var filters []MetricFilter
+	for _, f := range dispatchMetricFilters {
+		if f.broker && !broker {
+			continue
+		}
+		filters = append(filters, MetricFilter{LogicalName: name + "-" + f.name, Pattern: f.pattern, MetricName: f.metric, MetricNamespace: namespace})
 	}
 	return filters
 }

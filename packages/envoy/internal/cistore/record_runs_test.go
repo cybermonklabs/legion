@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -343,11 +343,11 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 			defer cleanup()
 			s := openStore(t, conn)
 			recordAll(t, s, order.first)
-			_, revision := recordRunsStored(t, s)
+			before, _ := recordRunsStored(t, s)
 			recordAll(t, s, order.second)
-			st, written := recordRunsStored(t, s)
-			if order.lateFailure && written != revision {
-				t.Fatalf("the failed run under the neutral run moved the record's revision from %d to %d", revision, written)
+			st, _ := recordRunsStored(t, s)
+			if order.lateFailure && (st.Hash() != before.Hash() || st.Generation != before.Generation || len(st.Runs["go-tests"]) != 1) {
+				t.Fatalf("the failed run under the neutral run moved the snapshot or the generation, or was not kept: before %+v, after %+v", before, st)
 			}
 			want := Check{Name: "go-tests", CheckRunID: 300, URL: neutral.URL, Status: "completed", Conclusion: "neutral", ObservedAt: neutral.ObservedAt}
 			if got := st.Checks["go-tests"]; got != want {
@@ -376,16 +376,157 @@ func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 			defer cleanup()
 			s := openStore(t, conn)
 			recordAll(t, s, concludedSkipped)
-			_, revision := recordRunsStored(t, s)
+			before, _ := recordRunsStored(t, s)
 			recordAll(t, s, tc.run)
-			st, written := recordRunsStored(t, s)
-			if written != revision || st.Checks["go-tests"].Concluded != (ConcludedRun{}) {
-				t.Fatalf("the %s run 200 moved the record's revision from %d to %d and left go-tests %+v; want no change",
-					tc.name, revision, written, st.Checks["go-tests"])
+			st, _ := recordRunsStored(t, s)
+			if st.Checks["go-tests"] != before.Checks["go-tests"] || st.Hash() != before.Hash() || st.Generation != before.Generation {
+				t.Fatalf("the %s run 200 changed go-tests from %+v to %+v; want no change of what the settlement reads",
+					tc.name, before.Checks["go-tests"], st.Checks["go-tests"])
+			}
+			if kept := st.Runs["go-tests"]; len(kept) != 1 || kept[0].CheckRunID != 200 {
+				t.Fatalf("the %s run 200 is kept as %+v, want it among the name's other runs", tc.name, kept)
 			}
 			if sum := SummaryOf(st); sum.ConcludedRuns != nil {
 				t.Fatalf("the settlement names concluded runs %+v, want none", sum.ConcludedRuns)
 			}
 		})
 	}
+}
+
+func TestAnOlderRunReplayedWithNoAppKeepsItsAppAndTheHeadSettles(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	const app = "9000"
+	older := recordRunsCheck("lint", 100, "completed", "failure", "2026-12-24T00:01:00Z")
+	older.AppID, older.SuiteID = app, "500"
+	newer := recordRunsCheck("lint", 200, "completed", "success", "2026-12-24T00:02:00Z")
+	newer.AppID, newer.SuiteID = app, "501"
+	recordAll(t, s, older, newer)
+	before, _ := recordRunsStored(t, s)
+	if kept := before.Runs["lint"]; len(kept) != 1 || kept[0].CheckRunID != 100 || kept[0].AppID != app {
+		t.Fatalf("run 100 is kept as %+v, want it among lint's other runs with App %s", kept, app)
+	}
+	if !SettlementReady(before) {
+		t.Fatalf("before the replay the record is not ready to settle: %+v", before)
+	}
+	replayed := older
+	replayed.AppID = ""
+	recordAll(t, s, replayed)
+	st, _ := recordRunsStored(t, s)
+	if kept := st.Runs["lint"]; len(kept) != 1 || kept[0].CheckRunID != 100 || kept[0].AppID != app {
+		t.Errorf("run 100 replayed with no App is kept as %+v, want App %s", kept, app)
+	}
+	if !SettlementReady(st) {
+		t.Fatalf("after run 100 is replayed with no App the record is held for suite gaps %+v, want it ready", suiteGaps(st, ""))
+	}
+}
+
+func TestAnOlderCopyThatNamesTheAppFillsARunStoredWithNone(t *testing.T) {
+	const app = "9000"
+	for _, row := range []struct {
+		name      string
+		withApp   uint64
+		withNone  uint64
+		noneSuite string
+	}{
+		{name: "an older run", withApp: 200, withNone: 100, noneSuite: "500"},
+		{name: "the newest run", withApp: 100, withNone: 200, noneSuite: "501"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn)
+			other := recordRunsCheck("lint", row.withApp, "completed", "success", "2026-12-24T00:02:00Z")
+			other.AppID, other.SuiteID = app, map[uint64]string{100: "500", 200: "501"}[row.withApp]
+			none := recordRunsCheck("lint", row.withNone, "completed", "failure", "2026-12-24T00:05:00Z")
+			none.SuiteID = row.noneSuite
+			recordAll(t, s, other, none)
+			before, _ := recordRunsStored(t, s)
+			if SettlementReady(before) {
+				t.Fatalf("run %d stored with no App leaves the record ready to settle, want it held for suite %s", row.withNone, row.noneSuite)
+			}
+			named := none
+			named.AppID, named.ObservedAt = app, "2026-12-24T00:01:00Z"
+			recordAll(t, s, named)
+			st, _ := recordRunsStored(t, s)
+			var got Check
+			for run := range st.eachRun() {
+				if run.CheckRunID == checkRunID(row.withNone) {
+					got = run
+				}
+			}
+			if got.AppID != app || got.ObservedAt != none.ObservedAt || got.Conclusion != "failure" {
+				t.Errorf("run %d after an older copy that names App %s is %+v, want the stored copy with App %s", row.withNone, app, got, app)
+			}
+			if !SettlementReady(st) {
+				t.Errorf("run %d's older copy names App %s and the record is still held for suite gaps %+v, want it ready", row.withNone, app, suiteGaps(st, ""))
+			}
+		})
+	}
+}
+
+func TestAnAppFillThatMovesARunByAppReArmsASettledHead(t *testing.T) {
+	for _, row := range []struct {
+		name                 string
+		first, second        contracts.CIObservation
+		fill                 uint64
+		fillApp              string
+		byApp                string
+		wantByAppRun         checkRunID
+		wantByAppAfterFilled bool
+	}{
+		{
+			name:   "the newest run takes the App an older run is filed under",
+			first:  withApp(recordRunsCheck("lint", 100, "completed", "failure", "2026-12-24T00:01:00Z"), "9000"),
+			second: recordRunsCheck("lint", 200, "completed", "success", "2026-12-24T00:05:00Z"),
+			fill:   200, fillApp: "9000", byApp: "9000", wantByAppRun: 100, wantByAppAfterFilled: false,
+		},
+		{
+			name:   "an older run takes an App other than the newest run's",
+			first:  withApp(recordRunsCheck("lint", 200, "completed", "success", "2026-12-24T00:02:00Z"), "9000"),
+			second: recordRunsCheck("lint", 100, "completed", "failure", "2026-12-24T00:05:00Z"),
+			fill:   100, fillApp: "7000", byApp: "7000", wantByAppRun: 100, wantByAppAfterFilled: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := verifyFake()
+			s := openVerifyingStore(t, conn, fake)
+			recordAll(t, s, row.first, row.second)
+			stored, _ := recordRunsStored(t, s)
+			if _, filed := stored.ChecksByApp["lint"][row.byApp]; filed == row.wantByAppAfterFilled {
+				t.Fatalf("before the fill App %s's run of lint is filed %v, want %v: %+v", row.byApp, filed, !row.wantByAppAfterFilled, stored.ChecksByApp)
+			}
+			settled, _ := settleRecordRunsHead(t, s, fake)
+			fake.Advance(time.Second)
+			named := row.second
+			named.AppID, named.ObservedAt = row.fillApp, "2026-12-24T00:00:30Z"
+			recordAll(t, s, named)
+			st, _ := recordRunsStored(t, s)
+			var filled Check
+			for run := range st.eachRun() {
+				if run.CheckRunID == checkRunID(row.fill) {
+					filled = run
+				}
+			}
+			if filled.AppID != row.fillApp || filled.ObservedAt != row.second.ObservedAt {
+				t.Errorf("run %d after an older copy that names App %s is %+v, want the stored copy with that App", row.fill, row.fillApp, filled)
+			}
+			run, filed := st.ChecksByApp["lint"][row.byApp]
+			if filed != row.wantByAppAfterFilled || filed && run.CheckRunID != row.wantByAppRun {
+				t.Errorf("after the fill App %s's run of lint is %+v (filed %v), want filed %v with run %d", row.byApp, run, filed, row.wantByAppAfterFilled, row.wantByAppRun)
+			}
+			if st.Hash() == settled.Hash() || st.SettledEmitted || st.SettledHash != "" ||
+				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
+				t.Errorf("the fill moved the runs by App and did not re-arm the settled head once: before %+v, after %+v", settled, st)
+			}
+		})
+	}
+}
+
+func withApp(run contracts.CIObservation, app string) contracts.CIObservation {
+	run.AppID = app
+	return run
 }

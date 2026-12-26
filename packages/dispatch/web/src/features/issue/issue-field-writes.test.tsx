@@ -17,6 +17,7 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { type Commits, drawnPick, recordCommits } from "../../__tests__/commits";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import {
@@ -29,6 +30,7 @@ import {
   shownBy,
   signedInHolding,
 } from "../../__tests__/issue-picks";
+import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -47,15 +49,15 @@ import type {
   Project,
   UpdateIssueInput,
 } from "../../api/types";
+import { PriorityControl } from "../../components/list/priority";
 import { useBoardMoves } from "../project/board-moves";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { KEPT_SEND_RESUME_MS, resetWriteStorage } from "../writes/write-storage";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { pickLabel } from "./issue-field-writes";
 import { issuePriority } from "./issue-priority";
-import { PriorityControl } from "./PriorityControl";
 import { RepoControl } from "./RepoControl";
 import { useIssueDueDate } from "./useIssueDueDate";
 import { useIssueFieldWrite } from "./useIssueFieldWrite";
@@ -375,7 +377,10 @@ test("a pick takes out no waiting write of the issue but a pick of its own field
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const board = renderHook(() => useBoardMoves(issue.project), { wrapper });
+  const board = renderHook(
+    () => useBoardMoves(issue.project, testBoardMoveView(client, issue.project)),
+    { wrapper }
+  );
   const assignee = renderHook(() => useIssueFieldWrite(issue.key, "assignee", issue.assignee), {
     wrapper,
   });
@@ -867,13 +872,6 @@ test("an older pick's refusal reported with no Retry offers Retry once the newer
   }
 });
 
-function keptWrites(): [string, string][] {
-  const storage = window.sessionStorage;
-  return Array.from({ length: storage.length }, (_, index) => storage.key(index))
-    .filter((name): name is string => name?.startsWith("dispatch.write:") === true)
-    .map((name) => [name, storage.getItem(name) ?? ""]);
-}
-
 async function pickAndReload(picks: readonly string[], pressedAgo: number) {
   const client = signedIn();
   const view = renderIn(client, <CachedPriority reads={dispatchReads()} />);
@@ -881,14 +879,7 @@ async function pickAndReload(picks: readonly string[], pressedAgo: number) {
   for (const pick of picks) {
     await pickPriority(user, `P${pick}`);
   }
-  view.unmount();
-  const kept = keptWrites();
-  resetWriteStorage();
-  for (const [name, value] of kept) {
-    const write = JSON.parse(value) as { pressedAt: number };
-    const pressedAt = write.pressedAt - pressedAgo;
-    window.sessionStorage.setItem(name, JSON.stringify({ ...write, pressedAt }));
-  }
+  reloadKeepingWrites(view.unmount, pressedAgo);
   const after = signedInHolding();
   writesOf(after).resume("alice");
   return after;
@@ -2579,10 +2570,7 @@ test("a due-date pick kept across a reload is sent again", async () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }]));
-    dueDate.unmount();
-    const kept = keptWrites();
-    resetWriteStorage();
-    for (const [name, value] of kept) window.sessionStorage.setItem(name, value);
+    reloadKeepingWrites(dueDate.unmount);
     const after = signedInHolding();
     writesOf(after).resume("alice");
     await act(() => after.fetchQuery({ ...issueQuery(issue.key), queryFn: async () => details }));
@@ -2910,11 +2898,14 @@ test("a board move to another priority lane made over a live pick is the priorit
       <Surfaces reads={reads} />
     </>
   );
-  const board = renderHook(() => useBoardMoves(issue.project), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const board = renderHook(
+    () => useBoardMoves(issue.project, testBoardMoveView(client, issue.project)),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   const user = userEvent.setup();
   try {
     await pickPriority(user, "P0");
@@ -3009,11 +3000,14 @@ function renderBoard(
       </>
     )
   );
-  const board = renderHook(() => useBoardMoves(issue.project), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const board = renderHook(
+    () => useBoardMoves(issue.project, testBoardMoveView(client, issue.project)),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   return {
     commits,
     hold: () => {
@@ -3712,11 +3706,14 @@ function renderDetailAndInbox(client: DispatchQueryClient, reads: Reads) {
       <InboxRead reads={reads} />
     </>
   );
-  const board = renderHook(() => useBoardMoves(issue.project), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const board = renderHook(
+    () => useBoardMoves(issue.project, testBoardMoveView(client, issue.project)),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   return {
     moves: () => board.result.current,
     unmount: () => {
@@ -3977,11 +3974,14 @@ test("a refused pick puts back the priority a retried read of the open issues an
       <OpenIssues />
     </>
   );
-  const board = renderHook(() => useBoardMoves(issue.project), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const board = renderHook(
+    () => useBoardMoves(issue.project, testBoardMoveView(client, issue.project)),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
   const user = userEvent.setup();
   const seen: string[] = [];
   const see = (step: string) => {

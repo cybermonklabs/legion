@@ -1,81 +1,24 @@
-// Package wire is the broker's response shapes: the JSON bodies the routes Dispatch relays
-// answer with, each declared once here and exported so that Dispatch's OpenAPI emitter can name
-// the shapes its relay routes answer. Dispatch relays them with relayBrokerResponse
-// (packages/envoy/internal/dispatch/api/credential_requests.go), which writes the broker's bytes
-// unparsed, so the shape a generated client is given has to be named from the broker's own
-// declaration rather than read off the relay. It also holds how long the broker works on one
-// request (RequestDeadline, RequestWriteMargin), which cmd/cipherd serves by and a caller of the
-// broker can count on, so the two read one figure, and the shorter bounds of the routes whose
-// callers give up before RequestDeadline (ReleaseDeadline, RelayedDeadline, OAuthDeadline).
-//
-// It is a leaf: data and its doc comments, importing nothing of the broker's API package and
-// nothing holding a store, an OAuth client or a database.
 package wire
 
 import "time"
 
-// RequestDeadline is how long the broker lets one request's handler work: cmd/cipherd ends each
-// request's context this long after its handler starts (requestDeadline, withRequestDeadline), so
-// no write a handler makes under that context begins after it. It is the outer bound of every
-// route; a route whose callers give up sooner ends inside it, at its own bound (ReleaseDeadline,
-// RelayedDeadline, OAuthDeadline).
 const RequestDeadline = 45 * time.Second
 
-// RequestWriteMargin is the time past RequestDeadline that the broker's server gives a handler
-// that honours its context to finish what it already began and write its answer: cmd/cipherd's
-// http.Server WriteTimeout is the two together (writeTimeout). WriteTimeout bounds the writing of
-// that answer, not the broker's database: a COMMIT the handler sent before RequestDeadline is over
-// when that database completes it, which no deadline here ends, and a cancel does not undo a commit
-// the database already received. A caller may count on the broker's database completing such a
-// commit within this margin, and so on a write the broker began for a request being over within
-// RequestDeadline + RequestWriteMargin of the handler's start, whether or not that caller is still
-// waiting for the answer.
 const RequestWriteMargin = 15 * time.Second
 
-// HeaderApproverBrowser is set to "true" by Dispatch when it relays a lookup or decision from
-// a human caller. The broker accepts it only from a caller with the relaysDecisions power.
 const HeaderApproverBrowser = "Dispatch-Approver-Browser"
 
-// ReleaseDeadline is how long the broker lets a release of a grant's values (POST
-// /v1/grants/{id}/values) and a reread of a secret (POST /v1/secrets/{name}/reread) work, from
-// the moment the broker's API package starts the route: authentication, the hold step and the
-// handler. Their callers give up after 30 seconds: agent-secrets and agent-secrets-helper
-// (leasetime.RenewClientTimeout) and every client of internal/cipherclient (HTTPClient). Below
-// that, a store or an upstream that stalls ends the request as the broker's own
-// context.DeadlineExceeded while its caller still waits, so the handler writes its failure line
-// and the answer is counted failed. A caller that leaves first ends it as context.Canceled, which
-// writes no line and is counted cancelled; at or past the callers' timeout every stalled request
-// would end that way, and a store that stalls on every request would leave no line at all.
-//
-// It bounds a third thing, the airlock's grant reads (internal/cipher/proxy's grantReads): every
-// grant read and the hold check of one request on the proxy port, from the moment its handler
-// starts, but for the two that come after the proxy has read the command's body or called an
-// upstream, each from its own start; and those of each check of a call the proxy carries, from
-// the check's start, since what the proxy reads is that same release. Their callers are the
-// commands an agent runs through the airlock, whose timeouts are their own or none, so it is this
-// bound that ends a read the store stalls as the broker's own context.DeadlineExceeded, with the
-// proxy's ERROR line, rather than at the command's leaving, which writes the proxy's line at
-// INFO. It bounds no call the proxy carries to a service, nor a tunnel.
 const ReleaseDeadline = 25 * time.Second
 
-// RelayedDeadline is how long the broker lets two routes Dispatch's server relays work: the list
-// of what waits on a person (GET /v1/pending) and a person's revoke of a grant (POST
-// /v1/grants/{id}/revoke-by-approver). Their one caller is Dispatch's broker client, which gives
-// each call 5 seconds (internal/dispatch/cipher's CallTimeout). It is below that timeout for the
-// reason ReleaseDeadline is below its callers': a store that stalls ends the request as the
-// broker's own context.DeadlineExceeded, with its failure line, before Dispatch gives up.
 const RelayedDeadline = 4 * time.Second
 
-// OAuthDeadline is how long the broker lets its OAuth provider's device authorization (POST
-// /v1/oauth/device_authorization), token endpoint (POST /v1/oauth/token) and revocation (POST
-// /v1/oauth/revoke) work. The shortest of their callers' timeouts is internal/oidc's TokenTimeout,
-// 10 seconds, which bounds each call of Dispatch's sign-in code flow to a broker that is its
-// issuer; the TypeScript cipher-client gives a device login's calls 15 seconds and a trade more,
-// and the Go clients 30 seconds (leasetime.RenewClientTimeout, internal/cipherclient's
-// HTTPClient). It is below the shortest for the reason ReleaseDeadline is below its callers': a
-// store that stalls ends the request as the broker's own context.DeadlineExceeded, with its
-// failure line, before the caller gives up.
 const OAuthDeadline = 8 * time.Second
+
+// CallerMargin is how far below the timeout of each of its callers a bounded route must end: the
+// time the broker's failure needs to reach a caller that is still waiting, on a loaded pod and
+// across the network between them. The broker's tests hold each bound above to it, and
+// Dispatch's tests hold its broker client's window to RelayedDeadline plus it.
+const CallerMargin = time.Second
 
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.
@@ -328,7 +271,6 @@ type PersonSubjectRevokedResponse struct {
 	ApprovalSessions int `json:"approval_sessions"`
 }
 
-// The states PersonSubjectRevokedResponse.State answers.
 const (
 	PersonSubjectRevoked    = "revoked"
 	PersonSubjectSuperseded = "superseded"
@@ -382,7 +324,6 @@ type RecordDecisionResp struct {
 	CredentialID *string `json:"credential_id"`
 }
 
-// KindPersonSignInApprove is a box sign-in's request for Dispatch's approve scope.
 const KindPersonSignInApprove = "person_signin_approve"
 
 // RecordResponse is a credential-request record as POST /v1/machine-logins/lookup answers it.
@@ -489,10 +430,6 @@ type AppOperationRequest struct {
 	DeliveryID int64 `json:"delivery_id,omitempty"`
 }
 
-// The operations AppOperationRequest.Operation names, each one request to GitHub's API made with
-// the App's own JSON Web Token: GET /app, GET /app/installations, GET /app/installations/{id},
-// GET /repos/{owner}/{repo}/installation, GET /app/hook/deliveries, GET
-// /app/hook/deliveries/{id} and POST /app/hook/deliveries/{id}/attempts.
 const (
 	AppOperationGetApp                    = "getApp"
 	AppOperationListInstallations         = "listInstallations"
@@ -503,16 +440,8 @@ const (
 	AppOperationRedeliverHookDelivery     = "redeliverHookDelivery"
 )
 
-// HeaderUpstream names who answered POST /v1/github/app-operations: UpstreamGitHub on an answer
-// that is GitHub's own, whatever its status, and absent on the broker's own refusal, whose body is
-// the broker's {"code", "error"}. A 404 or a 403 of GitHub's and the broker's refusal of the same
-// status are told apart by it alone.
 const HeaderUpstream = "Cipher-Upstream"
 
-// UpstreamGitHub is HeaderUpstream's value on GitHub's own answer.
 const UpstreamGitHub = "github"
 
-// AppOperationAnswerLimit is the most of GitHub's body POST /v1/github/app-operations carries: 4
-// MiB, several times a full page of a hundred installations or deliveries. A longer answer is the
-// broker's refusal (GITHUB_ANSWER_INCOMPLETE), never a part of GitHub's.
 const AppOperationAnswerLimit = 4 << 20

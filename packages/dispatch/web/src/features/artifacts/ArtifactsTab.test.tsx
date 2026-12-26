@@ -11,19 +11,26 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
+import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import {
+  ApiError,
+  api,
+  type IssueReferencePresentation,
+  type IssueReferenceShape,
+  REQUEST_DEADLINE_MS,
+} from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   ArtifactUploadResponse,
   DisplayTree,
   IssueReferences,
-  IssueReferencesAnswer,
   ReferenceLink,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ArtifactsTab } from "./ArtifactsTab";
 
 beforeAll(async () => {
@@ -85,7 +92,10 @@ function Location() {
 
 function renderTab(
   artifacts: Artifact[],
-  references: IssueReferencesAnswer | Error = noReferences,
+  references:
+    | IssueReferencePresentation
+    | Error
+    | ((shape: IssueReferenceShape) => Promise<IssueReferencePresentation>) = noReferences,
   {
     isClosed = false,
     queryClient = new QueryClient({
@@ -102,6 +112,8 @@ function renderTab(
   const getIssueReferences = spyOn(api, "getIssueReferences");
   if (references instanceof Error) {
     getIssueReferences.mockRejectedValue(references);
+  } else if (typeof references === "function") {
+    getIssueReferences.mockImplementation((_key, shape) => references(shape ?? {}));
   } else {
     getIssueReferences.mockResolvedValue(references);
   }
@@ -117,6 +129,68 @@ function renderTab(
   );
   return { getIssueReferences, listArtifacts, view };
 }
+
+test("the tab reads only counts until a disclosure opens", async () => {
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact]);
+  try {
+    await screen.findByTestId("artifact-diagram-png");
+    expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("opening References reads its first page and leaves Referenced by closed", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], async (shape) => {
+    if (shape.counts === "only") {
+      return { references_count: 51, referenced_by_count: 1, truncated: false };
+    }
+    const offset = shape.offset ?? 0;
+    return {
+      items: Array.from({ length: offset === 0 ? 50 : 1 }, (_, i) => ({
+        also_references: false,
+        row: {
+          node: graphNode({ id: `link-${offset + i}`, kind: "issue" }),
+          name: `Linked issue ${offset + i}`,
+          kinds: ["mentions"],
+          via: { id: "CORE-1", kind: "issue" },
+        },
+      })),
+      limit: 50,
+      offset,
+      total: 51,
+    };
+  });
+
+  try {
+    const summary = await screen.findByText("References (51)");
+    expect(screen.queryByText("Linked issue 0")).not.toBeInTheDocument();
+    expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
+    await user.click(summary);
+    await screen.findByText("Linked issue 0");
+    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
+      direction: "out",
+      limit: 50,
+      offset: 0,
+    });
+    await user.click(screen.getByRole("button", { name: "Show more references" }));
+    await screen.findByText("Linked issue 50");
+    expect(screen.getByText("Linked issue 0")).toBeInTheDocument();
+    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
+      direction: "out",
+      limit: 50,
+      offset: 50,
+    });
+    expect(getIssueReferences).toHaveBeenCalledTimes(3);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
 
 test("a closed issue's Artifacts tab refuses a new document and an upload before a file is picked", async () => {
   const user = userEvent.setup();
@@ -330,6 +404,45 @@ test("a staged file's Upload and Cancel hand the focus to the bar's Upload as th
   }
 });
 
+test("a staged file's Upload that lands past the write deadline hands the focus to the bar's Upload as the line goes", async () => {
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const uploaded = Promise.withResolvers<ArtifactUploadResponse>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(uploaded.promise);
+  try {
+    await screen.findByText("No artifacts yet.");
+    await userEvent
+      .setup()
+      .upload(
+        screen.getByLabelText("Upload artifact"),
+        new File(["notes"], "notes.md", { type: "text/markdown" })
+      );
+    const summary = await screen.findByRole("textbox", { name: "Summary (optional)" });
+    await waitFor(() => expect(ownerArtifactText).toHaveBeenCalledTimes(1));
+    jest.useFakeTimers();
+    const pressed = screen.getByRole("button", { name: "Upload" });
+    act(() => pressed.focus());
+    await userOnFakeClock().keyboard("{Enter}");
+    await untilAttempted(uploadArtifact, 1);
+    await tick(SEND_DEADLINE_MS + 40_000, 5_000);
+    expect(pressed).toHaveFocus();
+    await act(async () => uploaded.resolve(madeResponse()));
+    await tick(100);
+    expect(summary).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(within(bar()).queryByRole("button", { name: "Upload" }));
+  } finally {
+    uploaded.resolve(madeResponse());
+    realClock();
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    ownerArtifactText.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
 test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
@@ -412,42 +525,6 @@ test("a row names its latest version's stored size", async () => {
     expect(screen.getByTestId("artifact-diagram-png").querySelector("p")?.textContent).toContain(
       "image · 2 versions · 20 B ·"
     );
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
-test("artifacts tab renders no make-primary control", async () => {
-  const artifacts: Artifact[] = [
-    {
-      ...artifact,
-      id: "artifact-spec",
-      kind: "doc",
-      name: "spec.md",
-      primary: true,
-      slug: "spec",
-      versions: artifact.versions.slice(0, 1),
-    },
-    {
-      ...artifact,
-      id: "artifact-notes",
-      kind: "doc",
-      name: "notes.md",
-      primary: false,
-      slug: "notes-md",
-      versions: artifact.versions.slice(0, 1),
-    },
-    artifact,
-  ];
-  const { getIssueReferences, listArtifacts, view } = renderTab(artifacts);
-
-  try {
-    await screen.findByTestId("artifact-spec");
-    expect(screen.getByTestId("artifact-spec")).toHaveTextContent("Primary");
-    expect(screen.queryByRole("button", { name: /make primary/i })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Not\s+primary/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -790,7 +867,7 @@ test("References lists the issue's links and Referenced by the nodes that link t
     expect(view.container).not.toHaveTextContent("more references beyond 8 hops");
 
     expect(getIssueReferences).toHaveBeenCalledTimes(1);
-    expect(getIssueReferences).toHaveBeenCalledWith("CORE-1");
+    expect(getIssueReferences).toHaveBeenCalledWith("CORE-1", { counts: "only" });
     expect(
       fetches.mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
     ).toEqual([]);

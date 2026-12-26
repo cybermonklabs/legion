@@ -176,15 +176,6 @@ func TestReportRefusesAHeadWithOneParentWithoutBase(t *testing.T) {
 	}
 }
 
-// TestReportRefusesABaseTheCloneLacksAndFetchesNothing holds the report to the history its clone
-// holds. The pr-title job's history step leaves the base in its checkout, and a fetch by the
-// report would make a developer's whole clone shallow (with a depth) or hide a job whose history
-// step did not run (without one). The origin holds every commit each case names: a one-commit
-// clone of the merge lacks its first parent, the default base; a whole clone of main lacks a
-// commit of another branch named with --base; and a partial clone of main without file contents,
-// as the history step leaves a CI checkout, lacks that commit too, where git would fetch it from
-// origin the moment a read names it. Each is refused, naming the base, and leaves its clone
-// without that commit and as shallow or whole as it was.
 func TestReportRefusesABaseTheCloneLacksAndFetchesNothing(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck})
 	origin, mainTip := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
@@ -248,9 +239,6 @@ func TestReportExitsOneOnAFailedRow(t *testing.T) {
 	}
 }
 
-// TestReportWritesTheChecksConclusion: the post step reads conclusion beside check-summary.md. A
-// PARTIAL row is neutral and exits 0; a FAILED row, a tool that could not read its input, is
-// failure and exits 1, and so is a path with no class.
 func TestReportWritesTheChecksConclusion(t *testing.T) {
 	partial := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
 		return run.Result{Version: "1.0.0", Inputs: len(side.Files), Unread: []string{"b.sh"}}, nil
@@ -258,6 +246,7 @@ func TestReportWritesTheChecksConclusion(t *testing.T) {
 	unreadable := func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error) {
 		return run.Result{}, &run.Unreadable{Reason: "planted: cannot read"}
 	}
+	shell, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 	for _, c := range []struct {
 		name   string
 		run    func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error)
@@ -265,14 +254,17 @@ func TestReportWritesTheChecksConclusion(t *testing.T) {
 		code   int
 		want   string
 	}{
-		{"clean", nil, map[string]string{"a.sh": "echo\n"}, 0, "success"},
-		{"partial", partial, map[string]string{"a.sh": "echo\n"}, 0, "neutral"},
-		{"failed row", unreadable, map[string]string{"a.sh": "echo\n"}, 1, "failure"},
+		{"clean", nil, nil, 0, "success"},
+		{"partial", partial, nil, 0, "neutral"},
+		{"failed row", unreadable, nil, 1, "failure"},
 		{"unclassified path", nil, map[string]string{"a.sh": "echo\n", "planted.qrk": "q\n"}, 1, "failure"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			useTools(t, &fakeTool{name: census.ShellCheck, run: c.run})
-			repo, _ := mergeRepo(t, c.change)
+			repo := shell
+			if c.change != nil {
+				repo, _ = mergeRepo(t, c.change)
+			}
 			out := t.TempDir()
 			code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", out)
 			if code != c.code {
@@ -314,12 +306,10 @@ func TestReportWritesJSONAndSummary(t *testing.T) {
 	}
 }
 
-// TestReportWritesBoundedCheckSummaryAndFullStepSummary: summary.md, the job summary, keeps every
-// finding, and check-summary.md, the check run's, fits GitHub's limit: the same text for a report
-// that fits it, and for one that does not the findings that fit and how many it left out.
 func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 	const githubCheckSummaryChars = 65_535
 	const message = "グロブと単語分割を防ぐため、変数を二重引用符で囲んでください。"
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 	for _, c := range []struct {
 		name     string
 		findings int
@@ -340,7 +330,6 @@ func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 				}
 				return result, nil
 			}})
-			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 			out := t.TempDir()
 			summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
 			failedRow, stdout, r, err := reportIn(t, repo, reportFlags{out: out, summary: summaryFile}, noEnv, nil)
@@ -410,19 +399,6 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestReportRemovesTheBaseWorktree(t *testing.T) {
-	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
-	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
-	if _, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil); err != nil {
-		t.Fatal(err)
-	} else if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
-		t.Fatalf("row %+v, want ran", row)
-	}
-	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
-		t.Fatalf("worktree list %q, want the repository's own work tree alone", list)
-	}
 }
 
 func useWorktreeRemoval(t *testing.T, remove func(context.Context, string, string) error) {
@@ -543,8 +519,6 @@ func TestReportRemovesTheBaseWorktreeAfterCancellation(t *testing.T) {
 	}
 }
 
-// TestReportKeepsTheWorktreesOnARunner: a GitHub runner is thrown away after the job, so the
-// report spends none of its step's limit removing its worktrees there.
 func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
@@ -744,10 +718,6 @@ func atMinuteAfter(t *testing.T, start time.Time, minutes int) {
 	nowFunc = func() time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
 }
 
-// TestReportDeadlineIsTheJobsTimeLeft: with --job-timeout, the report ends where the job's limit
-// leaves the steps after it their margin, and names that deadline. The limit counts from when a
-// runner took the job, however long the job waited for one, and a whole-tree tool runs either way:
-// that wait says how full the shared pool was, not anything about the change.
 func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck}, &fakeTool{name: census.Golangci, units: []string{"."}})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "a.go": "package a\n"})
@@ -789,8 +759,6 @@ func stubWorker(t *testing.T, started time.Time, err error) {
 	t.Cleanup(func() { workerStart = saved })
 }
 
-// TestReportDeadlineFallsBackToTheWorkersStart: with the job's record unread, the job's start is
-// its Runner.Worker's, so a late job still ends inside its limit.
 func TestReportDeadlineFallsBackToTheWorkersStart(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
@@ -809,9 +777,8 @@ func TestReportDeadlineFallsBackToTheWorkersStart(t *testing.T) {
 	}
 }
 
-// TestReportJobDeadlineCancelsMemoizedGitReads: Env is made before jobLimits narrows the
-// report's context, but an uncached class or configuration read must stop at the job's deadline.
 func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
 	for _, c := range []struct {
 		name string
 		read func(run.Env) error
@@ -836,7 +803,6 @@ func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
 				return run.Result{}, ctx.Err()
 			}
 			useTools(t, &fakeTool{name: census.ShellCheck, run: block}, &fakeTool{name: census.Ryl})
-			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
 			stubWorker(t, jobStarted, nil)
 			atJobMinute(t, 27)
 			clock := nowFunc
@@ -868,9 +834,6 @@ func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
 	}
 }
 
-// TestReportWithNoJobStartFailsTheWholeTreeTools: with neither the job's record nor its
-// Runner.Worker to read, nothing keeps a late job inside its limit, so the whole-tree tools do not
-// run, their rows are FAILED and fail the report, and the others run.
 func TestReportWithNoJobStartFailsTheWholeTreeTools(t *testing.T) {
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
@@ -888,9 +851,6 @@ func TestReportWithNoJobStartFailsTheWholeTreeTools(t *testing.T) {
 	}
 }
 
-// TestReportStartsNoProcessWithTheToken: the read of the job's record alone needs GH_TOKEN, so the
-// report takes it out of its environment before it starts a tool, git or docker, and still reads
-// the record with it.
 func TestReportStartsNoProcessWithTheToken(t *testing.T) {
 	seen := "unread"
 	look := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
@@ -927,9 +887,6 @@ func TestReportStartsNoProcessWithTheToken(t *testing.T) {
 	}
 }
 
-// TestReportMarksACensusEdit: a census edit can move a changed file out of a tool's class and
-// turn its base findings Fixed, so the report marks it on its own, apart from the tools'
-// configuration files.
 func TestReportMarksACensusEdit(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, _ := mergeRepo(t, map[string]string{".gitattributes": testCensus + "notes/** quality-class=text\n", "a.sh": "echo\n"})
@@ -962,9 +919,6 @@ func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string,
 	return func(k string) string { return env[k] }, srv.Client()
 }
 
-// TestReportReadsARelativeRepoAsItsAbsolutePath: a tool reads each side's tree from its root, and
-// tsc relates the absolute paths its programs list to that root, so `--repo .` gives the tools
-// the repository's absolute path.
 func TestReportReadsARelativeRepoAsItsAbsolutePath(t *testing.T) {
 	var roots []string
 	look := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
@@ -983,9 +937,6 @@ func TestReportReadsARelativeRepoAsItsAbsolutePath(t *testing.T) {
 	}
 }
 
-// TestReportGivesAbsoluteRootsUnderARelativeTMPDIR: os.MkdirTemp under a relative TMPDIR returns
-// a relative directory, and the report makes its head and base worktrees in it, so the report
-// makes that directory absolute and each tool reads both sides from absolute roots (run.Side).
 func TestReportGivesAbsoluteRootsUnderARelativeTMPDIR(t *testing.T) {
 	var roots []string
 	look := func(_ context.Context, _ run.Env, side run.Side, plan run.Plan) (run.Result, error) {

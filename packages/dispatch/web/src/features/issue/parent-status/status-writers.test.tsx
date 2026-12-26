@@ -14,6 +14,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerBoardReads, installBoardViewport } from "../../../__tests__/board-reads";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { pressHeld } from "../../../__tests__/held-press";
 import { pick, pickNamed } from "../../../__tests__/list-picks";
@@ -251,10 +252,8 @@ function card(overrides: Partial<IssueSummary>): IssueSummary {
 }
 
 function renderBoard(list: IssueSummary[], options: { lanes?: boolean; showEdges?: boolean } = {}) {
-  const reads = [
-    spyOn(api, "listIssues").mockResolvedValue(list),
-    spyOn(api, "getMyState").mockResolvedValue({}),
-  ];
+  const restoreViewport = installBoardViewport().restore;
+  const reads = [answerBoardReads(list).list, spyOn(api, "getMyState").mockResolvedValue({})];
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={signedIn()}>
@@ -266,6 +265,7 @@ function renderBoard(list: IssueSummary[], options: { lanes?: boolean; showEdges
   );
   return () => {
     view.unmount();
+    restoreViewport();
     for (const read of reads) read.mockRestore();
   };
 }

@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   BODY,
   heldIn,
@@ -16,6 +17,7 @@ import {
   threadA,
   threadB,
 } from "../../__tests__/draft-matrix-fixture";
+import { pressHeld } from "../../__tests__/held-press";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { Comment, IssueDetails } from "../../api/types";
@@ -65,6 +67,7 @@ function Page(): ReactNode {
 
 interface Drawn {
   readonly answer: (key: string, comments: readonly Comment[]) => Promise<void>;
+  readonly issueReads: () => number;
   readonly refuse: (key: string, error: unknown) => Promise<void>;
   readonly restore: () => void;
   readonly user: UserEvent;
@@ -76,7 +79,11 @@ interface HeldRead {
   readonly resolve: (comments: Comment[]) => void;
 }
 
-function drawPage(queryClient: QueryClient, issueRead?: unknown): Drawn {
+function drawPage(
+  queryClient: QueryClient,
+  issueRead?: unknown,
+  issueAnswers: readonly (() => Promise<IssueDetails>)[] = []
+): Drawn {
   const reads = new Map<string, HeldRead>();
   const read = (key: string) => {
     const known = reads.get(key);
@@ -85,10 +92,13 @@ function drawPage(queryClient: QueryClient, issueRead?: unknown): Drawn {
     reads.set(key, made);
     return made;
   };
-  const listComments = spyOn(api, "listComments").mockImplementation(
-    (key: string) => read(key).promise
+  const listComments = spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
+    commentThreadPage(await read(key).promise)
   );
+  const answers = [...issueAnswers];
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key: string) => {
+    const next = answers.shift();
+    if (next !== undefined) return next();
     if (issueRead !== undefined) throw issueRead;
     return key === secondIssue.key ? secondIssue : issue;
   });
@@ -106,6 +116,7 @@ function drawPage(queryClient: QueryClient, issueRead?: unknown): Drawn {
     answer: async (key, comments) => {
       await act(async () => read(key).resolve([...comments]));
     },
+    issueReads: () => getIssue.mock.calls.length,
     refuse: async (key, error) => {
       await act(async () => read(key).reject(error));
     },
@@ -124,6 +135,10 @@ function threadsUnread(): QueryClient {
   queryClient.removeQueries({ queryKey: ["comments", issue.key] });
   queryClient.setQueryData(["issue", secondIssue.key], secondIssue);
   queryClient.setQueryData(["asks", secondIssue.key], []);
+  queryClient.setQueryData(
+    ["asks", secondIssue.key, "document", secondIssue.primary_artifact_id, "include-open"],
+    []
+  );
   return queryClient;
 }
 
@@ -335,5 +350,61 @@ test("an arrival that throws leaves nothing aria-busy: the margin's error bounda
   } finally {
     page.restore();
     get.mockRestore();
+  }
+});
+
+const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "down" });
+
+const noDocument: IssueDetails = { ...issue, artifacts: [], primary_artifact_id: "" };
+
+test("the margin's Retry of its issue read keeps the focus, refuses a second press and says it is busy while the read runs", async () => {
+  const queryClient = threadsUnread();
+  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
+  const retried = Promise.withResolvers<IssueDetails>();
+  const page = drawPage(queryClient, undefined, [
+    async () => noDocument,
+    async () => {
+      throw UNAVAILABLE;
+    },
+    () => retried.promise,
+  ]);
+  try {
+    await waitFor(() => expect(page.issueReads()).toBe(1));
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["issue", issue.key] }));
+    const sheet = screen.getByTestId("margin-sheet");
+    await within(sheet).findByText("Could not load this issue's margin.");
+    expect(page.issueReads()).toBe(2);
+    const retry = within(sheet).getByRole("button", { name: "Retry" });
+    await pressHeld(page.user, retry, { name: "Retry", sent: () => page.issueReads() - 2 });
+    expect(retry).toHaveAccessibleName("Retrying…");
+  } finally {
+    await act(async () => retried.resolve(noDocument));
+    page.restore();
+  }
+});
+
+test("the margin's Retry of a first issue read that failed hands the focus on when its press takes the error away", async () => {
+  const queryClient = threadsUnread();
+  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
+  const retried = Promise.withResolvers<IssueDetails>();
+  const page = drawPage(queryClient, undefined, [
+    async () => {
+      throw UNAVAILABLE;
+    },
+    () => retried.promise,
+  ]);
+  try {
+    const sheet = await screen.findByTestId("margin-sheet");
+    await within(sheet).findByText("Could not load this issue's margin.");
+    const retry = within(sheet).getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await page.user.keyboard("{Enter}");
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(page.issueReads()).toBe(2);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.isConnected).toBe(true);
+  } finally {
+    await act(async () => retried.resolve(noDocument));
+    page.restore();
   }
 });

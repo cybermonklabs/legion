@@ -1,12 +1,13 @@
 package api
 
 import (
-	"cmp"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -16,42 +17,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// heldTaskSeed is what heldTasks seeds LEGION-209 with: the phase it stands in and its hold, the
-// steps of its plan's tasks a, b and c, where c needs a and b and waits (heldTasks stamps each
-// step with the issue and its generation), the step each of a and b runs at and whether a failed
-// claim held it there or its owner stopped it there, and the agent of the issue's claim a retry
-// reaches, with that claim's role.
-type heldTaskSeed struct {
-	phase   phase.Phase
-	hold    *record.Hold
-	steps   []record.PlanStep
-	at      []heldTaskAt
-	retried claim.Agent
-	// role is the role of the retried agent's claim, the reviewer's where it names none.
-	role claim.Role
-}
+const retryIssue = "LEGION-209"
 
-// heldTaskAt is where a task of heldTaskSeed runs: the place of its step, and whether a failed
-// claim held it there.
-type heldTaskAt struct {
-	task  string
-	place int
-	held  bool
-	// stopped is whether its owner stopped it there instead, which ends the run of its step
-	// (workflow's stopTask), so the claim of that step runs no open run.
-	stopped bool
-}
-
-// retryHarness applies route facts through the real workflow engine and records them. It records
-// the root of the held child seeded by seedHeldChild, at planning.
 func retryHarness(t *testing.T) (*harness, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -70,447 +45,314 @@ func retryHarness(t *testing.T) (*harness, *factRecorder) {
 	return h, facts
 }
 
-// seedHeldChild records the held child and its plan from seed, stamping its steps with the issue and
-// generation. It shares the task, stop and hold writes used by both reviewer and implementer
-// retries.
-func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
+type retryWorker struct {
+	task  string
+	role  claim.Role
+	agent claim.Agent
+	place int
+	entry int64
+	token claim.Token
+}
+
+func (w retryWorker) step() record.TaskPlace {
+	return record.TaskPlace{Kind: record.PlaceStep, Position: w.place}
+}
+
+func runningRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, retryWorker, retryWorker) {
 	t.Helper()
-	const root, key = "LEGION-208", "LEGION-209"
-	parent := root
-	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
-		Title: key, Parent: &parent, Phase: seed.phase, Hold: seed.hold, Generation: 1, Status: "in_progress"}
-	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
-		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
-	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
-		{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
-		{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Task c.", State: record.TaskWaiting, Needs: []string{"a", "b"}},
+	h, facts := retryHarness(t)
+	const root = "LEGION-208"
+	a := retryWorker{task: "a", role: claim.RoleImplementer, agent: "implementer", place: 1, entry: 7}
+	b := retryWorker{task: "b", role: claim.RoleReviewer, agent: "reviewer", place: 2, entry: 11}
+	at := phase.Implementing
+	if sameRole {
+		a.role, a.agent, a.place, at = claim.RoleReviewer, "reviewer-2", 2, phase.Reviewing
 	}
-	for i := range seed.steps {
-		seed.steps[i].Issue, seed.steps[i].Generation = key, 1
-	}
-	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutPlan(ctx, tx, v, tasks, seed.steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
+	for _, w := range []*retryWorker{&a, &b} {
+		var err error
+		w.token, err = claim.AgentToken(testProject, retryIssue, w.agent)
 		if err != nil {
+			t.Fatal(err)
+		}
+		h.launchAs(root, retryIssue, w.role, w.token)
+		h.ready(w.token, "ses_"+string(w.agent), 1)
+	}
+
+	now := time.Now().UTC()
+	v := record.PlanVersion{Issue: retryIssue, Generation: 1, Version: 1, ArtifactID: "plan-" + retryIssue,
+		Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: now}
+	steps := []record.PlanStep{
+		{Issue: retryIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+		{Issue: retryIssue, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-2"},
+		{Issue: retryIssue, Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: b.agent},
+		{Issue: retryIssue, Generation: 1, Task: "c", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-3"},
+	}
+	if sameRole {
+		steps = append(steps, record.PlanStep{Issue: retryIssue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: a.agent})
+	}
+	records := record.NewStore()
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{
+			{Issue: retryIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
+			{Issue: retryIssue, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+			{Issue: retryIssue, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Task c.", Needs: []string{"a", "b"}, State: record.TaskWaiting},
+		}, steps); err != nil {
 			return err
 		}
-		for _, at := range seed.at {
-			row, _ := stored.TaskOf(at.task)
-			task := row.ID
-			place := record.TaskPlace{Kind: record.PlaceStep, Position: at.place}
-			if err := records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
+		for _, w := range []retryWorker{a, b} {
+			task := storedTaskID(t, tx, records, retryIssue, 1, w.task)
+			if err := records.MoveTask(ctx, tx, task, w.step(), record.TaskRunning); err != nil {
 				return err
 			}
-			step, _ := record.StepAt(stored.Steps[at.task], place)
-			worker, err := record.StepRunClaim(testProject, key, claim.Role(step.Role), step, true)
-			if err != nil {
-				return err
-			}
-			run, err := records.StartRun(ctx, tx, task, place, record.RunStart{Claim: worker, StartedAt: v.GivenAt,
+			text := "Continue task " + w.task + "."
+			if _, err := records.StartRun(ctx, tx, task, w.step(), record.RunStart{Claim: w.token, StartedAt: now,
+				Entry: record.RunEntry{Entry: w.entry, Task: text, Given: text},
 				Record: func(ref record.StepRef) record.StepRecord {
-					return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: at.task, Step: at.place,
-						Kind: record.PlaceStep, Role: step.Role, Agent: string(worker), Generation: 1, StartedAt: &v.GivenAt}
-				}})
-			if err != nil {
-				return err
-			}
-			if at.stopped {
-				if err := records.StopTask(ctx, tx, task, "task "+at.task+" of "+key+" was stopped by its owner"); err != nil {
-					return err
-				}
-				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
-					return err
-				}
-				continue
-			}
-			if !at.held {
-				continue
-			}
-			if err := records.HoldTask(ctx, tx, task, ""); err != nil {
+					return record.StepRecord{ID: workflow.StepID(retryIssue, 1, ref.Place(), ref.Starts()), Task: w.task, Step: w.place,
+						Kind: record.PlaceStep, Role: string(w.role), Agent: string(w.token), Generation: 1, StartedAt: &now}
+				},
+			}); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("seed the plan of %s: %v", key, err)
+		t.Fatalf("store the running task entries: %v", err)
 	}
-	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
-	h.recordIssue(issue)
+	parent := root
+	h.recordIssue(record.Issue{Key: retryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+		Parent: &parent, Project: testProject, Title: retryIssue, Phase: at, Generation: 1, Status: "in_progress", Rank: "V"})
+	slotOf(t, h, retryIssue)
+	for _, w := range []retryWorker{a, b} {
+		if got := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(w.token)+"/stop", nil); got.Code != http.StatusOK {
+			t.Fatalf("retire %s = %d: %s", w.token, got.Code, got.Body)
+		}
+		if got := h.stored(w.token); got.State != supervise.StateRetired {
+			t.Fatalf("%s is %s, want retired", w.token, got.State)
+		}
+		retryRun(t, h, w)
+	}
+	if issue := readIssue(t, h, retryIssue); issue == nil || issue.Phase != at || issue.Hold != nil {
+		t.Fatalf("issue = %+v, want the running display phase %s without a hold", issue, at)
+	}
+	if starts := retryStarts(t, h); len(starts) != 0 {
+		t.Fatalf("fixture already queued starts: %+v", starts)
+	}
+	return h, facts, a, b
 }
 
-// heldTasks registers the claim named by seed, of seed's role (the reviewer's where it names
-// none), seeds the child and stops the claim through the operator route, leaving it retired for a
-// retry.
-func heldTasks(t *testing.T, seed heldTaskSeed) (*harness, *factRecorder, claim.Token) {
+func retryRun(t *testing.T, h *harness, w retryWorker) record.Run {
+	t.Helper()
+	var run record.Run
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		run, _, err = record.NewStore().RunOfClaim(ctx, tx, retryIssue, 1, w.token)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if run.Mark != record.RunOpen || run.Claim != w.token || run.Role != w.role || run.Entry.Entry != w.entry || run.Ref.Place() != w.step().StepPlace(w.task) {
+		t.Fatalf("run of %s = %+v, want %s/%d, %s, entry %d", w.token, run, w.task, w.place, w.role, w.entry)
+	}
+	return run
+}
+
+func retryStarts(t *testing.T, h *harness) []record.SuperviseRequest {
+	t.Helper()
+	rows, err := h.store.Pool().Query(h.ctx, `select payload from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, retryIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var starts []record.SuperviseRequest
+	for rows.Next() {
+		row := record.OutboxRow{Kind: record.OutboxKindSupervise, Issue: retryIssue}
+		if err := rows.Scan(&row.Payload); err != nil {
+			t.Fatal(err)
+		}
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		starts = append(starts, payload.(record.SuperviseRequest))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return starts
+}
+
+func wantOnlyRestartFact(t *testing.T, facts *factRecorder, want intake.RestartPhase) {
+	t.Helper()
+	applied := facts.recorded()
+	if len(applied) != 1 || applied[0] != want {
+		t.Fatalf("facts = %#v, want just %+v", applied, want)
+	}
+}
+
+func wantRetryStart(t *testing.T, h *harness, target retryWorker, fresh bool) {
+	t.Helper()
+	starts := retryStarts(t, h)
+	if len(starts) != 1 {
+		t.Fatalf("queued starts = %+v, want only %s's entry %d", starts, target.token, target.entry)
+	}
+	start := starts[0]
+	token, err := start.ClaimOf(testProject, retryIssue)
+	subject := fmt.Sprintf("%s/%s/%d/%s/%d", retryIssue, target.task, target.place, target.role, target.entry)
+	if err != nil || token != target.token || start.Role != target.role || start.PlanTask != target.task || start.Generation != 1 ||
+		start.Entry != target.entry || !start.ResendEntry || start.FreshSession != fresh || start.Obligation == nil || start.Obligation.Subject != subject {
+		t.Fatalf("queued start = %+v, claim %s (%v), want %s's same entry %s, fresh=%t", start, token, err, target.token, subject, fresh)
+	}
+}
+
+func TestRetryRoutesRestartOnlyTheRequestedRunningTask(t *testing.T) {
+	t.Parallel()
+	for _, door := range []struct {
+		name   string
+		fresh  bool
+		status int
+		ask    func(*testing.T, *harness, retryWorker) *httptest.ResponseRecorder
+	}{
+		{"operator retry", false, http.StatusAccepted, func(t *testing.T, h *harness, w retryWorker) *httptest.ResponseRecorder {
+			return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(w.token)+"/retry", nil)
+		}},
+		{"controller retry", false, http.StatusAccepted, func(t *testing.T, h *harness, w retryWorker) *httptest.ResponseRecorder {
+			return h.request(http.MethodPost, "/legion/v1/agents/retry", ClaimRequest{
+				GrantID: controllerGrant(t, h).GrantID, Issue: retryIssue, Role: string(w.role), PlanTask: w.task,
+			}, nil)
+		}},
+		{"controller fresh session", true, http.StatusOK, func(t *testing.T, h *harness, w retryWorker) *httptest.ResponseRecorder {
+			return h.request(http.MethodPost, "/legion/v1/claims/fresh-session", ClaimRequest{
+				GrantID: controllerGrant(t, h).GrantID, Issue: retryIssue, Role: string(w.role), Claim: string(w.token),
+			}, nil)
+		}},
+	} {
+		t.Run(door.name, func(t *testing.T) {
+			h, facts, sibling, worker := runningRetryTasks(t, false)
+			beforeTasks, beforeRun := planTasksOf(t, h, retryIssue), retryRun(t, h, sibling)
+			if got := door.ask(t, h, worker); got.Code != door.status {
+				t.Fatalf("retry = %d: %s; want %d", got.Code, got.Body, door.status)
+			}
+			wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: retryIssue, Role: worker.role, Claim: worker.token, FreshSession: door.fresh})
+			wantRetryStart(t, h, worker, door.fresh)
+			retryRun(t, h, worker)
+			if !reflect.DeepEqual(planTasksOf(t, h, retryIssue), beforeTasks) || !reflect.DeepEqual(retryRun(t, h, sibling), beforeRun) {
+				t.Fatal("retry changed task standings or the other worker's run")
+			}
+		})
+	}
+}
+
+func TestRetryRejectsTheWrongRoleOrPlanTask(t *testing.T) {
+	t.Parallel()
+	h, facts, sibling, worker := runningRetryTasks(t, false)
+	grant := controllerGrant(t, h).GrantID
+	const route = "/legion/v1/agents/retry"
+	refused(t, h.request(http.MethodPost, route, ClaimRequest{GrantID: grant, Issue: retryIssue, Role: string(sibling.role), Claim: string(worker.token)}, nil),
+		http.StatusConflict, "CLAIM_NOT_OF_ROLE")
+	refused(t, h.request(http.MethodPost, route, ClaimRequest{GrantID: grant, Issue: retryIssue, Role: string(worker.role), PlanTask: sibling.task}, nil),
+		http.StatusConflict, "PLAN_TASK_NOT_OF_ROLE")
+	if applied, starts := facts.recorded(), retryStarts(t, h); len(applied) != 0 || len(starts) != 0 {
+		t.Errorf("refused retries applied %#v and queued %+v, want neither", applied, starts)
+	}
+	for _, w := range []retryWorker{sibling, worker} {
+		retryRun(t, h, w)
+		if got := h.stored(w.token); got.State != supervise.StateRetired || got.Session != "ses_"+string(w.agent) {
+			t.Errorf("refused retry left %s %s in %q", w.token, got.State, got.Session)
+		}
+	}
+}
+
+func stoppedTaskRetry(t *testing.T, stopped bool) (*harness, *factRecorder, claim.Token) {
 	t.Helper()
 	h, facts := retryHarness(t)
-	const root, key = "LEGION-208", "LEGION-209"
-	token, err := claim.AgentToken(testProject, key, seed.retried)
-	if err != nil {
-		t.Fatalf("token of %s: %v", seed.retried, err)
+	const root = "LEGION-208"
+	token, _ := h.launchIn(root, retryIssue, claim.RoleImplementer)
+	h.ready(token, "ses_implementer", 1)
+	parent := root
+	issue := record.Issue{Key: retryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+		Parent: &parent, Project: testProject, Title: retryIssue, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}
+	if stopped {
+		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 	}
-	h.launchAs(root, key, cmp.Or(seed.role, claim.RoleReviewer), token)
-	h.ready(token, "ses_"+string(seed.retried), 1)
-	seedHeldChild(t, h, seed)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
+	h.recordIssue(issue)
+	slotOf(t, h, retryIssue)
+	if got := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); got.Code != http.StatusOK {
+		t.Fatalf("retire %s = %d: %s", token, got.Code, got.Body)
 	}
-	if got := h.stored(token).State; got != supervise.StateRetired {
-		t.Fatalf("the stopped %s is %s, want retired", seed.retried, got)
+	if got := h.stored(token); got.State != supervise.StateRetired || got.Session != "ses_implementer" {
+		t.Fatalf("%s is %s recording session %q, want it retired on ses_implementer", token, got.State, got.Session)
+	}
+	if starts := retryStarts(t, h); len(starts) != 0 {
+		t.Fatalf("fixture already queued starts: %+v", starts)
 	}
 	return h, facts, token
 }
 
-// heldTasksOfTwoRoles is heldTasks of a plan whose tasks are a, `implementer`, b, `implementer
-// reviewer`, and c, `tester`, which needs both. A failed claim held b at its reviewer's step; c
-// waits. Where aRuns, a runs at its implementer's step, so the issue stands in implementing, a's
-// phase, with no hold; otherwise a failed claim held a there too, so the issue stands held, from
-// implementing, a's phase, which comes first. The retry reaches LEGION-209's reviewer's own claim.
-func heldTasksOfTwoRoles(t *testing.T, aRuns bool) (*harness, *factRecorder, claim.Token) {
-	t.Helper()
-	seed := heldTaskSeed{
-		phase: phase.Held, hold: &record.Hold{From: phase.Implementing},
-		steps: []record.PlanStep{
-			{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
-			{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
-			{Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
-			{Task: "c", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
-		},
-		at:      []heldTaskAt{{task: "a", place: 1, held: !aRuns}, {task: "b", place: 2, held: true}},
-		retried: "reviewer",
-	}
-	if aRuns {
-		seed.phase, seed.hold = phase.Implementing, nil
-	}
-	return heldTasks(t, seed)
-}
-
-// taskStates is each task of LEGION-209's plan as the store holds it now: its state and its place.
-func taskStates(t *testing.T, h *harness) map[string]record.PlanTask {
-	t.Helper()
-	got := map[string]record.PlanTask{}
-	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := record.NewStore().Plan(ctx, tx, "LEGION-209", 1)
-		if err != nil || stored == nil {
-			return err
-		}
-		for _, task := range stored.Tasks {
-			got[task.Task] = task
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read the plan of LEGION-209: %v", err)
-	}
-	return got
-}
-
-// A retry of a held claim retries the held task of its role: tasks a and b of LEGION-209 are
-// held, a at its implementer's step and b at its reviewer's, so the issue stands held from
-// implementing, and a retry of the reviewer's claim through each of the three routes that reach
-// it - the controller's retry (`POST /legion/v1/agents/retry`), the operator's
-// (`POST /legion/v1/operator/claims/{token}/retry`) and the controller's fresh session
-// (`POST /legion/v1/claims/fresh-session`) - names task b in the retry it applies
-// (intake.RetryOrEscalate.Task). The workflow releases b alone: b runs at its reviewer's step,
-// and a stays held at its implementer's. With a running at its implementer's step instead, so the
-// issue itself stands in implementing with no hold, the controller's retry of the reviewer's claim
-// retries b the same way, and a runs on.
-//
-// The fault it catches is the retry of a claim naming no task while two tasks are held, which the
-// workflow refuses TASK_REQUIRED, telling the caller to name a task that none of the three routes
-// takes (its control: restartWorkedPhase's retry naming no task, under which b stays held), and
-// the retry of a held task's claim read only where its issue stands held, which relaunches the
-// claim with no phase start while another task runs (its control: restartWorkedPhase reading the
-// held task only for an issue that stands held, under which that case applies no retry).
-func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
-	controllersRetry := func(t *testing.T, h *harness, _ claim.Token) *httptest.ResponseRecorder {
-		return askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleReviewer)
-	}
-	for _, route := range []struct {
-		name string
-		// aRuns is whether task a runs, so the issue stands in a's phase rather than held.
-		aRuns bool
-		ask   func(t *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder
-	}{
-		{name: "the controller's retry", ask: controllersRetry},
-		{name: "the operator's retry", ask: func(t *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {
-			return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+func TestARetryOfAnOwnerStoppedTaskAnswersItsStop(t *testing.T) {
+	t.Parallel()
+	const stop = "task default of LEGION-209 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing."
+	plain := []freshSessionDoor{
+		{"the operator's retry", supervise.SuspendedByOperator, func(t *testing.T, h *harness, issue string, role claim.Role, _ http.Header) *httptest.ResponseRecorder {
+			t.Helper()
+			return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(freshSessionToken(t, issue, role))+"/retry", nil)
 		}},
-		{name: "the controller's fresh session", ask: func(t *testing.T, h *harness, _ claim.Token) *httptest.ResponseRecorder {
-			return h.request(http.MethodPost, "/legion/v1/claims/fresh-session",
-				ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-209", Role: string(claim.RoleReviewer)}, nil)
+		{"the controller's retry", supervise.SuspendedByController, func(t *testing.T, h *harness, issue string, role claim.Role, stated http.Header) *httptest.ResponseRecorder {
+			t.Helper()
+			return h.request(http.MethodPost, "/legion/v1/agents/retry",
+				ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: issue, Role: string(role)}, stated)
 		}},
-		{name: "the controller's retry while another task runs", aRuns: true, ask: controllersRetry},
-	} {
-		t.Run(route.name, func(t *testing.T) {
-			h, facts, token := heldTasksOfTwoRoles(t, route.aRuns)
-
-			recorder := route.ask(t, h, token)
-			if recorder.Code >= http.StatusMultipleChoices {
-				t.Fatalf("%s of the reviewer's claim = %d, want it taken; body %s", route.name, recorder.Code, recorder.Body)
-			}
-			var retries []intake.RetryOrEscalate
-			for _, fact := range facts.recorded() {
-				if retry, ok := fact.(intake.RetryOrEscalate); ok {
-					retries = append(retries, retry)
+	}
+	for _, fresh := range []bool{false, true} {
+		doors := plain
+		if fresh {
+			doors = freshSessionDoors()
+		}
+		for _, door := range doors {
+			for _, stopped := range []bool{true, false} {
+				name := door.name + "/the twin, running"
+				if stopped {
+					name = door.name + "/a task its owner stopped"
 				}
-			}
-			if len(retries) != 1 || retries[0].Issue != "LEGION-209" || retries[0].Decision != intake.RetryDecision || retries[0].Task != "b" {
-				t.Fatalf("%s applied the retries %+v, want one retry of LEGION-209 naming task b", route.name, retries)
-			}
-			tasks := taskStates(t, h)
-			if b := tasks["b"]; b.State != record.TaskRunning || b.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
-				t.Errorf("after %s task b is %s at %+v, want it running at its reviewer's step 2", route.name, b.State, b.Place)
-			}
-			wantA, words := record.TaskHeld, "still held"
-			if route.aRuns {
-				wantA, words = record.TaskRunning, "running on"
-			}
-			if a := tasks["a"]; a.State != wantA || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-				t.Errorf("after %s task a is %s at %+v, want it %s at its implementer's step 1", route.name, a.State, a.Place, words)
-			}
-		})
-	}
-}
+				t.Run(name, func(t *testing.T) {
+					h, facts, token := stoppedTaskRetry(t, stopped)
 
-// A retry of a claim whose role stands at no held step names no task: the child's owner stopped
-// task a, `implementer`, at its implementer's step, which ended that step's run, and a failed
-// claim held task b, `implementer reviewer`, at its reviewer's step, so no task runs and the issue
-// stands held from implementing, a's phase, which comes first, for the stop (workflow's
-// issuePhaseOfTasks). The operator's retry of the implementer's own claim reaches the retry of a
-// held issue (intake.RetryOrEscalate), since the step the stop ended is the implementer's
-// (worksPhase, record.Store.StoppedStep), and names no task in it: a stopped task is no held task a
-// retry releases, and b, the one held task, stands at another role's step (heldTaskOfClaim). The
-// workflow reads a retry that names no task as one of the one held task, b (workflow's heldScope),
-// whose reviewer's step another claim works, and refuses it PHASE_NOT_RESTARTED (workflow's
-// stepMovedRefusal), so a stays stopped and b held.
-//
-// The fault it catches is a retry's held task picked without its role (its control:
-// heldTaskOfClaim without its test of the task's role, `task.Role != role`), under which the
-// retry of the implementer's claim names task b, the plan's one held task, though b's step is the
-// reviewer's.
-func TestARetryOfAClaimWithNoHeldTaskOfItsRoleNamesNoTask(t *testing.T) {
-	h, facts, token := heldTasks(t, heldTaskSeed{
-		phase: phase.Held, hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped},
-		steps: []record.PlanStep{
-			{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
-			{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
-			{Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
-			{Task: "c", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
-		},
-		at:      []heldTaskAt{{task: "a", place: 1, stopped: true}, {task: "b", place: 2, held: true}},
-		retried: "implementer",
-		role:    claim.RoleImplementer,
-	})
+					recorder := door.ask(t, h, retryIssue, claim.RoleImplementer, nil)
 
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("the operator's retry = %d, want %d; body %s", recorder.Code, http.StatusConflict, recorder.Body)
-	}
-	var retries []intake.RetryOrEscalate
-	for _, fact := range facts.recorded() {
-		if retry, ok := fact.(intake.RetryOrEscalate); ok {
-			retries = append(retries, retry)
-		}
-	}
-	if len(retries) != 1 || retries[0].Issue != "LEGION-209" || retries[0].Decision != intake.RetryDecision || retries[0].Task != "" || retries[0].Claim != token {
-		t.Fatalf("the operator's retry of the implementer's claim applied the retries %+v, want one retry of LEGION-209 naming no task and claim %s", retries, token)
-	}
-	tasks := taskStates(t, h)
-	if a := tasks["a"]; a.State != record.TaskStopped || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Errorf("after the retry task a is %s at %+v, want it still stopped at its implementer's step 1", a.State, a.Place)
-	}
-	if b := tasks["b"]; b.State != record.TaskHeld || b.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
-		t.Errorf("after the retry task b is %s at %+v, want it still held at its reviewer's step 2", b.State, b.Place)
-	}
-}
-
-// heldTasksOfOneRole is the retry harness (retryHarness) and a child of the harness's root,
-// whose plan holds tasks a, `implementer`, under agent implementer, b, `implementer`, under agent
-// implementer-2, and c, `tester`, which needs both and waits (seedHeldChild). A failed claim held b
-// at its implementer's step. Where aRuns, a runs at its implementer's step, so the issue stands in
-// implementing with no hold; otherwise a failed claim held a there too, so the issue stands held
-// from implementing. Both implementer claims (implementer and implementer-2) are registered, ready,
-// and stopped by the operator, so both are retired and a retry reaches either.
-func heldTasksOfOneRole(t *testing.T, aRuns bool) (*harness, *factRecorder, claim.Token, claim.Token) {
-	t.Helper()
-	h, facts := retryHarness(t)
-	const root, key = "LEGION-208", "LEGION-209"
-	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, root, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatalf("open the lifecycle of %s: %v", root, err)
-	}
-	retireAgent := func(agent claim.Agent) claim.Token {
-		token, err := claim.AgentToken(testProject, key, agent)
-		if err != nil {
-			t.Fatalf("agent token for %s: %v", agent, err)
-		}
-		m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
-			Token: token, Project: testProject, Tree: root, Issue: key, Role: claim.RoleImplementer, State: supervise.StateQueued,
-		}, "role prompt")
-		if err != nil {
-			t.Fatalf("create %s: %v", token, err)
-		}
-		if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
-			t.Fatalf("spawn %s: %v", token, err)
-		}
-		h.ready(token, "ses_"+string(agent), 1)
-		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
-			t.Fatalf("stop %s = %d, want 200; body %s", token, recorder.Code, recorder.Body)
-		}
-		if got := h.stored(token).State; got != supervise.StateRetired {
-			t.Fatalf("the stopped %s is %s, want retired", token, got)
-		}
-		return token
-	}
-	tokenA := retireAgent("implementer")
-	tokenB := retireAgent("implementer-2")
-
-	seed := heldTaskSeed{
-		phase: phase.Held, hold: &record.Hold{From: phase.Implementing},
-		steps: []record.PlanStep{
-			{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
-			{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
-			{Task: "c", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
-		},
-		at: []heldTaskAt{{task: "a", place: 1, held: !aRuns}, {task: "b", place: 1, held: true}},
-	}
-	if aRuns {
-		seed.phase, seed.hold = phase.Implementing, nil
-	}
-	seedHeldChild(t, h, seed)
-	return h, facts, tokenA, tokenB
-}
-
-// A retry of a held claim retries the held task of its own agent: tasks a and b of the held child are
-// both held at steps of one role, implementer, under two agents whose names differ (implementer
-// and implementer-2). A retry of one agent's claim, through the operator's retry
-// (`POST /legion/v1/operator/claims/{token}/retry`) or the controller's retry naming the claim
-// (`POST /legion/v1/agents/retry`), names the task whose step that agent works in the retry it
-// applies (intake.RetryOrEscalate.Task) and releases that task alone, leaving the other task held.
-// Where task a runs and task b alone is held, the operator's retry of a's retired agent restarts
-// a's phase (intake.RestartPhase) and leaves b held, rather than retrying b.
-//
-// The fault it catches is a held task chosen by the claim's role alone (its control: dropping the
-// claim's own open run from heldTaskOfClaim in api's claimstart.go, the read of
-// record.Store.RunOfClaim, so its one-held-task-of-the-role fallback decides; seedHeldChild starts
-// a run on each task's step, so that lookup decides every case here. Two tasks held at one role
-// then make the retry name no task, which the workflow refuses TASK_REQUIRED, and a retry of
-// running task a's agent while b alone is held names b, whose step another claim works, which the
-// workflow's stepMovedRefusal refuses PHASE_NOT_RESTARTED).
-func TestARetryOfAClaimRetriesTheHeldTaskOfItsOwnAgent(t *testing.T) {
-	operatorRetry := func(_ *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {
-		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
-	}
-	controllerRetry := func(t *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {
-		return h.request(http.MethodPost, "/legion/v1/agents/retry",
-			ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer), Claim: string(token)}, nil)
-	}
-	for _, tc := range []struct {
-		name string
-		// aRuns is whether task a runs while task b alone is held.
-		aRuns bool
-		// targetB selects task b's agent implementer-2 rather than task a's agent implementer.
-		targetB bool
-		ask     func(t *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder
-	}{
-		{name: "the operator's retry of task a's agent implementer", ask: operatorRetry},
-		{name: "the operator's retry of task b's agent implementer-2", targetB: true, ask: operatorRetry},
-		{name: "the controller's retry of task a's agent implementer", ask: controllerRetry},
-		{name: "the controller's retry of task b's agent implementer-2", targetB: true, ask: controllerRetry},
-		{name: "the operator's retry of running task a's agent while b is held", aRuns: true, ask: operatorRetry},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, facts, tokenA, tokenB := heldTasksOfOneRole(t, tc.aRuns)
-			target, wantTask, otherTask := tokenA, "a", "b"
-			if tc.targetB {
-				target, wantTask, otherTask = tokenB, "b", "a"
-			}
-
-			recorder := tc.ask(t, h, target)
-			if recorder.Code >= http.StatusMultipleChoices {
-				t.Fatalf("%s = %d, want it taken; body %s", tc.name, recorder.Code, recorder.Body)
-			}
-			if tc.aRuns {
-				var restarts []intake.RestartPhase
-				for _, fact := range facts.recorded() {
-					if restart, ok := fact.(intake.RestartPhase); ok {
-						restarts = append(restarts, restart)
+					wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: retryIssue, Role: claim.RoleImplementer, Claim: token, FreshSession: fresh})
+					starts := retryStarts(t, h)
+					if !stopped {
+						if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
+							t.Fatalf("%s = %d, want 200 or 202; body %s", door.name, recorder.Code, recorder.Body)
+						}
+						if fresh {
+							if note := freshSessionNote(t, recorder); note != "" {
+								t.Errorf("%s says %q, want no phase left unrestarted", door.name, note)
+							}
+						}
+						if len(starts) != 1 || starts[0].Role != claim.RoleImplementer {
+							t.Fatalf("%s queued %+v, want the implementer's start", door.name, starts)
+						}
+						return
 					}
-				}
-				if len(restarts) != 1 || restarts[0].Issue != "LEGION-209" || restarts[0].Role != claim.RoleImplementer || restarts[0].Claim != target {
-					t.Fatalf("%s applied the restarts %+v (all facts %+v), want one RestartPhase of LEGION-209 for %s", tc.name, restarts, facts.recorded(), target)
-				}
-			} else {
-				var retries []intake.RetryOrEscalate
-				for _, fact := range facts.recorded() {
-					if retry, ok := fact.(intake.RetryOrEscalate); ok {
-						retries = append(retries, retry)
+					if fresh {
+						if recorder.Code != http.StatusOK {
+							t.Fatalf("%s = %d, want 200: the forget changed the claim; body %s", door.name, recorder.Code, recorder.Body)
+						}
+						if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", stop, supervise.StateRetired); got != want {
+							t.Errorf("%s says %q, want %q", door.name, got, want)
+						}
+					} else {
+						wantRefusal(t, recorder, http.StatusConflict, stop)
 					}
-				}
-				if len(retries) != 1 || retries[0].Issue != "LEGION-209" || retries[0].Decision != intake.RetryDecision || retries[0].Task != wantTask || retries[0].Claim != target {
-					t.Fatalf("%s applied the retries %+v, want one retry of LEGION-209 naming task %s and claim %s", tc.name, retries, wantTask, target)
-				}
+					if len(starts) != 0 {
+						t.Errorf("the refused %s queued %+v, want no start", door.name, starts)
+					}
+					if issue := readIssue(t, h, retryIssue); issue == nil || !record.HeldFor(*issue, record.HoldTaskStopped) || issue.Hold.From != phase.Implementing {
+						t.Errorf("after the refused %s, %s = %+v, want it still held from implementing for its stop", door.name, retryIssue, issue)
+					}
+				})
 			}
-			tasks := taskStates(t, h)
-			if got := tasks[wantTask]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-				t.Errorf("after %s task %s is %s at %+v, want it running at its implementer's step 1", tc.name, wantTask, got.State, got.Place)
-			}
-			if other := tasks[otherTask]; other.State != record.TaskHeld || other.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-				t.Errorf("after %s task %s is %s at %+v, want it still held at its implementer's step 1", tc.name, otherTask, other.State, other.Place)
-			}
-		})
-	}
-}
-
-// The held task of a claim is read from the claim's own open run (record.Store.RunOfClaim), which
-// the fixture keeps on each seeded task, never from the issue's running-step projection, which is
-// cleared here and which record.HeldTasks does not read. Its control is dropping that run lookup
-// from heldTaskOfClaim so the one-held-task-of-the-role fallback decides: the running task's claim
-// then selects its sole held sibling, and two held tasks match neither claim.
-func TestAHeldTaskLookupWithoutARunningStepMatchesTheClaimsAgent(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		aHeld    bool
-		agent    claim.Agent
-		wantTask string
-	}{
-		{name: "the running task's claim does not select its held sibling", agent: "implementer"},
-		{name: "the held task's claim selects that task", agent: "implementer-2", wantTask: "b"},
-		{name: "two held tasks select the first claim's task", aHeld: true, agent: "implementer", wantTask: "a"},
-		{name: "two held tasks select the second claim's task", aHeld: true, agent: "implementer-2", wantTask: "b"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, _ := retryHarness(t)
-			seed := heldTaskSeed{
-				phase: phase.Implementing,
-				steps: []record.PlanStep{
-					{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
-					{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
-					{Task: "c", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
-				},
-				at: []heldTaskAt{{task: "a", place: 1, held: tc.aHeld}, {task: "b", place: 1, held: true}},
-			}
-			if tc.aHeld {
-				seed.phase, seed.hold = phase.Held, &record.Hold{From: phase.Implementing}
-			}
-			seedHeldChild(t, h, seed)
-			s := &server{pool: h.store.Pool(), records: record.NewStore()}
-			recorded, err := s.recordedIssue(h.ctx, "LEGION-209")
-			if err != nil || recorded == nil {
-				t.Fatalf("read the child: %+v, %v", recorded, err)
-			}
-			recorded.Running = nil
-			token, err := claim.AgentToken(testProject, recorded.Key, tc.agent)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, ok, err := s.heldTaskOfClaim(h.ctx, recorded, claim.RoleImplementer, token)
-			if err != nil || ok != (tc.wantTask != "") || got.Task != tc.wantTask {
-				t.Fatalf("held task of %s = %+v, %t, %v; want task %q", token, got, ok, err, tc.wantTask)
-			}
-		})
+		}
 	}
 }

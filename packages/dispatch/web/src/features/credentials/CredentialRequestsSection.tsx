@@ -9,6 +9,7 @@ import { useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -20,7 +21,6 @@ import {
   secondaryButtonCompact,
 } from "../../theme/shell-classes";
 import { useAgentStates } from "../refs/agent-registry";
-import { Timestamp } from "../refs/Timestamp";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -93,8 +93,9 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   const submitGuard = useSubmitGuard();
   const [unsettledOf, holdThrough] = useListReadBound(credentialPendingQuery().queryKey);
   const unsettled = unsettledOf(row.record_id);
-  const label =
-    `Dismiss expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
+  const request =
+    `expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
+  const label = `Dismiss ${request}`;
   const dismiss = useKeyedWrite({
     inline: true,
     label: (press: { readonly label: string; readonly recordId: string }) => press.label,
@@ -119,14 +120,14 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
         <RequestSummary row={row} />
         <LabelPill selected>Expired</LabelPill>
         <button
-          aria-label={label}
+          aria-label={dismiss.isPending ? `Dismissing ${request}…` : label}
           className={secondaryButtonCompact}
           {...heldPress(dismiss.isPending, () =>
             submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
           )}
           type="button"
         >
-          Dismiss
+          {dismiss.isPending ? "Dismissing…" : "Dismiss"}
         </button>
       </div>
       <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>

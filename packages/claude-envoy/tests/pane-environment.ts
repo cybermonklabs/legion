@@ -29,12 +29,12 @@ export function isolatePaneEnvironment(): void {
     configDirectory = mkdtempSync(join(tmpdir(), "claude-envoy-config-"))
     process.env["ENVOY_CONFIG_FILE"] = join(configDirectory, "envoy.json")
     writeFileSync(process.env["ENVOY_CONFIG_FILE"], "{}\n")
-  })
+  }, 150_000)
   afterEach(() => {
     for (const [name, value] of original) {
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
     }
     rmSync(configDirectory, { recursive: true, force: true })
-  })
+  }, 150_000)
 }

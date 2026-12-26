@@ -409,7 +409,28 @@ test("a settle is answered by the next layout's report, which a resize alone is 
   }
 });
 
-test("a settle no layout reports is answered in the task after, with every block read again", async () => {
+test("a queued timer does not answer a settle before the next layout", async () => {
+  const { places, reports, root } = editor();
+  try {
+    resized([root, 600, 400]);
+    expect(places.read().get("last")).toBe(120);
+    places.settle();
+
+    const afterTheNextFrame = Promise.withResolvers<void>();
+    window.requestAnimationFrame(() => window.setTimeout(afterTheNextFrame.resolve, 0));
+    await afterTheNextFrame.promise;
+    expect(reports.laidOut, "no layout has reported").toBe(0);
+
+    resized([root, 600, 400]);
+    expect(reports.laidOut).toBe(1);
+    expect(places.read().get("last")).toBe(120);
+    expect(places.reads).toBe(1);
+  } finally {
+    places.dispose();
+  }
+});
+
+test("a settle with no layout report reads every block after the next frame", async () => {
   const { lay, places, reports } = editor();
   try {
     expect(places.read().get("last")).toBe(120);
@@ -423,6 +444,24 @@ test("a settle no layout reports is answered in the task after, with every block
   }
 });
 
+test("a settle whose root is skipped before its layout report ends with the places it keeps", async () => {
+  const { places, reports, root } = editor();
+  try {
+    resized([root, 600, 400]);
+    expect(places.read().get("last")).toBe(120);
+    places.settle();
+    root.checkVisibility = () => false;
+    await waitFor(() => expect(reports.laidOut).toBe(1));
+    expect(places.read().get("last")).toBe(120);
+    expect(places.reads).toBe(1);
+
+    places.settle();
+    await waitFor(() => expect(reports.laidOut).toBe(2));
+  } finally {
+    places.dispose();
+  }
+});
+
 test("dispose stops every watch and drops a settle still waiting", async () => {
   const { block, places, reports, root } = editor();
   places.settle();
@@ -431,7 +470,7 @@ test("dispose stops every watch and drops a settle still waiting", async () => {
   block("first").remove();
   await recorded();
   const sentinel = Promise.withResolvers<void>();
-  window.setTimeout(sentinel.resolve, 0);
+  window.requestAnimationFrame(() => window.setTimeout(sentinel.resolve, 0));
   await sentinel.promise;
   expect(reports).toEqual({ changed: 0, laidOut: 0 });
 });

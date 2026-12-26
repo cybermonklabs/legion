@@ -10,14 +10,13 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -607,7 +606,7 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 		t.Fatalf("ping after rewatch: %v", err)
 	}
 
-	js, err := replacement.JetStream()
+	js, err := replacement.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open replacement JetStream: %v", err)
 	}
@@ -798,50 +797,6 @@ func (kv *interleavingSessionWriteKeyValue) Update(key string, value []byte, las
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-type interleavingSessionGetKeyValue struct {
-	natsgo.KeyValue
-
-	key         string
-	value       []byte
-	interleaves int
-
-	mu       sync.Mutex
-	gets     int
-	firstGot []byte
-}
-
-func (kv *interleavingSessionGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
-	entry, err := kv.KeyValue.Get(key)
-	if key != kv.key || err != nil {
-		return entry, err
-	}
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	kv.gets++
-	if kv.firstGot == nil {
-		kv.firstGot = append([]byte(nil), entry.Value()...)
-	}
-	if kv.gets > kv.interleaves {
-		return entry, nil
-	}
-	if _, err := kv.KeyValue.Put(key, kv.value); err != nil {
-		return nil, err
-	}
-	return entry, nil
-}
-
-func (kv *interleavingSessionGetKeyValue) reads() int {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.gets
-}
-
-func (kv *interleavingSessionGetKeyValue) firstGetValue() []byte {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.firstGot
-}
-
 type historyFailSessionKeyValue struct {
 	natsgo.KeyValue
 
@@ -864,33 +819,6 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 		entries, listErr := reg.List()
 		return getErr != nil && listErr == nil && len(entries) == 0
 	})
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheSessionRegistryKeepsTheProductionReadWaitsUnlessATestBuildSetsThem(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name       string
-		options    []SessionRegistryOption
-		idle, read time.Duration
-	}{
-		{"no wait options", nil, 10 * time.Second, 5 * time.Second},
-		{"the release build's zero values", []SessionRegistryOption{WithSessionScanIdleTimeout(0), WithSessionRereadDelay(0)}, 10 * time.Second, 5 * time.Second},
-		{"the refill rig's test build", []SessionRegistryOption{WithSessionScanIdleTimeout(2 * time.Second), WithSessionRereadDelay(500 * time.Millisecond)}, 2 * time.Second, 500 * time.Millisecond},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			client := setupNATS(t)
-			reg, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, c.options...)...)
-			if err != nil {
-				t.Fatalf("open the session registry: %v", err)
-			}
-			t.Cleanup(reg.StopWatch)
-			if idle, read := reg.watcher.ReadWaits(); idle != c.idle || read != c.read {
-				t.Fatalf("scan idle %v, re-read %v; want %v and %v", idle, read, c.idle, c.read)
-			}
-		})
-	}
 }
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }

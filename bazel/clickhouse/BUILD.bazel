@@ -1,6 +1,7 @@
 load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_port")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":state.bzl", "clickhouse_state")
 
 alias(
     name = "clickhouse",
@@ -37,6 +38,15 @@ sh_binary(
 )
 
 sh_binary(
+    name = "run_timeline_clickhouse",
+    srcs = ["run-timeline-clickhouse.sh"],
+    data = [":run_clickhouse"],
+    env = {
+        "TIMELINE_CLICKHOUSE_LAUNCHER": "$(rlocationpath :run_clickhouse)",
+    },
+)
+
+sh_binary(
     name = "run_keeper",
     srcs = ["run-keeper.sh"],
 )
@@ -46,9 +56,11 @@ sh_binary(
     srcs = ["keeper-ready.sh"],
 )
 
-# The replicas listen on separate loopback addresses at the same native port. The
-# reader dials localhost, which resolves to both, just as it dials the headless
-# Service in a deployment. Keeper keeps running while the test stops either replica.
+sh_binary(
+    name = "clickhouse_ready",
+    srcs = ["clickhouse-ready.sh"],
+)
+
 itest_service(
     name = "keeper",
     data = [
@@ -69,16 +81,43 @@ itest_service(
     named_ports = [
         "client",
         "raft",
-        "replicas_native",
     ],
     so_reuseport_aware = False,
 )
 
-# The event volume fixture raises only the server memory cap: 80% of 2 GiB instead of 1 GiB.
+clickhouse_state(
+    name = "state_migrated",
+)
+
+clickhouse_state(
+    name = "state_before_starting_state",
+    before = "20261224013000",
+)
+
+clickhouse_state(
+    name = "state_before_unknown_intervals",
+    before = "20261222150227",
+)
+
+clickhouse_state(
+    name = "state_before_check_attempts",
+    before = "20261222150341",
+)
+
+clickhouse_state(
+    name = "state_ci_wait_volume",
+    fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill.sql",
+)
+
+clickhouse_state(
+    name = "state_github_use_volume",
+    fill = "//packages/envoy/internal/dispatch/telemetry:github_use_history_fill",
+)
+
 [
     itest_service(
         name = name,
-        data = _SERVER_DATA,
+        data = _SERVER_DATA + ([state] if state else []),
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
@@ -86,7 +125,6 @@ itest_service(
             "CLICKHOUSE_FIXTURE_CONFIG": "$(rlocationpath %slegion.xml)" % _FIXTURE,
             "CLICKHOUSE_FIXTURE_REPLICA": "$(rlocationpath %sreplica.xml)" % _FIXTURE,
             "CLICKHOUSE_FIXTURE_USERS": "$(rlocationpath %susers.xml)" % _FIXTURE,
-            "CLICKHOUSE_HOST": host,
             "CLICKHOUSE_HTTP_PORT": named_port(
                 ":" + name,
                 "http",
@@ -100,52 +138,53 @@ itest_service(
                 "keeper",
             ),
             "CLICKHOUSE_MEMORY": memory,
-            "CLICKHOUSE_NATIVE_PORT": named_port(":keeper", "replicas_native") if replica else named_port(
+            "CLICKHOUSE_NATIVE_PORT": named_port(
                 ":" + name,
                 "native",
             ),
-            # Replicated DDL serializes a peer as host:port, so give IPv6 a name.
-            "CLICKHOUSE_PEER_HOST": "ip6-localhost" if host == "::1" else host,
             "CLICKHOUSE_RAFT_PORT": "" if replica else named_port(
                 ":" + name,
                 "raft",
             ),
+            "CLICKHOUSE_STATE": "$(rlocationpath %s)" % state if state else "",
             "LEGION_REPLICA": replica,
-            # The container's small memory limit made ClickHouse disable dirty-page retention.
-            # Apply that setting here, where it sees the whole worker's memory, and keep
-            # two allocator arenas rather than one per worker CPU.
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
         },
-        exe = ":run_clickhouse",
+        exe = ":run_timeline_clickhouse" if name == "server_volume_timeline" else ":run_clickhouse",
+        health_check = ":clickhouse_ready",
+        health_check_args = [named_port(
+            ":" + name,
+            "http",
+        )],
         health_check_timeout = "90s",
-        http_health_check_address = "http://%s:%s/ping" % (
-            "[::1]" if host == "::1" else host,
-            named_port(
-                ":" + name,
-                "http",
-            ),
-        ),
         hygienic = False,
         named_ports = [
             "http",
             "interserver",
+            "native",
         ] + ([] if replica else [
             "keeper",
-            "native",
             "raft",
         ]),
-        # A replica can still have a reader insert in flight when the test sends SIGTERM.
         shutdown_timeout = "90s" if replica else "30s",
         so_reuseport_aware = False,
         visibility = ["//visibility:public"],
         deps = [":keeper"] if replica else [],
     )
-    for name, host, memory, replica in [
-        ("server", "127.0.0.1", "858993459", ""),
-        ("server_volume", "127.0.0.1", "1717986918", ""),
-        ("server_claims", "127.0.0.1", "3435973836", ""),
-        ("replica_1", "127.0.0.1", "858993459", "clickhouse-1"),
-        ("replica_2", "::1", "858993459", "clickhouse-2"),
+    for name, memory, replica, state in [
+        ("server", "858993459", "", ""),
+        ("server_volume", "1717986918", "", ""),
+        ("server_claims", "3435973836", "", ""),
+        ("server_migrated", "858993459", "", ":state_migrated"),
+        ("server_volume_migrated", "1717986918", "", ":state_migrated"),
+        ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume"),
+        ("server_volume_github_use", "1717986918", "", ":state_github_use_volume"),
+        ("server_before_starting_state", "858993459", "", ":state_before_starting_state"),
+        ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals"),
+        ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts"),
+        ("replica_1", "858993459", "clickhouse-1", ""),
+        ("replica_2", "858993459", "clickhouse-2", ""),
+        ("server_volume_timeline", "1717986918", "", ":state_migrated"),
     ]
 ]
 

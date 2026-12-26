@@ -10,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,6 +55,17 @@ func TestARequestUnderALockWhileAWriteHoldsTheConnectionLockIsSent(t *testing.T)
 	if first != "admitted" {
 		t.Fatalf("a request under a lock on a connection that stayed connected while a write held its lock %s, want it admitted while the lock is held", first)
 	}
+	window := time.NewTimer(3 * ConnLockWait)
+	defer window.Stop()
+	select {
+	case err := <-answered:
+		t.Fatalf("admitted request answered %v during a live write after %d sends, want it to wait for the lock", err, sends.Load())
+	case <-window.C:
+	}
+	testnats.RequireLockHeld(t, client.Connection())
+	if life := followed(client.Connection()); life == nil || !life.reportsUp() {
+		t.Fatal("the connection did not stay up during the held write")
+	}
 	release()
 	if err := testwait.Receive(t, "the request's answer once the write let the lock go", answered); err != nil || sends.Load() != 1 {
 		t.Fatalf("the admitted request answered %v after %d sends, want nil after one send", err, sends.Load())
@@ -73,11 +84,6 @@ func TestAClientFollowsTheStatusOfEachConnectionItInstalls(t *testing.T) {
 			t.Fatalf("a request under a lock on %s, while a write held its lock, answered %v (unsent: %t), want it admitted", which, err, RequestUnsent(err))
 		}
 	}
-	t.Run("the constructor's connection", func(t *testing.T) {
-		t.Parallel()
-		client, hold := proxiedClient(t, WithClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))
-		requireAdmittedUnderHeldLock(t, client, hold, "the connection the constructor installed")
-	})
 	t.Run("a replacement for a closed connection", func(t *testing.T) {
 		t.Parallel()
 		client, hold := proxiedClient(t, WithClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))

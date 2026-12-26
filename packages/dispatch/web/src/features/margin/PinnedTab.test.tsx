@@ -1,18 +1,20 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { whoAmIQuery } from "../../api/queries";
 import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { comment as commentFixture } from "./margin-fixture";
+import { comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "./useMarginItems";
 
@@ -122,6 +124,47 @@ test("a pinned lifecycle event remains removable", async () => {
   }
 });
 
+test("Unpin hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = stubViewport(1280);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const client = new QueryClient();
+  function MarginPins() {
+    const [pinned, setPinned] = useState(true);
+    return (
+      <aside>
+        <button type="button">Pinned</button>
+        <PinnedTab
+          conversations={[]}
+          events={pinned ? [messageEvent] : []}
+          onUnpin={() => setPinned(false)}
+          onUnpinConversation={() => {}}
+          pinnedIds={pinned ? ["1"] : []}
+        />
+      </aside>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginPins />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const unpin = await screen.findByRole("button", { name: "Unpin" });
+    act(() => unpin.focus());
+    await user.keyboard("{Enter}");
+    expect(unpin).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Pinned" }));
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    restoreWidth();
+  }
+});
+
 test("a pinned card's agent byline links to its live conversation", () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const agent = {
@@ -146,6 +189,7 @@ test("a pinned card's agent byline links to its live conversation", () => {
               id: "ask:ask-1",
               issue: "CORE-1",
               kind: "ask",
+              questionDocument: null,
               recordId: "ask-1",
             },
           ]}
@@ -188,6 +232,7 @@ test("a pinned conversation whose post was deleted says so in place of its body"
               id: "comment:comment-1",
               issue: "CORE-1",
               kind: "comment",
+              questionDocument: null,
               recordId: "comment-1",
             },
           ]}
@@ -361,7 +406,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       },
     }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listComments").mockImplementation(refusing([pinnedComment])),
+    spyOn(api, "getComment").mockImplementation(refusing({ comment: pinnedComment, replies: [] })),
     spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
     spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
   ];
@@ -424,14 +469,14 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
     );
     tab.fail();
 
-    await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comments"]]);
+    await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comment", PINNED_COMMENT]]);
     await tab.deliver(correction("message", PINNED_MESSAGE, true), [["issue-messages"]]);
     expect(tab.cards()).toEqual([
       expect.stringMatching(/^Hold the deploy\.alice · .+ · edited$/),
       expect.stringMatching(/^Ship on Friday\.alice · .+ · edited$/),
     ]);
 
-    await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comments"]]);
+    await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comment", PINNED_COMMENT]]);
     await tab.deliver(correction("message", PINNED_MESSAGE, false), [["issue-messages"]]);
     await waitFor(() =>
       expect(tab.cards()).toEqual([

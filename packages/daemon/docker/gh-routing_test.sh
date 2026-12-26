@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Run offline in a disposable worker with an empty, writable /etc/git-cache.
 set -euo pipefail
 
 stock=/usr/local/libexec/gh-real
 launcher=/usr/local/bin/gh
-sha=2e0bbd9739d2be4d975727f90f604777e57d175ef134cdaef6206468fbb6ceb2
+sha=d99e247161a28e6518f7ce9e08c60da1713a5956299695d31ea4d87dc1758cc7
 route=/etc/git-cache/routes.gitconfig
 cache=https://git-cache.invalid
 work=$(mktemp -d)
@@ -42,7 +41,6 @@ expect_routed() {
     fail "parent git did not list the cache for fetch and push: $remotes"
 }
 
-# The copied launcher must match. The raw executable must not pass the same check.
 if printf '%s  %s\n' "$sha" "$stock" | sha256sum -c --status; then
   fail 'the stock executable passed the launcher checksum'
 fi

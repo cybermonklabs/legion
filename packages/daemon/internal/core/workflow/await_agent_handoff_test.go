@@ -33,19 +33,10 @@ func TestStepAwaitAgent(t *testing.T) {
 	}
 }
 
-// The owner's case: an agent turns busy again between an agent_available and the start it lets on,
-// and the engine's start hands the core the start it found busy. Each scenario applies its events in
-// order, changing what the record holds between them where the world moves (another task takes or
-// frees the agent, or the runner's load reads again a run the busy start never opened), and keeps
-// the composed step's obligation table as the core's effects open, close and withdraw episodes. The
-// core must open no second wait for the start, and in the end owe exactly one start of it, whose
-// step obligation is the one obligation left open.
 func TestAnAgentBusyAgainBeforeItsStartKeepsOneObligationAndStartsOnce(t *testing.T) {
 	t.Parallel()
 	mBusy := func(s *State) { s.Tasks[1].State = TaskRunning }
 	mDone := func(s *State) { s.Tasks[1].State = TaskDone }
-	// unopened is the runner's next load once the start the agent was busy for opened no run: the
-	// record holds no run of the entry the core's owe raised.
 	unopened := func(s *State) {
 		s.Runs = slices.DeleteFunc(slices.Clone(s.Runs), func(r Run) bool { return r.Task == "a" && r.Place == 4 && r.Role == Reviewer })
 	}
@@ -87,7 +78,7 @@ func TestAnAgentBusyAgainBeforeItsStartKeepsOneObligationAndStartsOnce(t *testin
 			t.Parallel()
 			open := map[string]bool{}
 			for _, o := range c.start.Owed {
-				open[episodeOf(ObligationStep, subjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
+				open[episodeOf(ObligationStep, SubjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
 			}
 			for _, w := range c.start.AgentWaiters {
 				if w.Episode != 0 {
@@ -156,19 +147,15 @@ func TestAnAgentBusyAgainBeforeItsStartKeepsOneObligationAndStartsOnce(t *testin
 	}
 }
 
-// reviewerStart is the start of task a's reviewing step at place 4, carrying the tester's pass.
 func reviewerStart() Owe {
 	return Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing, Report: testHandoff(VerdictPass, "tests pass", testBody)}
 }
 
-// reviewerWaiter is the wait the core keeps for reviewerStart from since, under episode.
 func reviewerWaiter(since core.Time, episode core.EffectID) AgentWaiter {
 	return AgentWaiter{Generation: 3, Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ClaimAgent: cReviewer, Since: since,
 		Episode: episode, Start: reviewerStart()}
 }
 
-// awaitsReviewer is the await_agent of reviewerStart from since, as effect id, and its start
-// obligation's open.
 func awaitsReviewer(id core.EffectID, since core.Time) []Effect {
 	return []Effect{{ID: id, Kind: EffectAwaitAgent, Owe: reviewerStart(), AgentWait: AgentWaitIdentity{Generation: 3, Since: since, ClaimAgent: cReviewer}},
 		{ID: id + 1, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: int64(id), Owner: owner,
@@ -176,8 +163,6 @@ func awaitsReviewer(id core.EffectID, since core.Time) []Effect {
 }
 
 func awaitAgentSequences() []sequence {
-	// atReview is task a at its reviewing step, whose agent task m works: the engine's start finds it
-	// busy.
 	atReview := with(busyReviewer(""), func(s *State) { s.Tasks[0].At = 4 })
 	waiting := with(atReview, func(s *State) {
 		s.Tasks[0].Wait = WaitAgent
@@ -190,8 +175,6 @@ func awaitAgentSequences() []sequence {
 		s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ClaimAgent: cReviewer, Since: 150}}
 	})
 
-	// raced is the core's owe of the reviewer's start at an agent_available, after which the agent's
-	// other task took it again before the start was made.
 	raced := with(reviewerResumed(freedReviewer()), func(s *State) { s.Tasks[1].State = TaskRunning })
 	racedWaiting := with(raced, func(s *State) {
 		s.Tasks[0].Wait = WaitAgent
@@ -293,7 +276,6 @@ func awaitAgentSequences() []sequence {
 	}
 }
 
-// unchangedBy is the step of e that changes nothing of s.
 func unchangedBy(e Event, s State) step {
 	return step{e, s, nil}
 }

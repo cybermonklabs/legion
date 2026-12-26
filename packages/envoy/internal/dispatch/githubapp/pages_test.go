@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -15,6 +16,71 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+func TestWorkflowPathReadsGitHubsPathAndPreservesErrors(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_test"
+	for _, row := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{"found", `{"id":1,"name":"Deploy","path":".github/workflows/Deploy.yml","state":"active"}`, ".github/workflows/Deploy.yml", http.StatusOK},
+		{"missing", `{"message":"Not Found"}`, "", http.StatusNotFound},
+		{"unavailable", `{"message":"Try again later"}`, "", http.StatusBadGateway},
+		{"limited", `{"message":"API rate limit exceeded"}`, "", http.StatusTooManyRequests},
+		{"no path", `{"id":1}`, "", http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.EscapedPath() != "/repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml" ||
+					r.Header.Get("Authorization") != "Bearer "+token {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				if row.status == http.StatusTooManyRequests {
+					w.Header().Set("Retry-After", "60")
+				}
+				w.WriteHeader(row.status)
+				fmt.Fprint(w, row.body)
+			}})
+			_, pem := githubtest.Key(t)
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.test", PEM: pem}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.RegisterInstallationToken(token, 7, time.Now().Add(time.Hour))
+			var counter RequestCounter
+			got, err := client.WorkflowPath(counter.Observe(t.Context(), "acme/widgets"), token, "acme", "widgets", ".github/workflows/deploy.yml")
+			if got != row.want {
+				t.Errorf("WorkflowPath = %q, want %q", got, row.want)
+			}
+			switch row.name {
+			case "found":
+				if err != nil {
+					t.Errorf("WorkflowPath: %v", err)
+				}
+			case "limited":
+				if limited, ok := AsRateLimit(err); !ok || limited.Status != row.status {
+					t.Errorf("WorkflowPath error = %v, want a GitHub rate limit", err)
+				}
+			case "no path":
+				if err == nil {
+					t.Error("WorkflowPath accepted a response without a path")
+				}
+			default:
+				if refusal, ok := errors.AsType[*StatusError](err); !ok || refusal.Status != row.status ||
+					!strings.Contains(err.Error(), "GET "+base+"/repos/acme/widgets/actions/workflows/") ||
+					!strings.Contains(err.Error(), row.body) {
+					t.Errorf("WorkflowPath error = %v, want a shown GitHub %d refusal", err, row.status)
+				}
+			}
+			wantCount := RequestCount{Endpoint: "GET /repos/{owner}/{repo}/actions/workflows/{workflow}", Repository: "acme/widgets", Installation: "7", Answer: row.status, Count: 1}
+			if counts := counter.Counts(); len(counts) != 1 || counts[0] != wantCount {
+				t.Errorf("request counts = %+v, want %+v", counts, wantCount)
+			}
+		})
+	}
+}
+
 func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 	ctx := t.Context()
 	const repoPath = "/repos/acme/widgets"
@@ -22,7 +88,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 	const runPath = repoPath + "/actions/runs/7"
 	const closeEventsPath = repoPath + "/issues/7/events"
 	now := time.Now().UTC().Truncate(time.Second)
-	// Each Actions page holds one item, fewer than any Actions listing's per_page.
 	actions := func(body []byte) (int, int, error) {
 		var answer struct {
 			Items []json.RawMessage `json:"items"`
@@ -56,6 +121,10 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			items, err := c.ListInstallationRepositoriesByID(ctx, 7)
 			return len(items), err
 		}},
+		{"ReadInstallationRepositoriesByID", "/installation/repositories", `{"repositories":[{"full_name":"acme/one"}]}`, `{"repositories":[{"full_name":"acme/two"}]}`, func(c *Client) (int, error) {
+			items, err := c.ReadInstallationRepositoriesByID(ctx, 7)
+			return len(items), err
+		}},
 		{"check runs", commitPath + "/check-runs", string(recordedPageBody(t, "link-pages-1.txt")), string(recordedPageBody(t, "link-pages-2.txt")), func(c *Client) (int, error) {
 			items, err := c.CommitCheckRuns(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
 			return len(items), err
@@ -74,6 +143,25 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 		{"commit statuses", commitPath + "/status", `{"statuses":[{"id":1,"context":"one","state":"success"}]}`, `{"statuses":[{"id":2,"context":"two","state":"pending"}]}`, func(c *Client) (int, error) {
 			items, err := c.CommitStatuses(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
 			return len(items), err
+		}},
+		{"CommitStatusList", commitPath + "/statuses", `[{"id":1,"context":"one","state":"success"}]`, `[{"id":2,"context":"two","state":"pending"}]`, func(c *Client) (int, error) {
+			items, _, err := c.CommitStatusList(ctx, "token", "acme", "widgets", "c0ffee", nil, 10, nil)
+			return len(items), err
+		}},
+		{"ListSuiteCheckRuns", repoPath + "/check-suites/9001/check-runs", `{"total_count":2,"check_runs":[{"id":1}]}`, `{"total_count":2,"check_runs":[{"id":2}]}`, func(c *Client) (int, error) {
+			var items int
+			err := c.ListSuiteCheckRuns(ctx, "token", "acme", "widgets", 9001, 30, func(body []byte, status int, err error) (bool, error) {
+				if err != nil || status != http.StatusOK {
+					return false, fmt.Errorf("a page of the suite's runs answered %d: %v", status, err)
+				}
+				var page struct {
+					Runs []json.RawMessage `json:"check_runs"`
+				}
+				err = json.Unmarshal(body, &page)
+				items += len(page.Runs)
+				return false, err
+			})
+			return items, err
 		}},
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, nil, actions)
@@ -256,7 +344,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			wantItems, wantCalls := 2, int32(2)
 			switch row.name {
 			case "check runs":
-				wantItems = 4 // The two recorded pages hold two entries each.
+				wantItems = 4
 			case "NewestIssueCloseEventSince":
 				wantItems, wantCalls = 1, 3
 			}
@@ -285,10 +373,9 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, path, refusal string
-		// first and second are the Link header values of the first and the second answer.
-		first, second []string
-		body          string
-		list          func(*Client) error
+		first, second       []string
+		body                string
+		list                func(*Client) error
 	}{
 		{name: "a next page that is no number", path: comments, refusal: "the next page link names no page number",
 			first: []string{`<{origin}` + comments + `?page=two>; rel="next"`}, body: `[{"id":1}]`, list: listComments},
@@ -407,8 +494,6 @@ func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
 		}{
 			{"a next link after the items GitHub counts", []string{`{"items":[1,2],"total_count":2}`}, 2, ""},
 			{"an empty page that names a next page", []string{`{"items":[1],"total_count":3}`, `{"items":[],"total_count":3}`}, 1, "with 1 of the 3 items GitHub counts listed"},
-			// Page 2 lists the third item of page 1's count but counts two, so the walk ends at the
-			// count and no short-count check sees it: only a total that changed refuses it.
 			{"a total that changes between its pages", []string{`{"items":[1,2],"total_count":3}`, `{"items":[3],"total_count":2}`}, 3, "GitHub counts 2 items, and counted 3 on page 1"},
 		} {
 			t.Run(listing.name+"/"+end.name, func(t *testing.T) {

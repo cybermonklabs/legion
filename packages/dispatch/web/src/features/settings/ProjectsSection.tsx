@@ -19,7 +19,8 @@ import type {
   ProjectDefaultAssignee,
   ProjectDefaultRepository,
 } from "../../api/types";
-import { heldField } from "../../components/held-press";
+import { heldField, heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -42,7 +43,6 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -563,7 +563,7 @@ function DefaultRepositoryCell({
           <button
             aria-label={`Clear the default repository of ${project}`}
             className={`font-medium ${dangerText} ${dangerHoverText}`}
-            onClick={() => submit(null)}
+            {...heldPress(write.pending, () => submit(null))}
             type="button"
           >
             Clear

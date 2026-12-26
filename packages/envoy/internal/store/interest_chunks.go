@@ -86,16 +86,6 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 	return written, epoch, err
 }
 
-// ChunkedRecordView is the view of a record of topics that a manifest carries for a listener of an
-// earlier build (kvchunk.Write), encoded by encode with the topics it keeps, in at most room bytes.
-// Such a listener reads a manifest as a record of its own type and does not join its chunks, so
-// the view is the record with a topic list that matches every subject topics match and fits: the
-// covering topics first (CoveringTopics), the same subjects in fewer topics. When those do not
-// fit, the topics a session consumer's filter carries (consumerCarries) are reduced as that filter
-// is (bus.ReduceFilterSubjects), inside the literal families they name, which may match more of
-// those families' subjects; the role lanes and every topic the filter does not carry stay as they
-// are, so no reduction widens to a wildcard over every subject. A record whose topics fit neither
-// is bus.ErrTooLarge.
 func ChunkedRecordView(room int, topics []string, encode func(topics []string) ([]byte, error)) ([]byte, error) {
 	covering := CoveringTopics(topics)
 	view, err := encode(covering)
@@ -129,31 +119,40 @@ func consumerCarries(topic string) bool {
 	return bus.StreamCaptures(topic) && bus.CheckFilterSubject(topic) == nil
 }
 
-// CoveringTopics is topics without each topic another of them covers, sorted and each once: a list
-// that matches every subject topics match, and no other, in fewer topics. A topic is covered when
-// every name form of it (contracts.TopicForms, which the subject index matches) is contained by a
-// form of the other (bus.SubjectContains); of two that cover each other the first in order stays.
-// Only a topic every form of which a session consumer's filter carries (consumerCarries) covers
-// another: an earlier build filters a session's consumer on the carried topics of its row alone, so
-// a wildcard that filter leaves out - one the stream does not store, or one with a `>` before its
-// last token - covering the topics under it would leave the consumer filtering on none of them.
-// That rule also keeps every role lane (contracts.RoleTopicPrefix), which a reader of the row
-// weighs by its name as well as by what it matches: no subject the stream stores contains a role
-// lane, so no carried topic covers one (TestNoStreamSubjectContainsARoleLane).
 func CoveringTopics(topics []string) []string {
 	unique := slices.Compact(slices.Sorted(slices.Values(topics)))
 	forms := make([][]string, len(unique))
 	carries := make([]bool, len(unique))
+	byHead := map[string][]int{}
+	longest := 0
 	for i, topic := range unique {
 		forms[i] = contracts.TopicForms(topic)
 		carries[i] = !slices.ContainsFunc(forms[i], func(form string) bool { return !consumerCarries(form) })
+		if carries[i] {
+			for _, form := range forms[i] {
+				head := literalHead(form)
+				byHead[head] = append(byHead[head], i)
+				longest = max(longest, len(head))
+			}
+		}
+	}
+	tokens := make([][][]string, len(unique))
+	tokensOf := func(i int) [][]string {
+		if tokens[i] == nil {
+			tokens[i] = make([][]string, len(forms[i]))
+			for k, form := range forms[i] {
+				tokens[i][k] = strings.Split(form, ".")
+			}
+		}
+		return tokens[i]
 	}
 	covers := func(pattern, subject int) bool {
 		if !carries[pattern] {
 			return false
 		}
-		for _, form := range forms[subject] {
-			if !slices.ContainsFunc(forms[pattern], func(p string) bool { return bus.SubjectContains(p, form) }) {
+		patterns := tokensOf(pattern)
+		for _, form := range tokensOf(subject) {
+			if !slices.ContainsFunc(patterns, func(p []string) bool { return bus.TokensContain(p, form) }) {
 				return false
 			}
 		}
@@ -161,11 +160,11 @@ func CoveringTopics(topics []string) []string {
 	}
 	kept := make([]string, 0, len(unique))
 	for i, topic := range unique {
-		covered := false
-		for j := range unique {
-			if j != i && covers(j, i) && (j < i || !covers(i, j)) {
-				covered = true
-				break
+		coveredBy := func(j int) bool { return j != i && covers(j, i) && (j < i || !covers(i, j)) }
+		covered := slices.ContainsFunc(byHead[topic], coveredBy)
+		for at := 0; at < len(topic) && at <= longest && !covered; at++ {
+			if at == 0 || topic[at-1] == '.' {
+				covered = slices.ContainsFunc(byHead[topic[:at]], coveredBy)
 			}
 		}
 		if !covered {
@@ -173,6 +172,17 @@ func CoveringTopics(topics []string) []string {
 		}
 	}
 	return kept
+}
+
+func literalHead(form string) string {
+	at := 0
+	for token := range strings.SplitSeq(form, ".") {
+		if token == "*" || token == ">" {
+			return form[:at]
+		}
+		at += len(token) + 1
+	}
+	return form
 }
 
 func (r *Registry) deleteChunks(ctx context.Context, kv bus.KeyValue, sessionID string, layout kvchunk.Layout, sent kvchunk.Sent) {

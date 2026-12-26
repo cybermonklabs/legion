@@ -1,6 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   api,
   apiErrorMessage,
@@ -9,8 +9,11 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
+import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
+import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -51,15 +54,15 @@ import {
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf } from "../refs/text-references";
+import { documentSourceOf } from "../refs/text-references";
 import { focusIsLoose } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, type LateWrite, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { pressStillReaders } from "../writes/write-store";
 import { stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
@@ -216,7 +219,7 @@ function ReviewsDialog({
                       <MarkdownBody
                         taskComments={WHOLE_TEXT}
                         markdown={review.reason}
-                        source={textSourceOf("artifact", artifactId, issueKey)}
+                        source={documentSourceOf(artifactId, issueKey)}
                         surface="approval-review-reason"
                         tree={review.reason_tree}
                         wholeText
@@ -472,7 +475,7 @@ export function ApprovalChip({
       const rereads = reviewReadKeys(reviewed).map((queryKey) =>
         queryClient.invalidateQueries({ queryKey })
       );
-      if (page === null) return;
+      if (page === null) return readWithinBound(Promise.all(rereads));
       return Promise.all(rereads).then(() => setRequestChangesOpen(false));
     },
   });
@@ -480,8 +483,10 @@ export function ApprovalChip({
 
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
   const sentWatch = useLeavingWatch();
+  const sentPress = useRef<WritePress>(null);
   const sendWatched = (state: CreateArtifactReviewInput["state"]) => {
     setSentReview(state);
+    sentPress.current = pressOfWrite();
     sentWatch.start(
       true,
       (node, by) =>
@@ -491,18 +496,51 @@ export function ApprovalChip({
   const approveButton = useRef<HTMLButtonElement>(null);
   const requestChangesButton = useRef<HTMLButtonElement>(null);
   const chipButton = useRef<HTMLButtonElement>(null);
+  const settledAction = useRef<{
+    from: HTMLButtonElement;
+    sent: { readonly current: HTMLButtonElement | null };
+  } | null>(null);
+  const sentButton =
+    sentReview === null ? null : sentReview === "approved" ? approveButton : requestChangesButton;
+  const readSentReviewLoss = useCallback((): boolean => {
+    if (requestChangesOpen || !focusIsLoose(chipRef.current) || sentWatch.held() === undefined) {
+      return false;
+    }
+    if (sentButton === null) {
+      const action = settledAction.current;
+      if (action === null || action.from.isConnected || action.sent.current !== null) return false;
+    } else if (sentButton.current !== null) {
+      return false;
+    }
+    const target = chipButton.current;
+    if (target === null) return false;
+    if (pending) return true;
+    settledAction.current = null;
+    sentWatch.take();
+    target.focus();
+    return document.activeElement === target;
+  }, [sentButton, requestChangesOpen, pending, sentWatch]);
+  useFocusLossOwner(chipRef, readSentReviewLoss);
+
   useEffect(() => {
-    if (sentReview === null || pending) return;
+    if (sentButton === null || pending) return;
+    const active = document.activeElement;
+    settledAction.current =
+      sentWatch.held() !== undefined &&
+      (review.isSuccess || pressStillReaders(sentPress.current)) &&
+      !requestChangesOpen &&
+      active instanceof HTMLButtonElement &&
+      (active === approveButton.current || active === requestChangesButton.current)
+        ? { from: active, sent: sentButton }
+        : null;
+    readSentReviewLoss();
     setSentReview(null);
-    const owed = sentWatch.take() !== undefined;
-    if (requestChangesOpen || !owed) return;
-    const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
-    if (sentButton.current === null && focusIsLoose(chipRef.current)) chipButton.current?.focus();
-  }, [sentReview, pending, requestChangesOpen, sentWatch]);
+    if (settledAction.current === null) sentWatch.take();
+  }, [sentButton, pending, review.isSuccess, requestChangesOpen, readSentReviewLoss, sentWatch]);
 
   useEffect(() => {
     if (formRefusal === undefined) return;
-    if (takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current)) {
+    if (takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current, { kind: "chip" })) {
       approveButton.current?.focus();
     }
   }, [formRefusal, formRefusalKey, refusalSurface]);
@@ -512,7 +550,13 @@ export function ApprovalChip({
 
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
-  const requestChangesLabel = "Request changes";
+  const isChangeRequest = review.variables?.input.state === "changes_requested";
+  const changeRequestRefused = isChangeRequest && review.isError;
+  const clearChangeRequestRefusal = () => {
+    if (changeRequestRefused && !submitGuard.held()) review.reset();
+  };
+  const submittingChanges = page === null && review.isPending && isChangeRequest;
+  const requestChangesLabel = submittingChanges ? "Submitting…" : "Request changes";
   const actionNames =
     page === null || actionsDocument === undefined
       ? undefined
@@ -523,7 +567,12 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const requestChangesPress = heldPress(pending, () => setRequestChangesOpen(true));
+  const requestChangesPress = heldPress(pending, () => {
+    settledAction.current = null;
+    sentWatch.take();
+    if (page === null) clearChangeRequestRefusal();
+    setRequestChangesOpen(true);
+  });
 
   const reviewNotice = (): ReactNode => {
     if (formRefusal !== undefined) {
@@ -618,6 +667,7 @@ export function ApprovalChip({
               }
               {...heldPress(pending, () =>
                 submitGuard.guard(() => {
+                  settledAction.current = null;
                   setKeptRefusal(null);
                   setFormRefusal(formRefusalKey, undefined);
                   if (page !== null) sendWatched("approved");
@@ -642,7 +692,7 @@ export function ApprovalChip({
             </button>
           )}
           <button
-            aria-label={actionNames?.requestChanges}
+            aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
             className={
               size === "compact"
                 ? pageHeaderControl
@@ -651,7 +701,7 @@ export function ApprovalChip({
             aria-disabled={requestChangesPress["aria-disabled"]}
             onClick={(event) => {
               if (event.detail > 0 && !pending) event.currentTarget.focus();
-              requestChangesPress.onClick();
+              requestChangesPress.onClick(event);
             }}
             ref={requestChangesButton}
             type="button"
@@ -681,23 +731,24 @@ export function ApprovalChip({
       ) : null}
       {requestChangesOpen ? (
         <RequestChangesDialog
-          error={
-            review.isError && review.variables?.input.state === "changes_requested"
-              ? review.error
-              : null
-          }
+          error={changeRequestRefused ? review.error : null}
           initialReason={formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
           late={review.late}
           onClose={() => {
-            if (page === null || !pending) review.reset();
+            clearChangeRequestRefusal();
+            if (page === null) {
+              setSentReview(null);
+              settledAction.current = null;
+              sentWatch.take();
+            }
             setRequestChangesOpen(false);
           }}
           onStop={review.stop}
           onSubmit={(reason) =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
-              if (page !== null) sendWatched("changes_requested");
+              sendWatched("changes_requested");
               onReviewSent?.();
               review.mutate({
                 artifact,

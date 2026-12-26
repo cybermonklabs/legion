@@ -18,11 +18,6 @@ import (
 
 const dispatchType = "envoy-infra:aws:Dispatch"
 
-// DispatchArgs are the inputs of an envoy-infra:aws:Dispatch: native Dispatch on ECS Fargate with
-// its database, its buckets, its nightly backup and its alarms. Only what has no safe value is
-// required: the image, the Envoy it talks to, and one way in (listener or tailnet). Every other
-// input names an existing piece or sets a value; left out, the component makes the piece or
-// derives the value from its name and namePrefix (resolveDispatch).
 type DispatchArgs struct {
 	Image   string `pulumi:"image"`
 	WebDist string `pulumi:"webDist,optional"`
@@ -53,9 +48,9 @@ type DispatchArgs struct {
 	SecretAdministrators   []string                `pulumi:"secretAdministrators,optional"`
 	SecretPolicies         pulumi.StringArrayInput `pulumi:"secretPolicies,optional"`
 
-	VpcId     pulumi.StringInput      `pulumi:"vpcId,optional"`
-	SubnetIds pulumi.StringArrayInput `pulumi:"subnetIds,optional"`
-	Peers     []DispatchPeerArgs      `pulumi:"peers,optional"`
+	VpcId     pulumi.StringInput   `pulumi:"vpcId,optional"`
+	SubnetIds []pulumi.StringInput `pulumi:"subnetIds,optional"`
+	Peers     []DispatchPeerArgs   `pulumi:"peers,optional"`
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
@@ -90,9 +85,6 @@ type DispatchArgs struct {
 	StartService                      *bool               `pulumi:"startService,optional"`
 }
 
-// DispatchPeerArgs is one security group Dispatch's task reaches on port: the component adds
-// <name>-<key>-ingress-task on the peer's group (or ingressLogicalName) and <name>-task-egress-<key>
-// on its own, except on 443, which the task's own egress to any address already allows.
 type DispatchPeerArgs struct {
 	Key                string             `pulumi:"key"`
 	SecurityGroupId    pulumi.StringInput `pulumi:"securityGroupId"`
@@ -102,9 +94,6 @@ type DispatchPeerArgs struct {
 
 func (a *DispatchPeerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchPeer") }
 
-// DispatchDatabaseServerArgs is a PostgreSQL server the operator runs: its endpoint, the secret
-// whose whole value is the master password, the master's name, its security group, and the roles
-// the bootstrap grants CONNECT on Dispatch's database.
 type DispatchDatabaseServerArgs struct {
 	Endpoint        pulumi.StringInput      `pulumi:"endpoint"`
 	MasterSecretArn pulumi.StringInput      `pulumi:"masterSecretArn"`
@@ -117,7 +106,6 @@ func (a *DispatchDatabaseServerArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "DispatchDatabaseServer")
 }
 
-// DispatchListenerArgs is an internal load balancer listener Dispatch answers behind on hostname.
 type DispatchListenerArgs struct {
 	ListenerArn                 pulumi.StringInput `pulumi:"listenerArn"`
 	LoadBalancerArnSuffix       pulumi.StringInput `pulumi:"loadBalancerArnSuffix"`
@@ -129,9 +117,6 @@ type DispatchListenerArgs struct {
 
 func (a *DispatchListenerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchListener") }
 
-// DispatchTailnetArgs serves Dispatch on a tailnet: a Tailscale sidecar in the task joins as
-// hostname with tags, by the OAuth client whose secret clientSecretArn holds, and serves HTTPS at
-// dnsName, the node's MagicDNS name.
 type DispatchTailnetArgs struct {
 	Image           string             `pulumi:"image"`
 	ClientSecretArn pulumi.StringInput `pulumi:"clientSecretArn"`
@@ -142,8 +127,6 @@ type DispatchTailnetArgs struct {
 
 func (a *DispatchTailnetArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchTailnet") }
 
-// DispatchPrivateDnsArgs registers the listener's hostname, whose first label is the service's
-// name, in the Cloud Map namespace namespaceId, aliased to the load balancer.
 type DispatchPrivateDnsArgs struct {
 	NamespaceId        pulumi.StringInput `pulumi:"namespaceId"`
 	ServiceLogicalName string             `pulumi:"serviceLogicalName,optional"`
@@ -153,8 +136,6 @@ func (a *DispatchPrivateDnsArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "DispatchPrivateDns")
 }
 
-// DispatchSignInArgs is people's sign-in through a Cognito pool: the component makes an app client
-// clientName on userPoolId for identityProviderName, and Dispatch admits members of group.
 type DispatchSignInArgs struct {
 	UserPoolId           pulumi.StringInput `pulumi:"userPoolId"`
 	IdentityProviderName pulumi.StringInput `pulumi:"identityProviderName"`
@@ -166,8 +147,6 @@ type DispatchSignInArgs struct {
 
 func (a *DispatchSignInArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchSignIn") }
 
-// DispatchBrokerArgs adds the broker-caller container: it mints namespace/serviceAccount's token
-// for audience on the EKS cluster, which Dispatch presents to the secrets broker at url.
 type DispatchBrokerArgs struct {
 	Url                string             `pulumi:"url"`
 	Namespace          string             `pulumi:"namespace"`
@@ -180,20 +159,18 @@ type DispatchBrokerArgs struct {
 
 func (a *DispatchBrokerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchBroker") }
 
-// DispatchEventStoreArgs is the event store's ClickHouse, whose event schema Dispatch applies: the
-// URL of its HTTP interface, http://<host>:8123, the user the schema's migrations run as, and the
-// Secrets Manager secret whose whole value is that user's password, which ECS injects.
 type DispatchEventStoreArgs struct {
 	Url                     pulumi.StringInput `pulumi:"url"`
 	SchemaUser              pulumi.StringInput `pulumi:"schemaUser"`
 	SchemaPasswordSecretArn pulumi.StringInput `pulumi:"schemaPasswordSecretArn"`
+	ReadUser                pulumi.StringInput `pulumi:"readUser,optional"`
+	ReadPasswordSecretArn   pulumi.StringInput `pulumi:"readPasswordSecretArn,optional"`
 }
 
 func (a *DispatchEventStoreArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "DispatchEventStore")
 }
 
-// Dispatch is native Dispatch on ECS Fargate.
 type Dispatch struct {
 	pulumi.ResourceState
 	Url                          pulumi.StringOutput      `pulumi:"url"`
@@ -311,16 +288,16 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 			return dispatchSettings{}, core.InputErrorf("tailnet.dnsName", "tailnet.dnsName %q is not tailnet.hostname %q's MagicDNS name, <hostname>.<tailnet>.ts.net", t.DnsName, t.Hostname)
 		}
 	}
+	if args.SubnetIds != nil && len(args.SubnetIds) == 0 {
+		return dispatchSettings{}, core.InputErrorf("subnetIds", "subnetIds names no subnet: give one entry per subnet with vpcId, or leave both unset for the component's own network")
+	}
 	if args.SubnetIds == nil && args.VpcId != nil {
 		return dispatchSettings{}, core.InputErrorf("subnetIds", "vpcId is given without subnetIds: give both, or neither for the component's own network")
 	}
-	if args.SubnetIds != nil && args.VpcId == nil {
+	if len(args.SubnetIds) > 0 && args.VpcId == nil {
 		return dispatchSettings{}, core.InputErrorf("vpcId", "subnetIds is given without vpcId: give both, or neither for the component's own network")
 	}
-	if args.Tailnet != nil && args.SubnetIds != nil {
-		return dispatchSettings{}, core.InputErrorf("tailnet", "tailnet keeps its node's state on EFS, with a mount target in each subnet, and subnetIds is a list the component cannot count before it resolves: serve on the tailnet from the component's own network (leave vpcId and subnetIds unset), or use listener")
-	}
-	if args.SubnetIds == nil {
+	if len(args.SubnetIds) == 0 {
 		for _, in := range []struct {
 			input string
 			set   bool
@@ -379,6 +356,10 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 			if !in.set {
 				return dispatchSettings{}, core.InputErrorf(in.input, "%s is required with eventStore: Dispatch applies the event schema at the URL, as the user, with the password", in.input)
 			}
+		}
+		if err := core.PairRefusal("eventStore.readUser", es.ReadUser != nil, "eventStore.readPasswordSecretArn", es.ReadPasswordSecretArn != nil,
+			"Dispatch reads the store's views as eventStore.readUser with the password in eventStore.readPasswordSecretArn; set both, or neither, and Dispatch reads none of them and says telemetry not configured"); err != nil {
+			return dispatchSettings{}, err
 		}
 	}
 	if err := checkRoleSettings(true, args.PermissionsBoundaryArn, args.IamPath, args.NamePrefix); err != nil {
@@ -464,28 +445,33 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	return s, nil
 }
 
-func refuseEventStoreValues(storeURL, user string) error {
+func refuseEventStoreValues(storeURL, schemaUser string, readUser *string) error {
 	raw := strings.TrimSpace(storeURL)
 	u, err := url.Parse(raw)
 	switch {
 	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
 		return core.InputErrorf("eventStore.url", "eventStore.url is not an http(s) URL with a host, such as http://<host>:8123, which Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)")
 	case u.User != nil || strings.Contains(raw, "@"):
-		return core.InputErrorf("eventStore.url", "eventStore.url holds a user name or a password, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL: the schema user and its password are eventStore's own fields (not echoed)")
+		return core.InputErrorf("eventStore.url", "eventStore.url holds a user name or a password, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL: the logins and their passwords are eventStore's own fields (not echoed)")
 	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#"):
 		return core.InputErrorf("eventStore.url", "eventStore.url holds a query or a fragment, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL (not echoed)")
 	}
-	if user == "" || strings.ContainsFunc(user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return core.InputErrorf("eventStore.schemaUser", "eventStore.schemaUser %q is blank or holds whitespace or a control character: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank, and no login of the store holds either", user)
+	logins := []struct{ input, user, blank string }{
+		{"eventStore.schemaUser", schemaUser, "Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank"},
+	}
+	if readUser != nil {
+		logins = append(logins, struct{ input, user, blank string }{
+			"eventStore.readUser", *readUser, "Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank",
+		})
+	}
+	for _, login := range logins {
+		if login.user == "" || strings.ContainsFunc(login.user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return core.InputErrorf(login.input, "%s %q is blank or holds whitespace or a control character: %s, and no login of the store holds either", login.input, login.user, login.blank)
+		}
 	}
 	return nil
 }
 
-// NewDispatch registers native Dispatch. It resolves its inputs (resolveDispatch), then requires
-// an aws, a command and a random provider, and only then registers anything. Each child is named
-// from name as the deployment it was cut from names its own from dispatch: <name>-<part>, the
-// backup bucket's by backupLogicalNamePrefix. What the consumer names it runs on; what it leaves out
-// the component makes.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	if err := refuseSeededName(dispatchType, name); err != nil {
 		return nil, err
@@ -524,10 +510,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 		comp.BackupAlarmName = b.backupAlarm.Name
 	}
 	comp.ClusterArn = b.cluster
-	comp.VpcId, comp.SubnetIds = b.vpcId, b.subnetIds
-	if b.network.made != nil {
-		comp.VpcId, comp.SubnetIds = b.network.exported()
-	}
+	comp.VpcId, comp.SubnetIds = b.network.exported()
 	comp.TaskSecurityGroupId = b.taskGroup
 	comp.Region = b.region
 	comp.ExecutionRoleArn = b.roles.execution.Arn

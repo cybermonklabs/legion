@@ -1,4 +1,3 @@
-// Package provider builds the envoy-infra plugin: its schema metadata and the components it serves.
 package provider
 
 import (
@@ -12,8 +11,6 @@ import (
 
 var downloadURL = "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"
 
-// New returns the envoy-infra provider serving every component the plugin registers, refusing a
-// fractional number in any integer input before a component decodes it (refuseFractionalIntegers).
 func New() (p.Provider, error) {
 	prov, err := infer.NewProviderBuilder().
 		WithNamespace("sjawhar").
@@ -38,5 +35,5 @@ func New() (p.Provider, error) {
 	if err != nil {
 		return p.Provider{}, err
 	}
-	return refuseFractionalIntegers(prov), nil
+	return refuseFractionalIntegers(spreadKnownLists(prov)), nil
 }

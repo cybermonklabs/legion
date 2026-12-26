@@ -26,7 +26,9 @@ go_test(
     srcs = [
         "cold_migration_time_test.go",
         "main_test.go",
+        "testmain_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/coldmigration/coldmigration_test.tsv",
     # The server's start, a migration and the drop.
     deadline = 180,  # keep
     embed = [":coldmigration_lib"],
@@ -34,5 +36,9 @@ go_test(
     # beside it leave about as they are, so it needs neither the runner to itself nor a fresh reading
     # on each run: its result is reused until the migrations or the store change.
     services = ["postgres"],  # keep
-    deps = ["//packages/envoy/internal/testpg/testdb"],
+    deps = [
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+    ],
 )

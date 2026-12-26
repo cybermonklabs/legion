@@ -32,6 +32,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
+import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
@@ -52,6 +53,7 @@ import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
+  AgentPodRow,
   BroadcastCreated,
   CreateBroadcastInput,
   IssueSummary,
@@ -72,7 +74,6 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
-import { resetWriteStorage } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { GROUPING_HOLD_MS } from "./AgentsPage";
 import type { AgentGroup } from "./agent-groups";
@@ -206,6 +207,7 @@ function renderAgents({
   listedAgents = agents,
   issues = [],
   messages = [],
+  pods = [],
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
@@ -214,6 +216,7 @@ function renderAgents({
   listedAgents?: Agent[];
   issues?: IssueSummary[];
   messages?: AgentConversationRead[];
+  pods?: AgentPodRow[];
   queryClient?: QueryClient;
 } = {}) {
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
@@ -229,6 +232,7 @@ function renderAgents({
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const listAgentPods = spyOn(api, "listAgentPods").mockResolvedValue(pods);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     issueCollaborators()
@@ -331,6 +335,7 @@ function renderAgents({
         });
     },
     listAgentMessages,
+    listAgentPods,
     listAgents,
     listen: (answer: ListenerAnswer) => {
       answerRegistry(answer, registry);
@@ -356,6 +361,7 @@ function renderAgents({
       listUsers.mockRestore();
       listIssues.mockRestore();
       listAgentMessages.mockRestore();
+      listAgentPods.mockRestore();
       listAgents.mockRestore();
       listAgentStates.mockRestore();
       getSessionAskCounts.mockRestore();
@@ -860,6 +866,73 @@ test("a row's hover names the pod a labelled session runs in, where its name dif
     expect(hoverOf("Reviewer")).toBe("example-devpods (example-pod-a) · /workspaces/reviewer");
     expect(hoverOf("Box")).toBe("example-box · /workspaces/reviewer");
     expect(hoverOf("Planner")).toBe("build-host · /workspaces/planner");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a bound session without a machine label shows its pod telemetry", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "" };
+  const row: AgentPodRow = {
+    cpu_cores: 0.4,
+    cpu_limit_cores: 4,
+    disk_bytes: 26_402_816,
+    disk_limit_bytes: 50 * 2 ** 30,
+    last_turn_at: "2026-12-22T17:00:03Z",
+    logs_url: "https://console.cloud.google.com/logs/query;query=example-pod-a",
+    measured_at: "2026-12-22T17:01:00Z",
+    memory_bytes: 692_527_104,
+    memory_limit_bytes: 16 * 2 ** 30,
+    pod: "example-pod-a",
+    restarts: 3,
+    session_id: pod.session_id,
+    spend_read_at: "2026-12-22T17:00:00Z",
+    spend_usd: 804.28,
+    state: "killed_for_memory",
+    turns_read_at: "2026-12-22T17:01:00Z",
+  };
+  const page = renderAgents({ listedAgents: [agents[0], pod], pods: [row] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await within(region).findByRole("heading", { name: "Reviewer" });
+    const line = await waitFor(() => {
+      const found = card(region, "Reviewer").querySelector("[data-agent-pod]");
+      if (found === null) throw new Error("no pod line yet");
+      return found;
+    });
+
+    expect(page.listAgentPods).toHaveBeenCalledWith(expect.arrayContaining([pod.session_id]));
+    expect(line.getAttribute("data-agent-pod")).toBe("example-pod-a");
+    expect(line.querySelector("[data-pod-state]")?.textContent).toBe(
+      "killed for memory · 3 restarts"
+    );
+    expect(line.querySelector("[data-pod-last-turn]")?.textContent).toStartWith("last turn ");
+    expect(line.querySelector("[data-pod-cpu]")?.textContent).toBe("CPU 0.40/4.00 cores");
+    expect(line.querySelector("[data-pod-memory]")?.textContent).toBe("memory 0.64/16.0 GiB");
+    expect(line.querySelector("[data-pod-disk]")?.textContent).toBe("disk 0.02/50.0 GiB");
+    expect(line.querySelector("[data-pod-spend]")?.textContent).toBe("spend $804.28");
+    expect(line.querySelector("[data-pod-logs]")?.getAttribute("href")).toBe(row.logs_url);
+    expect(card(region, "Planner").querySelector("[data-agent-pod]")).toBe(null);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a failed pods read says so once for the page, and draws no pod line", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "example-devpods" };
+  const page = renderAgents({ listedAgents: [agents[0], pod] });
+  page.listAgentPods.mockRejectedValue(new Error("this Dispatch reads no pods"));
+
+  try {
+    const notice = await screen.findByTestId("agent-pods-error");
+    expect(notice.textContent).toBe(
+      "Could not read the pods' state, use, spend and logs: this Dispatch reads no pods"
+    );
+    const region = await screen.findByRole("region", { name: "Agents" });
+    expect(card(region, "Reviewer").querySelector("[data-agent-pod]")).toBe(null);
   } finally {
     page.view.unmount();
     page.restore();
@@ -2303,6 +2376,40 @@ test("Clear conversation, held while its write is out, keeps the focus, and a se
   }
 });
 
+test("Clear conversation that lands with no answer hands the focus on once the read after it draws the Clear", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({
+    messages: [exchange("m1", "Only question", "2026-09-14T01:00:00Z")],
+  });
+  page.putAgentState.mockImplementation(async (session, input) => {
+    page.serveAgentState(session, {
+      cleared_before: input.cleared_before ?? undefined,
+      unread_replies: 0,
+    });
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+  });
+
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    const clear = await within(planner).findByRole("button", { name: "Clear conversation" });
+    const releaseReads = page.holdAgentStateReads();
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(page.putAgentState).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(clear).toHaveFocus();
+    await releaseReads();
+    await afterFrameAndTasks();
+    expect(clear).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(planner.querySelector("[data-agent-issue-picker]"));
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("Agents keeps exchanges with activity after the persisted cutoff and hides the rest", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2953,6 +3060,41 @@ test("a pick of the mode a restored broadcast shows leaves it to be re-sent as r
   } finally {
     page.view.unmount();
     page.restore();
+  }
+});
+
+test("Retry hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+  const answer = Promise.withResolvers<void>();
+  page.createBroadcast.mockImplementationOnce(refuseBroadcast).mockImplementationOnce(async () => {
+    await answer.promise;
+    return refuseBroadcast();
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
+    );
+    const composer = within(within(region).getByRole("region", { name: "Broadcast" }));
+    await type(user, composer.getByRole("textbox", { name: "Broadcast message" }), "Still here?");
+    await user.click(composer.getByRole("button", { name: "Send to 1" }));
+    const retry = await within(await screen.findByRole("region", { name: "Sends" })).findByRole(
+      "button",
+      { name: "Retry" }
+    );
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(within(region).getByRole("button", { name: "Quiet (0)" }));
+  } finally {
+    await act(async () => answer.resolve());
+    page.view.unmount();
+    page.restore();
+    stopFixup();
   }
 });
 
@@ -3709,13 +3851,14 @@ test("Stop trying ends a late broadcast, and Retry sends it again under the same
   }
 });
 
-function reloadTab(): void {
-  const tab = window.sessionStorage;
-  const kept = Array.from({ length: tab.length }, (_, index) => tab.key(index)).flatMap((name) =>
-    name === null ? [] : [[name, tab.getItem(name) ?? ""] as const]
-  );
-  resetWriteStorage();
-  for (const [name, value] of kept) tab.setItem(name, value);
+function reloadTab(page: {
+  readonly restore: () => void;
+  readonly view: { readonly unmount: () => void };
+}): void {
+  reloadKeepingWrites(() => {
+    page.view.unmount();
+    page.restore();
+  });
 }
 
 test("a broadcast out or refused when the page reloads is there again after it", async () => {
@@ -3738,12 +3881,13 @@ test("a broadcast out or refused when the page reloads is there again after it",
     }
     await waitFor(() => expect(before.createBroadcast).toHaveBeenCalledTimes(2));
     out = posted(before, 1);
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   const after = renderAgents();
   try {
     const sends = await screen.findByRole("region", { name: "Sends" });
@@ -3779,12 +3923,13 @@ test("a live-view send out when the page reloads is sent again under its key and
     expect(before.createAgentMessage).toHaveBeenCalledTimes(1);
     pressed = before.createAgentMessage.mock.calls[0];
     expect(pressed?.[3]).toBe(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE);
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   send.mockClear();
   const after = renderAgents({ initialEntry: "/agents/planner-session/live" });
   try {
@@ -5216,12 +5361,13 @@ test("an edit typed over a refused row survives a reload", async () => {
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   const after = renderAgents();
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -5270,12 +5416,13 @@ test("a reply refused before a reload quotes no word of its message until the co
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   const after = renderAgents();
   const conversation = Promise.withResolvers<AgentConversationRead[]>();
   after.listAgentMessages.mockReturnValue(conversation.promise);
@@ -5335,12 +5482,13 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
         window.sessionStorage.key(index)
       ).filter((name) => name?.startsWith("dispatch.write:"))
     ).toHaveLength(1);
-  } finally {
+  } catch (error) {
     alice.view.unmount();
     alice.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(alice);
   const bob = renderAgents();
   bob.whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login: "bob" });
   act(() => {

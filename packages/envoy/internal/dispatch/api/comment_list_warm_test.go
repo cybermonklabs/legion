@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Warming only the active large issues leaves the small and quiet lists to their first read.
 func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "WARMC")
@@ -45,7 +44,7 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	if !sharesRows(warmed, served.commentLists.get(key)) {
 		t.Fatalf("the first read of %s after the warm-up was built whole, not from the list the warm-up kept", target)
 	}
-	if whole := wholeCommentList(t, served, issueOwner(large), "", true); !bytes.Equal(warm, whole) {
+	if whole := wholeCommentList(t, served, privateNodeAuthor(), issueOwner(large), "", true); !bytes.Equal(warm, whole) {
 		t.Fatalf("the read after the warm-up answers other bytes than the list read whole:\n\twarm:  %s\n\twhole: %s", abbreviate(warm), abbreviate(whole))
 	}
 }

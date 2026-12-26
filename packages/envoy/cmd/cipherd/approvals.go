@@ -12,35 +12,17 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/approvalload"
 )
 
-// approvalsCommand and approvalsCountCommand are the two words that count a period's person
-// decisions from grant-log lines instead of serving: `broker approvals count`.
 const (
 	approvalsCommand      = "approvals"
 	approvalsCountCommand = "count"
 )
 
-// approvalsCountForm is the subcommand as a person writes it, which its usage line names.
 const approvalsCountForm = approvalsCommand + " " + approvalsCountCommand + " --from <day> --to <day> <file>"
 
-// approvalsCountUsage is the one line every usage error of the subcommand prints.
 const approvalsCountUsage = "broker: usage: broker " + approvalsCountForm + ", the period's first and last UTC days (YYYY-MM-DD) and one file of log entries"
 
-// approvalsCountName opens every line the subcommand writes on stderr.
 const approvalsCountName = approvalsCommand + " " + approvalsCountCommand
 
-// runApprovalsCount counts the person decisions of the UTC days --from to --to, and the waits that
-// asked for them, from the file args names: a JSON array of log entries as `gcloud logging read
-// --format=json` writes them, of which it reads each entry whose message is the broker's grant-log
-// line (approvalload.Count, whose package documentation says what a wait, a person decision, a
-// key and each repeat class are). It prints the waits and the person decisions in total, by repeat
-// class in a fixed order, the part of each class whose keys are scope-unverified, and by secret
-// name in name order, then each unclassified wait with its key's latest earlier request and the
-// evidence that request lacks.
-//
-// It reads the file and nothing else, as `profiles check` does: no configuration, no database and
-// no listener. A usage error, an invalid day among them, or a --to before --from, is exit 2 and
-// the usage line; a file it cannot read, or one that is not a JSON array of log entries, or holds
-// a grant-log line it cannot read, is exit 1 naming why.
 func runApprovalsCount(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("broker "+approvalsCountName, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -72,9 +54,6 @@ func runApprovalsCount(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// writeApprovals prints report: every class in approvalload.Classes' order and every name in name
-// order, a class or a total of none printed as 0 rather than left out, so a reader of two periods
-// finds each row in the same place.
 func writeApprovals(w io.Writer, report approvalload.Report) {
 	tally := func(t approvalload.Tally) string {
 		return fmt.Sprintf("%d waits, %d person decisions", t.Waits, t.PersonDecisions)

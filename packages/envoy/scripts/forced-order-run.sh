@@ -42,10 +42,9 @@ run_case() {
     echo "FAIL $import_prefix/$path (test process exited $status)" >&2
     return "$status"
   fi
-  if ! jq -es --arg name "$name" '
+  if ! jq -es --arg name "$name" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
     any(.[]; .Test == $name and
-      (.Action == "pass" or
-       (.Action == "skip" and $name == "TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream")))
+      (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))
   ' "$events" >/dev/null; then
     echo "FAIL $import_prefix/$path ($name did not pass)" >&2
     return 1
@@ -67,7 +66,7 @@ for package; do
     if [[ -n $matrix ]]; then
       if [[ $name == "$matrix" ]]; then
         matrix_found=1
-      elif (( shard != 0 )); then
+      elif (( shard != 0 )) || [[ -n ${FORCED_ORDER_INTAKE_R3_TREATMENT:-} ]]; then
         continue
       fi
       run_case "$path" "$binary" "$name" || failed=1

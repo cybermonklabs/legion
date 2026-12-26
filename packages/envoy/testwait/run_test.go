@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// alarmSpan shortens -test.timeout to what is left of the outer deadline where the flag is 0 or
-// longer, keeps a flag that is already as short, and leaves a millisecond, never 0 (which turns the
-// alarm off), for a deadline that has passed.
 func TestAlarmSpanShortensTheTimeoutToWhatIsLeftOfTheOuterDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -33,8 +30,6 @@ func TestAlarmSpanShortensTheTimeoutToWhatIsLeftOfTheOuterDeadline(t *testing.T)
 	}
 }
 
-// OuterDeadline is LEGION_DEADLINE_END, the end of the budget deadline.sh gives the work, and none
-// where the variable is unset.
 func TestOuterDeadlineIsTheEndOfTheBudget(t *testing.T) {
 	t.Setenv(deadlineEndVariable, "1766246400")
 	end, set := OuterDeadline()
@@ -43,7 +38,6 @@ func TestOuterDeadlineIsTheEndOfTheBudget(t *testing.T) {
 	}
 }
 
-// t.Setenv first, so the variable comes back once the test ends.
 func TestOuterDeadlineIsNoneWithoutTheVariable(t *testing.T) {
 	t.Setenv(deadlineEndVariable, "")
 	if err := os.Unsetenv(deadlineEndVariable); err != nil {
@@ -54,7 +48,6 @@ func TestOuterDeadlineIsNoneWithoutTheVariable(t *testing.T) {
 	}
 }
 
-// A value deadline.sh would never write is a wiring fault, and panics naming the variable.
 func TestOuterDeadlinePanicsOnAValueThatIsNotEpochSeconds(t *testing.T) {
 	t.Setenv(deadlineEndVariable, "soon")
 	defer func() {
@@ -65,8 +58,27 @@ func TestOuterDeadlinePanicsOnAValueThatIsNotEpochSeconds(t *testing.T) {
 	OuterDeadline()
 }
 
-// ByOuterDeadline takes the outer deadline where it is sooner than the flag's, or the flag sets
-// none, and the flag's deadline otherwise or where no outer deadline is set.
+func TestOuterBudgetIsTheWholeTimeOfWhateverBoundsTheRun(t *testing.T) {
+	t.Setenv(deadlineEndVariable, "1766246400")
+	t.Setenv(deadlineBudgetVariable, "265")
+	t.Setenv("TEST_TIMEOUT", "40")
+	if budget, set := OuterBudget(); !set || budget != 265*time.Second {
+		t.Fatalf("OuterBudget() = %s, %t under deadline.sh; want its 265 s, true", budget, set)
+	}
+	if err := os.Unsetenv(deadlineEndVariable); err != nil {
+		t.Fatal(err)
+	}
+	if budget, set := OuterBudget(); !set || budget != 40*time.Second {
+		t.Fatalf("OuterBudget() = %s, %t with no deadline.sh; want TEST_TIMEOUT's 40 s, true", budget, set)
+	}
+	if err := os.Unsetenv("TEST_TIMEOUT"); err != nil {
+		t.Fatal(err)
+	}
+	if budget, set := OuterBudget(); set {
+		t.Fatalf("OuterBudget() = %s, true in a plain go test; want none", budget)
+	}
+}
+
 func TestByOuterDeadlineTakesTheSoonerOfTheTwo(t *testing.T) {
 	outer := time.Unix(1766246400, 0)
 	term := outer.Add(5 * time.Second)

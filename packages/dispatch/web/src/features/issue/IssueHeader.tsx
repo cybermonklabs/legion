@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import {
   AGENT_LIST_REFILLING,
@@ -14,6 +14,7 @@ import {
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { readWithinBound } from "../../api/read-bound";
 import type {
   Artifact,
   ExternalLink,
@@ -24,6 +25,9 @@ import type {
 import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { ClaimChip } from "../../components/list/holder";
+import { PriorityEditor } from "../../components/list/priority";
+import { StatusSelectPill } from "../../components/list/status";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
@@ -34,15 +38,11 @@ import {
   bgTransparent,
   borderStrongHover,
   focusBorder,
-  hasFocusVisibleRing,
-  statusPill,
-  statusPillDot,
   surfaceMutedStrongBg,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
-  borderDefault,
   borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
@@ -69,7 +69,6 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
-import { ClaimChip } from "./ClaimChip";
 import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
@@ -77,7 +76,6 @@ import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
-import { PriorityEditor } from "./PriorityControl";
 import { ProgressChips } from "./ProgressChips";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
@@ -127,6 +125,7 @@ export function IssueHeader({
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
+  const returningTitleFocus = useRef(false);
   const [routeEditing, setRouteEditing] = useState(false);
   const [parentEditing, setParentEditing] = useState(false);
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
@@ -149,9 +148,8 @@ export function IssueHeader({
     inline: true,
     label: (sessionId) =>
       `${agentText.sessionText(sessionId, subscriberList.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${issue.key}`,
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] });
-    },
+    reread: () =>
+      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] })),
   });
   const releaseClaim = useKeyedWrite({
     method: "DELETE",
@@ -161,6 +159,14 @@ export function IssueHeader({
     onSuccess: (next) => {
       if (next !== null) mergeIssue(queryClient, next);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      if (next === null) {
+        return readWithinBound(
+          queryClient.invalidateQueries(
+            { queryKey: ["issue", issue.key] },
+            { cancelRefetch: false }
+          )
+        );
+      }
     },
   });
   const attention = useRef<HTMLDivElement>(null);
@@ -181,16 +187,21 @@ export function IssueHeader({
       drafts.onIssueSettled(error);
     },
     onSuccess: (next, input) => {
+      let reread: Promise<void> | undefined;
       if (next === null) {
         if (input.route !== undefined) {
           setRouteUnread({ route: input.route ?? "", seq: issue.last_seq });
         }
-        void queryClient.invalidateQueries({ queryKey: ["issue", issue.key] });
+        reread = queryClient.invalidateQueries(
+          { queryKey: ["issue", issue.key] },
+          { cancelRefetch: false }
+        );
       } else {
         mergeIssue(queryClient, next);
       }
       drafts.onIssueSuccess(next ?? issue, input);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      if (reread !== undefined && input.status !== undefined) return readWithinBound(reread);
     },
   });
   const labelsMutation = useKeyedWrite({
@@ -230,7 +241,6 @@ export function IssueHeader({
       keys: [],
       label: `Set priority P${level}`,
       run: () => priorityWrite.submit(level),
-      // The same condition as `PriorityEditor`'s `disabled` below.
       when: () => !(isClosed || updateIssue.isPending),
     })),
   ]);
@@ -245,6 +255,7 @@ export function IssueHeader({
     routeUnread.route !== (issue.route ?? "");
   const pendingStatus =
     checkingStatus ?? (statusSaving ? updateIssue.variables?.status : undefined);
+  const statusSavingId = useId();
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const shownStatus = pendingStatus ?? issue.status;
   const [statusOpen, setStatusOpen] = useState(false);
@@ -276,8 +287,6 @@ export function IssueHeader({
     onSettled: () => {
       pinGuard.release();
       void queryClient.invalidateQueries({ queryKey: userStateQuery().queryKey });
-      // The sidebar lists the pinned issues from their own read, which follows the pin however
-      // its write settled: with an answer, landed with none (`null`), or refused.
       void queryClient.invalidateQueries({ exact: true, queryKey: ["issues", "pinned"] });
     },
     onMutate: async (pinned) => {
@@ -303,10 +312,9 @@ export function IssueHeader({
       }));
     },
   });
-  const saveTitleOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") {
-      event.currentTarget.blur();
-    }
+  const saveTitle = () => {
+    drafts.requestTitleSubmit();
+    setEditingTitle(false);
   };
   const cancelRouteEdit = () => {
     drafts.discardRoute();
@@ -517,10 +525,7 @@ export function IssueHeader({
                 className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
                 disabled={isClosed}
                 maxLength={ISSUE_TITLE_MAX}
-                onBlur={() => {
-                  drafts.requestTitleSubmit();
-                  setEditingTitle(false);
-                }}
+                onBlur={saveTitle}
                 onChange={(event) => drafts.writeTitle(event.target.value)}
                 onKeyDown={(event) => {
                   if (inputMethodKey(event)) return;
@@ -529,7 +534,11 @@ export function IssueHeader({
                     setEditingTitle(false);
                     return;
                   }
-                  saveTitleOnEnter(event);
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    returningTitleFocus.current = true;
+                    saveTitle();
+                  }
                 }}
                 ref={focusOnMount}
                 value={drafts.title}
@@ -549,13 +558,24 @@ export function IssueHeader({
                     aria-label="Edit title"
                     className={`absolute inset-0 cursor-text rounded-lg border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
                     onClick={() => setEditingTitle(true)}
+                    ref={(node) => {
+                      if (node === null || !returningTitleFocus.current) return;
+                      node.focus();
+                      returningTitleFocus.current = false;
+                    }}
                     type="button"
                   />
                 )}
               </div>
             )}
             <PinButton
-              disabled={updateState.isPending}
+              busy={
+                updateState.isPending
+                  ? updateState.variables
+                    ? "Pinning issue…"
+                    : "Unpinning issue…"
+                  : undefined
+              }
               label={state.pinned ? "Unpin issue" : "Pin issue"}
               onClick={() => pinGuard.guard(() => updateState.mutate(!state.pinned))}
               pinned={state.pinned}
@@ -568,36 +588,31 @@ export function IssueHeader({
         >
           <div className={headerGroup} data-testid="issue-state">
             {}
-            <span
-              className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
-            >
-              <MultiSelect
-                ariaDisabled={statusHeld}
-                chevron={false}
-                emptyMessage="No status matches that."
-                label="Status"
-                marks={statusMarks(shownStatus)}
-                mode="single"
-                onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
-                onPick={(picked) => {
-                  if (!statusHeld && picked !== shownStatus) requestStatus(picked);
-                }}
-                open={statusOpen}
-                optionLabel={statusText}
-                options={selectableStatuses}
-                searchLabel="Search statuses"
-                triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
-                value={shownStatus}
-              >
-                <span className="flex items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className={`hidden h-2 w-2 rounded-full sm:block ${statusPillDot}`}
-                  />
-                  {statusText(shownStatus)}
-                </span>
-              </MultiSelect>
-            </span>
+            <StatusSelectPill status={shownStatus}>
+              {(label) => (
+                <MultiSelect
+                  ariaDisabled={statusHeld}
+                  chevron={false}
+                  emptyMessage="No status matches that."
+                  label="Status"
+                  marks={statusMarks(shownStatus)}
+                  mode="single"
+                  onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
+                  onPick={(picked) => {
+                    if (!statusHeld && picked !== shownStatus) requestStatus(picked);
+                  }}
+                  open={statusOpen}
+                  optionLabel={statusText}
+                  options={selectableStatuses}
+                  searchLabel="Search statuses"
+                  triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
+                  triggerDescribedBy={statusSaving ? statusSavingId : undefined}
+                  value={shownStatus}
+                >
+                  {label}
+                </MultiSelect>
+              )}
+            </StatusSelectPill>
             <PriorityEditor
               disabled={isClosed || updateIssue.isPending}
               issueKey={issue.key}
@@ -682,6 +697,7 @@ export function IssueHeader({
                 onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
                 ownerLabel={issue.key}
                 subscribers={subscriberList}
+                unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
               />
             ) : null}
             {referencesOpen ? (
@@ -735,7 +751,11 @@ export function IssueHeader({
         </p>
       )}
       {statusSaving ? (
-        <span className={`mt-1 block text-xs ${textMutedOnSurface}`} role="status">
+        <span
+          className={`mt-1 block text-xs ${textMutedOnSurface}`}
+          id={statusSavingId}
+          role="status"
+        >
           {pendingStatus === "done"
             ? "Closing…"
             : pendingStatus === "backlog" && isClosed

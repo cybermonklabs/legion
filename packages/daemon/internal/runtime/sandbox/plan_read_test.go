@@ -8,17 +8,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// errPlanUnread is a store that cannot read an issue's plan, as during a short database outage.
 var errPlanUnread = errors.New("the database is not answering")
 
-// A launch whose issue's plan cannot be read builds its pod as the stored claims' failed read
-// builds its gh bundles: the slots of the runtime's roles, and the slot of its own claim where
-// that is a name no role has and its launch's role names an App. It fails nothing, so no outage of
-// the store is charged to the claim's launch budget. The pod then lacks any other slot the plan
-// names until its update round adds it once the plan reads again (slotsDrift). The fault: the launch failed for the
-// plan's read alone.
 func TestALaunchWhosePlanCannotBeReadBuildsTheSlotsOfItsRolesAndItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -46,12 +40,26 @@ func TestALaunchWhosePlanCannotBeReadBuildsTheSlotsOfItsRolesAndItsOwn(t *testin
 	}
 }
 
-// The drift of a claim's pod reads nothing of the issue's plan: the sweep asks it of every claim of
-// the deployment at every tick, and the slots the plan names are one question of the pod
-// (PodSlotsDrift), which the sweep asks once for each issue. So a store that cannot read the plan
-// leaves every other reason of the pod readable and the pod's absence still known. The fault: each
-// claim's PodDrift read the plan, and failed with it, so the sweep read the pod as unread and held
-// every round of the deployment for the outage.
+func TestALaunchWhoseClaimsCannotBeReadKeepsTheSlotsOfItsPlan(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{
+		"implementer": claim.RoleImplementer, "implementer-2": claim.RoleImplementer, "tester-2": claim.RoleTester,
+	}))
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims, supervise.Claim{Token: claim.Token("legion-legion-legion-208-reviewer-2"), Project: testProject,
+		Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, State: supervise.StateLaunching, Generation: 2})
+	g.store.mu.Unlock()
+	g.store.failIssueClaims(errPlanUnread)
+	loc := g.spawn(testSpec(t, rootToken, claim.RoleArchitect, testTree))
+	pod := g.pod(loc.Sandbox.Name)
+	if pod == nil {
+		t.Fatalf("the launch built no pod %s", loc.Sandbox.Name)
+	}
+	if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), "implementer-2", "tester-2"); !slices.Equal(got, want) {
+		t.Errorf("the pod's slots with the claims unread = %v, want %v: the plan's agents' slots, and none of the claim the plan does not name", got, want)
+	}
+}
+
 func TestAPodsDriftReadsNothingOfItsPlan(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
@@ -66,10 +74,6 @@ func TestAPodsDriftReadsNothingOfItsPlan(t *testing.T) {
 	}
 }
 
-// The slots of a pod's plan are one read of that plan for each question (PodSlotsDrift), and a
-// plan that cannot be read is the error it answers: the sweep that asks it once for the issue's pod
-// reads the pod as unread on that error (the daemon's groupDrift), so it neither opens nor ends a
-// round for the outage.
 func TestAPodsPlanSlotsAreOneReadOfItsPlan(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
@@ -87,8 +91,6 @@ func TestAPodsPlanSlotsAreOneReadOfItsPlan(t *testing.T) {
 	}
 }
 
-// Inventory, per-role App checks and the fallback own-slot check share this operation's bound.
-// Two numbered agents of one role read that role once, without changing sorted slot order.
 func TestASlotInventoryBoundsItsRoleReadsAndCachesEachRole(t *testing.T) {
 	t.Parallel()
 	asked := map[claim.Role]int{}

@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const Stream = "ENVOY_NOTIFICATIONS"
+const Stream = consumernames.NotificationStream
 
 // StreamIDMetadataKey is the stream configuration's metadata key holding the stream's identity:
 // set once, when the stream is created or when a start first finds it without one, and never
@@ -97,6 +97,9 @@ const (
 	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
 	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
 	LastSeenBucket = "envoy_last_seen"
+	// RefusalsBucket holds refusal history by machine. It is outside ListenerBuckets because
+	// its grant permits only the machine's own record subjects.
+	RefusalsBucket = "envoy_refusals"
 	// ConsumerRepairsBucket is for the claims under which a listener repairs a session consumer
 	// past the stream's end in the fixed naming mode: one key per repair, under the session's id,
 	// so two listeners that each find the consumer past the end do not both delete it. It is
@@ -202,6 +205,11 @@ func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
 }
 
+// RefusalPrefix starts a refusal record key with the listener's durable encoded as one token.
+func RefusalPrefix(durable string) string {
+	return "refusal." + listenerStateToken(durable) + "."
+}
+
 // ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
 // that bind durable (ListenerDurable): the key `handback.<durable>.<revision>` is for a mark that
 // vouches for the lease record released at that revision. No listener of this build writes or
@@ -302,15 +310,15 @@ func IsLegionWakeSubject(topic string) bool {
 // and no session's grant any (natsgrant.Session), so a report there was stored by a listener user:
 // a shared listener's, an edge's of a project it serves, or a host user its sessions share, which
 // reaches every wake subject today too. The listener's publish route refuses it to every caller
-// (IsLegionReportSubject). The daemon's notice core reads it alone.
+// (IsLegionReportSubject).
 func LegionReportSubject(project string) string {
 	return contracts.LegionNoticeTopicPrefix + project + ".reports"
 }
 
 // IsLegionReportSubject reports whether topic is a project's report subject,
 // notifications.legion.<token>.reports for exactly one token, which is not empty, whatever the
-// token, a wildcard included, as IsLegionWakeSubject reads the wake subjects: a Legion daemon acts
-// on a report it reads there, so the listener's publish route refuses each to every caller.
+// token, a wildcard included, as IsLegionWakeSubject reads the wake subjects: the listener's
+// publish route refuses each to every caller, so no caller of the route stores a report there.
 func IsLegionReportSubject(topic string) bool {
 	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	token, report := strings.CutSuffix(rest, ".reports")
@@ -478,6 +486,23 @@ func DeliverSubject(sessionID string) string {
 // none.
 const RelayReplyPrefix = NotificationTopicPrefix + "envoy.relayreply."
 
+// The replies a session sends on a relay frame's reply subject, each exactly one ASCII word: the
+// listener's session relay reads them (cmd/listener's sessionRelays.onReply), and every session
+// client and stand-in answers with them. Beside them a session may send two replies that are no
+// word, a refusal's class and a refusal summary (cmd/listener's parseRelayRefusedClass and
+// parseRelayRefusalSummary); the relay socket passes on no other body.
+const (
+	// RelayReplyReceived: the frame decoded, before any host work. The receipt.
+	RelayReplyReceived = "received"
+	// RelayReplyProgress: the frame is held unwritten; its ack wait starts again.
+	RelayReplyProgress = "progress"
+	// RelayReplyDone: the frame is written (or skipped); the message is acked. Also a receipt.
+	RelayReplyDone = "done"
+	// RelayReplyNak: the session cannot take the frame; the server delivers it again after the
+	// delay the message's own delivery count earns (cmd/listener's relayNakDelayFor).
+	RelayReplyNak = "nak"
+)
+
 // SessionReplySubject is the reply subject of one request made of session sessionID,
 // <inbox>.<session id>.<token>: inbox a reply inbox of the requester's own (nats.NewInbox), or an
 // edge listener's receipt family and a nuid (RelayReplyPrefix), then the session's id, then a
@@ -639,7 +664,15 @@ var streamSubjects = []string{
 	ExceptionTopicPrefix + "notifications.team.>",
 }
 
-var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
+var listenerOwnStreamLanes = []string{
+	KeptTopicPrefix + ">",
+	SessionResumeSubjectPrefix + ">",
+	TakeoverSubjectPrefix + ">",
+	DirectSendReceiptPrefix + ">",
+}
+
+// RefusedMessageEndSubjectPrefix precedes the session token of a refused-message end event.
+const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_message_end."
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
@@ -688,6 +721,7 @@ var privateStreamSubjects = []string{
 	KeptTopicPrefix + ">",
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
+	DirectSendReceiptPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
@@ -853,7 +887,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 8
+const streamConfigGeneration = 9
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -963,8 +997,20 @@ func consumerFilterSubjects(subjects []string) []string {
 	})
 }
 
-func migrateLegacyConsumerFilters(js nats.JetStreamContext, subjects []string) error {
-	for name := range js.ConsumerNames(Stream) {
+// migrateLegacyConsumerFilters rewrites the filter of each consumer of the stream whose one filter
+// is notifications.>, which took the role lanes, to subjects without the listener's own lanes
+// (consumerFilterSubjects). It lists the stream's consumers first, every page through pages within
+// ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
+// any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
+// legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
+// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
+// fails the migration with its error.
+func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
+	names, err := listConsumerNames(ctx, pages)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
 		info, err := js.ConsumerInfo(Stream, name)
 		if err != nil {
 			return err
@@ -982,11 +1028,14 @@ func migrateLegacyConsumerFilters(js nats.JetStreamContext, subjects []string) e
 	return nil
 }
 
-func migrateRoleLanesOffStream(js nats.JetStreamContext, oldConfig, newConfig *nats.StreamConfig) error {
+// migrateRoleLanesOffStream moves the role lanes off a stream whose old subjects capture them and
+// whose new ones do not: the legacy filters of its consumers first (migrateLegacyConsumerFilters,
+// which lists them through pages within ctx), then the purge of the role lanes' messages.
+func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, oldConfig, newConfig *nats.StreamConfig) error {
 	if !streamCapturesRoleLanes(oldConfig.Subjects) || streamCapturesRoleLanes(newConfig.Subjects) {
 		return nil
 	}
-	if err := migrateLegacyConsumerFilters(js, newConfig.Subjects); err != nil {
+	if err := migrateLegacyConsumerFilters(ctx, js, pages, newConfig.Subjects); err != nil {
 		return err
 	}
 	return purgeLegacyRoleMessages(js)
@@ -1076,7 +1125,7 @@ const (
 	atReconnect
 )
 
-func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
+func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
@@ -1162,7 +1211,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		return err
 	}
 	migratingRoleLanes := streamCapturesRoleLanes(info.Config.Subjects) && !streamCapturesRoleLanes(desired.Subjects)
-	if err := written("migrate", func() error { return migrateRoleLanesOffStream(js, &info.Config, &desired) }); err != nil {
+	if err := written("migrate", func() error { return migrateRoleLanesOffStream(ctx, js, pages, &info.Config, &desired) }); err != nil {
 		return nil, err
 	}
 	reconcile := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {

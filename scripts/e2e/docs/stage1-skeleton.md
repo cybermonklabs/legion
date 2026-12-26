@@ -11,11 +11,10 @@
 bazel test --config=ci //scripts:stage1_skeleton_test
 ```
 
-Bazel runs the `legion` binary it built, with a declared tmux, the pinned `psql` and a PostgreSQL service of its own.
+Bazel runs the `legion` binary it built, with a declared tmux, the pinned `psql`, and its own PostgreSQL service that requires passwords over TCP.
 It does not need a checkout at runtime, a job database, Docker or a host Go compiler.
 The host's Python and libpq read the service's URL ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)).
 
-The hosted end-to-end workflow also runs `bash scripts/e2e/stage1-skeleton.sh` directly.
 A direct run needs a checkout, Go, jq, curl, Python 3, tmux, and `psql` with libpq, the PostgreSQL client library.
 It builds `legion` and checks its revision against the checkout.
 If tmux on `PATH` is a mise shim, the script resolves the real binary before changing `HOME`.
@@ -90,6 +89,8 @@ A failed run prints each log of `<work>/logs` that holds anything: the three dae
 
 ## How it fails
 
+The wrong-password probe requires PostgreSQL error code `28P01`, not only a refusal that names the server.
+
 Every step is fatal and names its reason:
 a keeper that never held a port, a wrong password the daemon does not refuse, a refusal that does not name its host or that prints the password, a proxy that exits or holds no port, a first tmux that is a script or mise itself while neither `mise which tmux` nor `PATH` names a real tmux (`real_bin_path` refuses), a daemon that exits before it answers `/healthz` (the run stops at once and names the daemon's exit status; a daemon behind the proxy that exits at the first reset, as one that opens its store once does, stops it there), a `/healthz` that never answers (each poll times out after 2 s:
 the kept port queues a request no daemon accepts), a `/readyz` that answers anything but 200 at either boot, behind the proxy or from the second daemon of the project (the failure names the status it got and the body with it, which says whether the daemon called itself starting or stopping), a daemon behind the proxy whose log does not hold exactly its two waits to open the store, attempt `1/10` with `retryIn` `1s` and `2/10` with `2s`, a socket held by any process but the daemon and its keeper, a state document that is not boot 1 with cap 4 and no issues, a `P0:` line that does not report 3 in force and in `legion.yaml` with none set while the daemon runs, a `legion project set-p0-bound --bound 0` that does not exit 1 with the daemon's `400 Bad Request (INVALID_P0_BOUND)` named on stderr, a registry without exactly one entry for this run, a `firstBootAt` that moved across the restart,
@@ -101,9 +102,3 @@ The container's setup can answer on its Unix socket before it listens on TCP.
 
 - The "never the password" assertion is written `grep -q … && exit 1`, not `! grep -q …`:
   `set -e` ignores a negated pipeline (shellcheck SC2251), so the negated form could never fail the run.
-
-## In CI
-
-The `test-x86_64` job in `.github/workflows/ci.yaml` runs the Bazel test.
-The separate `.github/workflows/e2e.yaml` workflow invokes the script directly with its job's PostgreSQL server.
-That workflow supplies tmux and Go for the direct run, and its runner supplies `psql` and libpq.

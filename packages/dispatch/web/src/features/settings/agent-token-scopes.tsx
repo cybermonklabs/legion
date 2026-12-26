@@ -5,6 +5,7 @@ import {
 import type { ReactNode } from "react";
 
 import type { DispatchTokenScope } from "../../api/types";
+import { heldChoice } from "../../components/held-press";
 import { Pill } from "../../components/Pill";
 import { checkboxAccent } from "../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -84,14 +85,12 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
 
 export function TokenScopeChoices<Id extends DispatchTokenScope>({
   chosen,
-  disabled = false,
   held = false,
   offered,
   onChoose,
   subject,
 }: {
   chosen: readonly Id[];
-  disabled?: boolean;
   held?: boolean;
   offered: readonly DispatchScopeChoice<Id>[];
   onChoose: (scopes: Id[]) => void;
@@ -105,15 +104,12 @@ export function TokenScopeChoices<Id extends DispatchTokenScope>({
             className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
           >
             <input
-              aria-disabled={held || undefined}
+              {...heldChoice(held, (event) =>
+                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.currentTarget.checked))
+              )}
               aria-label={`${scope.label} (${subject})`}
               checked={chosen.includes(scope.id)}
-              className={`size-4 shrink-0 rounded aria-disabled:opacity-50 ${checkboxAccent}`}
-              disabled={disabled}
-              onChange={(event) => {
-                if (held) return;
-                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.target.checked));
-              }}
+              className={`size-4 shrink-0 rounded refused:opacity-50 ${checkboxAccent}`}
               type="checkbox"
             />
             {scope.label}

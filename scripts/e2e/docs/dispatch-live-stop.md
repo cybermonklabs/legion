@@ -55,8 +55,10 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
   The selected checks run in the order below.
   A check can prepare its own stopped turn or withdrawal when the earlier check did not run.
 
-- `LIVE_STOP_BUILD_CACHE` can name a directory you created under `TMPDIR`.
-  The script reuses Go and Bun build inputs there and leaves that directory for you to remove.
+- On a shared development box, the script keeps the caller's `GOCACHE` and `GOMODCACHE`.
+  For a pod without those settings, it uses the run's cache directory for Go.
+  To reuse the fallbacks and the Bun cache across runs, set `LIVE_STOP_BUILD_CACHE` to an existing directory under `TMPDIR`.
+  The script leaves that directory for you to remove.
 
 | Check | What it verifies |
 | --- | --- |
@@ -219,8 +221,8 @@ Set these inputs beside the existing database, production-dashboard and Oh My Pi
 - `LIVE_STOP_CLAUDE_GATEWAY`: The real Anthropic-compatible gateway URL.
   Defaults to the caller's `ANTHROPIC_BASE_URL`.
 
-- `LIVE_STOP_CLAUDE_KEY_FILE`: Mounted model key file.
-  Defaults to `/var/run/model-gateway-key/key`.
+- `LIVE_STOP_CLAUDE_KEY_FILE`: Mounted model credential file.
+  Defaults to `/var/run/operator/token`.
   Never put key bytes in an argument.
 
 - `LIVE_STOP_CLAUDE_MODEL`: Defaults to `claude-haiku-4-5`.
@@ -245,7 +247,7 @@ The base bridge and base plugin always come from `5b588242a2ecb93bbdec78643e035d
 LIVE_STOP_ONLY=claude-bridge-live \
 LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
 LIVE_STOP_CLAUDE_GATEWAY="$ANTHROPIC_BASE_URL" \
-LIVE_STOP_CLAUDE_KEY_FILE=/var/run/model-gateway-key/key \
+LIVE_STOP_CLAUDE_KEY_FILE=/var/run/operator/token \
   bash scripts/e2e/dispatch-live-stop.sh
 
 LIVE_STOP_ONLY=claude-tmux-live \

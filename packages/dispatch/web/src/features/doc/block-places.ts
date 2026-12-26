@@ -21,6 +21,7 @@ export function watchBlockPlaces(root: HTMLElement, reports: BlockPlaceReports):
   let keptRootTop = 0;
   let reads = 0;
   let settling = false;
+  let fallbackFrame = 0;
   let fallback = 0;
   let rootWidth = -1;
   let rootHeight = -1;
@@ -28,10 +29,27 @@ export function watchBlockPlaces(root: HTMLElement, reports: BlockPlaceReports):
   const forget = () => {
     kept = undefined;
   };
+  const cancelFallback = () => {
+    window.cancelAnimationFrame(fallbackFrame);
+    window.clearTimeout(fallback);
+  };
   const answer = () => {
     settling = false;
-    window.clearTimeout(fallback);
+    cancelFallback();
     reports.laidOut();
+  };
+  const waitForReport = () => {
+    fallbackFrame = window.requestAnimationFrame(() => {
+      fallback = window.setTimeout(() => {
+        const sized = rootWidth > 0 || rootHeight > 0;
+        if (sized && root.checkVisibility?.({ contentVisibilityAuto: true }) !== false) {
+          waitForReport();
+          return;
+        }
+        if (!sized) forget();
+        answer();
+      }, 0);
+    });
   };
 
   const sizes = new ResizeObserver((entries) => {
@@ -104,14 +122,11 @@ export function watchBlockPlaces(root: HTMLElement, reports: BlockPlaceReports):
       settling = true;
       sizes.unobserve(root);
       sizes.observe(root, BORDER_BOX);
-      fallback = window.setTimeout(() => {
-        forget();
-        answer();
-      }, 0);
+      waitForReport();
     },
     dispose() {
       settling = false;
-      window.clearTimeout(fallback);
+      cancelFallback();
       sizes.disconnect();
       structure.disconnect();
       root.removeEventListener("scroll", forget, { capture: true });

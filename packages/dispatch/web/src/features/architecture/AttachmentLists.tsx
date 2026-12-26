@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type {
   ArchitectureTree,
@@ -7,7 +7,9 @@ import type {
   ArchitectureTreeNoneRead,
   ArchitectureTreeRetired,
 } from "../../api/types";
-import { StatusPill } from "../../components/Pill";
+import { returnFromPlaceOf } from "../../components/focus-place";
+import { heldOrDisabled, heldPress } from "../../components/held-press";
+import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -129,17 +131,27 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   testId: string;
 }): ReactNode {
   const [inFlight, setInFlight] = useState<Record<string, InFlightRow<Row>>>({});
-  const pendingFocus = useRef<number | null>(null);
+  const pendingFocus = useRef<{
+    at: number;
+    from: HTMLElement | null;
+    returnFromPlace: () => void;
+  } | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const range = useAttachmentRange(testId);
   const registry: InFlightRegistry<Row> = {
     finish: (key, owed, accepted) => {
       if (accepted && !owed) range.retain();
+      const list = listRef.current;
+      const item =
+        list?.querySelector<HTMLElement>(`[data-attachment-key="${CSS.escape(key)}"]`) ?? null;
+      if (owed && list !== null && item !== null && item.parentElement === list) {
+        const focused = document.activeElement;
+        const from = focused instanceof HTMLElement && item.contains(focused) ? focused : null;
+        const at = Array.prototype.indexOf.call(list.children, item);
+        pendingFocus.current = { at, from, returnFromPlace: returnFromPlaceOf(from ?? item) };
+      }
       setInFlight((current) => {
-        const { [key]: finished, ...rest } = current;
-        if (finished !== undefined && owed) {
-          pendingFocus.current = finished.at;
-        }
+        const { [key]: _finished, ...rest } = current;
         return rest;
       });
     },
@@ -160,20 +172,15 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
       visible.splice(Math.min(at, visible.length), 0, row);
     }
   }
-  useEffect(() => {
-    const at = pendingFocus.current;
-    if (at === null) {
-      return;
-    }
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    if (pending === null) return;
     pendingFocus.current = null;
-    if (!focusIsLoose(listRef.current)) {
-      return;
-    }
+    if (pending.from?.isConnected || !focusIsLoose(listRef.current)) return;
     const items = listRef.current?.children;
-    if (items === undefined || items.length === 0) {
-      return;
-    }
-    items[Math.min(at, items.length - 1)]?.querySelector("a")?.focus();
+    const link = items?.[Math.min(pending.at, items.length - 1)]?.querySelector("a");
+    if (link) link.focus();
+    else pending.returnFromPlace();
   });
   const headingId = `attachment-list-${testId}`;
   return (
@@ -261,46 +268,41 @@ function UnassignedRow({
   const [reason, setReason] = useState("");
   const declareNone = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (reason.trim() === "") {
+    if (write.pending || reason.trim() === "") {
       return;
     }
-    setReasonOpen(false);
     void write.submit({ mode: "none", reason: reason.trim() });
   };
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RowHead issue={issue} />
-        {write.pending ? (
-          <SavingNote />
-        ) : (
-          <>
-            <ComponentPicker
-              components={tree.components ?? []}
-              onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
-              saving={false}
-              selected={[]}
-              triggerAriaLabel={`Attach ${issue.key} to components`}
-            >
-              Attach to…
-            </ComponentPicker>
-            <button
-              aria-expanded={reasonOpen}
-              className={secondaryButton}
-              onClick={() => setReasonOpen((open) => !open)}
-              type="button"
-            >
-              Not architectural…
-            </button>
-          </>
-        )}
+        <ComponentPicker
+          components={tree.components ?? []}
+          onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
+          saving={write.pending}
+          selected={[]}
+          triggerAriaLabel={`Attach ${issue.key} to components`}
+        >
+          Attach to…
+        </ComponentPicker>
+        <button
+          aria-expanded={reasonOpen}
+          className={secondaryButton}
+          {...heldPress(write.pending, () => setReasonOpen((open) => !open))}
+          type="button"
+        >
+          Not architectural…
+        </button>
+        {write.pending ? <SavingNote /> : null}
       </div>
-      {reasonOpen && !write.pending ? (
+      {reasonOpen ? (
         <form className="flex flex-wrap items-end gap-2" onSubmit={declareNone}>
           {}
           <MentionField
             body={reason}
             className="min-h-11! text-sm"
+            held={write.pending}
             issueKey={issue.key}
             label={`Why ${issue.key} is not architectural`}
             labelClassName={`grid flex-1 gap-1 text-xs font-medium ${textSecondaryOnSurface}`}
@@ -310,7 +312,11 @@ function UnassignedRow({
             rows={2}
             writing={dispatchWritingBox("architecture-reason", "architecture-reason")}
           />
-          <button className={secondaryButton} type="submit">
+          <button
+            className={secondaryButton}
+            {...heldOrDisabled(write.pending, false)}
+            type="submit"
+          >
             Save reason
           </button>
         </form>
@@ -344,17 +350,16 @@ function NotArchitecturalRow({
               {issue.inherited_from}
             </Link>
           </span>
-        ) : write.pending ? (
-          <SavingNote />
         ) : (
           <button
             className={secondaryButton}
-            onClick={() => void write.submit({ mode: "inherit" })}
+            {...heldPress(write.pending, () => void write.submit({ mode: "inherit" }))}
             type="button"
           >
             Reconsider
           </button>
         )}
+        {write.pending ? <SavingNote /> : null}
       </div>
       <p className={`text-sm ${textSecondaryOnSurface}`}>
         {}
@@ -404,19 +409,16 @@ function RetiredRow({
             retired: {id}
           </span>
         ))}
-        {write.pending ? (
-          <SavingNote />
-        ) : (
-          <ComponentPicker
-            components={tree.components ?? []}
-            onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
-            saving={false}
-            selected={live}
-            triggerAriaLabel={`Re-attach ${issue.key} to components`}
-          >
-            Re-attach to…
-          </ComponentPicker>
-        )}
+        <ComponentPicker
+          components={tree.components ?? []}
+          onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
+          saving={write.pending}
+          selected={live}
+          triggerAriaLabel={`Re-attach ${issue.key} to components`}
+        >
+          Re-attach to…
+        </ComponentPicker>
+        {write.pending ? <SavingNote /> : null}
       </div>
       <RowError error={write.error} />
     </div>

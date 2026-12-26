@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
 import type { PersonSignInResp } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
-import { Timestamp } from "../refs/Timestamp";
 import { shortThumbprint, signInsQuery } from "./logic/signins";
 import { type RevocableColumn, RevocableList } from "./RevocableList";
 
@@ -44,7 +44,7 @@ export function SignInsSection(): ReactNode {
       heading="Sign-ins"
       headingId="signins-heading"
       noun="sign-ins"
-      onRevoked={() => void queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey })}
+      onRevoked={() => queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey })}
       query={signIns}
       revoke={(signIn, bounds) => api.revokeSignIn(signIn.signin_id, bounds)}
       rowKey={(signIn) => signIn.signin_id}

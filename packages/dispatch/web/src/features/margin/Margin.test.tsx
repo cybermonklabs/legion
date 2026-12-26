@@ -5,7 +5,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
   marginClient,
   marginPage,
@@ -16,22 +17,28 @@ import {
   STOPPED_NOTES,
 } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
-import { nextFrame } from "../../__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerAskAnswers } from "../../__tests__/send-answers";
+import { answerRequests } from "../../__tests__/network";
+import { documentSurfaceHandlers } from "../../__tests__/proof-document";
+import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { issueDocumentAsksQuery } from "../../api/queries";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
+import { ProofDocument } from "../doc/ProofDocument";
+import { DocumentRuntime } from "../doc/runtime";
 import { issueAsk } from "../inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { KeymapProvider } from "../shell/KeymapProvider";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { Margin } from "./Margin";
 import {
@@ -51,6 +58,7 @@ import {
   stubDocumentBridge,
   stubViewport,
 } from "./margin-fixture";
+import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -90,6 +98,11 @@ function askRow(ask: Ask): IssueAskRow {
     ...ask,
     last_reply: null,
   };
+}
+
+function seedMarginAsks(client: QueryClient, asks: Ask[]) {
+  client.setQueryData(["asks", issue.key], asks);
+  client.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
 }
 
 const emptyAskThread = {
@@ -208,9 +221,9 @@ test("clicking a document mark opens its thread in the margin and stays on the d
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], [comment]);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const specPath = buildIssuePath({ key: issue.key, kind: "spec" });
   const view = render(
@@ -273,9 +286,10 @@ test("the margin of a document opened at its current name, not its slug, lists t
     ...issue,
     artifacts: [...(issue.artifacts ?? []), notes],
   });
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, notes.id).queryKey, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], [comment, notesComment]);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, notes.id), [notesComment]);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
     <MemoryRouter
@@ -307,9 +321,9 @@ test("focusItemForMark opens the matching thread in the compact sheet", async ()
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], [comment]);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -349,9 +363,9 @@ test("Margin hides an open ask composer when its issue closes", async () => {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
 
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: "CORE-1", kind: "issue" })]}>
@@ -393,15 +407,15 @@ test("Margin keeps an open comment composer when its issue closes, and it sends"
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue({
     ...issue,
     closed_at: "2026-09-09T01:00:00Z",
   });
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -454,7 +468,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
   );
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
 
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: "CORE-1", kind: "issue" })]}>
@@ -496,7 +510,7 @@ test("Margin surfaces and retries a failed fetch for the issue's asks", async ()
   });
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], [comment]);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
   const getAsk = answerAskThreads(anchoredAsk);
   const listIssueAsks = spyOn(api, "listIssueAsks")
     .mockRejectedValueOnce(new Error("offline"))
@@ -516,7 +530,9 @@ test("Margin surfaces and retries a failed fetch for the issue's asks", async ()
     expect(alert).toHaveTextContent("Could not load this document's asks.");
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByTestId("ask-ask-1");
-    expect(listIssueAsks).toHaveBeenCalledTimes(2);
+    expect(
+      listIssueAsks.mock.calls.filter(([, , document]) => document !== undefined)
+    ).toHaveLength(2);
   } finally {
     view.unmount();
     listIssueAsks.mockRestore();
@@ -543,9 +559,9 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [askRow(unanchoredAsk)]);
+  seedMarginAsks(queryClient, [askRow(unanchoredAsk)]);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = answerAskThreads(unanchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(answeredAsk)]);
@@ -592,6 +608,71 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
   }
 });
 
+function OpenConversationTab(): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <button
+      onClick={() => navigate(buildIssuePath({ key: issue.key, kind: "conversation" }))}
+      type="button"
+    >
+      Open the Conversation tab
+    </button>
+  );
+}
+
+test("a change of an issue's tab keeps the margin's read of the shown document's asks and its Needs you cards, and the margin reads every ask only once the reader reaches for it", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, [
+    askRow(unanchoredAsk),
+  ]);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
+  const getAsk = answerAskThreads(unanchoredAsk);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(unanchoredAsk)]);
+  const everyAskReads = () =>
+    listIssueAsks.mock.calls.filter(
+      ([, state, document]) => state === "all" && document === undefined
+    );
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <OpenConversationTab />
+          <LocationLabel />
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const card = await marginAskCard(unanchoredAsk.id, "needs-you");
+    await user.click(screen.getByRole("button", { name: "Open the Conversation tab" }));
+    expect(screen.getByLabelText("Current path").textContent).toBe(
+      buildIssuePath({ key: issue.key, kind: "conversation" })
+    );
+    await act(async () => {});
+    expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBe(card);
+    expect(everyAskReads()).toEqual([]);
+
+    await user.click(
+      within(screen.getByTestId("margin-sheet")).getByRole("tab", { name: "Comments" })
+    );
+    await waitFor(() => expect(everyAskReads()).toHaveLength(1));
+    await act(async () => {});
+    expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBe(card);
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+    listIssueAsks.mockRestore();
+  }
+});
+
 test("Margin's Needs you card keeps Dispatch's form refusal of Approve through its redraw, with Request changes picked and the reason filled", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -608,9 +689,9 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
     question: "Approve spec.md (version 12)?",
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [askRow(approval)]);
+  seedMarginAsks(queryClient, [askRow(approval)]);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = answerAskThreads(approval);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(approval)]);
@@ -674,9 +755,9 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
+  seedMarginAsks(queryClient, [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const refetched = Promise.withResolvers<IssueAskRow[]>();
   const getAsk = answerAskThreads(anchoredAsk);
@@ -740,9 +821,9 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
     state: "answered",
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
+  seedMarginAsks(queryClient, [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     ask: anchoredAsk,
@@ -804,9 +885,11 @@ test("Margin leaves an unanchored root out of document review", async () => {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], [unanchoredRootComment]);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+    unanchoredRootComment,
+  ]);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -898,7 +981,7 @@ test("a viewer who mounts after the answer sees the answered anchored ask", asyn
   };
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = answerAskThreads(answeredAsk, openAsk);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
     askRow(answeredAsk),
@@ -916,7 +999,7 @@ test("a viewer who mounts after the answer sees the answered anchored ask", asyn
 
   try {
     const card = await screen.findByTestId(`ask-${answeredAsk.id}`);
-    expect(listIssueAsks).toHaveBeenCalledWith(issue.key, "all");
+    expect(listIssueAsks).toHaveBeenCalledWith(issue.key, "all", specArtifact.id, true);
     expect(card).toHaveTextContent("Answered by alice");
     await waitFor(() => expect(card).toHaveTextContent("Because it is precise."));
     expect(
@@ -958,9 +1041,11 @@ test("a reply to an ask renders exactly once in the margin, not also as a standa
     ...commentDeliveryFields(),
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
+  seedMarginAsks(queryClient, [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], [askReply]);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+    askReply,
+  ]);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     ask: anchoredAsk,
     answers: [],
@@ -1003,12 +1088,12 @@ test("composeForMark opens the composer with the mark anchor and resolves when i
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -1049,9 +1134,9 @@ test("composeForMark rejects when the composer is dismissed unsaved", async () =
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -1084,6 +1169,133 @@ test("composeForMark rejects when the composer is dismissed unsaved", async () =
     view.unmount();
   }
 });
+
+const SELECTION_ANCHOR = {
+  artifact: specArtifact.id,
+  mark_id: "m-9",
+  placement: { blockId: "b-1", prefix: "The quick brown fox ", readings: 1, suffix: "." },
+  quote: "jumps over the lazy dog",
+};
+
+function specCommentingOnSelection(): FakeDocumentRuntime {
+  const fake = fakeDocumentRuntime({ text: "The quick brown fox jumps over the lazy dog." });
+  const createEditor = fake.runtime.createEditor;
+  fake.runtime.createEditor = async (root, options) => {
+    const handle = await createEditor(root, options);
+    handle.commentOnSelection = () => {
+      const { mark_id: markId, placement, quote } = SELECTION_ANCHOR;
+      const action = { from: 21, kind: "comment", markId, placement, quote, to: 44 } as const;
+      void Promise.resolve(options.onMarkAction?.(action)).catch(() => {});
+      return true;
+    };
+    return handle;
+  };
+  return fake;
+}
+
+test.each([
+  "Close",
+  "Escape in the field",
+  "Close, then the prompt's Discard",
+  "Discard draft after a stopped Send",
+] as const)(
+  "the margin's compose closed by %s from the keyboard hands the focus to the document editor it was opened from, else to the Comments tab",
+  async (close) => {
+    const user = userEvent.setup();
+    const queryClient = marginClient([]);
+    answerRequests(...documentSurfaceHandlers());
+    const reads = [
+      spyOn(api, "getIssue").mockResolvedValue(issue),
+      spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
+      spyOn(api, "getArtifactText").mockResolvedValue({
+        delete_count: 0,
+        markdown: "The quick brown fox jumps over the lazy dog.",
+        token: "sha256:spec-text",
+        unsettled: true,
+        version: null,
+      }),
+    ];
+    const createComment = spyOn(api, "createComment");
+    const stopped = close === "Discard draft after a stopped Send";
+    if (stopped) {
+      await stopSend(
+        queryClient,
+        marginComposeSendKey(specArtifact.id),
+        sentRequest("A compose the reader stopped", null, { anchor: SELECTION_ANCHOR }),
+        [createComment]
+      );
+    }
+    createComment.mockRejectedValue(REFUSAL);
+    const fake = specCommentingOnSelection();
+    const restoreViewport = stubViewport(DESKTOP_WIDTH);
+    const view = render(
+      marginPage(
+        queryClient,
+        <DocumentRuntime.Provider value={fake.runtime}>
+          <KeymapProvider>
+            <ProofDocument
+              artifact={specArtifact}
+              highlight={undefined}
+              isClosed={false}
+              onVersionChange={() => {}}
+              owner={{ key: issue.key, kind: "issue" }}
+              showDiff={false}
+              user={{ event_head: "0", kind: "user", login: "alice" }}
+            />
+          </KeymapProvider>
+        </DocumentRuntime.Provider>
+      )
+    );
+    try {
+      await screen.findByRole("tab", { name: "Comments" });
+      await waitFor(() => expect(fake.connections).toHaveLength(1));
+      await act(async () => fake.sync());
+      const documentEditor = await waitFor(() => {
+        const editor = fake.editors[0];
+        if (editor === undefined) throw new Error("the document drew no editor");
+        return editor;
+      });
+      if (!stopped) {
+        documentEditor.root.contentEditable = "true";
+        act(() => documentEditor.root.focus());
+        documentEditor.selectionEmpty = false;
+        await user.keyboard("{Control>}{Alt>}m{/Alt}{/Control}");
+      }
+      const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      const form = field.closest("form") as HTMLElement;
+      if (close === "Close, then the prompt's Discard") {
+        await user.click(field);
+        await user.paste("Words the reader drops");
+      }
+      const control =
+        close === "Escape in the field"
+          ? field
+          : within(form).getByRole("button", { name: stopped ? "Discard draft" : "Close" });
+      act(() => control.focus());
+
+      await user.keyboard(close === "Escape in the field" ? "{Escape}" : "{Enter}");
+      if (close === "Close, then the prompt's Discard") {
+        const question = screen.getByText("Discard draft?").parentElement as HTMLElement;
+        const discard = within(question).getByRole("button", { name: "Discard" });
+        act(() => discard.focus());
+        await user.keyboard("{Enter}");
+      }
+      await waitFor(() => expect(field.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      const target = stopped ? screen.getByRole("tab", { name: "Comments" }) : documentEditor.root;
+      expect({
+        composer: field.isConnected,
+        onBody: document.activeElement === document.body,
+        onTarget: document.activeElement === target,
+      }).toEqual({ composer: false, onBody: false, onTarget: true });
+    } finally {
+      view.unmount();
+      restoreViewport();
+      createComment.mockRestore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
 
 function fakeBridge(
   retype: (markId: string, kind: string) => RetypeOutcome,
@@ -1157,12 +1369,12 @@ function renderMarginWithBridge(
   queryClient = marginQueryClient()
 ) {
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
   ];
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -1432,7 +1644,7 @@ test("a compose after leaving a document mid-send opens, and that send's landing
   );
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
   const sent = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockImplementation(() => sent.promise);
 
@@ -1515,7 +1727,7 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
   );
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
   const sent = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockImplementation(() => sent.promise);
 
@@ -1585,7 +1797,7 @@ test("a newer compose on a document whose send is out waits on it, after visits 
   );
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
   const firstSend = Promise.withResolvers<Comment>();
   const secondSend = Promise.withResolvers<Comment>();
   const sends = [firstSend.promise, secondSend.promise];
@@ -1694,7 +1906,7 @@ test("a compose on another document leaves the first open with its mark, and eac
   );
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
 
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: "CORE-1", kind: "issue" })]}>
@@ -2029,9 +2241,9 @@ async function orphanedAskHref(id: string): Promise<string> {
     id,
   };
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [orphanedAsk]);
+  seedMarginAsks(queryClient, [orphanedAsk]);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = answerAskThreads(orphanedAsk);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -2073,7 +2285,7 @@ test("the desktop margin takes no width on a route that has no margin", async ()
   queryClient.setQueryData(["user-state"], {});
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
   const originalMatchMedia = window.matchMedia;
   const originalInnerWidth = window.innerWidth;
   const innerWidthDescriptor = Object.getOwnPropertyDescriptor(window, "innerWidth");
@@ -2144,9 +2356,9 @@ test("desktop margin resize handle supports keyboard adjustments and reset", asy
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const originalMatchMedia = window.matchMedia;
   const originalInnerWidth = window.innerWidth;
   const innerWidthDescriptor = Object.getOwnPropertyDescriptor(window, "innerWidth");
@@ -2216,9 +2428,9 @@ test("margin keeps an ask draft through parent, width, and viewport layout updat
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
+  seedMarginAsks(queryClient, []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const originalMatchMedia = window.matchMedia;
   const originalInnerWidth = window.innerWidth;
   const innerWidthDescriptor = Object.getOwnPropertyDescriptor(window, "innerWidth");
@@ -2391,7 +2603,19 @@ function renderDocumentMargin(comments: Comment[]) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { getCommentBody, listArtifactAsks, listArtifactComments, view };
+  return {
+    getCommentBody,
+    listArtifactAsks,
+    listArtifactComments,
+    queryClient,
+    view,
+    restore: () => {
+      view.unmount();
+      getCommentBody.mockRestore();
+      listArtifactAsks.mockRestore();
+      listArtifactComments.mockRestore();
+    },
+  };
 }
 
 async function expandThreadCard(user: UserEvent, card: HTMLElement): Promise<void> {
@@ -2515,6 +2739,273 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
   }
 });
 
+for (const timing of ["before", "after"] as const) {
+  test("Send hands the focus on once its write lands", async () => {
+    const user = userEvent.setup();
+    const restoreViewport = stubViewport(1280);
+    const restoreFocus = emulateChromiumFocusFixup();
+    const root = documentComment(`root-${timing}`, "An open thread");
+    const resolved = { ...root, resolved: true };
+    const reply = documentComment(`reply-${timing}`, "A reply", root.id);
+    const sent = Promise.withResolvers<Comment>();
+    const read = Promise.withResolvers<Comment[]>();
+    const create = spyOn(api, "createArtifactComment").mockReturnValue(sent.promise);
+    const { getCommentBody, listArtifactAsks, listArtifactComments, queryClient, view } =
+      renderDocumentMargin([root]);
+    listArtifactComments.mockReturnValue(read.promise);
+
+    try {
+      const card = await screen.findByTestId(`margin-comment-${root.id}`);
+      await expandThreadCard(user, card);
+      await user.type(within(card).getByRole("textbox", { name: "Reply" }), reply.body);
+      const send = within(card).getByRole("button", { name: "Send" });
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      expect(create).toHaveBeenCalledTimes(1);
+
+      if (timing === "before") {
+        act(() =>
+          queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], [resolved])
+        );
+        expect(send).toBeInTheDocument();
+      }
+      await act(async () => sent.resolve(reply));
+      if (timing === "after") {
+        await afterFrameAndTasks();
+        expect(send).toBeInTheDocument();
+      }
+      await act(async () => read.resolve([resolved, reply]));
+      const folded = await screen.findByRole("button", { name: "Resolved (1)" });
+      expect(send).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(folded);
+    } finally {
+      sent.resolve(reply);
+      read.resolve([resolved, reply]);
+      view.unmount();
+      create.mockRestore();
+      getCommentBody.mockRestore();
+      listArtifactAsks.mockRestore();
+      listArtifactComments.mockRestore();
+      restoreFocus();
+      restoreViewport();
+    }
+  });
+}
+
+for (const press of ["Send", "Retry"] as const) {
+  test(
+    press === "Send"
+      ? "Send hands the focus on once its write lands"
+      : "Retry hands the focus on at its press",
+    async () => {
+      const user = userEvent.setup();
+      const restoreViewport = stubViewport(1280);
+      const restoreFocus = emulateChromiumFocusFixup();
+      const root = {
+        ...documentComment(`suggestion-${press}`, "Suggested wording"),
+        suggestion: { accepted: null, replace_with: "New words" },
+      };
+      const decided = {
+        ...root,
+        resolved: true,
+        suggestion: { ...root.suggestion, accepted: true },
+      };
+      const reply = documentComment(`reply-${press}`, "A reply", root.id);
+      const refused = Promise.withResolvers<Comment>();
+      const sent = Promise.withResolvers<Comment>();
+      const create = spyOn(api, "createArtifactComment")
+        .mockReturnValueOnce(refused.promise)
+        .mockReturnValueOnce(sent.promise);
+      const { getCommentBody, listArtifactAsks, listArtifactComments, queryClient, view } =
+        renderDocumentMargin([root]);
+      listArtifactComments.mockResolvedValue([decided, reply]);
+
+      try {
+        const card = await screen.findByTestId(`margin-comment-${root.id}`);
+        await expandThreadCard(user, card);
+        await user.type(within(card).getByRole("textbox", { name: "Reply" }), reply.body);
+        const send = within(card).getByRole("button", { name: "Send" });
+        act(() => send.focus());
+        await user.keyboard("{Enter}");
+        expect(create).toHaveBeenCalledTimes(1);
+        act(() =>
+          queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], [decided])
+        );
+        const offline = new ApiError(409, { code: "UNAVAILABLE", error: "Try again" });
+        await act(async () => refused.reject(offline));
+        await within(card).findByRole("alert");
+        const pressed = within(card).getByRole("button", { name: press });
+        act(() => pressed.focus());
+        await user.keyboard("{Enter}");
+        expect(create).toHaveBeenCalledTimes(2);
+        await afterFrameAndTasks();
+        if (press === "Retry") {
+          expect(pressed).not.toBeInTheDocument();
+          expect(document.activeElement).toBe(send);
+        }
+
+        await act(async () => sent.resolve(reply));
+        const folded = await screen.findByRole("button", { name: "Resolved (1)" });
+        expect(send).not.toBeInTheDocument();
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(folded);
+      } finally {
+        refused.resolve(reply);
+        sent.resolve(reply);
+        view.unmount();
+        create.mockRestore();
+        getCommentBody.mockRestore();
+        listArtifactAsks.mockRestore();
+        listArtifactComments.mockRestore();
+        restoreFocus();
+        restoreViewport();
+      }
+    }
+  );
+}
+
+test("Save hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = stubViewport(1280);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = documentComment("edit-focus", "Before");
+  const changed = { ...root, body: "After" };
+  const answer = Promise.withResolvers<Comment>();
+  const edit = answerCommentBodies().mockImplementation(() =>
+    answer.promise.then(({ body, id }) => ({ blocks: null, body, id, indexed: false }))
+  );
+  const margin = renderDocumentMargin([root]);
+  margin.listArtifactComments.mockResolvedValue([changed]);
+  try {
+    const card = await screen.findByTestId(`margin-comment-${root.id}`);
+    await expandThreadCard(user, card);
+    await user.click(within(card).getByRole("button", { name: "Edit" }));
+    const field = within(card).getByRole("textbox", { name: "Edit comment" });
+    await user.clear(field);
+    await user.type(field, changed.body);
+    const save = within(card).getByRole("button", { name: "Save" });
+    act(() => save.focus());
+    await user.keyboard("{Enter}");
+    expect(edit).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve(changed));
+    expect(save).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect<(Element | null)[]>(within(card).getAllByRole("button")).toContain(
+      document.activeElement
+    );
+  } finally {
+    answer.resolve(changed);
+    margin.restore();
+    edit.mockRestore();
+    stopFocusFixup();
+    restoreWidth();
+  }
+});
+
+for (const action of ["Accept", "Reject", "Resolve"] as const) {
+  test(`${action} hands the focus on at its press`, async () => {
+    const user = userEvent.setup();
+    const restoreWidth = stubViewport(1280);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const isSuggestion = action === "Accept" || action === "Reject";
+    const root = {
+      ...documentComment(`root-${action}`, "A comment to review"),
+      suggestion: isSuggestion ? { accepted: null, replace_with: "New words" } : null,
+    };
+    const changed = {
+      ...root,
+      resolved: true,
+      suggestion:
+        root.suggestion === null ? null : { ...root.suggestion, accepted: action === "Accept" },
+    };
+    const sibling = documentComment(`other-${action}`, "Another comment");
+    const answer = Promise.withResolvers<Comment>();
+    const write = spyOn(
+      api,
+      action === "Accept"
+        ? "acceptComment"
+        : action === "Reject"
+          ? "rejectComment"
+          : "resolveComment"
+    ).mockReturnValue(answer.promise);
+    const margin = renderDocumentMargin([root, sibling]);
+    margin.listArtifactComments.mockResolvedValue([changed, sibling]);
+    try {
+      const card = await screen.findByTestId(`margin-comment-${root.id}`);
+      if (!isSuggestion) await expandThreadCard(user, card);
+      const control = within(card).getByRole("button", {
+        name: isSuggestion ? `${action} suggestion` : action,
+      });
+      act(() => control.focus());
+      await user.keyboard("{Enter}");
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(control).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      const aside = within(screen.getByRole("complementary", { name: "Review margin" }));
+      expect<(Element | null)[]>([
+        ...aside.getAllByRole("button"),
+        aside.getByRole("tab", { name: "Comments" }),
+      ]).toContain(document.activeElement);
+      await act(async () => answer.resolve(changed));
+    } finally {
+      answer.resolve(changed);
+      margin.restore();
+      write.mockRestore();
+      stopFocusFixup();
+      restoreWidth();
+    }
+  });
+}
+
+for (const name of ["Send", "Ask"] as const) {
+  test(`${name} hands the focus on once its write lands`, async () => {
+    const user = userEvent.setup();
+    const restoreWidth = stubViewport(1280);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const fake = fakeBridge((markId) => ({
+      markId: `${markId}-ask`,
+      placement: null,
+      quote: "selected",
+    }));
+    const sent = Promise.withResolvers<Comment>();
+    const asked = Promise.withResolvers<Ask>();
+    const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
+    const createAsk = spyOn(api, "createAsk").mockReturnValue(asked.promise);
+    const view = renderMarginWithBridge(fake.bridge);
+    try {
+      await user.click(screen.getByRole("button", { name: "Compose first" }));
+      const form = await screen.findByRole("form", { name: "Comment composer" });
+      if (name === "Ask") {
+        await user.click(
+          within(within(form).getByRole("group", { name: "Kind" })).getByRole("button", { name })
+        );
+      }
+      await user.type(within(form).getByLabelText(name === "Ask" ? "Question" : "Comment"), "Why?");
+      const send = within(form).getAllByRole("button", { name }).at(-1) as HTMLElement;
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      if (name === "Ask") expect(createAsk).toHaveBeenCalledTimes(1);
+      else expect(createComment).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        sent.resolve(comment);
+        asked.resolve(anchoredAsk);
+      });
+      expect(send).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Pinned" }));
+    } finally {
+      sent.resolve(comment);
+      asked.resolve(anchoredAsk);
+      view.unmount();
+      createComment.mockRestore();
+      createAsk.mockRestore();
+      stopFocusFixup();
+      restoreWidth();
+    }
+  });
+}
+
 test.each(["reader request", "stored arrival"] as const)(
   "after the reader closes Details, a compose's %s keeps its own opening behavior",
   async (source) => {
@@ -2610,7 +3101,9 @@ test("a held compose whose threads come in after the reader acted elsewhere open
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "listComments").mockImplementation(() => threads.promise),
+    spyOn(api, "listCommentThreads").mockImplementation(async () =>
+      commentThreadPage(await threads.promise)
+    ),
   ];
   const restoreCompose = await holdRefusedCompose(queryClient);
   const restoreViewport = stubViewport(COMPACT_WIDTH);
@@ -2662,7 +3155,7 @@ test("a held compose whose composer appears at the column's width after the read
   const reads = [
     spyOn(api, "getIssue").mockImplementation(() => issueRead.promise),
     spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
   ];
   const restoreCompose = await holdRefusedCompose(queryClient);
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
@@ -2704,7 +3197,7 @@ test.each(["a compact viewport", "the column's width"] as const)(
     const reads = [
       spyOn(api, "getIssue").mockResolvedValue(issue),
       spyOn(api, "getInbox").mockResolvedValue([]),
-      spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     ];
     const compact = at === "a compact viewport";
     const restoreViewport = stubViewport(compact ? COMPACT_WIDTH : DESKTOP_WIDTH);
@@ -2748,7 +3241,7 @@ test.each(["compact panel", "column rail", "compact Comments tab", "column Comme
     const reads = [
       spyOn(api, "getIssue").mockImplementation(() => read.promise),
       spyOn(api, "getInbox").mockResolvedValue([]),
-      spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     ];
     const restoreCompose = await holdRefusedCompose(client);
     const viewport = stubViewport(compact ? COMPACT_WIDTH : DESKTOP_WIDTH);
@@ -2847,7 +3340,7 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
     const reads = [
       spyOn(api, "getIssue").mockImplementation(() => read.promise),
       spyOn(api, "getInbox").mockResolvedValue([]),
-      spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     ];
     const compact = loss === "own compact dialog";
     const viewport = stubViewport(compact ? COMPACT_WIDTH : DESKTOP_WIDTH);

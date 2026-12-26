@@ -1,6 +1,8 @@
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
+import { heldChoice, heldField } from "../../components/held-press";
+import { MultiSelect } from "../../components/MultiSelect";
 import {
   hasFocusVisibleRing,
   primaryButton,
@@ -61,6 +63,7 @@ export function EditTokenDialog({
   offered: readonly DispatchScopeChoice<WritingTokenScope>[];
   onCancel: () => void;
   onSave: (scopes: WritingTokenScope[]) => void;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
   saving: boolean;
   token: AgentToken;
@@ -113,14 +116,17 @@ export function EditTokenDialog({
       <div className="flex items-center justify-end gap-2">
         {editable ? (
           <>
+            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
             <button className={secondaryButton} onClick={onCancel} type="button">
               Cancel
             </button>
+            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
             <button aria-disabled={saving || undefined} className={submitButton} type="submit">
-              Save
+              {saving ? "Saving…" : "Save"}
             </button>
           </>
         ) : (
+          // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
           <button className={secondaryButton} onClick={onCancel} type="button">
             Close
           </button>
@@ -133,28 +139,42 @@ export function EditTokenDialog({
 export interface NewTokenInput {
   readonly expiresAt: Date;
   readonly name: string;
+  readonly projects: readonly string[];
   readonly scopes: readonly DispatchTokenScope[];
 }
 
 export function NewTokenDialog({
+  callerPending,
+  limited,
   minting,
   offered,
   onCancel,
   onLabelChange,
   onMint,
+  projectError,
+  projectKeys,
   refusal,
 }: {
+  callerPending: boolean;
+  limited: boolean;
   minting: boolean;
   offered: readonly DispatchScopeChoice<DispatchTokenScope>[];
   onCancel: () => void;
   onLabelChange: () => void;
   onMint: (input: NewTokenInput) => void;
+  projectError: boolean;
+  projectKeys: readonly string[] | undefined;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
 }): ReactNode {
   const labelRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<readonly DispatchTokenScope[]>(NEW_TOKEN_SCOPES);
+  const [projects, setProjects] = useState<string[]>([]);
+  const [choosingProjects, setChoosingProjects] = useState(false);
+  const projectRequired = limited && projects.length === 0;
+  const createHeld = minting || callerPending || projectRequired;
   const [choice, setChoice] = useState<ExpiryChoice>(DEFAULT_EXPIRY);
   const [date, setDate] = useState("");
   const now = Date.now();
@@ -162,19 +182,20 @@ export function NewTokenDialog({
   const expiry = expiryOf(choice, date, now);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (name.trim() === "" || minting) return;
+    if (name.trim() === "" || createHeld) return;
     const expiresAt = expiryOf(choice, date, Date.now());
     if (expiresAt === undefined) {
       dateRef.current?.reportValidity();
       return;
     }
     const drawn = scopes.filter((scope) => offered.some(({ id }) => id === scope));
-    onMint({ expiresAt, name, scopes: drawn });
+    onMint({ expiresAt, name, projects, scopes: drawn });
   };
   return (
     <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
       <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
         Label
+        {/* biome-ignore lint/plugin: a native input; the shared design's migration replaces it */}
         <input
           className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
           onChange={(event) => {
@@ -190,30 +211,47 @@ export function NewTokenDialog({
         <legend className={groupLegend}>Scopes</legend>
         <TokenScopeChoices
           chosen={scopes}
-          disabled={minting}
+          held={minting}
           offered={offered}
           onChoose={setScopes}
           subject="new token"
         />
       </fieldset>
+      {!limited && scopes.includes("read") ? null : (
+        <div className="space-y-1">
+          {limited ? <p className="text-sm">Choose at least one project.</p> : null}
+          <MultiSelect
+            ariaDisabled={minting}
+            emptyMessage={projectKeys === undefined ? "Loading projects…" : "No matching project."}
+            error={projectError ? "Could not load projects." : null}
+            label={limited ? "Projects for new token" : "Projects for private access"}
+            onChange={setProjects}
+            onOpenChange={setChoosingProjects}
+            open={choosingProjects}
+            options={projectKeys ?? []}
+            searchLabel="Search projects"
+            selected={projects}
+          />
+        </div>
+      )}
       <fieldset className="space-y-2">
         <legend className={groupLegend}>Expires</legend>
         <div className="flex flex-wrap gap-2">
           {EXPIRY_CHOICES.map(({ id, label }) => (
             <label
-              className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 text-sm has-focus-visible:ring-2 ${hasFocusVisibleRing} ${
+              className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 text-sm has-focus-visible:ring-2 has-refused:opacity-50 ${hasFocusVisibleRing} ${
                 choice === id
                   ? `${selectedCardBorder} ${selectedCardBg} ${textPrimaryOnSurface}`
                   : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`
               }`}
               key={id}
             >
+              {/* biome-ignore lint/plugin: a native radio input; the shared design's migration replaces it */}
               <input
+                {...heldChoice(minting, () => setChoice(id))}
                 checked={choice === id}
                 className="sr-only"
-                disabled={minting}
                 name="agent-token-expiry"
-                onChange={() => setChoice(id)}
                 type="radio"
                 value={id}
               />
@@ -222,11 +260,12 @@ export function NewTokenDialog({
           ))}
         </div>
         {choice === "date" ? (
+          // biome-ignore lint/plugin: a native date input; the shared design's migration replaces it
           <input
+            {...heldField(minting)}
             aria-invalid={date !== "" && expiry === undefined ? true : undefined}
             aria-label="Expiry date"
-            className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
-            disabled={minting}
+            className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none refused:opacity-50 ${inputClasses(true)} ${textPrimaryOnSurface}`}
             max={range.max}
             min={range.min}
             onChange={(event) => setDate(event.target.value)}
@@ -245,11 +284,13 @@ export function NewTokenDialog({
       </fieldset>
       {refusal}
       <div className="flex items-center justify-end gap-2">
+        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
         <button className={secondaryButton} onClick={onCancel} type="button">
           Cancel
         </button>
-        <button aria-disabled={minting || undefined} className={submitButton} type="submit">
-          Create token
+        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
+        <button aria-disabled={createHeld || undefined} className={submitButton} type="submit">
+          {minting ? "Creating token…" : "Create token"}
         </button>
       </div>
     </ModalForm>

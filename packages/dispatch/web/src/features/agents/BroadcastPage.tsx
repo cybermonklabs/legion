@@ -3,16 +3,21 @@ import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
+import { useReadBound } from "../../api/read-bound";
 import type {
   Agent,
   BroadcastExclusion,
+  BroadcastRead,
   BroadcastRecipient,
   MessageDeliveryMode,
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
+import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useNavigationState } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -40,7 +45,6 @@ import {
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -63,25 +67,46 @@ export function exclusionsFromState(state: unknown): readonly BroadcastExclusion
   return Array.isArray(excluded) ? (excluded as BroadcastExclusion[]) : [];
 }
 
+function recipientVersion(recipient: BroadcastRecipient): string {
+  const latest = recipient.message.deliveries?.at(-1);
+  const answered = recipient.replies?.some((reply) => reply.author.kind === "session") ?? false;
+  return `${latest?.attempt}:${latest?.state}:${latest?.created_at}:${answered}`;
+}
+
 function BroadcastRecipientRow({
+  broadcastId,
   delivery,
   liveAgents,
   recipient,
 }: {
+  broadcastId: string;
   delivery: MessageDeliveryMode;
   liveAgents: readonly Agent[] | undefined;
   recipient: BroadcastRecipient;
 }): ReactNode {
   const text = useAgentText(recipient.session_id);
   const queryClient = useQueryClient();
+  const [, holdThrough] = useReadBound(["broadcast", broadcastId]);
+  const version = recipientVersion(recipient);
+  const [drawing, holdUntilDrawn] = useHoldUntilDrawn(version);
   const recipientAgent: AgentPart = { sessionId: recipient.session_id, storedTitle: undefined };
   const label = text.sessionText(recipient.session_id, undefined);
   const retry = useKeyedWrite({
     label: (mode: MessageDeliveryMode) => `Delivery to ${label} again, as ${MODE_LABELS[mode]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["broadcast"] }),
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, _mode, press: WritePress) => {
+      const read = queryClient.invalidateQueries({ queryKey: ["broadcast"] }).then(() => {
+        const refreshed = queryClient.getQueryData<BroadcastRead>(["broadcast", broadcastId]);
+        if (refreshed === undefined) return;
+        const next = refreshed.recipients?.find((row) => row.session_id === recipient.session_id);
+        if (next === undefined || recipientVersion(next) !== version) holdUntilDrawn(press);
+      });
+      return holdThrough(read, press);
+    },
     method: "POST",
     write: (mode, bounds) => api.createMessageDelivery(recipient.message.id, mode, bounds),
   });
+  const retrying = retry.isPending || drawing;
   const replies = recipient.replies ?? [];
   useMarkShownRepliesRead(recipient.session_id, replies);
   const answer = replies.find((reply) => reply.author.kind === "session");
@@ -122,14 +147,14 @@ function BroadcastRecipientRow({
           capabilities={{ judged: capabilitiesForTarget(recipient.message.target, liveAgents) }}
           latest={latest}
           onRetry={retry.mutate}
-          retrying={retry.isPending}
+          retrying={retrying}
           targetName={recipientAgent}
         />
       ) : latest === undefined || stranded ? (
         <div className="mt-3">
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            {...heldPress(retry.isPending, () => retry.mutate(latest?.delivery ?? delivery))}
+            {...heldPress(retrying, () => retry.mutate(latest?.delivery ?? delivery))}
             type="button"
           >
             Retry
@@ -149,7 +174,7 @@ function BroadcastRecipientRow({
             <MarkdownBody
               taskComments={WHOLE_TEXT}
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
+              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
               surface="broadcast-recipient-reply"
               tree={reply.body_tree}
               wholeText
@@ -228,6 +253,7 @@ export function BroadcastPage(): ReactNode {
         <div className="space-y-3">
           {recipients.map((recipient) => (
             <BroadcastRecipientRow
+              broadcastId={id}
               delivery={broadcastMode}
               key={recipient.session_id}
               liveAgents={current ? agents : undefined}

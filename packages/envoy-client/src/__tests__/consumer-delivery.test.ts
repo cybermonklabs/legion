@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { settled as waitSettled } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
 import namedOnlyFollow from "../../../contracts/fixtures/github-named-only-follow.json";
 import {
@@ -34,6 +35,8 @@ interface RelayInput {
   readonly streamID?: string;
   readonly eventID?: string;
   readonly reply?: string;
+  readonly firstHandlingEpoch?: string;
+  readonly firstHandlingReply?: string | undefined;
   readonly payload?: string;
 }
 
@@ -45,6 +48,12 @@ function relay(input: RelayInput): RelayMessage {
     "Envoy-Delivered": String(input.delivered ?? 1),
     "Envoy-Stored-At": new Date(input.storedAt ?? T0 + MINUTE).toISOString(),
     ...(input.gap === true ? { "Envoy-Gap": "true" } : {}),
+    ...(input.firstHandlingEpoch === undefined
+      ? {}
+      : { "Envoy-First-Handling": input.firstHandlingEpoch }),
+    ...(input.firstHandlingReply === undefined
+      ? {}
+      : { "Envoy-First-Handling-Reply": input.firstHandlingReply }),
   };
   return {
     data: new TextEncoder().encode(
@@ -167,7 +176,10 @@ function setup(
     let seen: number;
     do {
       seen = running.length + notices.length;
-      await Promise.allSettled([...running, ...notices]);
+      await waitSettled(
+        "pending consumer deliveries and notices to finish",
+        Promise.allSettled([...running, ...notices])
+      );
       await Promise.resolve();
     } while (running.length + notices.length !== seen);
   };
@@ -191,8 +203,145 @@ const seqs = (frames: readonly ConsumerFrame[]) => frames.map((frame) => frame.s
 const repliesTo = (replies: ReadonlyArray<readonly [string, Published]>, reply: string) =>
   replies.filter(([to]) => to === reply).map(([, body]) => body);
 
+const CLAIM_PREFIX = `_INBOX.relay.${SESSION}`;
+const CLAIM_TOKEN = "BCDEFGHIJKLMNOPQRSTUVWXYZA";
+const CLAIM_SUBJECT = `${CLAIM_PREFIX}.first.${CLAIM_TOKEN}`;
+
+test("first handling is claimed on the publication subject, not the frame acknowledgement", () => {
+  const { delivery, replies, state } = setup();
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  let token: string | undefined;
+  let key: string | undefined;
+  let claimedTwice = false;
+  state.deliver = (frame) => {
+    ({ token, key } = frame.claimFirstHandling?.() ?? {});
+    claimedTwice = frame.claimFirstHandling?.() !== undefined;
+    frame.done();
+  };
+  delivery.receive(
+    relay({
+      seq: 1,
+      reply,
+      firstHandlingEpoch: delivery.epoch().id,
+      firstHandlingReply: CLAIM_SUBJECT,
+    })
+  );
+  expect(token).toBe(CLAIM_TOKEN);
+  expect(key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(claimedTwice).toBe(false);
+  expect(replies).toEqual([
+    [CLAIM_SUBJECT, `first:v1:${key}`],
+    [reply, "received"],
+    [reply, "done"],
+  ]);
+});
+
+test.each([
+  undefined,
+  "_INBOX.relay.ses_other.first.BCDEFGHIJKLMNOPQRSTUVWXYZA",
+  `${CLAIM_PREFIX}.first.ABCDEFGHIJKLMNOPQRSTUVWXYZ`,
+])("does not claim first handling with proof subject %s", (firstHandlingReply) => {
+  const { delivery, replies, state } = setup();
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  let offered = false;
+  state.deliver = (frame) => {
+    offered = frame.claimFirstHandling !== undefined;
+    frame.done();
+  };
+  delivery.receive(
+    relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id, firstHandlingReply })
+  );
+  expect(offered).toBe(false);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+});
+
+test("a queued frame keeps one proof when its acknowledgement is replaced", async () => {
+  const { delivery, handed, replies, state, settled } = setup();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const firstReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const nextReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.CDEFGHIJKLMNOPQRSTUVWXYZAB`;
+  const proof = {
+    firstHandlingEpoch: delivery.epoch().id,
+    firstHandlingReply: CLAIM_SUBJECT,
+  };
+  state.deliver = (frame) => {
+    if (frame.streamSeq === 1) return promise;
+    frame.claimFirstHandling?.();
+    frame.done();
+  };
+  delivery.receive(relay({ seq: 1 }));
+  delivery.receive(relay({ seq: 2, reply: firstReply, ...proof }));
+  delivery.receive(relay({ seq: 2, reply: nextReply, ...proof, delivered: 2 }));
+  delivery.receive(relay({ seq: 2, reply: firstReply, ...proof }));
+  const mismatchedReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.DEFGHIJKLMNOPQRSTUVWXYZABC`;
+  delivery.receive(relay({ seq: 2, reply: mismatchedReply, ...proof, storedAt: T0 + 2 * MINUTE }));
+  expect(seqs(handed)).toEqual([1]);
+  resolve();
+  await settled();
+  expect(seqs(handed)).toEqual([1, 2]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, nextReply)).toEqual(["received", "done"]);
+  expect(repliesTo(replies, firstReply)).toEqual(["done"]);
+  expect(repliesTo(replies, mismatchedReply)).toEqual(["received", "done"]);
+});
+
+test("a live host can claim its unhandled Send after reconnecting", () => {
+  const { delivery, replies, state } = setup();
+  const firstHandlingEpoch = delivery.epoch().id;
+  expect(delivery.beginEpoch().id).not.toBe(firstHandlingEpoch);
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const proof = { firstHandlingEpoch, firstHandlingReply: CLAIM_SUBJECT };
+  state.deliver = (frame) => {
+    frame.claimFirstHandling?.();
+    frame.done();
+  };
+  delivery.receive(relay({ seq: 1, reply, ...proof, delivered: 2 }));
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+  delivery.beginEpoch();
+  const replay = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.CDEFGHIJKLMNOPQRSTUVWXYZAB`;
+  delivery.receive(relay({ seq: 1, reply: replay, ...proof, delivered: 3 }));
+  expect(repliesTo(replies, replay)).toEqual(["received", "done"]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toHaveLength(1);
+});
+
+test("a legacy frame and the replay of its card cannot claim first handling", () => {
+  const { delivery, replies, state } = setup();
+  const legacy = `${CLAIM_PREFIX}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const replay = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  state.deliver = (frame) => {
+    frame.done();
+  };
+  const epoch = delivery.epoch().id;
+  delivery.receive(relay({ seq: 1, reply: legacy }));
+  delivery.receive(
+    relay({ seq: 1, reply: replay, firstHandlingEpoch: epoch, firstHandlingReply: CLAIM_SUBJECT })
+  );
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
+  expect(replies.map(([, body]) => body)).toEqual(["received", "done", "received", "done"]);
+});
+
+test("a new host for the same session cannot claim the old host's enrolled Send", () => {
+  const old = setup().delivery;
+  const { delivery, replies, state } = setup();
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  state.deliver = (frame) => {
+    frame.claimFirstHandling?.();
+    frame.done();
+  };
+  delivery.receive(
+    relay({
+      seq: 1,
+      reply,
+      firstHandlingEpoch: old.epoch().id,
+      firstHandlingReply: CLAIM_SUBJECT,
+    })
+  );
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+});
+
 describe("relay frames", () => {
-  // If this test fails because it is brittle, delete it.
   test("the relay subject is the session's deliver subject", () => {
     expect(deliverSubject(SESSION)).toBe("notifications.envoy.deliver.ses_a");
     expect(DELIVER_SUBJECT_PREFIX).toBe("notifications.envoy.deliver.");
@@ -238,7 +387,6 @@ describe("relay frames", () => {
     expect(logs.some((line) => line.includes("undecodable"))).toBe(true);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a connection probe is answered done, logs nothing, reaches no host and moves no resume point", () => {
     const { delivery, replies, handed, logs, gaps, persisted } = setup();
     const probe = (reply: string | undefined): RelayMessage => ({
@@ -386,7 +534,6 @@ describe("replies", () => {
     expect(logs.at(-1)).toBe("consumer delivery: frame 1 failed; it comes again");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a give-up the ledger reported to nobody goes back to the stream rather than being acked", async () => {
     const { delivery, logs, notice, replies, failed, state, settled } = setup();
     state.deliver = () => Promise.reject(new Error("render failed"));
@@ -411,7 +558,6 @@ describe("replies", () => {
     expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 0 });
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a give-up whose frame names no envelope is dropped rather than sent again for ever", async () => {
     const { delivery, logs, replies, failed, state, settled } = setup();
     state.deliver = () => Promise.reject(new Error("render failed"));
@@ -432,7 +578,6 @@ describe("replies", () => {
     );
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a give-up whose render throws goes back to the stream, named as what it is", async () => {
     const { delivery, logs, replies, failed, state, settled } = setup({
       render: () => {
@@ -478,7 +623,6 @@ describe("replies", () => {
     expect(answers).toEqual(["done"]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a give-up whose ledger rejects goes back to the stream", async () => {
     const { delivery, logs, notice, replies, state, settled } = setup();
     state.deliver = () => Promise.reject(new Error("render failed"));
@@ -559,7 +703,6 @@ describe("replies", () => {
     expect(card.envoy).toMatchObject({ id: "evt-deep", message: nested });
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a frame whose payload is an array chain 9,999 deep is taken, its card under the bound", async () => {
     const { delivery, logs, replies, state, settled } = setup();
     const shown: string[] = [];
@@ -866,7 +1009,6 @@ describe("refusal episodes", () => {
     expect(summaries(replies)).toEqual([["_INBOX.taken", "refusal:taken:2000:0:1:busy"]]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("each nak of close sends refused:<class> just before it, and the closed summary goes before the first frame's", async () => {
     const { delivery, logs, replies, state, settled, timers } = setup();
     state.deliver = () => Promise.reject(new Error("the host is busy"));
@@ -897,7 +1039,6 @@ describe("refusal episodes", () => {
     expect(replies).toHaveLength(before + 5);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("closing with an episode open and no frame left to nak writes its line and sends no summary", async () => {
     const { delivery, logs, replies, state, settled, timers } = setup();
     state.deliver = () => Promise.reject(new Error("the host is busy"));
@@ -1065,8 +1206,8 @@ describe("hand-off order", () => {
       delivery.receive(relay({ seq: 2, delivered: 2 }));
       expect(seqs(handed)).toEqual([1]);
 
-      monotonicMs = 40;
       first.resolve();
+      now.mockRestore();
       await settled();
 
       expect(seqs(handed)).toEqual([1, 2]);
@@ -1801,7 +1942,6 @@ describe("what the registration resumes at", () => {
     expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 20 });
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a topic counts as followed before a frame only when the follow predates it", () => {
     const { delivery, clock } = setup();
     delivery.setFollowed([ISSUE_TOPIC]);

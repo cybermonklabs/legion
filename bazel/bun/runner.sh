@@ -2,11 +2,15 @@
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
-deps_manifest=$2
+install=$2
 directory=$3
 shift 3
 junit=false
 check=
+case_checker=
+case_script=
+case_preload=
+caps=
 tmpdir_left_empty=false
 checkout=false
 git_index=
@@ -18,6 +22,13 @@ overlays=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --junit) junit=true ;;
+    --case-cap-checker)
+      [ "$#" -gt 3 ] || { echo "runner.sh: --case-cap-checker needs three runfiles" >&2; exit 2; }
+      case_checker=$TEST_SRCDIR/$2
+      if [ "$3" != - ]; then case_script=$TEST_SRCDIR/$3; fi
+      case_preload=$TEST_SRCDIR/$4
+      shift 3
+      ;;
     --check)
       [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --check needs a runfiles path" >&2; exit 2; }
       shift
@@ -66,6 +77,16 @@ if [ -n "$check" ] && [ "$junit" != true ]; then
   echo "runner.sh: --check reads the run's JUnit report, so it takes --junit" >&2
   exit 2
 fi
+if [ "$junit" = true ]; then
+  [[ -x "$case_checker" && -f "$case_preload" && -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||
+    { echo "runner.sh: Bun case-cap instrumentation runfiles or public label missing" >&2; exit 2; }
+  case ${LEGION_CASE_CAPS:-} in
+    default) caps=default ;;
+    ''|/*|../*|*/../*|*/..) echo "runner.sh: invalid case-cap fragment runfile" >&2; exit 2 ;;
+    *) caps=$TEST_SRCDIR/$LEGION_CASE_CAPS
+       [ -f "$caps" ] || { echo "runner.sh: missing case-cap fragment $caps" >&2; exit 2; } ;;
+  esac
+fi
 if [ "$git_index_ids" = true ] && [ -z "$git_index" ]; then
   echo "runner.sh: --git-index-ids says how --git-index indexes the copy, so it takes --git-index" >&2
   exit 2
@@ -79,13 +100,20 @@ checkout_root() {
 }
 
 if [ "$checkout" = true ]; then
-  [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
+  [ "$install" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   [ "${#overlays[@]}" = 0 ] || { echo "runner.sh: --checkout runs in the checkout, which --overlay would write into" >&2; exit 2; }
   ws=$(checkout_root)
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
   excludes=()
+  if [ "$junit" = true ]; then
+    for path in "$case_checker" "$case_script" "$case_preload" "${case_preload%/*}/case-timeout.sh" "$caps"; do
+      if [[ "$path" == "$TEST_SRCDIR/_main/"* ]]; then
+        excludes+=("--exclude=./${path#"$TEST_SRCDIR/_main/"}")
+      fi
+    done
+  fi
   runfile_only=()
   while IFS= read -r name; do runfile_only+=("$name"); done < <(compgen -A variable BUN_RUNNER_RUNFILE_ONLY_ || true)
   declare -A kind_of=()
@@ -148,27 +176,32 @@ if [ -n "$git_index" ]; then
     fi
 fi
 
-if [ "$deps_manifest" != - ]; then
-  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_manifest")")
-  mkdir -p "$ws/node_modules"
+if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
-    cp -al "$deps/node_modules/.bun" "$ws/node_modules/.bun" 2>/dev/null || {
-      rm -rf "$ws/node_modules/.bun"
-      cp -a "$deps/node_modules/.bun" "$ws/node_modules/.bun"
-    }
+    LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
   else
-    ln -s "$deps/node_modules/.bun" "$ws/node_modules/.bun"
+    store=$(readlink -e "$TEST_SRCDIR/${install%/*}/store/.root") || {
+      echo "runner.sh: no declared install outputs beside $install" >&2
+      exit 2
+    }
+    store=${store%/*}
+    mkdir -p "$ws/node_modules"
+    entries=()
+    for entry in "$store"/node_modules/* "$store"/node_modules/.[!.]*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      if [ "${entry##*/}" = .bun ]; then
+        ln -s "$entry" "$ws/node_modules/.bun"
+      else
+        entries+=("$entry")
+      fi
+    done
+    [ "${#entries[@]}" = 0 ] || cp -a -- "${entries[@]}" "$ws/node_modules/"
+    while IFS= read -r member; do
+      [ "$member" != node_modules ] || continue
+      mkdir -p "$ws/${member%/*}"
+      cp -a -- "$store/$member" "$ws/${member%/*}/"
+    done < "$TEST_SRCDIR/$install"
   fi
-  for entry in "$deps"/node_modules/* "$deps"/node_modules/.[!.]*; do
-    [ -e "$entry" ] || [ -L "$entry" ] || continue
-    [ "$(basename "$entry")" = .bun ] && continue
-    cp -a "$entry" "$ws/node_modules/"
-  done
-  while IFS= read -r workspace; do
-    [ -d "$deps/$workspace/node_modules" ] || continue
-    mkdir -p "$ws/$workspace"
-    cp -a "$deps/$workspace/node_modules" "$ws/$workspace/"
-  done < "$deps/workspaces.txt"
 fi
 
 export HOME="$TEST_TMPDIR/home"
@@ -195,15 +228,75 @@ if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
 
+capped_command() {
+  local script literal_bun blackhole
+  local -a launch=("$bun") words script_lines
+  [ "$1" = bun ] || { echo "runner.sh: expected bun test" >&2; return 2; }
+  case "${2:-}" in
+    test)
+      shift 2 ;;
+    run)
+      if [ ! -f "$case_script" ] || ! mapfile -t script_lines < "$case_script" ||
+        [ "${#script_lines[@]}" -ne 2 ] || [ "${script_lines[0]}" != "${3:-}" ]; then
+        printf 'runner.sh: missing declared command for package script %s\n' "${3:-}" >&2
+        return 2
+      fi
+      script=${script_lines[1]}
+      blackhole='bash e2e/__tests__/with-blackhole-network.sh '
+      if [[ "$script" == "$blackhole"* ]]; then
+        launch=(bash e2e/__tests__/with-blackhole-network.sh "$bun")
+        script=${script#"$blackhole"}
+      fi
+      literal_bun="^[[:blank:]]*bun[[:blank:]]+test([[:blank:]]+[^[:space:];&|<>()\`\\$'\"\\\\]+)*[[:blank:]]*$"
+      [[ "$script" =~ $literal_bun ]] ||
+        { printf 'runner.sh: package script %s is not one literal bun test command\n' "$3" >&2; return 2; }
+      shift 3
+      IFS=$' \t' read -r -a words <<< "$script"
+      set -- "${words[@]:2}" "$@"
+      ;;
+    *) echo "runner.sh: expected bun test or bun run <test script>" >&2; return 2 ;;
+  esac
+  local -a capped_args
+  bun_case_timeout_args "$@" || return "$?"
+  command=("${launch[@]}" test "${capped_args[@]}")
+}
+
+cd "$ws/$directory"
 command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
 if [ "$junit" = true ]; then
-  command+=(--reporter=junit "--reporter-outfile=$XML_OUTPUT_FILE")
+  report=$TEST_TMPDIR/bun-case-cap-report.xml
+  if [ -e "$report" ] || [ -L "$report" ]; then
+    echo "runner.sh: private Bun report path is not fresh" >&2
+    exit 2
+  fi
+  # shellcheck source=bazel/bun/case-timeout.sh
+  source "${case_preload%/*}/case-timeout.sh"
+  capped_command "$@" || exit $?
+  command+=(--preload "$case_preload" --reporter=junit "--reporter-outfile=$report")
+  export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
 fi
 
-cd "$ws/$directory"
+trap '' TERM INT HUP
 status=0
-"${command[@]}" || status=$?
+if [ "$junit" = true ]; then
+  XML_OUTPUT_FILE="$report" env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
+else
+  env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
+fi
+trap - TERM INT HUP
+if [ "$junit" = true ]; then
+  if [ "$status" -eq 0 ]; then
+    # Bun applies its command, preload and file defaults while the case runs. The
+    # checker applies the separate 60-second policy cap to the completed record.
+    "$case_checker" --runner bun --target "$LEGION_CASE_CAP_TARGET" --caps "$caps" \
+      --bun-directory "$directory" --records "$report" || status=$?
+  fi
+  if [ -f "$report" ] && ! mv -fT -- "$report" "$XML_OUTPUT_FILE"; then
+    echo "runner.sh: could not retain Bun's report at $XML_OUTPUT_FILE" >&2
+    [ "$status" -ne 0 ] || status=2
+  fi
+fi
 
 if [ "$status" -eq 0 ] && [ -n "$check" ]; then
   "$check" "$XML_OUTPUT_FILE" || status=$?
