@@ -310,7 +310,6 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 
 const checkStateIssueBasisOwed = `basis_owed is not null or verification_serial <> serial`
 
-// Older builds can consume ordinary marks, so repair finds unstamped sets and per-issue stamps independently.
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
 		select issue_key from (
@@ -1035,8 +1034,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 	}
 	if len(events) > 0 || stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil {
-		// A review or gate change may have committed after compute started.
-		// Clear the stamp only if it is still the one the computation saw.
 		if _, err := tx.Exec(ctx, `
 			insert into check_state_serials as held (issue_key, serial, verification_serial) values ($1, $2, $2)
 			on conflict (issue_key) do update set serial = excluded.serial,
