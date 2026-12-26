@@ -48,7 +48,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
 
-- Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) to run named Go tests on the build cluster.
+- Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
 
 ## Researcher requests in `INFRA`
 
