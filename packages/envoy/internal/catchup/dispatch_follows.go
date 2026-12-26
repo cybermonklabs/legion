@@ -286,12 +286,18 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 		if h.value == nil {
 			return h, false, nil
 		}
-		epoch, err := s.currentHeadEpoch(ctx, conn)
-		if err != nil {
-			return head{}, false, err
+		h.decodedValue = h.value
+		var opening evidenceOpening
+		opening.read(ctx, conn)
+		if opening.failure != nil {
+			return head{}, false, opening.failure
 		}
+		if opening.epochErr != nil {
+			return head{}, false, opening.epochErr
+		}
+		epoch := opening.epoch
 		_, subject, _ := headSubjects(sid, cid)
-		landed, _, err := s.headLanded(ctx, conn, h, subject, epoch)
+		landed, proof, err := s.headLanded(ctx, conn, h, subject, epoch)
 		if err != nil {
 			return head{}, false, err
 		}
@@ -312,7 +318,8 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 			}
 			return head{}, false, err
 		}
-		c, stale, err := s.classifyHead(ctx, conn, h, s.now(), "")
+		opening.landed = &proof
+		c, stale, err := s.classifyHeadWithOpening(ctx, conn, h, s.now(), "", &opening)
 		if err != nil {
 			return head{}, false, err
 		}

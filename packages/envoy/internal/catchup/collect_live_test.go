@@ -1241,10 +1241,11 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 	}
 	var workers sync.WaitGroup
 	for sessionClients := range slices.Chunk(clients, contextsPerSession) {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for _, c := range sessionClients {
+		var registrations sync.Mutex
+		for _, c := range sessionClients {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
 				parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
 				if err != nil {
 					t.Error(err)
@@ -1262,20 +1263,25 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 						{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]},
 					}})
 					manifest := native.ContextManifest{Change: change, Kind: native.ContextChangeRegistration, Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}}, Parts: 1}
-					raw := collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
-					for range unavailableRetries {
-						if refusal, err := native.DecodeContextRefusal(raw); err != nil || refusal.Refused != native.ContextRefusalUnavailable {
-							break
+					raw := func() []byte {
+						registrations.Lock()
+						defer registrations.Unlock()
+						raw := collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
+						for range unavailableRetries {
+							if refusal, err := native.DecodeContextRefusal(raw); err != nil || refusal.Refused != native.ContextRefusalUnavailable {
+								break
+							}
+							raw = collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
 						}
-						raw = collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
-					}
+						return raw
+					}()
 					if result, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](raw); err != nil || result.Commit.Change != change {
 						t.Errorf("staged registration %s = %q, %v", change, raw, err)
 						return
 					}
 				}
-			}
-		}()
+			}()
+		}
 	}
 	workers.Wait()
 	if t.Failed() {

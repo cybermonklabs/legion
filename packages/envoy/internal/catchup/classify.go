@@ -135,10 +135,11 @@ func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid strin
 	}
 }
 
-// classifyHead reads the classification evidence of h, the head its caller read at the service's
-// clock at, and classifies it as classify does. stale reports a value a later one replaced during
-// the landing wait: the caller reads the head again.
 func (s *Service) classifyHead(ctx context.Context, conn *bus.Client, h head, at time.Time, path landingPath) (classification, bool, error) {
+	return s.classifyHeadWithOpening(ctx, conn, h, at, path, nil)
+}
+
+func (s *Service) classifyHeadWithOpening(ctx context.Context, conn *bus.Client, h head, at time.Time, path landingPath, opening *evidenceOpening) (classification, bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return classification{}, false, err
@@ -147,7 +148,7 @@ func (s *Service) classifyHead(ctx context.Context, conn *bus.Client, h head, at
 	if h.value != nil {
 		reg = &h.value.Registration
 	}
-	read := s.resolutionEvidence(ctx, conn, h, reg, subject, path, func(ev contextstate.Evidence, records contextstate.Records) {
+	read := s.resolutionEvidenceWithOpening(ctx, conn, h, reg, subject, path, opening, func(ev contextstate.Evidence, records contextstate.Records) {
 		Classify(ClassInput{Creation: h.creation, Evidence: ev, Records: records})
 	})
 	if ctx.Err() != nil {
@@ -263,44 +264,58 @@ type evidenceRead struct {
 	failure error
 }
 
-// resolutionEvidence reads h's evidence for resolving reg, nil where the caller resolves none,
-// then the head key and both streams' identities again, so a restore or write between the reads
-// makes the evidence inconsistent. Both streams' state is read once, and the landing and every
-// record read take the source's epoch and API prefix from it. reach is the caller's decision, run
-// on the evidence as the reads again will find it unchanged, so each demanded head record and
-// first-record time is read before the reads again and only once. The source's first current
-// record is read only where the fifth row's fourth way can decide, before the landing wait, so a
-// sync over a source that holds no record decides the next read and not this one. A classification
-// waits for the value's landing, counted under wait, the tail check's by reads alone
-// (landedByReads), and reads the generation key before the reads again; a resolve, whose wait is
-// "", proves landing by reads alone. The service's clock is read once the demanded reads end.
+type evidenceOpening struct {
+	bucket        bus.StreamStatus
+	notifications bus.StreamStatus
+	history       listenerwire.RecoveryChain
+	historyErr    error
+	epoch         headEpoch
+	epochErr      error
+	landed        *landing
+	failure       error
+}
+
+func (o *evidenceOpening) read(ctx context.Context, conn *bus.Client) {
+	if o.bucket, o.failure = conn.StreamStatus(ctx, contextRecordsStream, ""); o.failure != nil {
+		return
+	}
+	if o.notifications, o.failure = conn.StreamStatus(ctx, bus.Stream, ""); o.failure != nil {
+		return
+	}
+	o.history, o.historyErr = listenerwire.DecodeRecoveryChain(bus.Stream, o.notifications.ID, o.notifications.Metadata)
+	o.epoch, o.epochErr = headEpochOf(o.bucket, o.notifications)
+}
+
 func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h head, reg *listenerwire.CatchupHeadRegistration, subject string, wait landingPath, reach func(contextstate.Evidence, contextstate.Records)) (read evidenceRead) {
+	return s.resolutionEvidenceWithOpening(ctx, conn, h, reg, subject, wait, nil, reach)
+}
+
+func (s *Service) resolutionEvidenceWithOpening(ctx context.Context, conn *bus.Client, h head, reg *listenerwire.CatchupHeadRegistration, subject string, wait landingPath, opening *evidenceOpening, reach func(contextstate.Evidence, contextstate.Records)) (read evidenceRead) {
 	read.ev = contextstate.Evidence{Head: h.value, HeadRevision: h.revision, SkewMs: uint64(s.clockSkew.Milliseconds())}
 	read.records = contextstate.RecordsOf(contextstate.Evidence{})
 	failed := func(err error) evidenceRead {
 		read.failure = err
 		return read
 	}
-	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
-	if err != nil {
-		return failed(err)
+	if opening == nil {
+		var fresh evidenceOpening
+		fresh.read(ctx, conn)
+		opening = &fresh
 	}
-	read.ev.Generation = bucket.ID
-	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
-	if err != nil {
-		return failed(err)
+	read.ev.Generation = opening.bucket.ID
+	if opening.failure != nil {
+		return failed(opening.failure)
 	}
-	read.ev.History.Identity, read.ev.FirstSeq = notifications.ID, notifications.FirstSequence
-	if read.history, err = listenerwire.DecodeRecoveryChain(bus.Stream, notifications.ID, notifications.Metadata); err != nil {
+	read.ev.History.Identity, read.ev.FirstSeq = opening.notifications.ID, opening.notifications.FirstSequence
+	read.history = opening.history
+	if opening.historyErr != nil {
 		return read
 	}
 	read.ev.History, read.ev.HistoryRead = resolutionHistory(read.history), true
-	epoch, epochErr := headEpochOf(bucket, notifications)
+	epoch, epochErr := opening.epoch, opening.epochErr
 	read.epoch = epoch
+	var err error
 	if h.revision == 0 || h.marker {
-		// A key with no value has nothing to land, so it needs the epoch only for a record that a
-		// decision reads: after a restore of the bucket the epoch is unreadable until the source
-		// attaches the restore's, and a missing head classifies meanwhile.
 		read.ev.Landed = true
 	} else {
 		if epochErr != nil {
@@ -325,6 +340,8 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 				return failed(err)
 			}
 			read.ev.Landed = err == nil
+		} else if opening.landed != nil {
+			read.ev.Landed, read.landed = true, *opening.landed
 		} else if read.ev.Landed, read.landed, err = s.headLanded(ctx, conn, h, subject, epoch); err != nil {
 			return failed(err)
 		}
@@ -345,16 +362,18 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 			return failed(err)
 		}
 	}
-	if notifications, err = conn.StreamStatus(ctx, bus.Stream, ""); err != nil {
+	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
 		return failed(err)
 	}
 	read.ev.Again.Notifications = notifications.ID
-	again, err := s.readHead(ctx, conn, h.sid, h.cid)
+	again, err := s.readHeadAgain(ctx, conn, h)
 	if err != nil {
 		return failed(err)
 	}
 	read.ev.Again.HeadRevision = again.revision
-	if bucket, err = conn.StreamStatus(ctx, contextRecordsStream, ""); err != nil {
+	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
 		return failed(err)
 	}
 	read.ev.Again.Generation = bucket.ID
@@ -627,7 +646,7 @@ func (s *Service) headLanded(ctx context.Context, conn *bus.Client, h head, subj
 	if h.revision == 0 || h.marker {
 		return true, landing{}, nil
 	}
-	last, held, err := s.lastRecord(ctx, conn, subject, epoch.apiPrefix)
+	last, held, err := s.lastRecordAgain(ctx, conn, subject, epoch.apiPrefix, h)
 	if err != nil {
 		return false, landing{}, err
 	}
