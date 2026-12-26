@@ -597,8 +597,8 @@ func TestTheSessionsReadRefusesASessionItDidNotAskFor(t *testing.T) {
 	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRefilling) || sessions != nil {
 		t.Fatalf("the sessions read of a listener that ignores ids = %+v, %v, want no session and ErrUnavailable", sessions, err)
 	}
-	if !strings.Contains(err.Error(), "unasked") {
-		t.Errorf("the refusal %q names no session it did not ask for", err)
+	if strings.Contains(err.Error(), "unasked") {
+		t.Errorf("the refusal %q exposes a session the read did not ask for", err)
 	}
 	fields := map[string]any{"route": "GET /v1/sessions", "session": "unasked", "asked": float64(2)}
 	if n, all := logLines(&logs, "ERROR", unaskedSessionLine, fields), strings.Count(logs.String(), `"level":"ERROR"`); n != 1 || all != 1 {
