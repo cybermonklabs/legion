@@ -6,9 +6,15 @@ The operator supplies the actual main-built Dispatch, listener and merge-window 
 Keep the authorization and the image-build and deployment records with the results.
 Restore and read back the scratch rules even if a check fails.
 
+The trusted runner sets `GITHUB_PROBE_DISPOSABLE_REPO` to the authorized `owner/name` and `GITHUB_PROBE_PRODUCTION_REPOS` to a nonempty JSON array of every production `owner/name` it must exclude.
+The probe requires both values even in fixture mode, where the runner uses neutral repository names.
+It checks the exclusion list without regard to case and checks the candidate's repository identity.
+
 ```
 probe=packages/envoy/testdata/merge-verdict/github-probe.sh
-bash "$probe" --repo OWNER/DISPOSABLE --profile legion --candidate candidate.json --record evidence-dir
+export GITHUB_PROBE_DISPOSABLE_REPO=example-org/disposable
+export GITHUB_PROBE_PRODUCTION_REPOS='["example-org/production"]'
+bash "$probe" --repo "$GITHUB_PROBE_DISPOSABLE_REPO" --profile legion --candidate candidate.json --record evidence-dir
 ```
 
 `--profile` selects the rules that the judge reads, and judging requires it:
@@ -44,7 +50,7 @@ For a successful bot or stack merge, save the candidate's protected request and 
 
 Use a fresh capture label for each phase.
 With the operator's read token selected for `gh` and the candidate token in `GITHUB_PROBE_DISPATCH_TOKEN`, add `--capture LABEL --pull NUMBER --route bot` or `--route native` to the command above.
-For a direct control, add `--attempt merge` or `--attempt enqueue` after selecting the intended GitHub credential and setting `GITHUB_PROBE_ACTOR` to its login and `GITHUB_PROBE_DISPOSABLE_REPO` to the approved repository name.
+For a direct control, add `--attempt merge` or `--attempt enqueue` after selecting the intended GitHub credential and setting `GITHUB_PROBE_ACTOR` to its login.
 Put the separate rules-reader credential in `GITHUB_PROBE_RULES_TOKEN`.
 It must be allowed to read classic protection and the applicable rule sets, including their bypass actors.
 The probe uses that credential only for rule and protection reads, including immediately before and after a direct operation.

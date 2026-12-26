@@ -64,6 +64,9 @@ TOKEN_FILES = {
 }
 SUBSTITUTION = re.compile(r"\$\{(profile|env)\.([^{}]+)\}")
 SHA = re.compile(r"[0-9a-fA-F]{40}")
+DNS_LABEL = r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"
+ANNOTATION_PREFIX = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*")
+ANNOTATION_NAME = re.compile(r"[a-z0-9](?:[-a-z0-9_.]{0,61}[a-z0-9])?")
 _CLUSTER_NAME_URL = "http://metadata.google.internal/computeMetadata/v1/instance/attributes/cluster-name"
 
 
@@ -124,6 +127,13 @@ def load_profile(path):
 
 def _validate_profile(profile):
     _check_profile(profile, _json(HERE / "copy_run_profile.schema.json"), "profile")
+    key = profile["placement_annotation_key"]
+    prefix, slash, name = key.rpartition("/")
+    if not ANNOTATION_NAME.fullmatch(name) or (
+            slash and (len(prefix) > 253 or not ANNOTATION_PREFIX.fullmatch(prefix))):
+        raise Refused("profile.placement_annotation_key: expected a lowercase ASCII Kubernetes annotation key")
+    if key == profile["session_title_annotation"]:
+        raise Refused("profile.placement_annotation_key: must differ from profile.session_title_annotation")
     token_path = PurePosixPath(profile["azure"]["token_path"])
     if not token_path.name or ".." in token_path.parts or token_path.parent == PurePosixPath("/"):
         raise Refused("profile.azure.token_path: expected a file under a token directory")
@@ -643,7 +653,8 @@ def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, 
         "activeDeadlineSeconds": deadline, "backoffLimit": 0, "podReplacementPolicy": "Failed",
         "ttlSecondsAfterFinished": 3600,
         "template": {"metadata": {
-            "labels": pod_labels, "annotations": annotations | {"theorem.dev/cluster": profile["cluster"]},
+            "labels": pod_labels,
+            "annotations": annotations | {profile["placement_annotation_key"]: profile["cluster"]},
         }, "spec": {
             "restartPolicy": "Never", "serviceAccountName": account, "automountServiceAccountToken": False,
             "enableServiceLinks": False,

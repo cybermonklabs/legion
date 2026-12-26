@@ -803,7 +803,8 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 		},
 		Virtual: &config.VirtualConfig{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: config.VirtualListingLazy, GitCache: "https://git-cache.example/mirror"},
 	}
-	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	const label = "example.org/metadata"
+	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(map[string]string{sandbox.MetadataDenialLabelVariable: label}), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
@@ -816,7 +817,7 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
 			},
 		},
-		Virtual: &sandbox.Virtual{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: resource.MustParse("128Gi"), LazyListing: true, GitCache: "https://git-cache.example/mirror"},
+		Virtual: &sandbox.Virtual{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: resource.MustParse("128Gi"), LazyListing: true, GitCache: "https://git-cache.example/mirror", MetadataDenialLabel: label},
 	}
 	if !reflect.DeepEqual(opts.Sandbox, want) {
 		t.Errorf("Options.Sandbox = %+v, want %+v", opts.Sandbox, want)

@@ -82,14 +82,16 @@ EOF
     grep -qF 'gave a helm that answers v0.0.0, and HELM pins' "$repo/render.log" ||
     fail_render 'render did not diagnose the wrong fetched Helm'
   rm -- "$RENDER_FETCH_LOG"
+  sed -E 's|^( +)[-A-Za-z0-9_./]+(: __OMP_SESSION__)$|\1loadtest-billing-label\2|' \
+    "$here/manifests/nats.yaml" >"$repo/expected.yaml"
   render >"$repo/render.log" 2>&1 || fail_render 'render using fetched Helm failed'
-  [[ $(<"$RENDER_FETCH_LOG") == helm ]] && cmp -s "$here/manifests/nats.yaml" "$out" ||
+  [[ $(<"$RENDER_FETCH_LOG") == helm ]] && cmp -s "$repo/expected.yaml" "$out" ||
     fail_render 'fetched Helm did not reproduce the NATS manifest'
 
   rm -- "$RENDER_FETCH_LOG" "$out"
   ln -s "$helm" "$tools/helm"
   render >"$repo/render.log" 2>&1 || fail_render 'render using Helm on PATH failed'
-  [[ ! -e $RENDER_FETCH_LOG ]] && cmp -s "$here/manifests/nats.yaml" "$out" ||
+  [[ ! -e $RENDER_FETCH_LOG ]] && cmp -s "$repo/expected.yaml" "$out" ||
     fail_render 'Helm on PATH fetched a tool or did not reproduce the NATS manifest'
   printf 'PASS: the vendored NATS chart renders offline, and a changed chart or wrong Helm is refused\n'
 )
@@ -1150,11 +1152,13 @@ logged_steps() {
 
 up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37
+readonly billing_label_key=accounting.example/session
+unset LOADTEST_BILLING_LABEL_KEY OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 
 pod_sessions() {
-  awk '
+  awk -v billing_key="\"$billing_label_key\"" '
     function flush() {
-      if (kind == "Deployment" || kind == "StatefulSet" || kind == "Pod") print kind "/" name, (value == "" ? "-" : value)
+      if (kind == "Deployment" || kind == "StatefulSet" || kind == "Job" || kind == "Pod") print kind "/" name, (value == "" ? "-" : value)
       kind = name = value = ""
       n = 0
       block = -1
@@ -1185,7 +1189,7 @@ pod_sessions() {
       for (i = 2; i <= n; i++) path = path "/" key[i]
       if (path == "kind") kind = v
       else if (path == "metadata/name") name = v
-      else if (path == (kind == "Pod" ? "" : "spec/template/") "metadata/labels/theorem.dev/omp-session") value = v
+      else if (path == (kind == "Pod" ? "" : "spec/template/") "metadata/labels/" billing_key) value = v
       if (v ~ /^[|>][-+0-9]*$/) block = indent
     }
     END { flush() }'
@@ -1353,8 +1357,11 @@ ln -s -- ../jq-stand-in "$bin/jq"
 hash -r
 
 reset_fake
-FAKE_UNPUBLISHED_COMMIT="$commit_ok" run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+OMP_SESSION_ID=$session_id FAKE_UNPUBLISHED_COMMIT="$commit_ok" run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up exited $RC"
+applied=$(cat "$fake/applied.yaml" "$fake/created.yaml") || fail "up produced no manifests to check for billing"
+! grep -qF -- ": \"$session_id\"" <<<"$applied" ||
+  fail "up attributed spend when LOADTEST_BILLING_LABEL_KEY was unset"
 candidate_digest=$(printf '%s' "https://ghcr.io/v2/cybermonklabs/legion/envoy/manifests/test-$commit_ok" | sha256sum | cut -c1-64)
 grep -qF -- "ghcr.io/cybermonklabs/legion/envoy@sha256:$candidate_digest" "$fake/applied.yaml" ||
   fail "up did not use the branch candidate's digest when the production tag was absent"
@@ -1524,6 +1531,31 @@ pass "replay and replay-checksum read the copy's credentials from files the runn
 run_cluster collect --namespace "$ns" --upload-issue TEST-1
 ((RC == 0)) || fail "collect exited $RC"
 ! grep -qF -- "$pg_password" "$run_dir/STORED-ORDER.md" || fail "STORED-ORDER.md holds the Postgres password"
+
+jq -e --arg session "$session_id" 'has("billing_label_key") and .billing_label_key == null and .session == $session' \
+  "$run_dir/state.json" >/dev/null || fail "up did not record that billing was off"
+(umask 077 && jq 'del(.billing_label_key)' "$run_dir/state.json" >"$tmp/legacy-state.json") &&
+  mv -- "$tmp/legacy-state.json" "$run_dir/state.json"
+mark=$(wc -l <"$fake/kubectl.log")
+for billing in omitted empty; do
+  if [[ $billing == omitted ]]; then
+    run_cluster db-size --namespace "$ns" 16 60Gi
+  else
+    LOADTEST_BILLING_LABEL_KEY= run_cluster db-size --namespace "$ns" 16 60Gi
+  fi
+  [[ $RC == 1 ]] && grep -qF 'already attributes spend and requires LOADTEST_BILLING_LABEL_KEY' "$tmp/out" ||
+    fail "db-size did not refuse a legacy attributed run with an $billing key"
+done
+awk -v start="$mark" 'NR > start && $3 ~ /^(scale|apply)$/ { changed = 1 } END { exit changed }' "$fake/kubectl.log" ||
+  fail "db-size changed the copy while refusing to drop legacy attribution"
+mark=$(wc -l <"$fake/applied.yaml")
+LOADTEST_BILLING_LABEL_KEY=$billing_label_key OMP_SESSION_ID=other-session run_cluster db-size --namespace "$ns" 16 60Gi
+((RC == 0)) || fail "db-size could not use the deployment key for a legacy run"
+applied=$(sed -n "$((mark + 1)),\$p" "$fake/applied.yaml")
+[ "$(pod_sessions <<<"$applied")" = "StatefulSet/postgres \"$session_id\"" ] ||
+  fail "db-size did not keep the legacy run's originating session"
+pass "db-size requires a deployment key for an older attributed run and reuses its originating session"
+
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC"
 }
@@ -1675,10 +1707,17 @@ no_drive_secrets() { ! compgen -G "$fake/drive/work/secrets/drive.*" >/dev/null;
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-open-docs
-OMP_SESSION_ID=$session_id run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory 21Gi
+LOADTEST_BILLING_LABEL_KEY=$billing_label_key OMP_SESSION_ID=$session_id DISPATCH_SESSION_ID=other-session \
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory 21Gi --attribute-spend
 ((RC == 0)) || fail "up --dispatch-memory 21Gi exited $RC"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
+applied=$(cat "$fake/applied.yaml" "$fake/created.yaml") || fail "up produced no manifests to check for billing"
+[ "$(pod_sessions <<<"$applied" | LC_ALL=C sort)" = "$(pods_with "\"$session_id\"")" ] ||
+  fail "up did not label each pod template and the bare runner with the selected session"
+jq -e --arg key "$billing_label_key" --arg session "$session_id" \
+  '.billing_label_key == $key and .session == $session' "$run_dir/state.json" >/dev/null ||
+  fail "up did not record the billing key and originating session"
 
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -1694,7 +1733,7 @@ run_dir=$LOADTEST_CLUSTER_ROOT/$run
     grep -qxF -- "$want" <<<"$job" || fail "drive.yaml renders no line '$want': $job"
   done
   for want in 'app.kubernetes.io/part-of: dispatch-loadtest' "dispatch-loadtest/run: $run" 'dispatch-loadtest/role: drive' \
-    "theorem.dev/omp-session: \"$session_id\""; do
+    "\"$billing_label_key\": \"$session_id\""; do
     [ "$(grep -cF -- "$want" <<<"$job")" = 2 ] || fail "drive.yaml does not label both the Job and its pod with '$want': $job"
   done
   { [ "$(grep -cxF '              cpu: "4"' <<<"$job")" = 2 ] && [ "$(grep -cxF '              memory: 8Gi' <<<"$job")" = 2 ] &&
@@ -1713,9 +1752,23 @@ run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC"
 dispatch_token=$(jq -r .secrets.dispatch_token "$run_dir/state.json")
 
+cp -- "$run_dir/state.json" "$tmp/attributed-state.json"
+(umask 077 && jq 'del(.billing_label_key)' "$run_dir/state.json" >"$tmp/legacy-drive-state.json") &&
+  mv -- "$tmp/legacy-drive-state.json" "$run_dir/state.json"
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster open-docs --namespace "$ns" od-missing-key --multiple 2
+[[ $RC == 1 ]] && grep -qF 'already attributes spend and requires LOADTEST_BILLING_LABEL_KEY' "$tmp/out" ||
+  fail "open-docs did not require a deployment key for the legacy run"
+awk -v start="$mark" 'NR > start && $3 ~ /^(apply|create|delete|scale)$/ { changed = 1 } END { exit changed }' "$fake/kubectl.log" ||
+  fail "open-docs changed the copy before refusing to drop legacy attribution"
+[ ! -e "$run_dir/steps/od-missing-key" ] || fail "open-docs started the step before validating billing"
+mv -- "$tmp/attributed-state.json" "$run_dir/state.json"
+pass "open-docs refuses a missing legacy billing key before resetting the copy"
+
 mark=$(wc -l <"$fake/kubectl.log")
 odir=$run_dir/steps/od-pass
-FAKE_DRIVE_SAMPLED=$odir/drive-cgroup.jsonl run_cluster open-docs --namespace "$ns" od-pass --multiple 2 --warmup 1m --duration 2m --updates-per-minute 0.5
+OMP_SESSION_ID=other-session LOADTEST_BILLING_LABEL_KEY=other.example/session FAKE_DRIVE_SAMPLED=$odir/drive-cgroup.jsonl \
+  run_cluster open-docs --namespace "$ns" od-pass --multiple 2 --warmup 1m --duration 2m --updates-per-minute 0.5
 ((RC == 0)) || fail "open-docs od-pass exited $RC"
 [ ! -e "$odir/step-failed.json" ] || fail "a drive that ended on its own left a step failure: $(cat "$odir/step-failed.json")"
 job=$(job_doc)
@@ -1723,9 +1776,11 @@ for want in 'kind: Job' '  activeDeadlineSeconds: 1980' '          command: [sle
   grep -qxF -- "$want" <<<"$job" || fail "open-docs created no Job of the drive's deadline (1m + 2m + 30 min) with '$want': $job"
 done
 for want in 'app.kubernetes.io/part-of: dispatch-loadtest' "dispatch-loadtest/run: $run" 'dispatch-loadtest/role: drive' \
-  "theorem.dev/omp-session: \"$session_id\""; do
+  "\"$billing_label_key\": \"$session_id\""; do
   [ "$(grep -cF -- "$want" <<<"$job")" = 2 ] || fail "the drive's Job and its pod do not both carry '$want': $job"
 done
+[ "$(pod_sessions <<<"$job")" = "Job/drive \"$session_id\"" ] ||
+  fail "open-docs did not label the drive's pod with the originating session"
 create_line=$(job_at create) delete_line=$(job_at delete)
 ((mark < create_line && create_line < delete_line)) || fail "open-docs did not create the drive's Job and then delete it (kubectl.log lines $create_line, $delete_line)"
 grep -qxF -- "-n $ns cp $run_dir/loadgen drive-x7k2p:/work/loadgen -c drive" "$fake/kubectl.log" ||
@@ -1790,68 +1845,70 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   values+=(PG_VOLUME=100Gi DISPATCH_MEMORY=32Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})")
-  manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch.yaml runner.yaml)
-  values+=("OMP_SESSION=$session_id")
-  for m in "${manifests[@]}"; do
-    out=$(render_manifest "$MANIFESTS/$m" "${values[@]}") || fail "$m did not render"
-    ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$out" || fail "$m keeps a placeholder once rendered"
-    if grep -E '^[[:space:]]*image:' <<<"$out" | grep -vqE '@sha256:[0-9a-f]{64}$'; then
-      fail "$m names an image not by digest"
-    fi
-  done
-  grep -q 'shared_buffers=20480MB' <(render_manifest "$MANIFESTS/postgres.yaml" "${values[@]}") ||
+  manifests=("$MANIFESTS"/*.yaml "$MANIFESTS"/*.yaml.tmpl)
+  values+=(DRIVE_DEADLINE=5400)
+  attributed=("${values[@]}" "BILLING_LABEL_KEY=$billing_label_key" "OMP_SESSION=$session_id")
+  grep -q 'shared_buffers=20480MB' <(render_manifest "$MANIFESTS/postgres.yaml" "${attributed[@]}") ||
     fail "postgres.yaml does not carry db-custom-16-61440's shared_buffers"
   render_all() {
     local m
     for m in "${manifests[@]}"; do
-      render_manifest "$MANIFESTS/$m" "$@" && printf -- '---\n'
+      render_manifest "$m" "$@" || return 1
+      printf -- '---\n'
     done
   }
-  rendered=$(render_all "${values[@]}") || fail "the manifests did not render with a session"
-  [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$(pods_with "\"$session_id\"")" ] ||
-    fail "the pods the manifests make do not each carry the session in double quotes: $(pod_sessions <<<"$rendered")"
-  [ "$(grep -c 'theorem.dev/omp-session' <<<"$rendered")" = 7 ] ||
-    fail "the session label is on an object that is no pod: $(grep -n 'theorem.dev/omp-session' <<<"$rendered")"
-  nosession=()
-  for kv in "${values[@]}"; do
-    [[ $kv == OMP_SESSION=* ]] || nosession+=("$kv")
+  rendered=$(render_all "${attributed[@]}") || fail "the manifests did not render with a billing key and session"
+  ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$rendered" || fail "a manifest keeps a placeholder once rendered"
+  if grep -E '^[[:space:]]*image:' <<<"$rendered" | grep -vqE '@sha256:[0-9a-f]{64}$'; then
+    fail "a manifest names an image not by digest"
+  fi
+  expected=$(printf '%s\n' "$(pods_with "\"$session_id\"")" "Job/drive \"$session_id\"" | LC_ALL=C sort)
+  [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$expected" ] ||
+    fail "the pod templates do not all carry the billing label: $(pod_sessions <<<"$rendered")"
+  [ "$(grep -cF -- ": \"$session_id\"" <<<"$rendered")" = 9 ] ||
+    fail "billing label count differs from eight pods plus the drive Job"
+  expected=$(printf '%s\n' "$(pods_with -)" 'Job/drive -' | LC_ALL=C sort)
+  for billing in omitted empty; do
+    input=("${values[@]}" "OMP_SESSION=$session_id")
+    if [[ $billing == empty ]]; then input+=(BILLING_LABEL_KEY=); fi
+    rendered=$(render_all "${input[@]}") || fail "the manifests did not render with an $billing billing key"
+    [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$expected" ] &&
+      ! grep -qF -- ": \"$session_id\"" <<<"$rendered" ||
+      fail "a manifest got a billing label with an $billing key"
   done
-  rendered=$(render_all "${nosession[@]}" OMP_SESSION=) || fail "the manifests did not render with an empty session"
-  [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$(pods_with -)" ] && ! grep -q 'theorem.dev/omp-session' <<<"$rendered" ||
-    fail "a manifest rendered with an empty session still holds the session label: $(grep -n 'theorem.dev/omp-session' <<<"$rendered")"
-  grep -qxF '    theorem.dev/omp-session: "123"' <(render_manifest "$MANIFESTS/runner.yaml" "${nosession[@]}" OMP_SESSION=123) ||
-    fail "runner.yaml does not write a session of digits in double quotes"
-  (render_manifest "$MANIFESTS/runner.yaml" "${nosession[@]}" "OMP_SESSION=$(printf 'a%.0s' {1..63})") >/dev/null 2>&1 ||
+  grep -qxF '    "123": "123"' <(render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" BILLING_LABEL_KEY=123 OMP_SESSION=123) ||
+    fail "runner.yaml does not write a billing key or value of digits in double quotes"
+  (render_manifest "$MANIFESTS/runner.yaml" "${attributed[@]}" "OMP_SESSION=$(printf 'a%.0s' {1..63})") >/dev/null 2>&1 ||
     fail "render refused a session of 63 characters, the most a label value holds"
   for bad in not/a-label -leading-dash "$(printf 'a%.0s' {1..64})"; do
-    refusal=$( (render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" "OMP_SESSION=$bad") 2>&1) &&
+    refusal=$( (render_manifest "$MANIFESTS/runner.yaml" "${attributed[@]}" "OMP_SESSION=$bad") 2>&1) &&
       fail "render accepted the session '$bad', which is no label value"
     [[ $refusal == *"OMP_SESSION value '$bad' is not a valid label_value"* ]] ||
       fail "render's refusal of the session '$bad' does not name it: $refusal"
   done
-  if (render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim) 2>/dev/null; then
+  if (render_manifest "$MANIFESTS/runner.yaml" "${attributed[@]}" RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim) 2>/dev/null; then
     fail "render accepted an image given by tag"
   fi
   if (render_manifest "$MANIFESTS/runner.yaml" NAMESPACE=loadtest) 2>/dev/null; then
     fail "render accepted a manifest with placeholders left"
   fi
-  if (render_manifest "$MANIFESTS/listener.yaml" "${values[@]}" \
+  if (render_manifest "$MANIFESTS/listener.yaml" "${attributed[@]}" \
     OIDC_ISSUER=https://container.googleapis.com/v1/projects/example-project/locations/us-west1/clusters/example) 2>/dev/null; then
     fail "render accepted a listener issuer outside the namespace"
   fi
-  refusal=$( (render_manifest "$MANIFESTS/listener.yaml" "${values[@]}" OIDC_ISSUER=http://oidc-issuer.kube-system.svc:8080) 2>&1) &&
+  refusal=$( (render_manifest "$MANIFESTS/listener.yaml" "${attributed[@]}" OIDC_ISSUER=http://oidc-issuer.kube-system.svc:8080) 2>&1) &&
     fail "render accepted another namespace's issuer, http://oidc-issuer.kube-system.svc:8080"
   [[ $refusal == *"OIDC_ISSUER value 'http://oidc-issuer.kube-system.svc:8080' is not a valid issuer"* ]] ||
     fail "render's refusal of another namespace's issuer does not name it: $refusal"
-  if (render_manifest "$MANIFESTS/oidc-issuer.yaml" "${values[@]}" "OIDC_KEY_X=x'y") 2>/dev/null; then
+  if (render_manifest "$MANIFESTS/oidc-issuer.yaml" "${attributed[@]}" "OIDC_KEY_X=x'y") 2>/dev/null; then
     fail "render accepted a key coordinate that is not 43 base64url characters"
   fi
-  refusal=$( (render_manifest "$MANIFESTS/secrets.yaml.tmpl" "${values[@]}" 'ACCOUNT_JWT=a.b.c|x') 2>&1) &&
+  refusal=$( (render_manifest "$MANIFESTS/secrets.yaml.tmpl" "${attributed[@]}" 'ACCOUNT_JWT=a.b.c|x') 2>&1) &&
     fail "render accepted an account token that is not three base64url segments"
   [[ $refusal == *"ACCOUNT_JWT value '<redacted>' is not a valid jwt"* && $refusal != *'a.b.c|x'* ]] ||
     fail "render's refusal of an account token does not name it redacted: $refusal"
 )
-pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does"
+pass "every manifest renders with pinned images and no leftover placeholders, the pod templates get the configured billing label, and omitting or emptying the key leaves no billing label"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-badsession
@@ -1863,6 +1920,35 @@ for bad in not/a-label -leading-dash "$(printf 'a%.0s' {1..64})"; do
   checker_refused "OMP_SESSION_ID '$bad'"
 done
 pass "up refuses a session that is no Kubernetes label value, naming its variable, before anything is created or built"
+
+for billing in omitted empty; do
+  reset_fake
+  if [[ $billing == omitted ]]; then
+    unset LOADTEST_BILLING_LABEL_KEY
+  else
+    export LOADTEST_BILLING_LABEL_KEY=
+  fi
+  OMP_SESSION_ID=$session_id run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --attribute-spend
+  [[ $RC == 1 ]] && grep -qF -- '--attribute-spend requires a nonempty LOADTEST_BILLING_LABEL_KEY' "$tmp/out" ||
+    fail "up did not refuse required attribution with an $billing key"
+  checker_refused "required attribution with an $billing key"
+done
+unset LOADTEST_BILLING_LABEL_KEY
+for bad in 'Bad.example/session' 'accounting..example/session' 'accounting.example/two/slashes' \
+  'accounting.example/-starts-with-punctuation' "accounting.example/$(printf 'a%.0s' {1..64})" \
+  'dispatch-loadtest/run' 'app.kubernetes.io/part-of' 'helm.sh/chart'; do
+  reset_fake
+  OMP_SESSION_ID=$session_id LOADTEST_BILLING_LABEL_KEY=$bad run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+  [[ $RC == 1 ]] && grep -qF -- "LOADTEST_BILLING_LABEL_KEY '$bad' is not an available Kubernetes label key" "$tmp/out" ||
+    fail "up did not refuse invalid or reserved billing key '$bad'"
+  checker_refused "billing key '$bad'"
+done
+reset_fake
+LOADTEST_BILLING_LABEL_KEY=$billing_label_key run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+[[ $RC == 1 ]] && grep -qF -- 'LOADTEST_BILLING_LABEL_KEY requires a session' "$tmp/out" ||
+  fail "up did not refuse a configured billing key without a session"
+checker_refused "a billing key without a session"
+pass "up refuses missing billing inputs when attribution is requested and refuses invalid or reserved billing keys"
 
 
 command -v dash >/dev/null ||

@@ -63,7 +63,12 @@ type Virtual struct {
 	LazyListing          bool
 	GitCache             string
 	WarmPool             map[string]int
+	MetadataDenialLabel  string
 }
+
+const MetadataDenialLabelVariable = "LEGION_VIRTUAL_METADATA_DENIAL_LABEL"
+
+const metadataDenied = "denied"
 
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	v := c.Virtual

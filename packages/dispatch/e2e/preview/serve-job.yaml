@@ -1,15 +1,16 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: dispatch-preview-serve-
-  namespace: builds
+  generateName: '@PREVIEW_SERVE_JOB_PREFIX@'
+  namespace: '@PREVIEW_NAMESPACE@'
   labels:
-    owner: infra-6968-preview
-    project: infra
-    theorem.dev/omp-session: '@SESSION@'
+    owner: '@PREVIEW_OWNER@'
+    project: '@PREVIEW_PROJECT@'
+    '@PREVIEW_SESSION_LABEL@': '@SESSION@'
   annotations:
-    theorem.dev/omp-session-title: '@TITLE@'
-    preview.theorem.dev/commit: '@COMMIT@'
+    '@JOB_MARKER_KEY@': '@JOB_MARKER_VALUE@'
+    '@PREVIEW_SESSION_TITLE_ANNOTATION@': '@TITLE@'
+    '@PREVIEW_COMMIT_ANNOTATION@': '@COMMIT@'
 spec:
   backoffLimit: 0
   ttlSecondsAfterFinished: 3600
@@ -17,13 +18,13 @@ spec:
   template:
     metadata:
       labels:
-        theorem.dev/kind: dispatch-preview
-        theorem.dev/omp-session: '@SESSION@'
-        owner: infra-6968-preview
-        project: infra
+        '@PREVIEW_KIND_LABEL@': dispatch-preview
+        '@PREVIEW_SESSION_LABEL@': '@SESSION@'
+        owner: '@PREVIEW_OWNER@'
+        project: '@PREVIEW_PROJECT@'
       annotations:
-        theorem.dev/omp-session-title: '@TITLE@'
-        size.theorem.dev/source: placeholder
+        '@PREVIEW_SESSION_TITLE_ANNOTATION@': '@TITLE@'
+        '@PREVIEW_SIZE_ANNOTATION@': placeholder
     spec:
       restartPolicy: Never
       serviceAccountName: '@PREVIEW_SERVICE_ACCOUNT@'
@@ -56,6 +57,7 @@ spec:
         - {name: ARCHIVE_SHA256, value: '@ARCHIVE_SHA256@'}
         - {name: PREVIEW_HOSTNAME, value: '@HOSTNAME@'}
         - {name: PREVIEW_TAILNET_TOKEN, value: /var/run/secrets/tailnet/token}
+        - {name: PREVIEW_TAILSCALE_TAG, value: '@PREVIEW_TAILSCALE_TAG@'}
         - {name: PREVIEW_TAILSCALE_CLIENT_IDS, value: '@PREVIEW_TAILSCALE_CLIENT_IDS@'}
         - {name: HOME, value: /work/home}
         command: [/bin/bash, -c]

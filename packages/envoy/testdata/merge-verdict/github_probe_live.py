@@ -9,6 +9,7 @@ from urllib import error, parse, request
 
 LABEL = re.compile(r'[A-Za-z0-9_-]+\Z')
 OID = re.compile(r'[0-9a-f]{40}\Z')
+REPOSITORY = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z')
 PULL = '''query($owner:String!,$repo:String!,$number:Int!){
  repository(owner:$owner,name:$repo){nameWithOwner pullRequest(number:$number){
  id number state headRefOid baseRefName baseRef { target { oid } }
@@ -24,7 +25,6 @@ ROUTES = {
     'staging': ('merge-bot/staging', 'stagings'),
     'journal': ('merge-bot/journal', 'entries'),
 }
-PRODUCTION = {'cybermonklabs/legion', 'theorem-labs/agent-infra'}
 RULE_SOURCES = {'ruleset_id', 'ruleset_source', 'ruleset_source_type'}
 KNOWN_RULES = {'pull_request', 'required_status_checks', 'merge_queue', 'creation', 'update', 'deletion',
                'non_fast_forward', 'required_linear_history'}
@@ -51,9 +51,21 @@ def epoch():
 class Live:
     def __init__(self, repo, candidate, root, require, *, transport=None):
         self.repo, self.c, self.root, self.need = repo, candidate, root, require
-        self.need(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo) and repo.lower() not in PRODUCTION
-                  and repo == candidate['repository'] and type(candidate['repository_id']) is int
+        self.need(REPOSITORY.fullmatch(repo) and repo == candidate['repository']
+                  and type(candidate['repository_id']) is int
                   and str(candidate['authorization']).startswith('https://'), 'not the authorized disposable repository')
+        self.need(os.environ.get('GITHUB_PROBE_DISPOSABLE_REPO') == repo,
+                  'set GITHUB_PROBE_DISPOSABLE_REPO to the authorized repository')
+        exclusions_error = 'GITHUB_PROBE_PRODUCTION_REPOS must be a nonempty JSON array of owner/name values'
+        try:
+            exclusions = json.loads(os.environ.get('GITHUB_PROBE_PRODUCTION_REPOS') or 'null')
+        except json.JSONDecodeError as exc:
+            raise ValueError(exclusions_error) from exc
+        self.need(isinstance(exclusions, list) and exclusions
+                  and all(isinstance(name, str) and REPOSITORY.fullmatch(name) for name in exclusions),
+                  exclusions_error)
+        self.need(repo.lower() not in {name.lower() for name in exclusions},
+                  'the authorized repository is in GITHUB_PROBE_PRODUCTION_REPOS')
         self.repo_path = f'/repos/{repo}'
         self.snapshots = {}
         self.transport = transport

@@ -10,6 +10,7 @@ load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
 
@@ -17,6 +18,21 @@ load(":image_targets.bzl", "envoy_images")  # keep
 # gazelle:exclude intake_inventory_test.go
 
 all_files()
+
+harness_test(
+    name = "github_probe_authorization_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github_probe_authorization_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github_probe_authorization_test.py",
+        "testdata/merge-verdict/github_probe_live.py",
+    ],
+    tags = ["block-network"],
+)
 
 workspace_sources(name = "tree")
 

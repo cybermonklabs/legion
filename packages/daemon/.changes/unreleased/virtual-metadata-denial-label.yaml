@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  A daemon that selects virtual workspaces requires LEGION_VIRTUAL_METADATA_DENIAL_LABEL.
+  Set it to the qualified Kubernetes label key the deployment uses to deny virtual pods
+  access to the node's metadata server. The daemon sets the label to denied.
