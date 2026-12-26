@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -41,6 +42,9 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 		}
 		want := PhaseStatus(issue.Phase)
 		if want == "" || issue.DispatchStatus == "" || record.OutOfWorkflow(issue.DispatchStatus) || issue.DispatchStatus == want {
+			continue
+		}
+		if issue.Phase == phase.Verifying && issue.Status == issue.DispatchStatus {
 			continue
 		}
 		if e.cfg.IssueLocks.Accepting(issue.Key) {

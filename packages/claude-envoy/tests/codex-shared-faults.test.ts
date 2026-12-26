@@ -12,20 +12,26 @@ import {
 } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { dirname, join, resolve } from "node:path"
-import { setImmediate as yieldToProcessExit } from "node:timers/promises"
 import * as sessionSettings from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import * as envoyTransport from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { processRunning } from "@legion/test-fixtures/process-end"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import {
+  commandLine,
+  killProcess,
+  type Owned,
+  processesWhere,
+} from "@legion/test-fixtures/process-end"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
+import * as wait from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import {
   codexServersDirectory,
@@ -49,6 +55,7 @@ import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-
 import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
 import { waitFor } from "./channel-session-harness"
+import { runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { pastTheDeadline } from "./mcp-connect"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -62,6 +69,13 @@ const controlDirectory = temporaryDirectories(controlPrefix, {
   ),
 })
 const readsAnything = process.getuid?.() === 0
+
+function standbysOf(bundle: string): Owned[] {
+  return processesWhere((pid) => {
+    const args = commandLine(pid)
+    return args.includes(bundle) && args.includes("--codex-standby")
+  })
+}
 
 describe("a thread's record that cannot be read", () => {
   // If this test fails because it is brittle, delete it.
@@ -317,13 +331,13 @@ describe("the standby a shared app server's owner or hook starts", () => {
       const error = await new Response(launcher.stderr).text()
       expect({ code, error }).toEqual({ code: 0, error: "" })
       pid = Number(readFileSync(pidFile, "utf8"))
-      const socket = await waitSettled(
+      const socket = await wait.settled(
         "the detached standby's control connection",
         connected.promise,
       )
       const observed = once(socket, "data")
       socket.write("go")
-      await waitSettled("the standby child's observed message", observed)
+      await wait.settled("the standby child's observed message", observed)
       const seen = z
         .object({
           largest: z.number(),
@@ -467,10 +481,10 @@ describe("the standby a shared app server's owner or hook starts", () => {
 })
 
 describe("a shared owner's standby startup failures", () => {
-  const stops: (() => Promise<void>)[] = []
+  const stops: Stop[] = []
   afterEach(async () => {
     useRowGuard(30_000)
-    for (const stop of stops.splice(0).reverse()) await stop()
+    await runStops(stops)
   }, 30_000)
 
   type Mode = "throw" | "error-exit" | "exit" | "zero" | "signal" | "hold" | "recover"
@@ -479,10 +493,6 @@ describe("a shared owner's standby startup failures", () => {
     stopped: z.boolean().optional(),
     published: z.boolean(),
     warnings: z.array(z.string()),
-  })
-  const Successor = z.object({
-    pid: z.number().int().positive(),
-    started: z.string().optional(),
   })
 
   async function ownerFixture(
@@ -510,7 +520,7 @@ describe("a shared owner's standby startup failures", () => {
       transcript_path: null,
     }
     await writeSharedCodexRecord(threadFile, record)
-    const hub = new FakeNatsServer()
+    const hub = new FakeNatsServer({ host: loopbackHost() })
     const registrations: string[] = []
     const registrationInstances: string[] = []
     const registry = new Map<
@@ -530,6 +540,7 @@ describe("a shared owner's standby startup failures", () => {
     }[] = []
     const listener = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: async (request) => {
         const url = new URL(request.url)
         if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
@@ -557,7 +568,9 @@ describe("a shared owner's standby startup failures", () => {
         }
         if (request.method !== "POST" || url.pathname !== "/v1/interests/subscribe")
           return new Response(null, { status: 404 })
-        const body = (await request.json()) as {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const body = read.body as {
           session_id: string
           topics: string[]
           client_instance_id?: string
@@ -599,7 +612,7 @@ describe("a shared owner's standby startup failures", () => {
         import * as owners from ${modulePath("codex-owner")}
         import * as records from ${modulePath("codex-session-record")}
         import * as standbys from ${modulePath("codex-standby")}
-        import { processStarted, stopOnSignals } from ${modulePath("codex-process-reads")}
+        import { stopOnSignals } from ${modulePath("codex-process-reads")}
         import { runCodexEnvoyServer, runCodexEnvoyStandby } from ${modulePath("codex-server")}
         import { exitProcess } from ${JSON.stringify(resolve(import.meta.dir, "../src/process-exit.ts"))}
 
@@ -672,9 +685,6 @@ describe("a shared owner's standby startup failures", () => {
             if (mode === "recover") {
               child = spawn(...args)
               children.push(child)
-              if (child.pid !== undefined) {
-                process.send({ successor: { pid: child.pid, started: processStarted(child.pid) } })
-              }
               return child
             }
             child = new ChildProcess()
@@ -750,7 +760,6 @@ describe("a shared owner's standby startup failures", () => {
       `,
     )
     const snapshots: z.infer<typeof Snapshot>[] = []
-    const successors = new Map<number, string | undefined>()
     let polled = Promise.withResolvers<void>()
     const owner = Bun.spawn([process.execPath, bundle], {
       cwd: directory,
@@ -769,11 +778,6 @@ describe("a shared owner's standby startup failures", () => {
       stdout: "ignore",
       stderr: "pipe",
       ipc: (message) => {
-        if (typeof message === "object" && message !== null && "successor" in message) {
-          const successor = Successor.parse(message.successor)
-          successors.set(successor.pid, successor.started)
-          return
-        }
         snapshots.push(Snapshot.parse(message))
         polled.resolve()
         polled = Promise.withResolvers<void>()
@@ -786,12 +790,11 @@ describe("a shared owner's standby startup failures", () => {
       for await (const chunk of owner.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
     })()
     stops.push(async () => {
-      const cleanupAt = performance.now() + pastTheDeadline()
       const failures: unknown[] = []
       try {
         await markSharedCodexThreadEnded(threadFile, generation)
         if (!shutdownRequested) owner.kill("SIGTERM")
-        await waitSettled("the owner's exit at the end of its test", owner.exited)
+        await wait.settled("the owner's exit", owner.exited)
         if (shutdownRequested) {
           await waitFor(
             async () =>
@@ -801,78 +804,26 @@ describe("a shared owner's standby startup failures", () => {
             () => stderr,
           )
         }
+        listener.stop(true)
+        await wait.settled("the stand-in NATS hub to stop", hub.stop())
+        return
       } catch (error) {
         failures.push(error)
       }
       try {
         owner.kill("SIGKILL")
+        for (const standby of standbysOf(bundle)) killProcess(standby)
+        await owner.exited
+        for (const standby of standbysOf(bundle)) killProcess(standby)
       } catch (error) {
         failures.push(error)
-      }
-      for (const [pid, started] of successors) {
-        try {
-          if (pid === process.pid || pid === owner.pid || !processRunning(pid)) continue
-          if (started === undefined) {
-            throw new Error(`the owned successor ${pid} has no process-start identity to stop safely`)
-          }
-          const currentStart = processStarted(pid)
-          if (currentStart === undefined) {
-            throw new Error(`the owned successor ${pid}'s process-start identity cannot be checked`)
-          }
-          if (currentStart !== started) continue
-          try {
-            process.kill(pid, "SIGKILL")
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
-          }
-          while (processRunning(pid)) {
-            const currentStart = processStarted(pid)
-            if (currentStart !== undefined && currentStart !== started) break
-            if (cleanupAt - performance.now() <= 0) {
-              throw new Error(`the owned successor ${pid} did not stop after SIGKILL`)
-            }
-            await yieldToProcessExit()
-          }
-        } catch (error) {
-          failures.push(error)
-        }
-      }
-      try {
-        listener.stop(true)
-      } catch (error) {
-        failures.push(error)
-      }
-      const expired = Promise.withResolvers<never>()
-      const timer = setTimeout(
-        () =>
-          expired.reject(
-            new Error(
-              `the owner fixture's broker did not close within cleanup reserve; live connections ${hub.liveConnections}`,
-            ),
-          ),
-        Math.max(0, cleanupAt - performance.now()),
-      )
-      try {
-        await Promise.race([hub.stop(), expired.promise])
-      } catch (error) {
-        failures.push(error)
-        try {
-          hub.vanish()
-        } catch (error) {
-          failures.push(error)
-        }
       } finally {
-        clearTimeout(timer)
+        stopEach([() => hub.stopNow(), () => listener.stop(true)], failures)
       }
-      if (failures.length === 1) throw failures[0]
-      if (failures.length > 1) {
-        throw new AggregateError(failures, "the owner fixture's cleanup failed", {
-          cause: failures[0],
-        })
-      }
+      throwFirst(failures)
     })
     const report = <T>(what: string, read: () => T | undefined) =>
-      until(what, async () => {
+      wait.until(what, async () => {
         const seen = read()
         if (seen !== undefined) return seen
         if (owner.exitCode !== null || owner.signalCode !== null) {
@@ -915,8 +866,8 @@ describe("a shared owner's standby startup failures", () => {
         const seen = await report("the owner's stopped snapshot after the shutdown", () =>
           snapshots.slice(before).find((each) => each.stopped === true),
         )
-        await waitSettled("the owner's exit after its stopped snapshot", owner.exited)
-        await waitSettled("the end of the owner's stderr", readStderr)
+        await wait.settled("the owner's exit after its stopped snapshot", owner.exited)
+        await wait.settled("the end of the owner's stderr", readStderr)
         return seen
       },
       whoami: () =>
@@ -1046,7 +997,7 @@ describe("a shared owner's standby startup failures", () => {
         () => JSON.stringify(stopped),
       )
       expect(
-        await waitSettled(
+        await wait.settled(
           "the loaded thread's runtime's answer to envoy_whoami on the shutdown successor",
           run.whoami(),
         ),
@@ -1068,7 +1019,7 @@ describe("a shared owner's standby startup failures", () => {
         })
       }
       expect(
-        await waitSettled(
+        await wait.settled(
           "the loaded thread's runtime's second answer to envoy_whoami on the shutdown successor",
           run.whoami(),
         ),
@@ -1156,10 +1107,8 @@ describe("a shared owner's standby startup failures", () => {
 
 describe("a standby still waiting for ownership when Codex stops the app server", () => {
   const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
-  const stops: (() => Promise<void>)[] = []
-  afterEach(async () => {
-    for (const stop of stops.splice(0).reverse()) await stop()
-  }, 30_000)
+  const stops: Stop[] = []
+  afterEach(() => runStops(stops), 30_000)
 
   async function standingBy(name: string) {
     const directory = join(root, name)
@@ -1203,6 +1152,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     const deregistrations: { session: string; instance: string | null }[] = []
     const listener = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: (request) => {
         const url = new URL(request.url)
         if (request.method !== "DELETE" || !url.pathname.startsWith("/v1/sessions/"))
@@ -1416,10 +1366,8 @@ describe("a thread whose runtime ended in failure", () => {
 describe("cleanup of ended shared registrations", () => {
   isolatePaneEnvironment()
   restoreEnvironment(["ENVOY_URL", "ENVOY_NATS_URL", "ENVOY_INBOUND"])
-  const stops: (() => void)[] = []
-  afterEach(() => {
-    for (const stop of stops.splice(0).reverse()) stop()
-  }, 150_000)
+  const stops: Stop[] = []
+  afterEach(() => runStops(stops), 150_000)
 
   async function cleanupFixture(name: string) {
     const directory = join(root, name)
@@ -1455,6 +1403,7 @@ describe("cleanup of ended shared registrations", () => {
     const warnings: string[] = []
     const listener = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: async (request) => {
         const url = new URL(request.url)
         if (request.method !== "DELETE" || !url.pathname.startsWith("/v1/sessions/"))

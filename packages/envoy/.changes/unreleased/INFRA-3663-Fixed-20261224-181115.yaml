@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The listener no longer holds a head when a copy of a check run of another App than GitHub Actions names no App, as a repair read can give it: the CI record keeps the run's App from the copy that names it, whichever copy is newer, so the run's suite, which the record never holds, no longer reads as a missing GitHub Actions suite.
+time: 2026-12-24T18:11:15Z
+custom:
+  Issue: INFRA-3663

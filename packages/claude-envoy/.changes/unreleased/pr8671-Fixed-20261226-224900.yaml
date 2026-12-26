@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Plugin tests wait for their named facts under the command's row deadline, including promises observed while fake time is held. Existing result assertions and main's shared-owner cleanup remain.
+time: 2026-12-26T22:49:00Z
+custom:
+  Issue: pr8671
