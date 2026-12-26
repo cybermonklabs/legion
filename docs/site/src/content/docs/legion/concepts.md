@@ -88,7 +88,6 @@ Under `controller: daemon` the daemon launches it and relaunches it when it dies
 cluster or a pane under tmux.
 A person reaches it through Dispatch.
 A person's `legion` label moves a triage issue to `todo` without the controller.
-The controller also receives [late check failures and unread merge outcomes](#what-changes-a-check-and-who-else-closes-an-issue).
 
 The daemon reconciles admission and repairs Dispatch statuses every `controller_wake_interval_seconds` (one hour by default).
 It does not wake the controller for this pass, a triage or `todo` issue, or a released slot.
@@ -1200,8 +1199,10 @@ its default branch lacks, and no pull request of it is open. Every other held ro
 its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
-If an agreed check records a `fail` after Legion closed the issue on its checks, the daemon sends the issue's own architect one `closed-check-failed` notice, kept for that role's next session where the architect stopped with its finished tree.
-The issue stays closed, and the daemon does not open an ask.
+If an agreed check records a `fail` after Legion closed the issue on its checks, the daemon sends one notice to the responsible ancestor's architect if that issue is open and its architect holds the role.
+Otherwise, the notice stays with the issue's own architect and can wait for its next authorized start.
+The closed issue does not reopen.
+If only a person can decide, the ancestor's architect asks on its own open issue; the daemon does not open the question.
 
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a

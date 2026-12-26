@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const noticeOrigin = "daemon"
@@ -292,6 +294,95 @@ func TestANoticeGoesToTheOwningArchitectsRoleTopicAlone(t *testing.T) {
 		if slices.Contains(subjects, delivered[0].topic) {
 			t.Fatalf("the notice went to %s, a subject a phase worker of %s holds", delivered[0].topic, issue)
 		}
+	}
+}
+
+func TestALateCheckFailureReachesOnlyTheArchitectWhoCanAct(t *testing.T) {
+	t.Parallel()
+	const root, parent, child = "LEGION-1", "LEGION-2", "LEGION-3"
+	const check, result, commit = "c-after", "result-after-close", "ac387f05"
+	for _, tc := range []struct {
+		name, issue, recipient  string
+		openIssue, closedParent bool
+	}{
+		{name: "closed child and live root", issue: parent, recipient: root},
+		{name: "open child keeps its notice", issue: parent, recipient: parent, openIssue: true},
+		{name: "closest live parent owns the remedy", issue: child, recipient: parent},
+		{name: "closed parent cannot act even with a claim", issue: child, recipient: root, closedParent: true},
+		{name: "closed root has no parent", issue: root, recipient: root},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC()
+			runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+			noticeTree(t, runner.pool, runner.records, false)
+			runner.supervisor, _ = newOutboxSupervisor(t, runner.project, t.TempDir())
+			for _, key := range []string{root, parent, child} {
+				architectClaim(t, runner.supervisor, key, supervise.StateWorking)
+			}
+			if tc.closedParent {
+				if _, err := runner.pool.Exec(ctx, "update issues set phase = 'done', status = 'done' where key = $1", parent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.openIssue {
+				enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, tc.issue,
+					record.Notice{Kind: record.ClosedCheckFailedNotice, Reason: result}, now))
+			} else {
+				if _, err := runner.pool.Exec(ctx, "update issues set phase = 'done', status = 'done', closed_on_checks_at = $2 where key = $1", tc.issue, now); err != nil {
+					t.Fatal(err)
+				}
+				engine := workflow.New(runner.records, workflow.Config{Project: runner.dispatchProject, Clock: runner.now}, quietLogger(), workflowtest.Core)
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := engine.Apply(ctx, tx, intake.DispatchResultChanged{Key: tc.issue, Seq: 20, ResultID: result, Check: check, Commit: commit, Verdict: "fail"})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const addressed = "Check the project's priorities."
+			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, tc.issue, record.RoleMessage{Role: legionController, Body: addressed}, now))
+			for range 2 {
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var matching []string
+			var addressedCount int
+			for _, published := range listener.publishes() {
+				switch {
+				case published.Topic == controllerRoleTopic && published.Message == addressed:
+					addressedCount++
+				case published.Message == "closed-check-failed on "+tc.issue &&
+					published.Payload != nil && strings.Contains(*published.Payload, result):
+					matching = append(matching, published.Topic)
+				default:
+					t.Errorf("unexpected publication: %+v", published)
+				}
+			}
+			wantTopic := architectTopic(t, tc.recipient)
+			if got := listener.attemptedTopics(); len(got) != 2 || !slices.Contains(got, controllerRoleTopic) || !slices.Contains(got, wantTopic) {
+				t.Errorf("attempted topics = %v, want only %s and %s", got, wantTopic, controllerRoleTopic)
+			}
+			if addressedCount != 1 || !slices.Equal(matching, []string{wantTopic}) {
+				t.Errorf("late result %s reached %v, want exactly one to %s; controller control count = %d, want 1", result, matching, wantTopic, addressedCount)
+			}
+			if tc.openIssue {
+				return
+			}
+			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := runner.records.Issue(ctx, tx, tc.issue)
+				if err != nil {
+					return err
+				}
+				if issue == nil || issue.Phase != phase.Done || issue.Status != "done" || issue.NextChange != 0 {
+					t.Errorf("%s did not stay closed after %s: %+v", tc.issue, result, issue)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

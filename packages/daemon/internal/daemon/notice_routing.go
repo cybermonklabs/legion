@@ -257,6 +257,17 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		}
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
+	if notice.Kind == record.ClosedCheckFailedNotice && issue.Phase == phase.Done && issue.Parent != nil {
+		active := func(token claim.Token) bool {
+			key, _ := token.IssueKey()
+			ancestor, ok := tree[key]
+			return ok && record.InWorkflow(ancestor) && runs(token)
+		}
+		owner, err := record.OwningArchitect(project, tree, issue, true, active)
+		if err != nil || active(owner) {
+			return owner, err
+		}
+	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice ||
 		notice.Kind == record.ClosedCheckFailedNotice || notice.Kind == record.MergeUnreadNotice || notice.Kind == record.ProductionCheckHeldNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)

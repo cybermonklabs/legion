@@ -172,7 +172,10 @@ The daemon is one pipeline, and each stage has one home:
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
   A failed event addressed to one claim goes to that claim, and a failed issue-wide event to its issue's architect.
-  A late check failure, an unread merge and a held production check (`closed-check-failed`, `merge-unread`, `production-check-held`) go to the issue's own architect, not to the controller.
+  A late check failure notice goes to the open ancestor whose architect owns the remedy, if that architect holds its role; otherwise it stays with the issue's own architect.
+  The closed issue does not reopen.
+  An unread merge or held production check goes to the issue's own architect.
+  None of these notices goes to the controller.
   The outbox settles historical automatic controller copies before decoding their payload.
   It still delivers explicitly addressed messages.
 
