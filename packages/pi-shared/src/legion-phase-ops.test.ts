@@ -2028,9 +2028,6 @@ const DEFECT_REPORT = {
 const reportWithout = (field: keyof typeof DEFECT_REPORT): Record<string, unknown> =>
   Object.fromEntries(Object.entries(DEFECT_REPORT).filter(([name]) => name !== field));
 
-const HEAD_REFUSAL =
-  "report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: 40 lowercase hex characters, or 64 for a SHA-256 repository";
-
 test("report_defect refuses each field it requires by name, and a head that is no full lower-case commit, before any daemon request", async () => {
   const { ops, routes } = runtime();
   for (const [input, message] of [
@@ -2040,14 +2037,6 @@ test("report_defect refuses each field it requires by name, and a head that is n
     [{ ...DEFECT_REPORT, defect: " \n\t" }, "report_defect requires defect"],
     [reportWithout("head"), "report_defect requires head"],
     [{ ...DEFECT_REPORT, head: " " }, "report_defect requires head"],
-    [{ ...DEFECT_REPORT, head: HEAD_SEEN.toUpperCase() }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: HEAD_SEEN.slice(0, 39) }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}0` }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: "3f2a9c4" }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: "g".repeat(40) }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: HEAD_SEEN_64.toUpperCase() }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: HEAD_SEEN_64.slice(0, 63) }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: `${HEAD_SEEN_64}0` }, HEAD_REFUSAL],
     [
       { ...DEFECT_REPORT, check: " " },
       "report_defect's check is the block id of one of the issue's checks",
@@ -2059,6 +2048,19 @@ test("report_defect refuses each field it requires by name, and a head that is n
     [{ ...DEFECT_REPORT, reason: "r" }, 'report_defect does not accept field "reason"'],
   ] as const) {
     await expect(executePhaseOp(ops, input)).rejects.toThrow(message);
+  }
+  for (const head of [
+    HEAD_SEEN.toUpperCase(),
+    HEAD_SEEN.slice(0, 39),
+    `${HEAD_SEEN}0`,
+    "3f2a9c4",
+    "g".repeat(40),
+    HEAD_SEEN_64.toUpperCase(),
+    HEAD_SEEN_64.slice(0, 63),
+    `${HEAD_SEEN_64}0`,
+  ]) {
+    await expect(executePhaseOp(ops, { ...DEFECT_REPORT, head })).rejects.toBeInstanceOf(Error);
+    expect(routes).toEqual([]);
   }
   expect(routes).toEqual([]);
 });

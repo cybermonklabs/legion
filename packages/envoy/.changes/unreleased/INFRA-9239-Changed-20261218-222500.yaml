@@ -25,6 +25,7 @@ body: |-
   the existing pinned-base capture without changing whole-answer comparison.
   Dispatch's Going surfaces load their plain contract values from the Going leaf, and API errors
   read Stop no-answer causes synchronously without loading the response schema barrel.
+  The Inbox columns retain the checkbox label's full gutter without moving its input or row content.
 time: 2026-12-18T22:25:00Z
 custom:
   Issue: INFRA-9239

@@ -21,6 +21,8 @@ body: >-
   step required to prepare a pull request.
   The keyed-agent delivery test observes the public running state and requires no active turn
   before asking for the same unconfirmed delivery.
+  Workflow review-head tests use independent expected classifications for both object formats.
+  Defect-report tests reject malformed heads before any request without pinning refusal wording.
 time: 2026-12-18T22:46:04Z
 custom:
     Issue: commit-id-formats
