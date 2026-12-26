@@ -49,6 +49,9 @@ body: |-
   rule, without giving that rule to pathless session-private writes.
   Document-subscriber removal keeps a retained deleted document's `410 ARTIFACT_DELETED` before
   a different session's refusal, without preventing an admitted session's saved-success replay.
+  Result carries read both commits' membership through the canonical attributed-head read in
+  one database statement, preserving current and former heads within one snapshot and the
+  caller's transaction.
   The route indexes and the OpenAPI documents give each route the same `auth` and `scopes` as before. A caller refused in the early part
   gets that refusal before the as_of check, the query and body decoders, the id resolver and the
   sight check, so a restricted member or a reader who does not see the row a path names gets the
