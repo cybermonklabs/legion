@@ -8,6 +8,7 @@ import type {
   IssueCoverage,
   IssueReferences,
 } from "../api/types";
+import { childBranchPage } from "./child-branch-fixture";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";
 import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
@@ -35,6 +36,9 @@ export function answerIssuePageReads(
         members: [],
         truncated: false,
       } satisfies IssueReferences)
+    ),
+    http.get("/api/v2/issues/:key/tree", ({ params }) =>
+      Response.json(childBranchPage(String(params.key), []))
     ),
     http.get("/api/v1/references", ({ request }) => {
       const to = new URL(request.url).searchParams.get("to") ?? "";

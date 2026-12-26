@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type issueTreeQuery struct {
@@ -218,7 +220,16 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer, err = issuetree.Page(ctx, source, position, root, answer, cursor, issuetree.MaxChildren)
+	var pageSource issuetree.Source = source
+	if wantsDisplayTrees(r) {
+		if root != nil {
+			shapeBuilt(true, func(reader *displayTreeReader) {
+				reader.issueTreeNode(root)
+			})
+		}
+		pageSource = displayIssueTreeSource{source}
+	}
+	answer, err = issuetree.Page(ctx, pageSource, position, root, answer, cursor, issuetree.MaxChildren)
 	if errors.Is(err, issuetree.ErrNodeTooLarge) {
 		err = errorf(apicode.TreeNodeTooLarge, "a tree node cannot fit on a page")
 	}
@@ -232,4 +243,38 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+type displayIssueTreeSource struct {
+	issuetree.Source
+}
+
+func (s displayIssueTreeSource) Children(ctx context.Context, positions []issuetree.Position, limit int) ([]issuetree.Children, error) {
+	children, err := s.Source.Children(ctx, positions, limit)
+	if err != nil {
+		return nil, err
+	}
+	shapeBuilt(true, func(reader *displayTreeReader) {
+		for i := range children {
+			for j := range children[i].Rows {
+				reader.issueTreeNode(&children[i].Rows[j].Node)
+			}
+		}
+	})
+	return children, nil
+}
+
+func shapeIssueTreeNodes(nodes []displaymodel.IssueTreeNode, trees bool) {
+	if !trees {
+		return
+	}
+	shapeBuilt(true, func(reader *displayTreeReader) {
+		for i := range nodes {
+			reader.issueTreeNode(&nodes[i])
+		}
+	})
+}
+
+func (r *displayTreeReader) issueTreeNode(node *displaymodel.IssueTreeNode) {
+	r.textIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
 }

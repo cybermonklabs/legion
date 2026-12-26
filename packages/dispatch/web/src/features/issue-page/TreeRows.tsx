@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, Fragment, type ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { pageQuietText } from "../../theme/shell-classes";
+import { type ChildPageRead, ChildPageStatus } from "../issue/ChildRows";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { PointMark } from "./current-point";
@@ -21,6 +22,7 @@ import { nodeEditable } from "./useNodeEditing";
 
 export function TreeRows({
   artifacts,
+  childPages,
   context,
   cycle,
   editing,
@@ -40,6 +42,7 @@ export function TreeRows({
   zoomRoot,
 }: {
   artifacts: ReadonlyMap<string, Artifact>;
+  childPages?: ChildPageRead | undefined;
   context: ReadonlySet<string>;
   cycle: number;
   editing: { readonly artifactId: string; readonly row: string } | undefined;
@@ -73,9 +76,21 @@ export function TreeRows({
   const agentText = useAgentText(namingSource);
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const admissions = useDocumentAdmissions();
+  const childPageStatus = childPages === undefined ? null : <ChildPageStatus {...childPages} />;
+  let lastChild = -1;
+  if (childPages !== undefined) {
+    for (let index = rows.length - 1; index >= 0; index--) {
+      const row = rows[index];
+      if (row?.kind === "node" && row.node.type === "child_issue") {
+        lastChild = index;
+        break;
+      }
+    }
+  }
   return (
     <>
-      {rows.map((row) => {
+      {lastChild === -1 ? childPageStatus : null}
+      {rows.map((row, index) => {
         const key = rowKeyOf(row);
         if (row.kind === "deeper") {
           return (
@@ -91,45 +106,47 @@ export function TreeRows({
         const mark = threads.get(row.node.id);
         const current = points.get(key);
         return (
-          <NodeRow
-            {...(row.node.answer === undefined
-              ? {}
-              : { answerer: agentText.author(row.node.answer.by) })}
-            author={{
-              kind: authorKind(row.node.author),
-              name: agentText.author(row.node.author),
-              reader: isReader(row.node.author, reader),
-            }}
-            body={
-              focused === key ||
-              pinned.has(key) ||
-              editing?.row === key ||
-              drawsBody(cycle, row.level)
-            }
-            context={context.has(row.node.id)}
-            {...(current === undefined ? {} : { current })}
-            {...(place === undefined ? {} : { document: place.artifact })}
-            editable={nodeEditable(place, isClosed, admissions)}
-            {...(editing?.row === key ? { editing: editing.artifactId } : {})}
-            expanded={row.expanded}
-            focused={focused === key}
-            foldable={!(row.level === 1 && row.node.id === zoomRoot)}
-            folded={row.folded}
-            isClosed={isClosed}
-            key={key}
-            level={row.level}
-            node={row.node}
-            onFocus={() => onFocus(key, row.node)}
-            onPin={() => onPin(key)}
-            onToggle={() => onToggle(row.node, row.expanded)}
-            ownAnswer={isReader(row.node.answer?.by, reader)}
-            pinned={pinned.has(key)}
-            placesItself={unplaced !== key}
-            {...(report?.row === key ? { report: report.line } : {})}
-            rowKey={key}
-            tabStop={tabStop === key}
-            {...(mark === undefined ? {} : { threadRead: mark })}
-          />
+          <Fragment key={key}>
+            <NodeRow
+              {...(row.node.answer === undefined
+                ? {}
+                : { answerer: agentText.author(row.node.answer.by) })}
+              author={{
+                kind: authorKind(row.node.author),
+                name: agentText.author(row.node.author),
+                reader: isReader(row.node.author, reader),
+              }}
+              body={
+                focused === key ||
+                pinned.has(key) ||
+                editing?.row === key ||
+                drawsBody(cycle, row.level)
+              }
+              context={context.has(row.node.id)}
+              {...(current === undefined ? {} : { current })}
+              {...(place === undefined ? {} : { document: place.artifact })}
+              editable={nodeEditable(place, isClosed, admissions)}
+              {...(editing?.row === key ? { editing: editing.artifactId } : {})}
+              expanded={row.expanded}
+              focused={focused === key}
+              foldable={!(row.level === 1 && row.node.id === zoomRoot)}
+              folded={row.folded}
+              isClosed={isClosed}
+              level={row.level}
+              node={row.node}
+              onFocus={() => onFocus(key, row.node)}
+              onPin={() => onPin(key)}
+              onToggle={() => onToggle(row.node, row.expanded)}
+              ownAnswer={isReader(row.node.answer?.by, reader)}
+              pinned={pinned.has(key)}
+              placesItself={unplaced !== key}
+              {...(report?.row === key ? { report: report.line } : {})}
+              rowKey={key}
+              tabStop={tabStop === key}
+              {...(mark === undefined ? {} : { threadRead: mark })}
+            />
+            {index === lastChild ? childPageStatus : null}
+          </Fragment>
         );
       })}
     </>

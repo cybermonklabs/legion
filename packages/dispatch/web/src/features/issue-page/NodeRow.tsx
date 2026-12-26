@@ -31,6 +31,7 @@ import {
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { moveTheScroll } from "../doc/readers-place";
+import { ChildExpansion } from "../issue/ChildRows";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -272,6 +273,9 @@ export function NodeRow({
                 />
               ) : null}
             </div>
+          )}
+          {node.child === undefined || oneLine ? null : (
+            <ChildExpansion child={node.child} level={1} tabStops={tabStops} />
           )}
           {more || (!oneLine && !trailInWords && trail !== null) ? (
             <p className="flex min-w-0 flex-wrap items-baseline">
