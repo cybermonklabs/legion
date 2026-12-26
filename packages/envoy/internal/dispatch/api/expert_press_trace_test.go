@@ -56,17 +56,22 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         37 + 4*timeoutBookkeepingStatements,
-		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
+		"cookie-post-comment":        35 + 4*timeoutBookkeepingStatements,
 		expertPressSendName:          26 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       51 + 6*timeoutBookkeepingStatements,
-		expertPressBlockAnswerChange: 57 + 6*timeoutBookkeepingStatements,
-		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements,
+		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements,
+		expertPressAskReply:          37 + 4*timeoutBookkeepingStatements,
 		meInboxCookieList:            10,
 		meInboxCookieListNoTrees:     10,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
+	rig.wantStatements["cookie-post-answer"] += 1
+	rig.wantStatements["cookie-post-comment"] += 1
+	rig.wantStatements[expertPressBlockAnswer] += 1
+	rig.wantStatements[expertPressBlockAnswerChange] += 1
+	rig.wantStatements[expertPressAskReply] += 1
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
