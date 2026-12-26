@@ -159,7 +159,8 @@ export function searchAnswer(
     };
   }
   const { total, reachable, offset: pageOffset } = search;
-  const counted = search.total_capped === true ? `${total}+` : `${total}`;
+  const matched = Math.max(total, reachable);
+  const counted = search.total_capped === true ? `${matched}+` : `${matched}`;
   const end = pageOffset + count;
   const cut =
     reachable < total || search.total_capped === true
@@ -195,7 +196,7 @@ export function searchAnswer(
     };
   }
   const showing =
-    pageOffset === 0 && count === total && search.total_capped !== true
+    pageOffset === 0 && count === matched && search.total_capped !== true
       ? ""
       : `${pageSummaryText(pageOffset, count, counted)}, `;
   return {

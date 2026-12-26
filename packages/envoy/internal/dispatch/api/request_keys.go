@@ -38,8 +38,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-//     for every other (refuseStatusChangeKey).
-
 const (
 	keyedAnswerKept   = 1 << 20
 	keyedBodyInMemory = 1 << 20
@@ -64,9 +62,11 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
-	// as every route does (refuseKeyed).
-	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread keyedReread
+	refuse  func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread  keyedReread
+	// authorizeStoredSuccess may refuse release of a kept 2xx before any replay
+	// headers are sent. It checks the saved body without running the write.
+	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 }
 
 func (s *server) keyedReplays() map[string]keyedRoute {
@@ -135,6 +135,14 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 		return
 	}
 	var answer map[string]json.RawMessage
+	if r != nil && s.deps.Store != nil && len(stored) != 0 {
+		projected, _, err := s.projectKeyedAnswer(r.Context(), stored)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		stored = projected
+	}
 	if len(stored) > 0 && json.Unmarshal(stored, &answer) == nil {
 		for _, name := range replayKeptMembers {
 			if value, kept := answer[name]; kept {
@@ -150,7 +158,7 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 		}
 		var recipients *model.WriteRecipients
 		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
-			recipients = s.replayedWriteRecipients(r.Context(), previous.Recipients)
+			recipients = s.replayedWriteRecipients(r.Context(), s.visibleReplayRecipients(r.Context(), previous.Recipients))
 		} else {
 			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
 		}
@@ -179,9 +187,12 @@ var answerHoldsSecret = map[string]bool{
 }
 
 type requestKeyClaim struct {
-	login   string
-	key     string
-	attempt int
+	login            string
+	key              string
+	attempt          int
+	digest           string
+	agentMarkID      string
+	agentMarkRefusal **agentMarkRecovery
 }
 
 type requestKeyClaimKey struct{}
@@ -228,8 +239,19 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
-	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	base := keyedRoute{
+		replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey,
+		authorizeStoredSuccess: mounted.AuthorizeStoredSuccess,
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if hidesPathTarget(r) {
+			handler(w, r)
+			return
+		}
+		key, present, err := requestKeyHeader(r)
+		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
+			return
+		}
 		route := base
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
@@ -241,10 +263,12 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.answerRefusedRun(w, r, mounted, wildcards, refused.login, refused.key, route)
 			return
 		}
-		key, present, err := requestKeyHeader(r)
 		if !present {
 			slog.Debug("dispatch: a write without an Idempotency-Key runs unkeyed", "method", method, "route", pattern)
 			handler(w, r)
+			return
+		}
+		if !s.keyedPathVisible(w, r, handler) {
 			return
 		}
 		if err != nil {
@@ -257,6 +281,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		r = requestWithViewer(r, actor)
 		if r.ContentLength > bodyLimit {
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return
@@ -268,6 +293,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
+		bodiless := r.Body == nil || r.Body == http.NoBody
 		counted, stopCounting := s.receiving.start(login, key, r.Body, r.ContentLength)
 		defer stopCounting()
 		r.Body = counted
@@ -280,7 +306,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		digest := sha256.New()
 		writeRequestFields(digest, r, method, pattern, wildcards)
-		body, err := readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), bodyLimit)
+		source := r.Body
+		if bodiless {
+			source = http.NoBody
+		}
+		body, err := readKeyedBody(source, digest, r.Header.Get("Content-Type"), bodyLimit)
 		defer body.close()
 		var spill *keyedSpillError
 		switch {
@@ -293,17 +323,21 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err), nil)
 			return
 		}
-		replayable, err := body.reader()
-		if err != nil {
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
-			s.refuseKeyed(w, r, route, fmt.Errorf("reread a keyed request's body: %w", err), nil)
-			return
-		}
 		if body.size > bodyLimit {
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return
 		}
-		r.Body = io.NopCloser(replayable)
+		if source != http.NoBody {
+			replayable, err := body.reader()
+			if err != nil {
+				w.Header().Set(contracts.IdempotencyKeyHeader, key)
+				s.refuseKeyed(w, r, route, fmt.Errorf("reread a keyed request's body: %w", err), nil)
+				return
+			}
+			r.Body = io.NopCloser(replayable)
+		} else {
+			r.Body = http.NoBody
+		}
 
 		w.Header().Set(contracts.IdempotencyKeyHeader, key)
 		claim, answered := s.claimRequestKey(w, r, login, key, hex.EncodeToString(digest.Sum(nil)), route)
@@ -406,7 +440,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 }
 
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
-	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), keyedBookkeeping)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(store.WithSystemWork(context.Background())), keyedBookkeeping)
 	defer cancel()
 	tag, err := s.deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
@@ -646,9 +680,14 @@ func takeFilePickerUpload(headers http.Header) filePickerUpload {
 }
 
 type heldRequestKey struct {
+	login            string
+	key              string
 	digest           string
 	method           string
 	path             string
+	sourceRelation   string
+	sourceID         string
+	authorized       bool
 	attempt          int
 	status           *int
 	headers          http.Header
@@ -721,11 +760,13 @@ func (held heldRequestKey) storedSuccess() []byte {
 
 func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (bool, error) {
 	var inFlight bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select status is null and coalesce(leased_at >= now() - make_interval(secs => $3), false)
-		from request_keys
-		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
-	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&inFlight)
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select status is null and coalesce(leased_at >= now() - make_interval(secs => $3), false)
+			from request_keys
+			where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
+		`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&inFlight)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -738,12 +779,14 @@ func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (boo
 // this layer (withinGoingRun, refuseUploadToAClosedIssue) leaves a repeat to be answered as its
 func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string) (bool, error) {
 	var answers bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select status is not null or coalesce(leased_at >= now() - make_interval(secs => $3), false)
-		       or committed_at is not null or recovery is not null
-		from request_keys
-		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
-	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&answers)
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select status is not null or coalesce(leased_at >= now() - make_interval(secs => $3), false)
+			       or committed_at is not null or recovery is not null
+			from request_keys
+			where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
+		`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&answers)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -771,14 +814,22 @@ func (s *server) claimRequestKey(
 	pool := s.deps.Store.Pool
 	var recovery json.RawMessage
 	for range keyedClaimTries {
-		claim = requestKeyClaim{login: login, key: key}
+		claim = requestKeyClaim{login: login, key: key, digest: digest}
 		recovery = nil
-		err := pool.QueryRow(ctx, `
-			insert into request_keys (login, idempotency_key, request_digest, method, path)
-			values ($1, $2, $3, $4, $5)
-			on conflict do nothing
-			returning attempt
-		`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.attempt)
+		relation, source := keyedPathSource(r)
+		if ownAgentMarkRoute(r) {
+			relation, source = agentMarkRecoverySource, r.PathValue("id")
+			claim.agentMarkID = r.PathValue("id")
+			claim.agentMarkRefusal = new(*agentMarkRecovery)
+		}
+		err := store.AsOwnerIn(ctx, pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+			return q.QueryRow(ctx, `
+				insert into request_keys (login, idempotency_key, request_digest, method, path, source_relation, source_id)
+				values ($1, $2, $3, $4, $5, nullif($6, ''), nullif($7, ''))
+				on conflict do nothing
+				returning attempt
+			`, login, key, digest, r.Method, r.URL.Path, relation, source).Scan(&claim.attempt)
+		})
 		if err == nil {
 			return claim, false
 		}
@@ -799,7 +850,7 @@ func (s *server) claimRequestKey(
 			return claim, true
 		}
 		if state == keyExpired {
-			if _, err := pool.Exec(ctx, `
+			if _, err := s.execRequestKey(ctx, `
 				delete from request_keys
 				where login = $1 and idempotency_key = $2 and created_at < now() - make_interval(secs => $3)
 			`, login, key, contracts.IdempotencyKeyTTL.Seconds()); err != nil {
@@ -811,17 +862,19 @@ func (s *server) claimRequestKey(
 		recovery = held.recovery
 		var tag pgconn.CommandTag
 		if route.resumes {
-			tag, err = pool.Exec(ctx, `
+			tag, err = s.execRequestKey(ctx, `
 				update request_keys set attempt = attempt + 1, leased_at = now()
 				where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
 				  and (recovery is null or not coalesce((recovery->>'`+pointFinished+`')::boolean, false))
 			`, login, key, held.attempt)
 		} else {
-			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
+			tag, err = s.execRequestKey(ctx, `
+				update request_keys set attempt = attempt + 1, leased_at = now(),
+					source_relation = case when $4::text = '`+agentMarkRecoverySource+`' then $4 else source_relation end,
+					source_id = case when $4::text = '`+agentMarkRecoverySource+`' then $5 else source_id end
 				where login = $1 and idempotency_key = $2 and attempt = $3
 				  and status is null and recovery is null and committed_at is null
-			`, login, key, held.attempt)
+			`, login, key, held.attempt, relation, source)
 		}
 		if err != nil {
 			s.refuseKeyed(w, r, route, fmt.Errorf("take over an idempotency key: %w", err), nil)
@@ -837,22 +890,32 @@ func (s *server) claimRequestKey(
 }
 
 func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (held heldRequestKey, found bool, err error) {
-	err = s.deps.Store.Pool.QueryRow(ctx, `
-		select request_digest, method, path, attempt, status, headers, response,
-		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
-		       committed_at is not null,
-		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       created_at < now() - make_interval(secs => $4)
-		from request_keys where login = $1 and idempotency_key = $2
-	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
-		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
-		&held.response, &held.kept, &held.recovery, &held.finished, &held.committed, &held.lapsed, &held.expired,
-	)
+	held.login, held.key = login, key
+	var relation, source *string
+	err = store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select request_digest, method, path, source_relation, source_id, attempt, status, headers, response,
+			       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
+			       committed_at is not null,
+			       leased_at is null or leased_at < now() - make_interval(secs => $3),
+			       created_at < now() - make_interval(secs => $4)
+			from request_keys where login = $1 and idempotency_key = $2
+		`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
+			&held.digest, &held.method, &held.path, &relation, &source, &held.attempt, &held.status, &held.headers,
+			&held.response, &held.kept, &held.recovery, &held.finished, &held.committed, &held.lapsed, &held.expired,
+		)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return held, false, nil
 	}
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
+	}
+	if relation != nil {
+		held.sourceRelation = *relation
+	}
+	if source != nil {
+		held.sourceID = *source
 	}
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
@@ -877,6 +940,29 @@ func filterKeyedHeaders(headers http.Header) {
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
+	if s.answerAgentMarkControl(w, r, key, held, state, route) {
+		return true
+	}
+	if state == keyReused {
+		readable, err := s.keyedAnswerReadable(r, held)
+		if err != nil {
+			s.refuseKeyed(w, r, route, err, nil)
+			return true
+		}
+		if !readable {
+			s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
+				"%s %q was already used with different content; this request was not run: a changed request needs a new key",
+				contracts.IdempotencyKeyHeader, key), nil)
+			return true
+		}
+		held.authorized = true
+	}
+	if state != keyExpired && state != keyAbandoned {
+		if !s.authorizeKeyedAnswer(w, r, held) {
+			return true
+		}
+		held.authorized = true
+	}
 	switch state {
 	case keyReused:
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
@@ -996,17 +1082,22 @@ func (s *server) writeKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 }
 
 func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request, route keyedRoute, login, key string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+	defer cancel()
+	held, found, err := s.readHeldRequestKey(ctx, login, key)
+	if err != nil {
+		s.refuseKeyed(w, r, route, err, nil)
+		return
+	}
+	if s.answerUndigestedAgentMark(w, r, key, held, found, route) {
+		return
+	}
 	var recovery json.RawMessage
-	if route.refuse != nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
-		defer cancel()
-		err := s.deps.Store.Pool.QueryRow(ctx, `
-			select `+recoveryPointRead+` from request_keys where login = $1 and idempotency_key = $2
-		`, login, key).Scan(&recovery)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			s.refuseKeyed(w, r, route, fmt.Errorf("read the recovery point of an idempotency key: %w", err), nil)
+	if found {
+		if !s.authorizeKeyedAnswer(w, r, held) {
 			return
 		}
+		recovery = held.recovery
 	}
 	s.writeKeyInFlight(w, r, route, key, recovery)
 }
@@ -1018,12 +1109,26 @@ func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route
 }
 
 func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey) {
+	if held.status != nil && *held.status >= 200 && *held.status <= 299 {
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		if s.replayGoingRunState(w, r, held) {
+			return
+		}
+		w.Header().Del(contracts.IdempotencyReplayedHeader)
+	}
 	if route.reread != nil {
 		if id := keyedAnswerPost(held.storedSuccess()); id != "" {
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-			recordStoredSuccessorValues(r, held.linkValues)
-			maps.Copy(w.Header(), held.headers)
-			route.reread(s, w, r, id, *held.status, held.response)
+			fresh := &keyedAnswer{w: w, request: r}
+			route.reread(s, fresh, r, id, *held.status, held.response)
+			if fresh.finalStatus() < http.StatusBadRequest && !fresh.passed {
+				recordStoredSuccessorValues(r, held.linkValues)
+				headers := held.headers.Clone()
+				headers.Del("Content-Length")
+				maps.Copy(headers, fresh.Header())
+				fresh.header = headers
+			}
+			fresh.deliver()
 			return
 		}
 	}
@@ -1036,29 +1141,47 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 }
 
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	if !s.authorizeKeyedAnswer(w, r, held) {
+		return
+	}
 	if held.kept && !ended {
-		recordStoredSuccessorValues(r, held.linkValues)
+		if route.authorizeStoredSuccess != nil && *held.status >= 200 && *held.status < 300 &&
+			!route.authorizeStoredSuccess(w, r, held.response) {
+			return
+		}
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		body, projectedAuxiliary, err := s.projectKeyedAnswer(r.Context(), body)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		projected = projected || projectedAuxiliary
 		headers := held.headers
-		if projected && headers.Get("Content-Length") != "" {
+		if projected {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
+			headers.Del("Location")
+			headers.Del("Link")
+			headers.Del("ETag")
 		}
-		body = s.refreshWriteRecipients(r.Context(), body)
+		body = s.refreshKeyedRecipients(r.Context(), body)
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
-			recipients = s.replayedWriteRecipients(r.Context(), recipients)
+			recipients = s.replayedWriteRecipients(r.Context(), s.visibleReplayRecipients(r.Context(), recipients))
 		}
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		recordStoredSuccessorValues(r, held.linkValues)
 		if err := deliverWriteAnswer(w, r, *held.status, headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return
 	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", keyedAnswerKept)
 	if ended {
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
@@ -1229,10 +1352,20 @@ func (s *server) settleRequestKey(
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
 		}
 	}
-	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
-		update request_keys set status = $4, headers = $5, response = $6, leased_at = null
+	relation, source := keyedResponseSource(r, status, answer.body.Bytes())
+	if claim.agentMarkRefusal != nil && *claim.agentMarkRefusal != nil {
+		if err := s.settleAgentMarkInputRefusal(bookkeeping, claim, status, headers, response); err != nil {
+			slog.Error("dispatch: store an agent mark's input refusal", "error", err)
+		}
+		return
+	}
+	if _, err := s.execRequestKey(bookkeeping, `
+		update request_keys
+		set status = $4, headers = $5, response = $6, leased_at = null,
+		    source_relation = coalesce(nullif($7, ''), source_relation),
+		    source_id = coalesce(nullif($8, ''), source_id)
 		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, status, headers, response); err != nil {
+	`, claim.login, claim.key, claim.attempt, status, headers, response, relation, source); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }
@@ -1240,7 +1373,7 @@ func (s *server) settleRequestKey(
 func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
+	if _, err := s.execRequestKey(bookkeeping, `
 		with released as (
 			update request_keys set leased_at = null
 			where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
@@ -1260,20 +1393,23 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 			return nil
 		}
 		var wrote, marked bool
-		if err := tx.QueryRow(ctx, `
-			with wrote as (
-				select txid_current_if_assigned() is not null and exists (
-					select 1 from pg_locks l join pg_class c on c.oid = l.relation
-					where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
-					  and c.relkind in ('r', 'p') and c.oid not in ('request_keys'::regclass, 'request_key_steps'::regclass)
-				) as yes
-			), marked as (
-				update request_keys set committed_at = coalesce(committed_at, now())
-				where login = $1 and idempotency_key = $2 and attempt = $3 and (select yes from wrote)
-				returning 1
-			)
-			select (select yes from wrote), exists (select 1 from marked)
-		`, claim.login, claim.key, claim.attempt).Scan(&wrote, &marked); err != nil {
+		err := store.AsOwnerIn(ctx, tx, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+			return q.QueryRow(ctx, `
+				with wrote as (
+					select txid_current_if_assigned() is not null and exists (
+						select 1 from pg_locks l join pg_class c on c.oid = l.relation
+						where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
+						  and c.relkind in ('r', 'p') and c.oid not in ('request_keys'::regclass, 'request_key_steps'::regclass)
+					) as yes
+				), marked as (
+					update request_keys set committed_at = coalesce(committed_at, now())
+					where login = $1 and idempotency_key = $2 and attempt = $3 and (select yes from wrote)
+					returning 1
+				)
+				select (select yes from wrote), exists (select 1 from marked)
+			`, claim.login, claim.key, claim.attempt).Scan(&wrote, &marked)
+		})
+		if err != nil {
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
 		if wrote && !marked {
@@ -1291,7 +1427,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | agentMarkRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((
@@ -1324,7 +1460,12 @@ func bindRequestKeyRecovery[T recoveryPoint](ctx context.Context, tx pgx.Tx, poi
 	if err != nil || !keyed {
 		return err
 	}
-	tag, err := tx.Exec(ctx, requestKeyRecoveryUpdate, args...)
+	var tag pgconn.CommandTag
+	err = store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
+		var err error
+		tag, err = tx.Exec(ctx, requestKeyRecoveryUpdate, args...)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("commit a recovery point: %w", err)
 	}
@@ -1339,11 +1480,13 @@ func queueRequestKeyRecovery[T recoveryPoint](ctx context.Context, b *store.Writ
 	if err != nil || !keyed {
 		return err
 	}
-	b.Queue("commit a recovery point", requestKeyRecoveryUpdate, args...).Exec(func(tag pgconn.CommandTag) error {
-		if tag.RowsAffected() == 0 {
-			return errRequestKeyTakenOver
-		}
-		return nil
+	store.QueueAsOwner(b, store.OwnerMaintainsRequestKeys, func(b *store.WriteBatch) {
+		b.Queue("commit a recovery point", requestKeyRecoveryUpdate, args...).Exec(func(tag pgconn.CommandTag) error {
+			if tag.RowsAffected() == 0 {
+				return errRequestKeyTakenOver
+			}
+			return nil
+		})
 	})
 	return nil
 }
@@ -1352,6 +1495,9 @@ func replayRecovered[T recoveryPoint](
 	s *server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
 ) keyedReplay {
 	return func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
+		if !s.authorizeKeyedAnswer(w, r, held) {
+			return
+		}
 		var point T
 		if err := json.Unmarshal(held.recovery, &point); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))
@@ -1361,6 +1507,9 @@ func replayRecovered[T recoveryPoint](
 			Recipients *model.WriteRecipients `json:"write_recipients"`
 		}
 		_ = json.Unmarshal(stored, &previous)
+		if previous.Recipients != nil {
+			previous.Recipients = s.visibleReplayRecipients(r.Context(), previous.Recipients)
+		}
 		s.nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
 			replay(w, r, point, stored)
 		}, previous.Recipients)(w, r)
@@ -1372,6 +1521,9 @@ func replayKeptOrRecovered[T recoveryPoint](
 ) keyedReplay {
 	recover := replayRecovered(s, replay)
 	return func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
+		if !s.authorizeKeyedAnswer(w, r, held) {
+			return
+		}
 		if stored != nil {
 			s.replayStoredAnswer(w, r, keyedRoute{}, held, false)
 			return

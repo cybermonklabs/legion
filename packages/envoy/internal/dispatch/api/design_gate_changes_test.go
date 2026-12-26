@@ -7,9 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -228,5 +232,56 @@ func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t
 		{"day=2026-12-07&issue=PUB-1", "QUERY_KEY_UNKNOWN"},
 	} {
 		assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/design-gate-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+	}
+}
+
+func TestDesignGateWritesAndReadsHidePrivateIssueMetadata(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedSnapshotReader(t, rig.database)
+	visible := rig.issue(t, brokerTestProject, "Visible design gate", nil)
+	hidden := rig.issue(t, privateTestProject, "Hidden design gate", nil)
+	for _, key := range []string{visible, hidden} {
+		requireTaken(t, "publish the issue's design gate", rig.asPerson(t, http.MethodPut,
+			"/api/v1/issues/"+key+"/design-gates", map[string]any{
+				"gates": []map[string]any{{"step": "spec", "artifact_id": key + "-gate-marker"}},
+			}), http.StatusOK)
+	}
+	rig.makePrivate(t)
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/issues/" + hidden
+		inside := rig.asPerson(t, http.MethodGet, path, nil)
+		requireTaken(t, "owner reads gated issue", inside, http.StatusOK)
+		if version == "v1" && !strings.Contains(inside.Body.String(), hidden+"-gate-marker") {
+			t.Errorf("authorized gate read lacks marker: %s", inside.Body)
+		}
+		outside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, snapshotReader)
+		missing := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/issues/"+missingIssue, nil, snapshotReader)
+		requireTaken(t, "hide gated issue", outside, http.StatusNotFound)
+		metadataMissingTwin(t, outside, missing, hidden, missingIssue)
+	}
+	for _, route := range []struct{ method, path, field string }{
+		{http.MethodPut, "/api/v1/issues/%s/design-gates", "gates"},
+		{http.MethodPatch, "/api/v2/issues/%s", "design_gates"},
+	} {
+		for _, raw := range []string{`{`, `{"` + route.field + `":[{"step":"invalid","artifact_id":""}]}`} {
+			send := func(key string) *httptest.ResponseRecorder {
+				request := httptest.NewRequest(route.method, strings.Replace(route.path, "%s", key, 1), strings.NewReader(raw))
+				request.RemoteAddr = brokerTestAddress
+				request.Header.Set("X-Dispatch-User", snapshotReader)
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+				return rig.serve(request)
+			}
+			outside, missing := send(hidden), send(missingIssue)
+			if outside.Code < 400 || outside.Code >= 500 {
+				t.Errorf("hidden gate write: %d %s, want a client refusal", outside.Code, outside.Body)
+			}
+			metadataMissingTwin(t, outside, missing, hidden, missingIssue)
+		}
+		requireTaken(t, "write a visible gate beside an unrelated private project", dispatchRequest(t, rig.handler,
+			route.method, strings.Replace(route.path, "%s", visible, 1),
+			map[string]any{route.field: []map[string]any{{"step": "spec", "artifact_id": visible + "-new-gate-marker"}}},
+			snapshotReader), http.StatusOK)
 	}
 }

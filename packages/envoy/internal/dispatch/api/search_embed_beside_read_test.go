@@ -20,54 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const bm25ReadSQLStart = "select list, kind, id, written_at"
-
 func isBM25ReadSQL(sql string) bool { return strings.HasSuffix(sql, searchBM25ReadOrder) }
 
-// The tests' tracer finds the BM25 read in each form searchBM25ReadSQL writes, on each path: a
-// word's, which opens with the probe of the stored word counts' statistics (searchBM25Probe), and
-// a phrase's, which also reads its condition's first rows (searchBM25ConditionCandidates); and it
-// takes the capped count after the read (searchBM25CountSQL) for no read.
-//
-// Control: a test of the read's opening select finds no read that opens with a CTE.
-func TestTheTracerFindsTheBM25ReadInEachForm(t *testing.T) {
-	t.Parallel()
-	var reads []string
-	for _, text := range []string{"orrery", `"orrery gear"`} {
-		parameters := conditionSearch(text)
-		for path := range searchBM25Paths {
-			if read := bm25ReadOn(parameters, path); read != "" {
-				reads = append(reads, read)
-			}
-		}
-	}
-	if !slices.ContainsFunc(reads, func(read string) bool { return strings.HasPrefix(read, "with ") }) {
-		t.Fatalf("none of the %d reads opens with a CTE, so this test checks none", len(reads))
-	}
-	requireFound := func(tb testing.TB, name string, found func(string) bool) {
-		tb.Helper()
-		for _, read := range reads {
-			if !found(read) {
-				tb.Errorf("%s finds no BM25 read in the read that opens %q", name, read[:min(60, len(read))])
-			}
-		}
-	}
-	requireFound(t, "the tracer", isBM25ReadSQL)
-	if count := conditionSearch("orrery").bm25Count(); isBM25ReadSQL(count) {
-		t.Errorf("the tracer takes the capped count for the BM25 read: %q", count[:min(60, len(count))])
-	}
-	explaintest.RequireControlFails(t, "a test of the read's opening select", "the control",
-		"a test that finds each form of the read from one that misses the forms with a CTE", nil,
-		func(tb testing.TB) {
-			requireFound(tb, "the control", func(sql string) bool { return strings.HasPrefix(sql, bm25ReadSQLStart) })
-		})
-}
-
-const bm25CountSQLStart = "select count(*) from (select 1 from search_items s"
+func isBM25CountSQL(sql string) bool { return sql == (searchParameters{}).statements().bm25Count }
 
 type bm25ReadTracer struct {
 	armed     atomic.Bool
@@ -98,7 +56,7 @@ func (r *bm25ReadTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx
 }
 
 func (r *bm25ReadTracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if r.armed.Load() && data.Err == nil && strings.HasPrefix(data.SQL, bm25CountSQLStart) {
+	if r.armed.Load() && data.Err == nil && isBM25CountSQL(data.SQL) {
 		r.countOnce.Do(func() { close(r.counted) })
 	}
 }

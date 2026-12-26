@@ -165,7 +165,9 @@ var readsWithoutAViewer = map[string]string{
 	"PlanDecisionNodes": serverWork + " - a deferred version write's read phase plans its typed-node pass against what the store holds of the document",
 	"PlanItemIfOwed":    serverWork + " - a write's read phase plans the index an item it writes beside is owed",
 	"PlanOpenedAskTies": serverWork + " - a settlement's read phase plans the ties of the ask blocks it opened against the document's block index",
-	"PlanReplace":       serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
+	"PlanQuestionCitations": serverWork + " - a settlement's read phase plans the links of the blocks citing the asks it opened " +
+		"against the document's block index, for a version whose other blocks the block-index reconciliation indexes",
+	"PlanReplace": serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
 	"PreventionRetractions": serverWork + " - the index pass, a retirement and the backfill read the prevented_by tuples at the checks " +
 		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
 	"ProjectRepositories": noNode + " - the names of the repositories a project's issues and their pull requests resolve " +
@@ -624,4 +626,25 @@ func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 		r.statements = append(r.statements, queued.SQL)
 	}
 	return r.inner.SendBatch(ctx, batch)
+}
+
+func (r *recordingQueryer) WithOwnerReads(ctx context.Context, rule store.OwnerRule, fn func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, r.inner, rule, func(q store.Queryer) error {
+		return fn(recordingOwnerReads{Queryer: q, recorder: r})
+	})
+}
+
+type recordingOwnerReads struct {
+	store.Queryer
+	recorder *recordingQueryer
+}
+
+func (r recordingOwnerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	r.recorder.statements = append(r.recorder.statements, sql)
+	return r.Queryer.Query(ctx, sql, args...)
+}
+
+func (r recordingOwnerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	r.recorder.statements = append(r.recorder.statements, sql)
+	return r.Queryer.QueryRow(ctx, sql, args...)
 }

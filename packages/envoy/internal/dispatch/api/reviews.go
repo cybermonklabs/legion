@@ -316,7 +316,7 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 	if !ok {
 		return
 	}
-	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}

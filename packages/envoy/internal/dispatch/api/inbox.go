@@ -86,14 +86,9 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	credential, err := s.requestCredentialArgument(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	reads, err := s.readInboxAsks(r.Context(), caller, credential, project, assigneeMode, assigneeLogin, reader)
+	reads, err := s.readInboxAsks(r.Context(), caller, project, assigneeMode, assigneeLogin, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -133,23 +128,30 @@ func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *
 	return asks
 }
 
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, error) {
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, error) {
 	_, atCut := asof.CutFrom(ctx)
-	args := []any{project, assigneeMode, assigneeLogin, credential}
+	args := []any{project, assigneeMode, assigneeLogin, nil}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
 		args = append(args, caller.ID)
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
+	args = append(args, refs.VisibilityArg(caller))
+	scopeColumn := askReaderScopeColumn(len(args))
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	args[3] = access.VisibilityArgument(viewer)
 	rows, err := tx.Query(ctx, `
-		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
+		with recursive ask_visibility as materialized (select $4::jsonb as arg), subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key
@@ -158,7 +160,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		), `+refs.IssuePriorityReadTerms(ctx, "subjects", "priority_resolved")+`
 		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
-		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
+		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
 		`+inboxsql.AskReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
 		where `+listed+`
@@ -174,13 +176,15 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	defer rows.Close()
 	asks := []inboxAsk{}
 	for rows.Next() {
-		ask, err := scanInboxAsk(rows)
+		var scope *string
+		ask, err := scanInboxAsk(rows, &scope)
 		if err != nil {
 			return nil, err
 		}
 		if atCut && assigneeMode != "" && ask.WaitingOnPerson == "" {
 			continue
 		}
+		ask.Scope = model.ScopeNamed(scope)
 		asks = append(asks, ask)
 	}
 	if err := rows.Err(); err != nil {

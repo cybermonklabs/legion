@@ -377,7 +377,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	}
 	sources := make([]model.ArchitectureSource, 0, len(held))
 	for _, source := range held {
-		synced, err := s.deps.Architecture.Sync(r.Context(), key, source.Repo)
+		synced, err := s.syncVisibleArchitectureSource(r.Context(), key, source.Repo)
 		switch {
 		case errors.Is(err, architecture.ErrNoSource):
 			writeSourceNotFound(w, r, key, source.Repo)

@@ -204,6 +204,9 @@ func (s *server) readSpecCheckResults(ctx context.Context, project, commit, chec
 		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		return specCheckResults{}, err
+	}
 	results, err := specresults.Results(ctx, tx, project, commit, check)
 	if err != nil {
 		return specCheckResults{}, err

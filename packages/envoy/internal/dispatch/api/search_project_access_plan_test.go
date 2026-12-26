@@ -244,6 +244,7 @@ type planCorpusNodeRead struct {
 func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string, statement planCorpusStatement, sql, mode string) planCorpusReads {
 	t.Helper()
 	ctx := context.Background()
+	sql = expandSearchCandidateStatements(t, ctx, connection, sql)
 	var types, literals []string
 	if !statement.bm25Read {
 		types, literals = statementLiterals(t, connection, sql, statement.arguments)
@@ -253,6 +254,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		t.Fatalf("begin the read of %s: %v", name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	searchTestViewerFromArguments(t, ctx, tx, statement.arguments)
 	for _, setting := range append(append([]string{}, searchMeaningScan...), "set local jit = off", "set local plan_cache_mode = force_"+mode+"_plan") {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
@@ -396,10 +398,12 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 				t.Fatalf("acquire a connection for %s: %v", statement.name, err)
 			}
 			defer connection.Release()
-			if !strings.Contains(statement.sql, searchAccessTestMarker) {
+			without := strings.ReplaceAll(statement.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+			if statement.bm25Read {
+				without = bm25ReadWithoutOwnerFilter(t, without)
+			} else if !strings.Contains(statement.sql, searchAccessTestMarker) {
 				t.Fatalf("%s binds no access test, so this check reads it beside itself", statement.name)
 			}
-			without := strings.ReplaceAll(statement.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
 			bob, readable := forBob[statement.name], narrowed[statement.name]
 			modes := []string{"generic", "custom"}
 			if statement.bm25Read {
@@ -441,11 +445,11 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 		arguments := searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path])
 		planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, arguments: arguments, scan: parameters.readScan(nil),
 			sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
-				return strings.Replace(filter, "i.key = s.id and ",
-					"i.key = s.id and exists (select from issues plan_bound_control where plan_bound_control.title = s.text offset 0) and ", 1)
+				return filter + " and exists (select from issues plan_bound_control where plan_bound_control.title = s.text offset 0)"
 			})}
 		original := planCorpusStatement{name: "bm25Read", sql: statements.bm25Read[path], arguments: arguments, bm25Read: true, scan: parameters.readScan(nil)}
 		without := strings.ReplaceAll(original.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+		without = bm25ReadWithoutOwnerFilter(t, without)
 		with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
 		bare := readPlanCorpusStatement(t, connection, "bm25Read without its access tests", original, without, "custom")
 		log := &planCorpusLog{TB: t}

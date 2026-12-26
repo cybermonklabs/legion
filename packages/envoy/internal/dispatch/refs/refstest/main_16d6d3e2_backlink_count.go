@@ -39,16 +39,17 @@ func frozenBacklinkCountSQL(snapshot embed.FS, dir, toKind string, excludeKinds 
 
 const (
 	countHead = `select to_id, count(*)::int from (`
-	countTail = `) edge (to_id) group by to_id`
+	countTail = `) edge (to_id)`
 )
 
 func WithBlockTupleArmTwice(statement string) (string, bool) {
-	if !strings.HasPrefix(statement, countHead) || !strings.HasSuffix(statement, countTail) {
+	tail := strings.LastIndex(statement, countTail)
+	if !strings.HasPrefix(statement, countHead) || tail < len(countHead) {
 		return "", false
 	}
 	var arms []string
 	doubled := false
-	for _, arm := range strings.Split(statement[len(countHead):len(statement)-len(countTail)], " union all ") {
+	for _, arm := range strings.Split(statement[len(countHead):tail], " union all ") {
 		arms = append(arms, arm)
 		if strings.Contains(arm, "graph_tuples") && strings.Contains(arm, "from_kind = 'block'") &&
 			strings.Contains(arm, "block_ref_listed(block_pointer_targets(") {
@@ -59,7 +60,7 @@ func WithBlockTupleArmTwice(statement string) (string, bool) {
 	if !doubled {
 		return "", false
 	}
-	return countHead + strings.Join(arms, " union all ") + countTail, true
+	return countHead + strings.Join(arms, " union all ") + statement[tail:], true
 }
 
 const (

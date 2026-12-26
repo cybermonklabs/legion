@@ -110,9 +110,6 @@ var subcommands = []subcommand{
 	{"project-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"repository-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return repositoryOwner(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
-	}},
 	{"config", configCommand},
 	{"migrate", migrateCommand},
 	{"issue-records", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
@@ -716,7 +713,7 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 func loadServerURL(env settingValues) string {
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
-		slog.Error("dispatch: load envoy config", "error", err)
+		logEnvoyConfigRefusal(err)
 		os.Exit(1)
 	}
 	if envoyConfig.Dispatch == nil {

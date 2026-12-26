@@ -6,13 +6,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -40,7 +45,6 @@ func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.Display
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -218,7 +222,6 @@ func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -273,13 +276,31 @@ func TestAWriteWhoseTreeCannotBeStoredStillSucceeds(t *testing.T) {
 	requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "0.body", "0.body_tree")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	if !served.deps.Store.Pool.IsRequest() {
+		t.Fatal("the server has no request store, so the cache write cannot reproduce a request's privilege refusal")
+	}
+	requestContext := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
+	var role string
+	if err := served.deps.Store.Pool.QueryRow(requestContext, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
+		t.Fatalf("the request store ran as %q, %v; want %s", role, err, store.RequestRole)
+	}
+	partition := "text_trees_v" + strconv.Itoa(pmdoc.DisplayTreeVersionNow())
+	if attachedTextTreePartition(t, database, partition) {
+		t.Fatalf("%s already exists, so the control would not need to create a partition", partition)
+	}
+	err := texttrees.For(served.deps.Store).Store(requestContext, pmdoc.DisplayBody, unshownText("The request store cannot create the cache's partition."))
+	if !store.ReadSQLState(err).Is("42501") || !strings.Contains(err.Error(), "permission denied for schema public") {
+		t.Fatalf("store a tree on the request: %v; want PostgreSQL 42501 refusing partition creation in schema public", err)
+	}
 	issue := createInteractionIssue(t, handler, "HELD", "Trees stored behind their writes", "# Spec\n\nWritten here.\n")
 	ask := createChangeableAsk(t, handler, issue.Key)
 	awaitQuietDatabase(t, database, false)
+	if !attachedTextTreePartition(t, database, partition) {
+		t.Fatalf("the request's detached cache write did not create %s", partition)
+	}
 	release := make(chan struct{})
 	releaseStores := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, releaseStores)
@@ -346,6 +367,29 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 		if want := sameShape(t, stored); !bytes.Equal(tree, want) {
 			t.Errorf("%s: the read's %s is\n\t%s\nand the stored tree\n\t%s", read.name, read.treePath, tree, want)
 		}
+	}
+
+	accessWrite(t, database, "make the cached texts' project private", func(tx pgx.Tx) error {
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "HELD", "alice", actor); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "HELD", model.ProjectPrivate, actor)
+		return err
+	})
+	for _, read := range reads {
+		missing := read.target[:strings.LastIndex(read.target, "/")+1] + "00000000-0000-4000-8000-000000000000"
+		var answers [2]*httptest.ResponseRecorder
+		for index, target := range []string{read.target, missing} {
+			request := newDispatchRequest(t, http.MethodGet, target, nil, "bob")
+			request.Header.Set(displayTreesHeader, "1")
+			answers[index] = serveAnswer(t, handler, request)
+		}
+		if answers[0].Code != http.StatusNotFound || answers[1].Code != http.StatusNotFound || !bytes.Equal(answers[0].Body.Bytes(), answers[1].Body.Bytes()) {
+			t.Errorf("%s with a cached tree answers %d %s to an unrelated reader; want the missing text's %d %s",
+				read.name, answers[0].Code, answers[0].Body.Bytes(), answers[1].Code, answers[1].Body.Bytes())
+		}
+		requireStoredTreeIn(t, database, read.mode, "the hidden "+read.name, read.text)
 	}
 }
 

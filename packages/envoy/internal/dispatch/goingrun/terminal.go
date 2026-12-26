@@ -53,12 +53,12 @@ func Stop(ctx context.Context, pool *store.Pool, id, login, reason string) error
 	defer tx.Rollback(ctx)
 	var state string
 	if err := tx.QueryRow(ctx, `select r.state from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state); err != nil {
-		return err
+		return hiddenAsMissing(err)
 	}
 	if Ended(state) {
 		return nil
 	}
-	return commitEnd(ctx, tx, id, End{State: "stopped", Reason: reason})
+	return hiddenAsMissing(commitEnd(ctx, tx, id, End{State: "stopped", Reason: reason}))
 }
 
 // Finish persists the worker's terminal state and end frame, but only under its live lease.

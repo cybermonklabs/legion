@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: projectPrivacyAckPattern, Auth: authAny,
+		OwnerRules: []store.OwnerRule{store.OwnerManagesProjectPrivacyState},
+		Method:     http.MethodPut, Pattern: projectPrivacyAckPattern, Auth: authAny,
 		Sight: sightPath, PrivacyStoresReach: true,
 		Description: "Record a listed store's acknowledgement at the project's open privacy revision. " +
 			"Send held when access is held, or none when the store holds no data for the project. " +

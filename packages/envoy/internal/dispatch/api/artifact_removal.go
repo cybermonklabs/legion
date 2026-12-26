@@ -285,7 +285,8 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var points struct {
 		comment, ask, approval, review, result, read bool
 	}
-	if err := tx.QueryRow(ctx, `
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksDocumentRemoval, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		select exists(select 1 from comments c
 		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
 		       exists(select 1 from asks k where k.kind <> 'approval'
@@ -297,8 +298,9 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 		       exists(select 1 from check_results c where c.check_artifact_id = $1),
 		       exists(select 1 from user_document_reads u where u.artifact_id = $1)
 	`, artifact.ID, artifact.ID).Scan(
-		&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
-	); err != nil {
+			&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
+		)
+	}); err != nil {
 		return fmt.Errorf("read what points at %s: %w", artifact.ID, err)
 	}
 	switch {

@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/asks/by-session", Auth: authAny,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  readNoHistory,
 		Description: "The caller's counts (the person scope) of the open asks each session wrote, over the rows of " +
 			"GET /api/v1/inbox, by the rule whose browser-side statement is the web app's tallyBySession and " +

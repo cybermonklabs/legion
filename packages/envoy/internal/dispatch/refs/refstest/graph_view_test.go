@@ -80,8 +80,9 @@ func TestGraphViewArmsKeepEveryWrappedSource(t *testing.T) {
 		" AS from_kind", "", " AS kind", "", " AS to_kind", "",
 	).Replace(graphViewTestSource)
 	for name, definition := range map[string]string{
-		"bare":    graphViewTestSource + ";\n",
-		"wrapped": graphViewTestWrapper(wrappedBody),
+		"bare":             graphViewTestSource + ";\n",
+		"wrapped":          graphViewTestWrapper(wrappedBody),
+		"server-rewritten": graphViewTestWrapper(strings.NewReplacer("'issue'::text", "'issue'::text AS text", "'child_of'::text", "'child_of'::text AS text").Replace(wrappedBody)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := ParseGraphViewArms(t, definition); !slices.Equal(got, want) {

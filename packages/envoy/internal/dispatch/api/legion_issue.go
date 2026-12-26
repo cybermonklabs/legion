@@ -79,10 +79,8 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 		return legionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, carried := viewerFrom(ctx); carried {
-		if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
-			return legionIssueResponse{}, err
-		}
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		return legionIssueResponse{}, err
 	}
 	answer := legionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {

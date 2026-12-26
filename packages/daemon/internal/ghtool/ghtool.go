@@ -249,6 +249,9 @@ func Run(ctx context.Context, call Call) Result {
 	if why := canonicalRefusal(words, target.Command, a.usage); why != "" {
 		return a.refuse(ctx, call, run, started, why)
 	}
+	if target.Watches {
+		return a.refuse(ctx, call, run, started, watchRefusal(target.Command))
+	}
 	if err := a.leakGuard(ctx, check, bytecodeEnv, run, target, dir); err != nil {
 		return a.guardRefusal(ctx, call, run, started, targetRepo(target), err)
 	}

@@ -335,8 +335,12 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := openEmptyTestStore(t)
-			if err := store.MigrateVersions(context.Background(), files, tc.listed); err != nil {
+			applied, err := store.MigrateVersions(context.Background(), files, tc.listed)
+			if err != nil {
 				t.Fatalf("MigrateVersions %v: %v", tc.listed, err)
+			}
+			if got, want := slices.Sorted(slices.Values(applied)), slices.Sorted(slices.Values(tc.listed)); !slices.Equal(got, want) {
+				t.Errorf("MigrateVersions answered %v, want every listed version, %v", got, want)
 			}
 			if ran := checkpointsRan(t, store); !slices.Equal(ran, append([]int{}, tc.ran...)) {
 				t.Errorf("baselines that ran: %v, want %v", ran, tc.ran)
@@ -496,7 +500,7 @@ func openStoreAt(t *testing.T, url string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the store's pool to come back, so the pool closes", store.Pool.Close)
 	})
-	return store
+	return withTestDeadline(t, store)
 }
 
 // A baseline's statements and its records commit together or not at all. The first row fails one of
@@ -636,7 +640,7 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 			if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
 				t.Fatal(err)
 			}
-			rewritten, err := store.executeBaselineWith(ctx, store.locking.ForRun(), migrations, migrations[1])
+			rewritten, _, err := store.executeBaselineWith(ctx, store.locking.ForRun(), migrations, migrations[1])
 			if err != nil {
 				t.Fatalf("run the baseline: %v", err)
 			}

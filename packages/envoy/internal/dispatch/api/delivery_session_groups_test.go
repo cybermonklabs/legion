@@ -3,14 +3,18 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func recordSessionTitles(t *testing.T, database *store.Store, at time.Time, titles map[string]string) {
@@ -379,4 +383,542 @@ func TestAGroupGoneMidRequestIsAMissingGroup(t *testing.T) {
 	expectRefusal(t, "a v1 delete of a group its delete finds gone",
 		dispatchRequest(t, handler, http.MethodDelete, "/api/v1/delivery/session-groups/"+v1.ID, nil, "alice"),
 		http.StatusNotFound, "NOT_FOUND")
+}
+
+func TestSessionGroupsRequireCompleteVisibleMembership(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	for _, row := range []struct{ id, project string }{
+		{"group-visible-session", brokerTestProject},
+		{"group-visible-spare", brokerTestProject},
+		{"group-hidden-session", privateTestProject},
+	} {
+		seedExec(t, rig.database, "a group's canonical session", `
+			insert into agent_sessions (id, project_key, placed_by_broker, person)
+			values ($1, $2, true, 'alice')`, row.id, row.project)
+	}
+	shared := createSessionGroup(t, rig.handler, "Hidden shared crew", "group-visible-session", "group-hidden-session")
+	rig.makePrivate(t)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	seedMember(t, rig.database, rig.deps, "limited-groups@example.com", "restricted", brokerTestProject)
+	requests := storetest.Request(t, rig.database)
+	for _, reader := range []struct {
+		person string
+		open   bool
+	}{{"bob", true}, {"limited-groups@example.com", false}} {
+		ctx := store.WithViewer(t.Context(), store.Viewer{
+			Person: reader.person, Open: reader.open, Sees: []string{brokerTestProject},
+		})
+		groups, err := delivery.ListSessionGroups(ctx, requests.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(groups) != 0 {
+			t.Fatalf("%s reads incomplete groups %+v; want none", reader.person, groups)
+		}
+		for _, prefix := range []string{"/api/v1/delivery/session-groups/", "/api/v2/session-groups/"} {
+			for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+				var answers []apiErrorBody
+				for _, id := range []string{shared.ID, missingResult} {
+					response := dispatchRequest(t, rig.handler, method, prefix+id, map[string]any{"actor": map[string]string{"kind": "user", "id": reader.person}}, reader.person)
+					if response.Code != http.StatusNotFound {
+						t.Fatalf("%s %s as %s: %d %s; want 404", method, prefix+id, reader.person, response.Code, response.Body)
+					}
+					body := decodeBody[apiErrorBody](t, response)
+					body.Error = strings.ReplaceAll(body.Error, id, "<group>")
+					answers = append(answers, body)
+				}
+				if answers[0] != answers[1] {
+					t.Errorf("%s %s as %s: hidden=%+v missing=%+v", method, prefix, reader.person, answers[0], answers[1])
+				}
+			}
+		}
+	}
+	var name string
+	var members []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select g.name, array_agg(m.session_id order by m.session_id)
+		from delivery_session_groups g join delivery_session_group_members m on m.group_id = g.id
+		where g.id = $1::uuid group by g.id`, shared.ID).Scan(&name, &members); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Hidden shared crew" || !slices.Equal(members, []string{"group-hidden-session", "group-visible-session"}) {
+		t.Fatalf("refused writes changed the complete group to %q %v", name, members)
+	}
+	ctx := store.WithViewer(t.Context(), store.Viewer{
+		Person: "alice", Open: true, Sees: []string{brokerTestProject, privateTestProject},
+	})
+	groups, err := delivery.ListSessionGroups(ctx, requests.Pool)
+	if err != nil || len(groups) != 1 || len(groups[0].Sessions) != 2 {
+		t.Fatalf("authorized group reader gets %+v, %v; want the complete group", groups, err)
+	}
+}
+
+func TestSessionGroupWritesAdmitVisibleLimitedMembers(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"/api/v1/delivery/session-groups", "/api/v2/session-groups"} {
+		t.Run(prefix, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			seedMember(t, rig.database, rig.deps, "limited-groups@example.com", "restricted", brokerTestProject)
+			for _, id := range []string{"limited-group-first", "limited-group-second"} {
+				seedExec(t, rig.database, "a limited member's visible session", `
+					insert into agent_sessions (id, project_key, placed_by_broker, person)
+					values ($1, $2, true, 'alice')`, id, brokerTestProject)
+			}
+			rig.makePrivate(t)
+			created := dispatchRequest(t, rig.handler, http.MethodPost, prefix, map[string]any{
+				"name": "Visible crew", "sessions": []string{"limited-group-first"},
+			}, "limited-groups@example.com")
+			requireTaken(t, "create a visible group as a limited member", created, http.StatusCreated)
+			group := decodeBody[sessionGroupBody](t, created)
+			patched := dispatchRequest(t, rig.handler, http.MethodPatch, prefix+"/"+group.ID, map[string]any{
+				"name": "Visible renamed crew", "add": []string{"limited-group-second"},
+			}, "limited-groups@example.com")
+			requireTaken(t, "edit a visible group as a limited member", patched, http.StatusOK)
+			edited := decodeBody[sessionGroupBody](t, patched)
+			if edited.Name != "Visible renamed crew" || !slices.Equal(edited.Sessions, []string{"limited-group-first", "limited-group-second"}) {
+				t.Fatalf("limited edit = %+v", edited)
+			}
+			requireTaken(t, "delete a visible group as a limited member",
+				dispatchRequest(t, rig.handler, http.MethodDelete, prefix+"/"+group.ID, nil, "limited-groups@example.com"), http.StatusNoContent)
+		})
+	}
+}
+
+func TestSessionGroupConflictsWithholdHiddenMembers(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	for _, row := range []struct{ id, project string }{
+		{"conflict-visible", brokerTestProject},
+		{"conflict-spare", brokerTestProject},
+		{"conflict-hidden", privateTestProject},
+	} {
+		seedExec(t, rig.database, "a conflict's session", `
+			insert into agent_sessions (id, project_key, placed_by_broker, person)
+			values ($1, $2, true, 'alice')`, row.id, row.project)
+	}
+	secret := createSessionGroup(t, rig.handler, "Secret Mixed Name", "conflict-visible", "conflict-hidden")
+	rig.makePrivate(t)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	seedMember(t, rig.database, rig.deps, "limited-groups@example.com", "restricted", brokerTestProject)
+	open := createSessionGroup(t, rig.handler, "Open crew", "conflict-spare")
+	for _, prefix := range []string{"/api/v1/delivery/session-groups", "/api/v2/session-groups"} {
+		for _, person := range []string{"bob", "limited-groups@example.com"} {
+			for _, write := range []struct {
+				method, path string
+				body         map[string]any
+				status       int
+			}{
+				{http.MethodPost, prefix, map[string]any{"name": "Another crew", "sessions": []string{"conflict-visible"}}, http.StatusNotFound},
+				{http.MethodPost, prefix, map[string]any{"name": "Another crew", "sessions": []string{"conflict-hidden"}}, http.StatusNotFound},
+				{http.MethodPatch, prefix + "/" + open.ID, map[string]any{"add": []string{"conflict-visible"}}, http.StatusNotFound},
+				{http.MethodPatch, prefix + "/" + open.ID, map[string]any{"add": []string{"conflict-hidden"}}, http.StatusNotFound},
+				{http.MethodPatch, prefix + "/" + open.ID, map[string]any{"remove": []string{"conflict-hidden"}}, http.StatusNotFound},
+				{http.MethodPatch, prefix + "/" + open.ID, map[string]any{"name": "secret mixed name"}, http.StatusNotFound},
+			} {
+				label := write.method + " " + write.path + " as " + person
+				response := dispatchRequest(t, rig.handler, write.method, write.path, write.body, person)
+				if response.Code != write.status {
+					t.Errorf("%s %v: %d %s; want %d", label, write.body, response.Code, response.Body, write.status)
+				}
+				for _, hidden := range []string{"Secret Mixed Name", secret.ID, "conflict-hidden", "alice"} {
+					if strings.Contains(response.Body.String(), hidden) {
+						t.Errorf("%s discloses %q: %s", label, hidden, response.Body)
+					}
+				}
+			}
+		}
+	}
+	expectRefusal(t, "a visible group is still named", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/session-groups",
+		map[string]any{"name": "Another crew", "sessions": []string{"conflict-spare"}}, "bob"), http.StatusConflict, "SESSION_IN_GROUP", "Open crew")
+	rows, err := rig.database.Pool.Query(t.Context(), `select g.name || ':' || m.session_id
+		from delivery_session_groups g join delivery_session_group_members m on m.group_id = g.id order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(held, []string{"Open crew:conflict-spare", "Secret Mixed Name:conflict-hidden", "Secret Mixed Name:conflict-visible"}) {
+		t.Fatalf("refused writes left memberships %v, %v", held, err)
+	}
+}
+
+func TestSessionGroupTitleClashesIgnoreHiddenSessionIdentities(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedExec(t, rig.database, "a hidden title's session", `
+		insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ('title-hidden-session', $1, true, 'alice')`, privateTestProject)
+	seedExec(t, rig.database, "a visible group member", `
+		insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ('title-visible-session', $1, true, 'alice')`, brokerTestProject)
+	seedSessionTitles(t, rig.database, time.Now().Add(-time.Hour), map[string]string{
+		"title-hidden-session": "Unstated hidden session title",
+	})
+	rig.makePrivate(t)
+	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/session-groups", map[string]any{
+		"name": "Unstated hidden session title", "sessions": []string{"title-visible-session"},
+	}, "bob")
+	requireTaken(t, "a hidden session cannot create a title-clash diagnostic", response, http.StatusCreated)
+}
+
+func TestSessionGroupWritesRecheckProtectionAfterTheChangeLogWait(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		for _, member := range []struct{ name, person, kind string }{
+			{"full", "full-groups@example.com", "full"},
+			{"limited", "limited-groups@example.com", "restricted"},
+		} {
+			t.Run(version+"/"+member.name, func(t *testing.T) {
+				rig := newPrivateProjectRig(t, testServerOptions{})
+				rig.makePrivate(t)
+				seedMember(t, rig.database, rig.deps, member.person, member.kind, brokerTestProject)
+				prefix := "/api/v2/session-groups"
+				code := "SESSION_GROUP_NOT_FOUND"
+				if version == "v1" {
+					prefix, code = "/api/v1/delivery/session-groups", "NOT_FOUND"
+				}
+				for _, operation := range []string{"create", "add", "remove", "rename", "delete", "noop"} {
+					t.Run(operation, func(t *testing.T) {
+						ctx := t.Context()
+						moving, first, last := "moving-"+operation, "first-"+operation, "last-"+operation
+						if _, err := store.RecordSessionUse(ctx, rig.database.Pool, store.SessionUse{
+							Session: moving, Person: member.person,
+						}); err != nil {
+							t.Fatal(err)
+						}
+						for _, session := range []string{first, last} {
+							seedExec(t, rig.database, "a stable visible group member", `
+								insert into agent_sessions (id, project_key, placed_by_broker, person)
+								values ($1, $2, true, 'alice')`, session, brokerTestProject)
+						}
+						name := "Waiting crew " + operation
+						members := []string{first, last, moving}
+						method, path := http.MethodPatch, prefix
+						body := map[string]any{}
+						var group sessionGroupBody
+						if operation == "create" {
+							method = http.MethodPost
+							body = map[string]any{"name": name, "sessions": members}
+						} else {
+							if operation == "add" {
+								members = []string{first, last}
+							}
+							group = createSessionGroup(t, rig.handler, name, members...)
+							path += "/" + group.ID
+							switch operation {
+							case "add":
+								body["add"] = []string{moving}
+							case "remove":
+								body["remove"] = []string{first, moving}
+							case "rename":
+								body["name"] = "Renamed waiting crew"
+							case "delete":
+								method = http.MethodDelete
+							case "noop":
+								body["add"] = []string{first}
+							}
+						}
+						gate, err := rig.database.Pool.Begin(ctx)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer gate.Rollback(ctx)
+						if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(6900, 0)`); err != nil {
+							t.Fatal(err)
+						}
+						request := newDispatchRequest(t, method, path, body, member.person)
+						answers := make(chan *httptest.ResponseRecorder, 1)
+						go func() {
+							response := httptest.NewRecorder()
+							rig.handler.ServeHTTP(response, request)
+							answers <- response
+						}()
+						storetest.WaitForLockWaiters(t, gate, 1)
+						storetest.WaitForStatementBehind(t, rig.database, gate, `select pg_advisory_xact_lock(6900, 0)`)
+						if settled, err := store.RecordSessionUse(ctx, rig.database.Pool, store.SessionUse{
+							Session: moving, Project: privateTestProject, Broker: true,
+						}); err != nil || !settled {
+							t.Fatalf("place the waiting request's session: settled=%t error=%v", settled, err)
+						}
+						var project string
+						if err := rig.database.Pool.QueryRow(ctx, `select project_key from agent_sessions where id = $1`, moving).Scan(&project); err != nil || project != privateTestProject {
+							t.Fatalf("canonical placement = %q, %v", project, err)
+						}
+						if operation != "create" && operation != "add" {
+							if err := rig.database.Pool.QueryRow(ctx, `select project_key from delivery_session_group_members where session_id = $1`, moving).Scan(&project); err != nil || project != privateTestProject {
+								t.Fatalf("propagated member placement = %q, %v", project, err)
+							}
+						}
+						if err := gate.Rollback(ctx); err != nil {
+							t.Fatal(err)
+						}
+						refused := awaitResponse(t, answers)
+						expectRefusal(t, "a member hidden during the change-log wait", refused, http.StatusNotFound, code)
+						assertStoredSessionGroup(t, rig.database, name, group.ID, members, operation != "create")
+						status := http.StatusOK
+						if operation == "create" {
+							status = http.StatusCreated
+						} else if operation == "delete" {
+							status = http.StatusNoContent
+						}
+						allowed := dispatchRequest(t, rig.handler, method, path, body, "alice")
+						requireTaken(t, "the same write by a caller who can see the placed session", allowed, status)
+						if operation == "delete" {
+							assertStoredSessionGroup(t, rig.database, name, group.ID, nil, false)
+						} else {
+							written := decodeBody[sessionGroupBody](t, allowed)
+							wantName, wantMembers := name, slices.Clone(members)
+							switch operation {
+							case "add":
+								wantMembers = append(wantMembers, moving)
+							case "remove":
+								wantMembers = []string{last}
+							case "rename":
+								wantName = "Renamed waiting crew"
+							}
+							slices.Sort(wantMembers)
+							if written.Name != wantName || !slices.Equal(written.Sessions, wantMembers) {
+								t.Fatalf("authorized write = %+v, want %q %v", written, wantName, wantMembers)
+							}
+							assertStoredSessionGroup(t, rig.database, wantName, written.ID, wantMembers, true)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+func assertStoredSessionGroup(t *testing.T, database *store.Store, name, id string, members []string, exists bool) {
+	t.Helper()
+	var storedName string
+	var storedMembers []string
+	err := database.Pool.QueryRow(t.Context(), `
+		select g.name, coalesce(array_agg(m.session_id order by m.session_id)
+			filter (where m.session_id is not null), '{}')
+		from delivery_session_groups g left join delivery_session_group_members m on m.group_id = g.id
+		where g.id = nullif($1, '')::uuid or g.name = $2 group by g.id`, id, name).Scan(&storedName, &storedMembers)
+	if !exists {
+		if err != pgx.ErrNoRows {
+			t.Fatalf("absent group %q: name=%q members=%v error=%v", name, storedName, storedMembers, err)
+		}
+		var remaining int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from delivery_session_group_members where group_id = nullif($1, '')::uuid`, id).Scan(&remaining); err != nil || remaining != 0 {
+			t.Fatalf("absent group's remaining memberships = %d, %v", remaining, err)
+		}
+		return
+	}
+	want := slices.Clone(members)
+	slices.Sort(want)
+	if err != nil || storedName != name || !slices.Equal(storedMembers, want) {
+		t.Fatalf("stored group = %q %v, %v; want %q %v", storedName, storedMembers, err, name, want)
+	}
+}
+
+func TestSessionGroupMemberWritesUseRequestRowSecurity(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		for _, member := range []struct{ name, person, kind string }{
+			{"full", "full-groups@example.com", "full"},
+			{"limited", "limited-groups@example.com", "restricted"},
+		} {
+			t.Run(version+"/"+member.name, func(t *testing.T) {
+				rig := newPrivateProjectRig(t, testServerOptions{})
+				seedMember(t, rig.database, rig.deps, member.person, member.kind, brokerTestProject)
+				prefix, code := "/api/v2/session-groups", "SESSION_GROUP_NOT_FOUND"
+				if version == "v1" {
+					prefix, code = "/api/v1/delivery/session-groups", "NOT_FOUND"
+				}
+				for _, operation := range []string{"create", "add", "remove", "delete"} {
+					t.Run(operation, func(t *testing.T) {
+						first, denied, last := "allowed-first-"+operation, "denied-"+operation, "allowed-last-"+operation
+						for _, session := range []string{first, denied, last} {
+							seedExec(t, rig.database, "a canonically visible policy-control session", `
+								insert into agent_sessions (id, project_key, placed_by_broker, person)
+								values ($1, $2, true, 'alice')`, session, brokerTestProject)
+						}
+						name, method, path := "Policy crew "+operation, http.MethodPatch, prefix
+						members := []string{first, denied, last}
+						body := map[string]any{}
+						var group sessionGroupBody
+						if operation == "create" {
+							method = http.MethodPost
+							body = map[string]any{"name": name, "sessions": members}
+						} else {
+							if operation == "add" {
+								members = []string{first, last}
+							}
+							group = createSessionGroup(t, rig.handler, name, members...)
+							path += "/" + group.ID
+							switch operation {
+							case "add":
+								body["add"] = []string{denied}
+							case "remove":
+								body["name"] = "Must roll back"
+								body["remove"] = []string{first, denied}
+							case "delete":
+								method = http.MethodDelete
+							}
+						}
+						policy := `create policy session_group_member_control on delivery_session_group_members
+							as restrictive for insert to dispatch_app with check (session_id not like 'denied-%')`
+						if operation == "remove" || operation == "delete" {
+							policy = `create policy session_group_member_control on delivery_session_group_members
+								as restrictive for delete to dispatch_app using (session_id not like 'denied-%')`
+						}
+						seedExec(t, rig.database, "a restrictive member write policy", policy)
+						refused := dispatchRequest(t, rig.handler, method, path, body, member.person)
+						expectRefusal(t, "a canonically visible member denied by its actual policy", refused, http.StatusNotFound, code)
+						assertStoredSessionGroup(t, rig.database, name, group.ID, members, operation != "create")
+						seedExec(t, rig.database, "remove the member write policy control", `drop policy session_group_member_control on delivery_session_group_members`)
+						status := http.StatusOK
+						if operation == "create" {
+							status = http.StatusCreated
+						} else if operation == "delete" {
+							status = http.StatusNoContent
+						}
+						allowed := dispatchRequest(t, rig.handler, method, path, body, member.person)
+						requireTaken(t, "the identical write without the restrictive policy", allowed, status)
+						if operation == "delete" {
+							assertStoredSessionGroup(t, rig.database, name, group.ID, nil, false)
+						} else {
+							written := decodeBody[sessionGroupBody](t, allowed)
+							wantName, wantMembers := name, slices.Clone(members)
+							if operation == "add" {
+								wantMembers = append(wantMembers, denied)
+							} else if operation == "remove" {
+								wantName, wantMembers = "Must roll back", []string{last}
+							}
+							slices.Sort(wantMembers)
+							if written.Name != wantName || !slices.Equal(written.Sessions, wantMembers) {
+								t.Fatalf("policy control write = %+v, want %q %v", written, wantName, wantMembers)
+							}
+							assertStoredSessionGroup(t, rig.database, wantName, written.ID, wantMembers, true)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestSessionGroupWritesWaitForSessionProtectionBeforeMemberRows(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		for _, member := range []struct{ name, person, kind string }{
+			{"full", "full-groups@example.com", "full"},
+			{"limited", "limited-groups@example.com", "restricted"},
+		} {
+			t.Run(version+"/"+member.name, func(t *testing.T) {
+				rig := newPrivateProjectRig(t, testServerOptions{})
+				rig.makePrivate(t)
+				seedMember(t, rig.database, rig.deps, member.person, member.kind, brokerTestProject)
+				prefix, code := "/api/v2/session-groups", "SESSION_GROUP_NOT_FOUND"
+				if version == "v1" {
+					prefix, code = "/api/v1/delivery/session-groups", "NOT_FOUND"
+				}
+				for _, operation := range []string{"create", "add", "remove", "rename", "delete", "noop"} {
+					t.Run(operation, func(t *testing.T) {
+						ctx := t.Context()
+						moving, stable := "parent-moving-"+operation, "parent-stable-"+operation
+						if _, err := store.RecordSessionUse(ctx, rig.database.Pool, store.SessionUse{
+							Session: moving, Person: member.person,
+						}); err != nil {
+							t.Fatal(err)
+						}
+						seedExec(t, rig.database, "a stable session beside the held parent", `
+							insert into agent_sessions (id, project_key, placed_by_broker, person)
+							values ($1, $2, true, 'alice')`, stable, brokerTestProject)
+						name, method, path := "Parent crew "+operation, http.MethodPatch, prefix
+						members := []string{moving, stable}
+						body := map[string]any{}
+						var group sessionGroupBody
+						if operation == "create" {
+							method = http.MethodPost
+							body = map[string]any{"name": name, "sessions": members}
+						} else {
+							if operation == "add" {
+								members = []string{stable}
+							}
+							group = createSessionGroup(t, rig.handler, name, members...)
+							path += "/" + group.ID
+							switch operation {
+							case "add":
+								body["add"] = []string{moving}
+							case "remove":
+								body["remove"] = []string{moving}
+							case "rename":
+								body["name"] = "Parent renamed crew"
+							case "delete":
+								method = http.MethodDelete
+							}
+						}
+						parent, err := rig.database.Pool.Begin(ctx)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer parent.Rollback(ctx)
+						if err := parent.QueryRow(ctx, `select id from agent_sessions where id = $1 for update`, moving).Scan(new(string)); err != nil {
+							t.Fatal(err)
+						}
+						request := newDispatchRequest(t, method, path, body, member.person)
+						answers := make(chan *httptest.ResponseRecorder, 1)
+						go func() {
+							response := httptest.NewRecorder()
+							rig.handler.ServeHTTP(response, request)
+							answers <- response
+						}()
+						storetest.WaitForLockWaiters(t, parent, 1)
+						if settled, err := store.RecordSessionUse(ctx, parent, store.SessionUse{
+							Session: moving, Project: privateTestProject, Broker: true,
+						}); err != nil || !settled {
+							t.Fatalf("propagate protection before the request locks members: settled=%t error=%v", settled, err)
+						}
+						if err := parent.Commit(ctx); err != nil {
+							t.Fatal(err)
+						}
+						expectRefusal(t, "a session protection writer precedes the member rows",
+							awaitResponse(t, answers), http.StatusNotFound, code)
+						assertStoredSessionGroup(t, rig.database, name, group.ID, members, operation != "create")
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestSessionGroupWritesKeepUnknownSessionsUnplaced(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			seedMember(t, rig.database, rig.deps, "limited-groups@example.com", "restricted", brokerTestProject)
+			prefix, code := "/api/v2/session-groups", "SESSION_GROUP_NOT_FOUND"
+			if version == "v1" {
+				prefix, code = "/api/v1/delivery/session-groups", "NOT_FOUND"
+			}
+			body := map[string]any{"name": "Unknown crew", "sessions": []string{"unknown-first"}}
+			expectRefusal(t, "a limited nonparty cannot group an unknown session",
+				dispatchRequest(t, rig.handler, http.MethodPost, prefix, body, "limited-groups@example.com"), http.StatusNotFound, code)
+			created := dispatchRequest(t, rig.handler, http.MethodPost, prefix, body, "alice")
+			requireTaken(t, "a full member groups an unknown session", created, http.StatusCreated)
+			group := decodeBody[sessionGroupBody](t, created)
+			edited := dispatchRequest(t, rig.handler, http.MethodPatch, prefix+"/"+group.ID, map[string]any{
+				"name": "Unknown renamed crew", "add": []string{"unknown-second"},
+			}, "alice")
+			requireTaken(t, "a full member edits unknown membership", edited, http.StatusOK)
+			assertStoredSessionGroup(t, rig.database, "Unknown renamed crew", group.ID, []string{"unknown-first", "unknown-second"}, true)
+			requireTaken(t, "a full member removes an unknown member",
+				dispatchRequest(t, rig.handler, http.MethodPatch, prefix+"/"+group.ID, map[string]any{
+					"remove": []string{"unknown-first"},
+				}, "alice"), http.StatusOK)
+			requireTaken(t, "a full member deletes unknown membership",
+				dispatchRequest(t, rig.handler, http.MethodDelete, prefix+"/"+group.ID, nil, "alice"), http.StatusNoContent)
+			var recorded int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from agent_sessions
+				where id in ('unknown-first', 'unknown-second')`).Scan(&recorded); err != nil || recorded != 0 {
+				t.Fatalf("group operations created %d canonical session rows, %v; want none", recorded, err)
+			}
+		})
+	}
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -170,6 +169,7 @@ type askV2Read struct {
 	arguments  []any
 	order      string
 	markOf     string
+	scopeFor   *model.Actor
 }
 
 func (read *askV2Read) argument(value any) string {
@@ -198,33 +198,46 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		snoozeJoin = `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = ` + read.argument(read.markOf)
 	}
-	statement := `select ` + inboxsql.AskReadColumns + askV2Columns + `, ` + snooze + `
-		` + inboxsql.AskReadFrom + askScopeJoin + snoozeJoin + `
-		where ` + read.clause() + `
-		order by ` + read.order
-	if page != nil {
-		statement += ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
+	scope := ``
+	if read.scopeFor != nil {
+		read.arguments = append(read.arguments, refs.VisibilityArg(*read.scopeFor))
+		scope = `, ` + askReaderScopeColumn(len(read.arguments))
 	}
-	rows, err := q.Query(ctx, statement, read.arguments...)
+	conditions, paging := read.clause(), ``
+	if page != nil {
+		paging = ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
+	}
+	rows, err := q.Query(ctx, `select `+inboxsql.AskReadColumns+askV2Columns+`, `+snooze+scope+`
+		`+inboxsql.AskReadFrom+askScopeJoin+snoozeJoin+`
+		where `+conditions+`
+		order by `+read.order+paging, read.arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
-	return scanAskV2Rows(rows, read.markOf != "")
+	return scanAskV2Rows(rows, read.markOf != "", read.scopeFor != nil)
 }
 
-func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
+func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 	defer rows.Close()
 	listed := []askV2{}
+	var row askV2
+	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
+	var snoozedUntil *time.Time
+	extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
+		&documentProject, &documentSlug, &documentName, &scopeArtifact, &snoozedUntil}
+	if scoped {
+		extra = append(extra, &askScope)
+	}
 	for rows.Next() {
-		var row askV2
-		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scope *string
-		var snoozedUntil *time.Time
-		ask, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &row.Priority,
-			&documentProject, &documentSlug, &documentName, &scope, &snoozedUntil)
+		row = askV2{}
+		ask, reply, err := scanAskRead(rows, extra...)
 		if err != nil {
 			return nil, err
 		}
-		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scope)
+		if scoped {
+			ask.Scope = model.ScopeNamed(askScope)
+		}
+		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scopeArtifact)
 		if issueKey != nil {
 			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
 		}
@@ -355,30 +368,10 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
-var (
-	askV2ByIDRead = `select ` + inboxsql.AskReadColumns + askV2Columns + `, null::timestamptz
-		` + inboxsql.AskReadFrom + askScopeJoin + `
-		where a.id = $1
-		order by a.id`
-	askV2MarkedByIDRead = `select ` + inboxsql.AskReadColumns + askV2Columns + `, sn.snoozed_until
-		` + inboxsql.AskReadFrom + askScopeJoin + `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
-		where a.id = $1
-		order by a.id`
-)
-
-func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	var held pgx.Rows
-	var err error
-	if markOf == "" {
-		held, err = q.Query(ctx, askV2ByIDRead, id)
-	} else {
-		held, err = q.Query(ctx, askV2MarkedByIDRead, id, markOf)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the asks: %w", err)
-	}
-	rows, err := scanAskV2Rows(held, markOf != "")
+func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string, scopeFor *model.Actor) ([]askV2, error) {
+	read := askV2Read{order: "a.id", markOf: markOf, scopeFor: scopeFor}
+	read.where("a.id = " + read.argument(id))
+	rows, err := s.askV2Rows(ctx, q, read, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +386,7 @@ func askNotFoundV2(id string) *apiError {
 }
 
 func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
-	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
+	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf, &who)
 	if err != nil {
 		return askV2{}, err
 	}
@@ -404,7 +397,7 @@ func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor
 }
 
 func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
-	rows, err := s.askV2ByID(ctx, q, id, "")
+	rows, err := s.askV2ByID(ctx, q, id, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -571,14 +564,15 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where("a.created_at < " + read.argument(*query.To))
 	}
 
+	read.scopeFor = &who
 	answer := askListV2{}
 	var questions *referenceQuestions
 	var rows []askV2
 	var asOf time.Time
-	ctx := r.Context()
+	ctx := withRequestViewer(r.Context(), actor)
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
+	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
 		_, viewer, err := snapshotViewerOf(ctx, tx)
@@ -599,7 +593,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			}
 			read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
 		}
-		read.where(inboxsql.InboxAskVisible(read.argument(access.VisibilityArgument(viewer))))
 		var page *pageQuery
 		if questions == nil {
 			if err := tx.QueryRow(ctx, `select count(*),
@@ -892,7 +885,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf}
+	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf, scopeFor: &who}
 	read.where("a.issue_key = " + read.argument(key))
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)

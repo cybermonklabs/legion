@@ -217,9 +217,19 @@ func (s *server) judgeHolder(
 
 func (s *server) readIssueClaim(ctx context.Context, key string) (*model.IssueClaim, error) {
 	var claim claimScan
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select `+issueClaimColumns+` from issues i where i.key = $1
-	`, key).Scan(claim.targets()...); err != nil {
+	`, key).Scan(claim.targets()...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if listed := admittedIssueWriteProject(ctx); listed != "" {
+			err = store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+				return q.QueryRow(ctx, `
+					select `+issueClaimColumns+` from issues i where i.key = $1 and i.project_key = $2
+				`, key, listed).Scan(claim.targets()...)
+			})
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	return claim.resolve(key)
@@ -340,11 +350,22 @@ func (s *server) claimWrite(
 		return claimApplied{}, err
 	}
 	defer tx.Rollback(ctx)
+	mutation := goingMutation(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return claimApplied{}, err
+	}
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
 		return claimApplied{}, err
 	}
 	before, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
+		return claimApplied{}, err
+	}
+	before, err = s.ownerIssueRead(ctx, tx, before)
+	if err != nil {
+		return claimApplied{}, err
+	}
+	if err := mutation.checkIssue(before); err != nil {
 		return claimApplied{}, err
 	}
 	change, err := decide(before)
@@ -383,6 +404,9 @@ func (s *server) claimWrite(
 			return claimApplied{}, err
 		}
 		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended}
+	}
+	if err := mutation.keepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
+		return claimApplied{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return claimApplied{}, err
@@ -509,7 +533,7 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		actor, err = bearerSessionActor(r, actor, input.Actor)
+		actor, err = s.bearerSessionActor(r, actor, input.Actor)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

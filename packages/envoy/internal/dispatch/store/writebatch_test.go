@@ -162,6 +162,141 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	}
 }
 
+func TestDeferredOwnerStatementsKeepTheirScopeAndRunLast(t *testing.T) {
+	t.Parallel()
+	background := context.Background()
+	system, request := openRequestProbe(t)
+	ctx := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "PATCH /probe", []OwnerRule{probeRule})
+	for _, statement := range []string{
+		`create table deferred_owner_probe (wanted int[] not null, seen int[] not null)`,
+		`create function record_deferred_owner_probe(wanted int[]) returns void
+			language sql security definer set search_path = pg_catalog, public, pg_temp as $$
+			insert into deferred_owner_probe
+			select wanted, array_agg(id order by id) from rls_probe
+		$$`,
+		`revoke all on function record_deferred_owner_probe(int[]) from public, dispatch_app`,
+	} {
+		if _, err := system.Pool.Exec(background, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(values []any) (string, string, []any) {
+		ids := make([]int, len(values))
+		for index, value := range values {
+			ids[index] = value.(int)
+		}
+		return "record the deferred owner write", `select record_deferred_owner_probe($1::int[])`, []any{ids}
+	}
+	insertPublic := func(values []any) (string, string, []any) {
+		ids := make([]int, len(values))
+		for index, value := range values {
+			ids[index] = value.(int)
+		}
+		return "write deferred request rows", `insert into rls_probe
+			select id, 'PUB' from unnest($1::int[]) id where current_user = 'dispatch_app'`, []any{ids}
+	}
+	begin := func(t *testing.T) pgx.Tx {
+		tx, err := request.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(background) })
+		return tx
+	}
+	t.Run("request cannot call private maintenance", func(t *testing.T) {
+		if _, err := request.Exec(ctx, `select record_deferred_owner_probe(array[40])`); !refusedByPolicy(err) {
+			t.Fatalf("private maintenance returned %v, want insufficient privilege", err)
+		}
+	})
+	t.Run("grouped owner work follows ordinary writes and restores each scope", func(t *testing.T) {
+		tx := begin(t)
+		var batch WriteBatch
+		batch.QueueLast("shared key", 12, insertPublic)
+		QueueAsOwner(&batch, probeRule, func(b *WriteBatch) {
+			b.QueueLast("shared key", 40, record)
+		})
+		batch.Queue("", `insert into rls_probe values (10, 'PUB')`)
+		QueueAsOwner(&batch, probeRule, func(b *WriteBatch) {
+			QueueAsOwner(b, probeRule, func(b *WriteBatch) {
+				b.QueueLast("shared key", 41, record)
+			})
+			b.Queue("", `insert into rls_probe values (11, 'PRIV')`)
+		})
+		batch.QueueLast("after the owner", 13, insertPublic)
+		if err := batch.Send(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+		if got := readProbe(t, ctx, tx); !slices.Equal(got, []int{1, 10, 12, 13}) {
+			t.Fatalf("request rows after deferred work = %v, want [1 10 12 13]", got)
+		}
+		if err := AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `select wanted, seen from deferred_owner_probe`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			if !rows.Next() {
+				t.Fatalf("deferred owner work recorded no call: %v", rows.Err())
+			}
+			var wanted, seen []int
+			if err := rows.Scan(&wanted, &seen); err != nil {
+				return err
+			}
+			if !slices.Equal(wanted, []int{40, 41}) || !slices.Equal(seen, []int{1, 2, 3, 10, 11, 12}) {
+				t.Errorf("deferred owner call wanted=%v seen=%v, want [40 41] and [1 2 3 10 11 12]", wanted, seen)
+			}
+			if rows.Next() {
+				t.Error("the grouped deferred owner statement ran more than once")
+			}
+			return rows.Err()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
+			b.Queue("", `insert into rls_probe values (14, 'PRIV')`)
+			return nil
+		}); !refusedByPolicy(err) {
+			t.Fatalf("later request write returned %v, want row-security refusal", err)
+		}
+	})
+	t.Run("undeclared deferred rule sends no statements", func(t *testing.T) {
+		tx := begin(t)
+		undeclared := WithOwnerRules(ctx, "PATCH /undeclared", nil)
+		var batch WriteBatch
+		batch.Queue("", `insert into rls_probe values (30, 'PUB')`)
+		QueueAsOwner(&batch, probeRule, func(b *WriteBatch) {
+			b.QueueLast("private maintenance", 40, record)
+		})
+		if err := batch.Send(undeclared, tx); !errors.Is(err, ErrOwnerRuleNotDeclared) || !strings.Contains(err.Error(), "PATCH /undeclared") {
+			t.Fatalf("undeclared deferred work returned %v, want route owner-rule refusal", err)
+		}
+		if got := readProbe(t, ctx, tx); !slices.Equal(got, []int{1}) {
+			t.Fatalf("refused batch wrote rows: %v", got)
+		}
+	})
+	t.Run("system transaction remains the owner", func(t *testing.T) {
+		tx, err := system.Pool.Begin(background)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(background) }()
+		var batch WriteBatch
+		QueueAsOwner(&batch, probeRule, func(b *WriteBatch) {
+			b.QueueLast("private maintenance", 40, record)
+		})
+		if err := batch.Send(background, tx); err != nil {
+			t.Fatal(err)
+		}
+		if got := readProbe(t, background, tx); !slices.Equal(got, []int{1, 2, 3}) {
+			t.Fatalf("system rows after deferred work = %v, want [1 2 3]", got)
+		}
+		var role string
+		if err := tx.QueryRow(background, `select current_user::text`).Scan(&role); err != nil || role == RequestRole {
+			t.Fatalf("system role after deferred work = %q, error %v", role, err)
+		}
+	})
+}
+
 type sentBatches struct{ batches [][]int }
 
 func (s *sentBatches) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {

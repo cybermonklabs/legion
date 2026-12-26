@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const deliveryCallbackDescription = "The comment and message delivery callbacks accept a reply or error from the attempt's session. " +
@@ -29,10 +30,9 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 	"A repeated reply returns the first stored reply. A message callback with follow_up can instead post under that first reply."
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodPost,
-	Pattern: "/api/v1/comments/{id}/reply",
-	Auth:    authBearer,
-	Sight:   sightPath,
+	OwnerRules: []store.OwnerRule{store.OwnerMaintainsDocumentWork, store.OwnerRecordsReachedSession, store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
+	Method:     http.MethodPost, Pattern: "/api/v1/comments/{id}/reply", Auth: authBearer,
+	Sight: sightPath,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
 		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
 	Handler:    (*server).replyComment,

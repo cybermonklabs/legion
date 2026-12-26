@@ -295,6 +295,13 @@ func (p *legionBoardPopulation) readRecorded(ctx context.Context, pool *store.Po
 		return err
 	}
 	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !viewerReads(viewer, p.project) {
+		return errProjectNotFound()
+	}
 	read, err := readDaemonRead(ctx, tx, p.project)
 	if err != nil {
 		return err
@@ -355,7 +362,7 @@ func (p *legionBoardPopulation) readCurrent(ctx context.Context, tx pgx.Tx) erro
 		issue.state.Observe(one.Field, one.Value, one.ChangedAt)
 	}
 	p.reported = current.Reported
-	return nil
+	return p.holdToSight(ctx, tx)
 }
 
 func (p *legionBoardPopulation) observeProject(field string, value []byte) {
@@ -364,6 +371,92 @@ func (p *legionBoardPopulation) observeProject(field string, value []byte) {
 		p.admission = legion.AdmissionOf(value)
 	case legion.FieldSettings:
 		_ = json.Unmarshal(value, &p.settings)
+	}
+}
+
+func (p *legionBoardPopulation) holdToSight(ctx context.Context, q store.Queryer) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	keys := slices.Collect(maps.Keys(p.issues))
+	for key, tree := range p.reported {
+		keys = append(keys, key)
+		if tree != "" {
+			keys = append(keys, tree)
+		}
+	}
+	keys = append(keys, legionAdmissionIssueKeys(p.admission)...)
+	keys, err := seenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		seen[key] = true
+	}
+	for key, issue := range p.issues {
+		if !seen[key] {
+			delete(p.issues, key)
+			continue
+		}
+		if wait := legionIssueWaitOf(key, issue.state.WaitingOn); wait != nil && wait.Ask != "" {
+			visible, err := askSeen(ctx, q, wait.Ask)
+			if err != nil {
+				return err
+			}
+			if !visible {
+				issue.state.WaitingOn = nil
+			}
+		}
+	}
+	for key, tree := range p.reported {
+		if !seen[key] {
+			delete(p.reported, key)
+		} else if tree != "" && !seen[tree] {
+			p.reported[key] = ""
+		}
+	}
+	filterLegionAdmission(p.admission, seen)
+	return nil
+}
+
+func legionAdmissionIssueKeys(admission *legion.Admission) []string {
+	if admission == nil {
+		return nil
+	}
+	keys := slices.Concat(admission.Active, admission.Waiting, admission.Trees)
+	for _, blocked := range admission.Blocked {
+		keys = append(keys, blocked.Issue)
+		keys = append(keys, blocked.BlockedBy...)
+	}
+	for _, held := range admission.Held {
+		keys = append(keys, held.Issue)
+	}
+	if admission.Rank != nil {
+		keys = append(keys, admission.Rank.Order...)
+	}
+	return keys
+}
+
+func filterLegionAdmission(admission *legion.Admission, seen map[string]bool) {
+	if admission == nil {
+		return
+	}
+	hidden := func(key string) bool { return !seen[key] }
+	admission.Active = slices.DeleteFunc(admission.Active, hidden)
+	admission.Waiting = slices.DeleteFunc(admission.Waiting, hidden)
+	admission.Trees = slices.DeleteFunc(admission.Trees, hidden)
+	admission.Blocked = slices.DeleteFunc(admission.Blocked, func(blocked legion.BlockedIssue) bool {
+		return hidden(blocked.Issue)
+	})
+	for index := range admission.Blocked {
+		admission.Blocked[index].BlockedBy = slices.DeleteFunc(admission.Blocked[index].BlockedBy, hidden)
+	}
+	admission.Held = slices.DeleteFunc(admission.Held, func(held legion.HeldIssue) bool {
+		return hidden(held.Issue)
+	})
+	if admission.Rank != nil {
+		admission.Rank.Order = slices.DeleteFunc(admission.Rank.Order, hidden)
 	}
 }
 

@@ -37,5 +37,13 @@ create trigger dispatch_backlink_comment_source_reader_changed
 
 alter table public.asks enable always trigger dispatch_backlink_ask_source_reader_changed;
 alter table public.comments enable always trigger dispatch_backlink_comment_source_reader_changed;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (source_restricted) on public.backlink_counts to dispatch_reader;
+  end if;
+end
+$$;
 insert into public.backlink_pending (kind, key) values ('everything', '');
 

@@ -45,6 +45,7 @@ type routeTour struct {
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
 	keys                        atomic.Int32
+	external                    *relationshipExternalFixture
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
@@ -128,14 +129,8 @@ func newRouteTourOn(t *testing.T, options testServerOptions) *routeTour {
 	options.pushPublicKey = pushTestPublicKey
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	principals.header = headerIdentity(database)
-	routes := map[string]apiRoute{}
-	for _, route := range served.routes() {
-		if route.v2Bound() {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
 	tour := &routeTour{
-		handler: handler, database: database, served: served, routes: routes,
+		handler: handler, database: database, served: served, routes: tourRouteIndex(served),
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
 		agentStream:    agentStream,
@@ -148,6 +143,16 @@ func newRouteTourOn(t *testing.T, options testServerOptions) *routeTour {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
 	}
 	return tour
+}
+
+func tourRouteIndex(served *server) map[string]apiRoute {
+	routes := map[string]apiRoute{}
+	for _, route := range served.routes() {
+		if route.v2Bound() {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
 }
 
 type stampedCIStamps struct{}
@@ -277,8 +282,9 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 }
 
 type tourGitHub struct {
-	mu      sync.Mutex
-	answers map[string]http.HandlerFunc
+	mu       sync.Mutex
+	answers  map[string]http.HandlerFunc
+	requests []string
 }
 
 func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
@@ -289,6 +295,7 @@ func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
 
 func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
+	g.requests = append(g.requests, r.Method+" "+r.URL.Path)
 	handler, ok := g.answers[r.Method+" "+r.URL.Path]
 	g.mu.Unlock()
 	if !ok {

@@ -201,14 +201,19 @@ An events subscription first receives `events_start` with the decimal id it star
 when the subscription resumed from an id at or below the log's head: Dispatch replays every event
 after it, so the page refreshes only what those events change. It is false with no resume, and for
 a resume above the head (a log that was reset), whose replay cannot cover the gap: then the page
-refreshes everything it holds. An agent subscription receives `agent` frames whose `event` is
-`responder`, `replay`, or `frame`; their `data` is the session's JSON. Either kind may receive
-`ended` with `behind` or `dropped`; subscribe that view again at once. An events view that ends
-with no `events_start` since it was sent is one Dispatch could not start, which it ends a second
-after each subscription while its database does not answer: subscribe it again after a backoff
-from 1 s, doubling up to 30 s, as after an events `error`, and refresh what the page holds once, at
-the next `events_start`, unless that start says its replay is complete. An agent refusal is
-terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, or `STREAM_UNAVAILABLE`).
+refreshes everything it holds but the per-source question-map bindings, the
+`GET /api/v1/references/questions` read of an ask, a comment or a message, which says only which
+document a text no read named belongs to. The map of each shown document is refreshed, and so are
+the reader-specific reads that name each text's document (`question_document`), the comment, ask
+and message lists among them; a change of project access, whose own refresh names every
+question-map read, still reaches each binding. An agent subscription receives `agent` frames
+whose `event` is `responder`, `replay`, or `frame`; their `data` is the session's JSON. Either kind
+may receive `ended` with `behind` or `dropped`; subscribe that view again at once. An events view
+that ends with no `events_start` since it was sent is one Dispatch could not start, which it ends a
+second after each subscription while its database does not answer: subscribe it again after a
+backoff from 1 s, doubling up to 30 s, as after an events `error`, and refresh what the page holds
+once, at the next `events_start`, unless that start says its replay is complete. An agent refusal
+is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, or `STREAM_UNAVAILABLE`).
 
 A client that reconnects subscribes a delivery view again with `"resume": {"seq", "revs"}`, the
 last change it applied and the revisions it holds, and is sent a delta of what changed since; a
@@ -274,19 +279,15 @@ held when the watch ends writes no close line when it had not yet opened; that a
 and one that is not a number are refused; and the usage error's text after
 `--reconnect-spread-ms`.
 
-A session group's Parent agent value is `group:<id>`, so a rename keeps every filter and link that
-names it; the timeline's `session_groups` lists every group with its name and sessions, beside
-`session_titles` and `session_pr_counts` for the window's sessions. `POST
-/api/v2/session-groups` (`{name, sessions}`) makes a group, `PATCH
-/api/v2/session-groups/{id}` (`{name?, add?, remove?}`) changes one, and `DELETE` removes it; a
-`PATCH` or `DELETE` whose id names no group answers `404 SESSION_GROUP_NOT_FOUND`. `/api/v1`
-serves them as `/api/v1/delivery/session-groups` until it ends, where such an id answers
-`404 NOT_FOUND` and one that is not a UUID `400 SESSION_GROUP_ID_INPUT`. Any signed-in person or
-agent token may write them. A session another group holds is `409
-SESSION_IN_GROUP`, a name another group has `409 SESSION_GROUP_NAME_TAKEN`, and a name that is the
-title of a session outside the group `409 SESSION_GROUP_NAME_IS_SESSION_TITLE`, each naming what it
-refers to. The [HTTP API reference](/legion/dispatch/reference/api/) lists them with every other
-route.
+A session group's Parent agent value is `group:<id>`, so a rename keeps every filter and link that names it.
+The timeline's `session_groups` lists only groups whose complete membership the caller can read, beside `session_titles` and `session_pr_counts` for the window's visible sessions.
+`POST /api/v2/session-groups` (`{name, sessions}`) makes a group, `PATCH /api/v2/session-groups/{id}` (`{name?, add?, remove?}`) changes one, and `DELETE` removes it.
+A `PATCH` or `DELETE` whose id names an unknown or inaccessible group answers `404 SESSION_GROUP_NOT_FOUND` and changes nothing.
+`/api/v1` serves them as `/api/v1/delivery/session-groups` until it ends, where such an id answers `404 NOT_FOUND` and one that is not a UUID `400 SESSION_GROUP_ID_INPUT`.
+Any signed-in person or agent token may write them.
+A session another visible group holds is `409 SESSION_IN_GROUP`, a name another visible group has `409 SESSION_GROUP_NAME_TAKEN`, and a name that is the title of a visible session outside the group `409 SESSION_GROUP_NAME_IS_SESSION_TITLE`, each naming what it refers to.
+Naming an inaccessible session or colliding with an inaccessible group returns `404` without group, member, title or actor details.
+The [HTTP API reference](/legion/dispatch/reference/api/) lists them with every other route.
 
 ## A project's Delivery and Pipeline tabs
 

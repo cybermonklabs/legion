@@ -72,14 +72,6 @@ func (s *server) currentSnippetReader(ctx context.Context, reader githubauthorit
 	return reader, nil
 }
 
-func gitHubSnippetAuthority(ctx context.Context, backing store.GitHubSnippets, repository string, reader githubauthority.Reader) (store.GitHubAuthority, error) {
-	a, err := backing.Authority(ctx, repository, reader)
-	if !githubapp.RepositoryNameAllowed(ctx, a.RepositoryName) {
-		a.Decision, a.Proof, a.RepositoryID = nil, nil, 0
-	}
-	return a, err
-}
-
 func (c *gitHubSnippetFiles) waitForClaim(ctx context.Context, key string) error {
 	if c.lost != nil {
 		c.lost(key)
@@ -88,7 +80,7 @@ func (c *gitHubSnippetFiles) waitForClaim(ctx context.Context, key string) error
 }
 
 func gitHubSnippetPublication(claim store.GitHubReadClaim, generation int64, reader githubauthority.Reader, as githubapp.Credential, repo githubapp.Repository, err error) store.GitHubPublication {
-	result := store.GitHubPublication{Generation: generation, RepositoryID: repo.ID, RepositoryName: repo.Name}
+	result := store.GitHubPublication{Generation: generation, RepositoryID: repo.ID}
 	if repo.ID > 0 {
 		visibility, _ := githubauthority.ParseVisibility(repo.Visibility)
 		result.Decision = &githubauthority.Decision{Visibility: visibility, DecidedAt: claim.StartedAt, Generation: generation}
@@ -108,16 +100,12 @@ func (s *server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 	if want == githubauthority.AskProof {
 		key = "proof " + repository + " " + gitHubReaderReadKey(reader.Key)
 	}
-	localKey := key + " " + gitHubReaderReadKey(reader.Key)
-	if !githubapp.RepositoryNameAllowed(ctx, "") {
-		localKey += " held"
-	}
-	_, err := s.githubSnippets.shared(ctx, localKey,
+	_, err := s.githubSnippets.shared(ctx, key+" "+gitHubReaderReadKey(reader.Key),
 		func() (gitHubSnippetFile, bool, error) { return gitHubSnippetFile{}, false, nil },
 		func(gitHubSnippetFile, error) {}, func(ctx context.Context) (gitHubSnippetFile, error) {
 			backing := store.GitHubSnippets{Pool: pool}
 			for {
-				a, err := gitHubSnippetAuthority(ctx, backing, repository, reader)
+				a, err := backing.Authority(ctx, repository, reader)
 				if err != nil {
 					return gitHubSnippetFile{}, err
 				}
@@ -134,7 +122,7 @@ func (s *server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 					}
 					continue
 				}
-				a, err = gitHubSnippetAuthority(ctx, backing, repository, reader)
+				a, err = backing.Authority(ctx, repository, reader)
 				if err != nil {
 					_ = backing.Release(ctx, claim)
 					return gitHubSnippetFile{}, err

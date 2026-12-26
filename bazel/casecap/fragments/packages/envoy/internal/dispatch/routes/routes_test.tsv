@@ -115,7 +115,6 @@
 ["TestStaticHandlerServesBuiltAssets"]	300
 ["TestStaticHandlerServesDistDirectorySpelledThroughDotDot"]	300
 ["TestStaticHandlerServesFaviconIcoAsSvg"]	300
-["TestStaticHandlerServesIndexAtRoot"]	300
 ["TestStaticHandlerServesSpaShellForBrowserDeepLink"]	300
 ["TestStaticHandlerServesSpaShellForUnknownRoute"]	300
 ["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap"]	300
@@ -124,6 +123,7 @@
 ["TestTheEndOfAPIV1WritesAnAccessLogLine"]	300
 ["TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin"]	300
 ["TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin"]	300
+["TestTheGitHubProxyRefusesARestrictedMember"]	300
 ["TestThePagePolicyFollowsTheBuildItServes"]	300
 ["TestUnknownReservedPathIsJSONNotFoundWithHint"]	300
 ["TestVerifiedSignInNamesReachThePeopleDirectory"]	300

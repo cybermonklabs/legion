@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,16 +15,21 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type relationshipConsumer struct {
-	route  apiRoute
-	family string
-	member *apiRoute
+	route      apiRoute
+	family     string
+	member     *apiRoute
+	ownerReads relationshipOwnerReads
 }
 
 func relationshipShapeContains(shape, wanted reflect.Type, visited map[reflect.Type]bool) bool {
@@ -91,16 +97,17 @@ func relationshipReaderFamilies(route apiRoute) []string {
 	return families
 }
 
-func relationshipConsumers(t *testing.T, served *server) []relationshipConsumer {
+func relationshipConsumers(t *testing.T, tour *routeTour) []relationshipConsumer {
 	t.Helper()
-	routes := served.routes()
+	routes := tour.served.routes()
+	ownerReads := relationshipDeclaredOwnerReads(t, tour.database)
 	var consumers []relationshipConsumer
 	for _, route := range routes {
 		if route.Method != http.MethodGet || strings.Contains(route.Pattern, "/_test") || strings.Contains(route.Pattern, "~test") {
 			continue
 		}
 		for _, family := range relationshipReaderFamilies(route) {
-			consumers = append(consumers, relationshipConsumer{route: route, family: family})
+			consumers = append(consumers, relationshipConsumer{route: route, family: family, ownerReads: ownerReads})
 		}
 		if !relationshipShapeContains(reflect.TypeOf(route.shape().Response), reflect.TypeOf(referenceRead{}), map[reflect.Type]bool{}) {
 			continue
@@ -113,7 +120,7 @@ func relationshipConsumers(t *testing.T, served *server) []relationshipConsumer 
 				}
 				found = true
 				for _, family := range relationshipReaderFamilies(member) {
-					consumers = append(consumers, relationshipConsumer{route: route, family: family, member: new(member)})
+					consumers = append(consumers, relationshipConsumer{route: route, family: family, member: new(member), ownerReads: ownerReads})
 				}
 			}
 			if !found {
@@ -149,13 +156,19 @@ func (consumer relationshipConsumer) name() string {
 
 func relationshipConsumerGet(t *testing.T, tour *routeTour, consumer relationshipConsumer, path, login string) *httptest.ResponseRecorder {
 	t.Helper()
+	response, _ := relationshipConsumerRead(t, tour, consumer, path, login)
+	return response
+}
+
+func relationshipConsumerRead(t *testing.T, tour *routeTour, consumer relationshipConsumer, path, login string) (*httptest.ResponseRecorder, json.RawMessage) {
+	t.Helper()
 	if consumer.member != nil {
 		path = consumer.route.Pattern + "?" + url.Values{"read": {path}}.Encode()
 	}
 	observation := &relationshipSQLObservation{}
 	response := tour.serve(relationshipObservedRequest(newDispatchRequest(t, http.MethodGet, path, nil, login), observation))
 	if response.Code < http.StatusBadRequest || response.Code == http.StatusNotFound {
-		observation.require(t, consumer.name(), login, false)
+		observation.requireDeclared(t, consumer.reader(), consumer.ownerReads, login, false)
 	}
 	observation.mu.Lock()
 	for _, state := range observation.states {
@@ -168,7 +181,7 @@ func relationshipConsumerGet(t *testing.T, tour *routeTour, consumer relationshi
 	}
 	observation.mu.Unlock()
 	if consumer.member == nil {
-		return response
+		return response, response.Body.Bytes()
 	}
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s as %s: %d %s", path, login, response.Code, response.Body.String())
@@ -182,7 +195,10 @@ func relationshipConsumerGet(t *testing.T, tour *routeTour, consumer relationshi
 	member := httptest.NewRecorder()
 	member.Code = rows.Items[0].Status
 	member.Body.Write(rows.Items[0].Body)
-	return member
+	if rows.Items[0].RetryAfter != "" {
+		member.Header().Set("Retry-After", rows.Items[0].RetryAfter)
+	}
+	return member, response.Body.Bytes()
 }
 
 func relationshipArmReader(t *testing.T, tour *routeTour, authorized, open bool) string {
@@ -215,13 +231,109 @@ type relationshipConsumerProbe struct {
 	before               int
 }
 
+func relationshipCompleteSeed(t *testing.T, tour *routeTour) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := tour.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	rows, err := tx.Query(ctx, `select `+docs.AskColumns+`, coalesce(spec.id::text, '')
+		from asks a left join artifacts spec on spec.issue_key = a.issue_key and spec.is_primary
+		where not `+events.AskOpenedEventExistsSQL+` order by a.created_at, a.id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
+		var spec string
+		ask, err := docs.ScanAsk(row, &spec)
+		return ownerOf(ask.IssueKey, ask.ArtifactID).event("ask.opened", ask.Author,
+			model.NewAskEventPayload(ask, model.ReferenceChanges{}, refs.AskScopeOf(ask, spec))), err
+	})
+	if err != nil {
+		t.Fatalf("read the seeded asks that no event opened: %v", err)
+	}
+	broker := tour.served.deps.Events
+	if err := broker.LockOwners(ctx, tx, opened...); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range opened {
+		if _, err := broker.Append(ctx, tx, event); err != nil {
+			t.Fatalf("open a seeded ask: %v", err)
+		}
+	}
+	rows, err = tx.Query(ctx, `select a.id::text from artifacts a
+		where a.kind = 'doc' and not exists (select from artifact_versions v where v.artifact_id = a.id)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, document := range documents {
+		rows, err := tx.Query(ctx, `select block_id, type, excerpt from document_blocks
+			where artifact_id = $1::uuid order by block_id`, document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree := &pmdoc.Node{Type: "doc"}
+		var id, kind, words string
+		_, err = pgx.ForEachRow(rows, []any{&id, &kind, &words}, func() error {
+			tree.Children = append(tree.Children, &pmdoc.Node{Type: kind, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)},
+				Children: []*pmdoc.Node{{Type: "text", Text: words}}})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		markdown, blocks, err := pmdoc.RenderWithBlockOffsets(tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		statement, args, err := versions.Insert(versions.InsertParams{
+			Columns: "artifact_id, number, authors", Values: `$1::uuid, 1, '[{"kind":"user","id":"alice"}]'`,
+			Args: []any{document}, Markdown: markdown, SchemaVersion: pmdoc.SchemaVersion(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("write the first version of a seeded document: %v", err)
+		}
+		for _, block := range blocks {
+			body := markdown[block.From:block.To]
+			if _, err := tx.Exec(ctx, `insert into document_block_texts (artifact_id, block_id, version, text)
+				values ($1::uuid, $2, 1, $3)`, document, block.ID, body); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, `update document_blocks set text_sha256 = $3
+				where artifact_id = $1::uuid and block_id = $2`, document, block.ID, refs.BlockTextSum(body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := tx.Exec(ctx, `with indexed as (
+		insert into document_indexed_versions (artifact_id, version)
+		select id, 1 from artifacts where id = any($1::uuid[]) returning artifact_id
+	) update document_block_versions set version = 1, store_version = 1, windows_owed_at = null
+		where artifact_id in (select artifact_id from indexed)`, documents); err != nil {
+		t.Fatalf("stand the seeded blocks at the first version: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func relationshipGraphConsumerProofs(t *testing.T) {
 	t.Helper()
 	tour := newRouteTour(t)
 	arms := refstest.SeedGraphArms(t, tour.database)
+	relationshipCompleteSeed(t, tour)
 	createTestProject(t, tour.handler, "ARMHIDDEN", "ARMREAD")
 	seedExec(t, tour.database, "hide the independent consumer endpoint project", `update projects set owner = 'alice', visibility = 'private' where key = 'ARMHIDDEN'`)
-	consumers := relationshipConsumers(t, tour.served)
+	consumers := relationshipConsumers(t, tour)
 	for _, authorized := range []bool{false, true} {
 		for _, open := range []bool{false, true} {
 			relationshipArmReader(t, tour, authorized, open)
@@ -391,7 +503,9 @@ func relationshipConsumerProbes(t *testing.T, tour *routeTour, arm refstest.Grap
 		if arm.Table == "graph_tuples" {
 			source.FromKind, source.FromID, source.Kind = "block", relationshipTupleBlock(t, tour), "mentions"
 		}
-		issue := createSpecIssue(t, tour.handler, "ARMREAD", ":::ask{#consumer}\nWhich reader sees this edge?\n:::\n")
+		issue := createdIssue(t, "create the independent consumer ask owner", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "ARMREAD", "title": "Block index", "spec": ":::ask{#consumer}\nWhich reader sees this edge?\n:::\n", "force": true,
+		}, "alice"))
 		waitForOpenQuestions(t, tour.handler, issue.Key, 1)
 		awaitSettledDocuments(t, tour.database)
 		ask := blockAskID(t, tour.handler, issue.Key, "consumer")
@@ -606,8 +720,10 @@ func relationshipReadConsumerProbe(t *testing.T, tour *routeTour, consumer relat
 		case "/issues/{key}/asks":
 			if route.Version == apiV1 {
 				query.Set("order", "activity")
+				query.Set("limit", "100")
+			} else {
+				query.Set("limit", "200")
 			}
-			query.Set("limit", "200")
 		case "/asks/{id}", "/artifacts/{id}/asks", "/inbox", "/artifacts/{id}/events":
 		default:
 			t.Fatalf("mounted ask/count response has no consumer request: %s", consumer.name())

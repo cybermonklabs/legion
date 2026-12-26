@@ -396,6 +396,73 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 	}
 }
 
+func TestPriorityWritesRefuseLimitedMembersBeforeTargetLookup(t *testing.T) {
+	t.Parallel()
+	for _, private := range []bool{false, true} {
+		name := "all-public"
+		if private {
+			name = "unrelated-private"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			const limited = "limited-priority-writer@example.com"
+			seedMember(t, rig.database, rig.deps, limited, "restricted", brokerTestProject)
+			createTestPriority(t, rig.handler, map[string]any{
+				"id": "held-priority", "title": "A retained priority", "owner": "alice",
+			}, "alice")
+			if private {
+				rig.makePrivate(t)
+			}
+			pair := newAllPublicPairOn(t, rig.deps, rig.database)
+			snapshot := func() string {
+				t.Helper()
+				var value string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select jsonb_build_object(
+					'nodes', (select coalesce(jsonb_agg(to_jsonb(n) order by n.kind, n.id), '[]'::jsonb) from priority_nodes n),
+					'tuples', (select coalesce(jsonb_agg(to_jsonb(p) order by to_jsonb(p)::text), '[]'::jsonb) from priority_tuples p),
+					'events', (select coalesce(jsonb_agg(to_jsonb(e) order by e.id), '[]'::jsonb) from events e),
+					'keys', (select coalesce(jsonb_agg(to_jsonb(k) order by k.login, k.idempotency_key), '[]'::jsonb) from request_keys k)
+				)::text`).Scan(&value); err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+			before := snapshot()
+			for _, version := range []string{"/api/v1", "/api/v2"} {
+				for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodDelete} {
+					t.Run(version+"/"+method, func(t *testing.T) {
+						var control *httptest.ResponseRecorder
+						for _, id := range []string{"held-priority", "absent-priority"} {
+							path := version + "/priorities"
+							var body any = map[string]any{"id": id, "title": "A refused priority"}
+							if method != http.MethodPost {
+								path += "/" + id
+								body = map[string]any{"title": "A refused rename"}
+							}
+							if method == http.MethodDelete {
+								body = nil
+							}
+							for _, server := range []*rlsServer{pair.baseline, pair.request} {
+								answer := server.serve(t, newDispatchRequest(t, method, path, body, limited))
+								server.awaitWork(t)
+								assertRankRouteRefusal(t, answer, http.StatusForbidden, "RESTRICTED_MEMBER")
+								if control == nil {
+									control = answer
+								} else if difference := allPublicDifference(answer, control, nil); difference != "" {
+									t.Error(difference)
+								}
+								if after := snapshot(); after != before {
+									t.Fatalf("%s %s changed priority, event or request-key state after refusal", method, path)
+								}
+							}
+						}
+					})
+				}
+			}
+		})
+	}
+}
+
 // refuseScopedCredentials reads the two refusals a priority write answers a broker-issued
 func refuseScopedCredentials(t *testing.T) {
 	t.Helper()

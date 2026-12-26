@@ -1,15 +1,20 @@
 kind: Fixed
 body: |-
-  Dispatch enforces repository ownership on GitHub proxy, installation, snippet and
-  forward-merge reads before consulting caches or contacting GitHub. Administrators
-  can assign or clear a repository's project owner; repository records propagate
-  the owner in committed batches, and a private project cannot release its repositories.
   Graph and reference reads protect both endpoints and copied source text. Inherited
   priorities remain visible while inaccessible source identities are withheld.
   Delivery attribution, merge-bot markers and queue snapshots use their consolidated
   storage with two-way compatibility writes for rolling releases and rollback.
-  Repository rekey maintenance reserves one additional connection: the server ceiling
-  is 139 connections per process.
+  Delivery settings use declared owner operations while operational tables remain
+  hidden from ordinary request SQL. Trigger maintenance preserves permitted writes.
+  Settings, reconcile errors and delivery job labels withhold hidden references
+  without changing production matching, job grouping or unrelated response text.
+  A graph node answers its parent only to a reader who may see that parent.
+  Constraint pointers check complete canonical placement without disclosing a hidden
+  issue or mistaking its filtered placement for an unplaced catalogue constraint.
+  A keyed `PATCH /api/v2/me/marks/agent/{id}` replays its first mark and unread count, and
+  withholds that answer while a message the count read is no longer readable.
+  Graph-edge reads retain existing dump and named-column reader access without
+  granting those callers the private node-presence helper.
 time: 2026-12-25T20:10:00Z
 custom:
   Issue: INFRA-10020
