@@ -17,14 +17,42 @@ import (
 type RoleRenewal struct {
 	Set        []string
 	Renewed    []string
-	Superseded []string
+	Superseded []SupersededRenewal
 	Dropped    []DroppedRenewal
+	Unjudged   []string
+	landed     map[string]uint64
+}
+
+// SupersededRoles is the roles of r.Superseded, in its order.
+func (r RoleRenewal) SupersededRoles() []string {
+	var roles []string
+	for _, refused := range r.Superseded {
+		roles = append(roles, refused.Role)
+	}
+	return roles
+}
+
+// SupersededRenewal is one renewal of a role's claim refused as superseded (renewRoleClaim): Role,
+// and HolderEpoch, the epoch of the claim that refused it, later than the one the registration
+// stated.
+type SupersededRenewal struct {
+	Role        string
+	HolderEpoch uint64
 }
 
 type DroppedRenewal struct {
 	Role         string
 	ReadRevision uint64
 }
+
+type renewalSuperseded struct {
+	holderEpoch uint64
+}
+
+func (renewalSuperseded) Error() string { return errRoleEffectSuperseded.Error() }
+
+// Is reports target as errRoleEffectSuperseded, the refusal it carries the epoch of.
+func (renewalSuperseded) Is(target error) bool { return target == errRoleEffectSuperseded }
 
 // RenewRoleClaims stamps the moment clientInstanceID's process last answered on every claim
 // sessionID holds that names that process (RoleClaim.RenewedAt), which is what makes a claim's
@@ -108,53 +136,93 @@ type DroppedRenewal struct {
 // context. A write ctx abandoned may still land after this answer, which is safe - it is
 // conditional on the revision it read and renews that claim alone.
 //
-// holds holds the renewal to a rule of the caller's own, nil for none: cmd/listener's edge
-// listener holds a session to the projects of the broker token that registered it, and so holds
-// its roles as it holds a new claim (edgeRoleRefusal). A role of the weighed set that holds
-// refuses is not renewed. Freeing such a claim is ReleaseRefusedRoleClaims', which the edge asks
-// before it registers the session.
+// holds is the caller's rule over the roles the registration may hold (RoleRule), nil for none:
+// cmd/listener's edge listener holds a session to the projects of the broker token that registered
+// it, and any other listener holds a broker token to the private projects it names. It is asked
+// once for each role, where the renewal weighs that role. A role it refuses is not renewed; freeing
+// such a claim is ReleaseRefusedRoleClaims', which the listener asks before it registers the
+// session. A role whose rule could not be read is renewed as the paragraphs above say where stated
+// names no epoch for it, so an outage of the rule costs no session its claim; where stated names
+// one, the renewal cannot tell whether the request may weigh that claim at all, so it neither reads
+// nor writes it and answers it in RoleRenewal.Unjudged.
 //
-// epochs is the holder epoch the registration states for some of the roles it renews, keyed by
-// claim key (HolderEpochs); nil states none. A role epochs names is read from the role bucket
-// stream's leader for every decision of its renewal, and is not renewed where its claim carries
-// a later epoch than the stated one, before the write or in the leader's read made once more
-// after a write that lost its compare-and-swap (writeRoleClaim): such a role is answered in
-// RoleRenewal.Superseded, and is neither a failure nor recorded as one. A role epochs does not
-// name, or maps to 0, is renewed as the paragraphs above say and is never refused as superseded
-// (HolderEpochs.of, renewRoleClaim). shown is whose claims epochs is weighed against
-// (HolderShown): a claim whose holder it does not show gets the renewal's own checks alone. Nil
-// shows every holder.
-func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool, epochs HolderEpochs, shown HolderShown) (RoleRenewal, error) {
+// stated is what the registration states of the roles it renews (HolderStatement); the zero
+// statement states nothing. A role it states an epoch for is read from the role bucket stream's
+// leader for every decision of its renewal, and is not renewed where its claim carries a later
+// epoch than the stated one, before the write or in the leader's read made once more after a
+// write that lost its compare-and-swap (writeRoleClaim): such a role is answered in
+// RoleRenewal.Superseded with the epoch of that claim, and is neither a failure nor recorded as
+// one. A role it states no epoch for, or maps to 0, and a claim whose holder its holder test does
+// not show, are renewed as the paragraphs above say and are never refused as superseded
+// (HolderStatement.of, renewRoleClaim). Under a statement a renewal earlier in the same request
+// judged (HolderStatement.JudgedBy), each role that renewal refused is answered as it refused it,
+// whether or not it is in this renewal's set, once holds is asked of it, with no read or write of
+// its claim; each role it renewed is weighed against the later of the stated epoch and the epoch
+// its write left the claim at; and every other role is weighed against the stated epoch, as above.
+func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds RoleRule, stated HolderStatement) (RoleRenewal, error) {
 	set, _ := r.weighedRoles(sessionID, record.Topics)
 	var renewal RoleRenewal
 	var failures []error
 	for _, role := range set {
-		if holds != nil && !holds(role) {
+		if !renewal.weighs(role, holds, stated) {
 			continue
 		}
 		renewal.Set = append(renewal.Set, role)
-		renewed, dropped, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, epochs.of(role, shown))
-		if errors.Is(err, errRoleEffectSuperseded) {
-			renewal.Superseded = append(renewal.Superseded, role)
+		if epoch, refused := stated.refused[role]; refused {
+			renewal.Superseded = append(renewal.Superseded, SupersededRenewal{Role: role, HolderEpoch: epoch})
+			continue
+		}
+		landed, dropped, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, stated.of(role))
+		var superseded renewalSuperseded
+		if errors.As(err, &superseded) {
+			renewal.Superseded = append(renewal.Superseded, SupersededRenewal{Role: role, HolderEpoch: superseded.holderEpoch})
 			continue
 		}
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		if renewed {
+		if landed != 0 {
 			renewal.Renewed = append(renewal.Renewed, role)
+			if stated.Epoch(role) != 0 {
+				if renewal.landed == nil {
+					renewal.landed = make(map[string]uint64, len(stated.epochs))
+				}
+				renewal.landed[role] = landed
+			}
 		}
 		if dropped != nil {
 			renewal.Dropped = append(renewal.Dropped, *dropped)
 		}
 	}
+	for _, role := range slices.Sorted(maps.Keys(stated.refused)) {
+		if _, inSet := slices.BinarySearch(set, role); inSet || !renewal.weighs(role, holds, stated) {
+			continue
+		}
+		renewal.Superseded = append(renewal.Superseded, SupersededRenewal{Role: role, HolderEpoch: stated.refused[role]})
+	}
 	return renewal, errors.Join(failures...)
+}
+
+func (renewal *RoleRenewal) weighs(role string, holds RoleRule, stated HolderStatement) bool {
+	if holds == nil {
+		return true
+	}
+	held, err := holds(role)
+	switch {
+	case err == nil:
+		return held
+	case stated.Epoch(role) != 0:
+		renewal.Unjudged = append(renewal.Unjudged, role)
+		return false
+	}
+	return true
 }
 
 // ReleaseRefusedRoleClaims frees each claim sessionID holds of a role holds refuses, whatever
 // process the claim names (releaseHeldRoleClaim), and answers the roles it freed, sorted; a nil
-// holds refuses none, as a nil holds renews every role (RenewRoleClaims). The roles it weighs are
+// holds refuses none, as a nil holds renews every role (RenewRoleClaims), and so does a rule that
+// could not be read, so an outage of the rule frees no session's role. The roles it weighs are
 // the role topics of the session's interest row as this registry's copy holds it (Cached) and the
 // roles the role claim copy names for the session (weighedRoles), as a renewal's are, so the
 // caller hands it nothing of the registry's own. cmd/listener's edge listener asks it at each
@@ -184,7 +252,7 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 // Its answer is the roles it freed (RefusedRoleRelease.Released) and, where the role claim copy
 // could not be served, the refusal that sent the release to a scan of the role bucket
 // (RefusedRoleRelease.ScanCause), for the caller to log at its chosen path's level.
-func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID string, holds func(role string) bool) (RefusedRoleRelease, error) {
+func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID string, holds RoleRule) (RefusedRoleRelease, error) {
 	if holds == nil {
 		return RefusedRoleRelease{}, nil
 	}
@@ -196,7 +264,7 @@ func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID strin
 	var weighed, released []string
 	var failures []error
 	for _, role := range set {
-		if holds(role) {
+		if !holds.refuses(role) {
 			continue
 		}
 		weighed = append(weighed, role)
@@ -224,7 +292,7 @@ type RefusedRoleRelease struct {
 	ScanCause error
 }
 
-func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID string, holds func(role string) bool, weighed []string) ([]string, error) {
+func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID string, holds RoleRule, weighed []string) ([]string, error) {
 	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
 	if !answered || err != nil {
 		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims of roles it may not hold: %w", sessionID, err)
@@ -232,10 +300,10 @@ func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID
 	var released []string
 	var failures []error
 	for _, scanned := range claims {
-		if scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || holds(scanned.Role) || slices.Contains(weighed, scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil {
+		if scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || slices.Contains(weighed, scanned.Role) || !holds.refuses(scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil {
 			continue
 		}
-		stands, err := r.releaseReadRoleClaim(ctx, sessionID, scanned.Role, scanned.Claim, RoleReleaseAuthority{Force: true})
+		stands, err := r.releaseReadRoleClaim(ctx, sessionID, scanned.Role, scanned.Claim, RoleReleaseAuthority{Force: true}, roleEpochStatement{})
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -255,7 +323,7 @@ func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role str
 	if claim.Revision == 0 || claim.HolderSessionID != sessionID {
 		return false, nil
 	}
-	stands, err := r.releaseReadRoleClaim(ctx, sessionID, role, claim, RoleReleaseAuthority{Force: true})
+	stands, err := r.releaseReadRoleClaim(ctx, sessionID, role, claim, RoleReleaseAuthority{Force: true}, roleEpochStatement{})
 	if err != nil {
 		return false, err
 	}
@@ -303,9 +371,11 @@ func roleOfTopic(topic string) (string, bool) {
 // renewRoleClaim writes role's claim back with its renewal moved to registeredAt, or to now where
 // registeredAt is zero (RenewRoleClaims says why), conditional on the very
 // revision this call read it at, and only while the stored claim still names sessionID as its
-// holder and the process it names answers to clientInstanceID. It reports whether it wrote. Which
-// roles it is asked about is RenewRoleClaims' set, from the registration's interest record and
-// the role claim copy; whether one is renewed is this read of its record alone. A registration
+// holder and the process it names answers to clientInstanceID. It answers the holder epoch of the
+// claim its write left, which a landed renewal always carries, since it binds one to a claim that
+// carries none, and 0 where it wrote nothing. Which roles it is asked about is RenewRoleClaims'
+// set, from the registration's interest record and the role claim copy; whether one is renewed
+// is this read of its record alone. A registration
 // that states a process renews the claim naming that very process (RoleClaim.HeldByProcess), and
 // adopts one naming none by writing its instance in, while no registration that states no
 // process has renewed it (RoleClaim.RenewedWithoutProcess): the first registration of its
@@ -349,13 +419,13 @@ func roleOfTopic(topic string) (string, bool) {
 // reads a lost race as a record to weigh again. The drop is answered too, with the role and the
 // revision of the claim it read (DroppedRenewal); every other renewal answers nil there.
 //
-// stated is the holder epoch the registration states for role (HolderEpochs.of). A statement
+// stated is the holder epoch the registration states for role (HolderStatement.of). A statement
 // reads the claim from the role bucket stream's leader, refuses a claim that carries a later
 // epoch before the write, and after a write that lost its compare-and-swap reads the claim once
 // more from the leader rather than only reporting the lost write (writeRoleClaim): either refusal
-// writes nothing and answers errRoleEffectSuperseded, which is no renewal failure and is not
-// recorded as one. The zero statement states none: its claim is read with a direct get and is
-// never refused as superseded.
+// writes nothing and answers errRoleEffectSuperseded as a renewalSuperseded carrying the epoch of
+// the claim that refused it, which is no renewal failure and is not recorded as one. The zero
+// statement states none: its claim is read with a direct get and is never refused as superseded.
 //
 // A read of the claim that did not answer or failed - ErrMalformedRoleClaim and a key the bus
 // refuses included - and a write that did not answer or failed are this renewal's failures: each
@@ -364,15 +434,16 @@ func roleOfTopic(topic string) (string, bool) {
 // of another session or process, a handed-back claim and a role with no claim record are none:
 // the record said what stands, and nothing of sessionID's went unrenewed. A write that landed
 // clears the record of role for sessionID (renewalFailures.clear).
-func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string, registeredAt int64, stated roleEpochStatement) (bool, *DroppedRenewal, error) {
+func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string, registeredAt int64, stated roleEpochStatement) (uint64, *DroppedRenewal, error) {
 	key := renewalFailureKey{role: role, sessionID: sessionID}
 	claim, err := stated.readClaim(ctx, r, role)
 	if err != nil {
 		err = fmt.Errorf("renew role %s's claim held by %s: %w", role, sessionID, err)
 		r.renewalFailures.record(r.now(), key, err)
-		return false, nil, err
+		return 0, nil, err
 	}
-	outcome, _, err := r.writeRoleClaim(ctx, claim, roleClaimWrite{
+	var landedEpoch uint64
+	outcome, standing, err := r.writeRoleClaim(ctx, claim, roleClaimWrite{
 		role:     role,
 		attempts: 1,
 		stated:   stated,
@@ -405,6 +476,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			if err != nil {
 				return 0, err
 			}
+			landedEpoch = renewed.HolderEpoch()
 			return r.roles().UpdateWithin(ctx, role, data, claim.Revision)
 		},
 		landed: func(_ RoleClaim, revision, epoch uint64) { r.setOwnRoleHolder(role, sessionID, revision, epoch) },
@@ -413,16 +485,16 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 	case err != nil:
 		err = fmt.Errorf("renew role %s's claim held by %s: %w", role, sessionID, err)
 		r.renewalFailures.record(r.now(), key, err)
-		return false, nil, err
+		return 0, nil, err
 	case outcome == roleClaimWriteLanded:
 		r.renewalFailures.clear(key)
-		return true, nil, nil
+		return landedEpoch, nil, nil
 	case outcome == roleClaimWriteSuperseded:
-		return false, nil, errRoleEffectSuperseded
+		return 0, nil, renewalSuperseded{holderEpoch: standing.HolderEpoch()}
 	case outcome == roleClaimWriteRaced, outcome == roleClaimWriteMissing:
-		return false, &DroppedRenewal{Role: role, ReadRevision: claim.Revision}, nil
+		return 0, &DroppedRenewal{Role: role, ReadRevision: claim.Revision}, nil
 	}
-	return false, nil, nil
+	return 0, nil, nil
 }
 
 func (r *Registry) ClaimRenewedWithin(claim RoleClaim, liveWindow time.Duration) bool {
@@ -482,9 +554,22 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error) {
 	roles, _ := r.weighedRoles(sessionID, topics)
 	for _, role := range roles {
 		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
-			fmt.Errorf("renew role %s's claim held by %s: the registration failed before its renewal: %w", role, sessionID, cause))
+			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
 	}
 }
+
+type registrationRenewalFailure struct {
+	role      string
+	sessionID string
+	cause     error
+}
+
+func (failure registrationRenewalFailure) Error() string {
+	return fmt.Sprintf("renew role %s's claim held by %s: the registration failed before its renewal: %v",
+		failure.role, failure.sessionID, failure.cause)
+}
+
+func (failure registrationRenewalFailure) Unwrap() error { return failure.cause }
 
 // RenewalFailedWithin answers the failure this registry recorded of a renewal of role's claim for
 // sessionID, when it was recorded less than window ago on the registry's clock, and false when no

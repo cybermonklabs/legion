@@ -1738,8 +1738,8 @@ function renderEnvelope(schema: Schema) {
   );
   const body = keys
     .flatMap((key) => [
-      ...(key === "format"
-        ? ['\tIgnoredFormat ignoredEnvelopeFormat `json:"FORMAT,omitzero"`']
+      ...(key === "format" || key === "holder_epoch"
+        ? [`\tIgnored${name(key)} ignoredEnvelopeKey \`json:"${key.toUpperCase()},omitzero"\``]
         : []),
       envelopeField(key, schema.properties[key], req, wide, types),
     ])
@@ -1761,6 +1761,17 @@ function renderEnvelope(schema: Schema) {
       ];
     })
     .join("\n");
+  const optionalMinimumChecks = keys
+    .flatMap((key) => {
+      const prop = schema.properties[key];
+      if (req.has(key) || prop.type !== "integer" || prop.minimum === undefined) return [];
+      if (prop["x-go-type"]) return [];
+      const field = `e.${name(key)}`;
+      return [
+        `\tif ${field} != nil && *${field} < ${prop.minimum} {\n\t\treturn fmt.Errorf("${key} must be at least ${prop.minimum}")\n\t}`,
+      ];
+    })
+    .join("\n");
   const propertyChecks = keys
     .map((key) => valueChecks(key, schema.properties[key], !req.has(key)))
     .filter(Boolean)
@@ -1770,7 +1781,14 @@ function renderEnvelope(schema: Schema) {
     .map((key) => objectChecks(key, schema.properties[key]))
     .filter(Boolean)
     .join("\n");
-  const validate = [checks, optionalStringChecks, propertyChecks, nestedChecks, "\treturn nil"]
+  const validate = [
+    checks,
+    optionalStringChecks,
+    optionalMinimumChecks,
+    propertyChecks,
+    nestedChecks,
+    "\treturn nil",
+  ]
     .filter(Boolean)
     .join("\n");
   const nested = objects

@@ -413,6 +413,7 @@ A token sees no private project unless it names it, whatever its project scope.
   A publish to the lane of a role whose holder the rule hides is still forwarded to that holder, and its answer names no holder, as the edge's answer names none it does not show;
   one handed to a stopped Legion agent names that agent as `recipient` only where the rule shows it.
   While the rule may hide anything from the token, a read of a holder's session that did not answer is the `503` in the listener's own words, naming no holder, since that read is the one that would tell whether the token may see it.
+  A role effect that states `holder_epochs` counts such a holder as hidden and gets the effect's own checks, with no `503`, and so does one whose read of the holder does not answer within `roleHolderReadTimeout`, so a stated epoch tells nothing of a holder the token may not see.
   A role claim writes its credential only once it lands - a hard claim taken, a soft or conditional claim granted - and a refused claim (`409`) leaves the session's credential as it was.
   A claim that lands with a broker token writes that token's projects and broker-token mark on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed;
   a claim made with no broker token keeps the entry's own credential and the record's scope, so it neither widens a broker token's session to a service's nor drops the projects the edge shows the session by.

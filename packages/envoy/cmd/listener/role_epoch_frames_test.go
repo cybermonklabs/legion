@@ -394,6 +394,8 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		const a, b, c, role = "ses_epoch_frame_moved_a", "ses_epoch_frame_moved_b", "ses_epoch_frame_moved_c", "epoch-frame-moved"
 		const message = "a withdrawn forward whose role moves under its retry"
 		withdrawn := withdrawLateForwardTo(t, rig, a, c, role, message)
+		atC := epochLeaderClaim(t, rig.harness.registry, role)
+		requireForwardedWithEpoch(t, rig, []relayedFrame{withdrawn.heard}, c, withdrawn.eventID, atC)
 		comeBack(t, rig, a, role, message, withdrawn.seq, true)
 		toB := rig.relayed(b, answerDone)
 

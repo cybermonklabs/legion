@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
 
@@ -265,4 +268,108 @@ func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t 
 	assertRoleHolder(t, reg, held, "")
 	assertRoleHolder(t, reg, unnamed, session)
 	assertInterestTopicsForSession(t, reg, session)
+}
+
+func TestTheFallbackJudgesAnAbsentStatedRoleInClaimKeyOrder(t *testing.T) {
+	t.Parallel()
+	const holder, hidden, before, after = "ses_scan_statement", "PRIV.lead", "AAA.lead", "ZZZ.lead"
+	unread := errors.New("the private-project list cannot be read")
+	for _, occupied := range []bool{false, true} {
+		name := "free"
+		if occupied {
+			name = "held"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reg, raw := unreadableRoleBucketRegistry(t, holder, []string{before, after})
+			if occupied {
+				putRenewedRoleClaim(t, raw, hidden, "ses_hidden_holder", roleClaimInstance, reg.now())
+			}
+			last := storedRoleClaim(t, reg, after)
+			hiddenBefore, err := reg.RoleClaim(t.Context(), hidden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var asked []string
+			_, err = reg.Remove(t.Context(), holder, nil, RoleReleaseAuthority{
+				ClientInstanceID: roleClaimInstance,
+				Stated:           NewHolderStatement(HolderEpochs{hidden: 1, "AAB.zero": 0}, nil),
+				Rule: func(role string) (bool, error) {
+					asked = append(asked, role)
+					return false, unread
+				},
+			}, nil)
+			if !errors.Is(err, unread) || !slices.Equal(asked, []string{hidden}) {
+				t.Errorf("the fallback answered %v and judged %v, want the unread rule once for %s", err, asked, hidden)
+			}
+			assertClaimFreed(t, reg, before)
+			if stood := storedRoleClaim(t, reg, after); !reflect.DeepEqual(stood, last) {
+				t.Errorf("the claim after the hidden key is %+v, want unchanged %+v", stood, last)
+			}
+			hiddenAfter, err := reg.RoleClaim(t.Context(), hidden)
+			if err != nil || !reflect.DeepEqual(hiddenAfter, hiddenBefore) {
+				t.Errorf("the hidden claim is %+v with %v, want unchanged %+v", hiddenAfter, err, hiddenBefore)
+			}
+			assertInterestTopicsForSession(t, reg, holder, "notifications.chat")
+		})
+	}
+	for _, row := range []struct {
+		name     string
+		keepLane bool
+	}{
+		{name: "scanned-and-stated/current"},
+		{name: "already-weighed/current", keepLane: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reg, _ := unreadableRoleBucketRegistry(t, holder, []string{before, after})
+			claimRoleAs(t, reg, holder, "m1", hidden, roleClaimInstance)
+			if !row.keepLane {
+				if err := reg.removeInterestTopics(t.Context(), holder, []string{contracts.RoleTopicPrefix + hidden}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := reg.RoleViewErr(); err == nil {
+				t.Fatal("the role claim view can be served, so the deregistration would not use the fallback")
+			}
+			wantTopics := []string{"notifications.chat"}
+			if row.keepLane {
+				wantTopics = append(wantTopics, contracts.RoleTopicPrefix+hidden)
+			}
+			assertInterestTopicsForSession(t, reg, holder, wantTopics...)
+			claim := storedRoleClaim(t, reg, hidden)
+			if claim.HolderEpoch() == 0 {
+				t.Fatal("the own claim carries no epoch to state")
+			}
+			asked := map[string]int{}
+			judgedAgain := errors.New("the fallback judged the same claim key again")
+			removal, err := reg.Remove(t.Context(), holder, nil, RoleReleaseAuthority{
+				ClientInstanceID: roleClaimInstance,
+				Stated:           NewHolderStatement(HolderEpochs{hidden: claim.HolderEpoch()}, nil),
+				Rule: func(role string) (bool, error) {
+					if role != hidden {
+						t.Errorf("the rule was asked about %s, want %s", role, hidden)
+					}
+					asked[role]++
+					if asked[role] > 1 {
+						return false, judgedAgain
+					}
+					return true, nil
+				},
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(removal.Superseded) != 0 || len(removal.Removed) != 0 {
+				t.Errorf("the deregistration answered %+v, want no refusal or named removals", removal)
+			}
+			for _, role := range []string{before, hidden, after} {
+				assertClaimFreed(t, reg, role)
+			}
+			assertInterestTopicsForSession(t, reg, holder)
+			if asked[hidden] != 1 {
+				t.Errorf("the fallback judged %s %d times, want once", hidden, asked[hidden])
+			}
+		})
+	}
 }

@@ -328,11 +328,21 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
-func (h *edgeTopicHold) holdsRole(role string) bool {
-	if h != nil && h.private != nil {
-		return h.private.holdsRole(role)
+func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {
+	switch {
+	case edge:
+		return func(role string) (bool, error) { return roleOfProjects(role, projects), nil }
+	case private != nil:
+		return private.holds
 	}
-	return h == nil || roleOfProjects(role, h.projects)
+	return nil
+}
+
+func (h *edgeTopicHold) roleRule() store.RoleRule {
+	if h == nil {
+		return nil
+	}
+	return requestRoleRule(h.projects, h.private == nil, h.private)
 }
 
 func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store.Registry) ([]string, error) {
@@ -344,7 +354,7 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 			return nil, nil
 		}
 	}
-	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.roleRule())
 	released := release.Released
 	h.scanCause = release.ScanCause
 	line := "edge listener released a role claim of a project the session's token does not list"
@@ -518,7 +528,7 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 
 func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
 	if h.private != nil {
-		h.logger.Warn("listener could not read which projects are private, and the registration follows a topic that needs it; the registration is refused 503",
+		h.logger.Warn("listener could not read which projects are private, which the registration needs; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	} else {
 		h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",

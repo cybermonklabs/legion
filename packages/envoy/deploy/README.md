@@ -668,8 +668,9 @@ the old durable had acknowledged out of order.
 
 ## Raising the role claims' holder epochs after a restore
 
-Each role claim in `envoy_roles` carries a holder epoch, which only a change of holder raises. A
-restore of the role bucket from an older copy can bring back a claim at an epoch below one the
+Each role claim in `envoy_roles` carries a holder epoch, which a change of holder raises and which
+never goes down or repeats for its role. A restore of the role bucket from an older copy can bring
+back a claim at an epoch below one the
 listeners have already answered. After such a restore, and before any listener starts on the
 restored store, raise every standing claim with the listener's image and its own NATS settings
 (`NATS_URLS`, `ENVOY_MACHINE_ID`, the listener's NATS credential, and `ENVOY_EDGE_PROJECTS` at an
@@ -679,8 +680,9 @@ edge). It opens `envoy_roles` alone and creates no bucket or stream:
 envoy-listener raise-holder-epochs
 ```
 
-It prints one line, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed
-<f>`, and exits 0 only when `m`, `k` and `f` are 0. Run it while no listener serves the bucket, as
+It prints one line on standard output, `raised <n>; left <m> that a write changed first; left <k>
+unreadable; failed <f>`, names each raise that failed with its error on standard error, and exits 0
+only when `m`, `k` and `f` are 0. Run it while no listener serves the bucket, as
 a restore of the role bucket runs it, after the restore and before any listener starts on the
 restored store. A second run raises every claim again, which is safe.
 
