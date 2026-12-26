@@ -143,6 +143,10 @@ For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNAT
 The release workflow still runs its Docker smoke tests against the image it builds for publication.
 GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
 
+The listener's mode-dependent answer-order tests run full walks in `listener_order_norace_test` and its named parts.
+Their existing race parts run the reduced scopes; `-short` is a developer cut, not the plain CI workload.
+Each plain part keeps the same 60-second deadline as its race counterpart.
+
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
 `bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
 The intake receiver checks its image archive on both Linux architectures. On amd64 the test also starts the packaged receiver and checks help, readiness and a signed delivery.

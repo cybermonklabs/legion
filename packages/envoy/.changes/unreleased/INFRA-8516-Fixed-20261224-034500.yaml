@@ -84,6 +84,9 @@ body: |-
   follows omitted const initializers and retains repeated statement-field references, including
   fields discovered in initializers assigned to blank names without contaminating sibling reads.
   The stored-history scalar query is unchanged.
+  The listener's ten mode-dependent answer-order tests select their cuts at the top-level test
+  and gain full plain-build Bazel routes alongside their unchanged race routes, without reducing
+  their checked orders or raising their deadlines.
 time: 2026-12-24T03:45:00Z
 custom:
   Issue: INFRA-8516
