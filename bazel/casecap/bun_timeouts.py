@@ -584,13 +584,19 @@ def stale_source_rows(previous, current, existing):
 def head_texts(paths, preloaded=None, rejected=frozenset()):
     """The text of each path of `paths` at this head: the inventory's loader read every manifest
     once and gives it here (`preloaded`), and a path it rejected (`rejected`) is left out rather
-    than opened again. Only a path no loader read is opened here."""
+    than opened again. Only a path no loader read is opened here.
+
+    A path is matched by what the file system resolves it to, so another spelling of a file the
+    loader read, `./pkg/package.json` beside `pkg/package.json`, is that file, not a second one."""
     preloaded = preloaded or {}
+    by_file = {os.path.realpath(path): text for path, text in preloaded.items()}
+    refused = {os.path.realpath(path) for path in rejected}
     read = {}
     for path in paths:
-        if path in preloaded:
-            read[path] = preloaded[path]
-        elif path not in rejected and Path(path).is_file():
+        real = os.path.realpath(path)
+        if real in by_file:
+            read[path] = by_file[real]
+        elif real not in refused and Path(path).is_file():
             read[path] = Path(path).read_text()
     return read
 

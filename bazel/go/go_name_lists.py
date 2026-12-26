@@ -192,8 +192,10 @@ def manifest_shape(path, data) -> str | None:
     """Why the JSON `data` of the manifest at `path` is not the shape this check reads, or None.
 
     The shape: an object; its "workspaces", where it has one, a list of strings or an object whose
-    "packages" is one, as Bun writes them; and each of its dependencies, devDependencies and
-    optionalDependencies, where it has one, an object of string to string. JSON of another shape
+    "packages" is one, as Bun writes them; and each of its dependencies, devDependencies,
+    optionalDependencies and scripts, where it has one, an object of string to string. The
+    scripts are read by the Bun timeout ratchet (manifest_commands), which a list of them would
+    end. JSON of another shape
     is as unread as a file of broken bytes: the check names the path and reads none of it, where
     it raised on data.get or on a string it was given a list."""
     if not isinstance(data, dict):
@@ -206,7 +208,7 @@ def manifest_shape(path, data) -> str | None:
     if workspaces is not None and not (isinstance(workspaces, list)
                                        and all(isinstance(name, str) for name in workspaces)):
         return f"{path}: its workspaces are no list of strings"
-    for field in DEPENDENCIES:
+    for field in (*DEPENDENCIES, "scripts"):
         held = data.get(field)
         if held is None:
             continue
@@ -271,15 +273,21 @@ class Manifests:
 
     def __init__(self):
         self.read = {}
+        self.names = {}
         self.warnings = []
 
     def load(self, path):
-        path = str(path)
-        if path not in self.read:
-            value, trouble, warnings, text = read_manifest_text(path)
-            self.read[path] = (value, trouble, text)
+        # Two spellings of one file, `./pkg/package.json` and `pkg/package.json` among them, are
+        # one entry and one open: the key is the path the file system resolves (realpath), and
+        # the name the caller gave is kept for the reason it reads.
+        given = str(path)
+        key = os.path.realpath(given)
+        if key not in self.read:
+            value, trouble, warnings, text = read_manifest_text(given)
+            self.read[key] = (value, trouble, text)
+            self.names[key] = given
             self.warnings += warnings
-        return self.read[path]
+        return self.read[key]
 
     def value(self, path):
         return self.load(path)[0]
@@ -292,21 +300,30 @@ class Manifests:
 
     @property
     def rejected(self):
-        return {path for path, (value, _trouble, _text) in self.read.items() if value is None}
+        return {self.names[key] for key, (value, _t, _x) in self.read.items() if value is None}
 
     def texts(self):
-        return {path: text for path, (value, _trouble, text) in self.read.items()
+        return {self.names[key]: text for key, (value, _t, text) in self.read.items()
                 if value is not None and text is not None}
 
     def workspace_manifests(self, root="package.json"):
-        """Load the root and each workspace manifest it names, once each, and give their paths."""
+        """Load the root and each workspace manifest it names, once each, and give their paths,
+        one for each file: two spellings of one manifest, `./pkg` and `pkg` among a root's
+        workspaces, give the one path this loader kept."""
         root_value = self.value(root)
-        paths = [root]
+        paths = [self.name(root)]
         for workspace in (root_value or {}).get("workspaces") or []:
             manifest = f"{workspace}/package.json"
             self.load(manifest)
-            paths.append(manifest)
+            name = self.name(manifest)
+            if name not in paths:
+                paths.append(name)
         return paths
+
+    def name(self, path):
+        """The one name this loader keeps for the file at `path`, whatever spelling it is given."""
+        self.load(path)
+        return self.names[os.path.realpath(str(path))]
 
 
 def logged(path) -> tuple:
