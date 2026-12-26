@@ -687,6 +687,7 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 
