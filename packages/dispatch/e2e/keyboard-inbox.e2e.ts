@@ -756,7 +756,20 @@ test("k-other-key: nine picks the ninth option and zero picks Other and focuses 
       await other.click();
       await expect(other).toBeChecked();
       await expect(answer).toBeFocused();
-      await answer.fill("Wait until the mirror is current.");
+      const draft = "Wait until the mirror is current.";
+      await answer.fill(draft);
+      await card.getByRole("radio", { name: "Window 9" }).focus();
+      await other.click();
+      await expect(other).toBeChecked();
+      await expect(answer).toBeFocused();
+      await expect(answer).toHaveValue(draft);
+
+      await card.getByRole("radio", { name: "Window 9" }).focus();
+      await page.keyboard.press("0");
+      await expect(other).toBeChecked();
+      await expect(answer).toBeFocused();
+      await expect(answer).toHaveValue(draft);
+
       const ninth = card.getByRole("radio", { name: "Window 9" });
       await ninth.click();
       await expect(other).not.toBeChecked();
@@ -772,4 +785,44 @@ test("k-other-key: nine picks the ninth option and zero picks Other and focuses 
       await expect(answer).toHaveValue("Wait until the mirror is current.0");
     });
   }
+});
+
+// SLOW(>=2s): create a multiple-choice ask, then activate Other by click and digit.
+test("the Other checkbox still toggles in a multiple-choice Inbox question", async ({ page }) => {
+  await setLiveSessions([session.actor.id]);
+  await createProject({ key: "KEYS", name: "Keyboard controls" });
+  const issue = await createIssue({ project: "KEYS", title: "Mirror rollout locations" });
+  const ask = await createAsk(
+    issue.key,
+    {
+      multiple: true,
+      options: [{ label: "North" }, { label: "South" }],
+      question: "Where should it run?",
+    },
+    session
+  );
+  await page.setViewportSize({ height: 900, width: 390 });
+  await page.goto(`/?item=${ask.id}`);
+  const card = page.getByTestId(`ask-${ask.id}`);
+  const north = card.getByRole("checkbox", { name: "North" });
+  const other = card.getByRole("checkbox", { name: "Other" });
+  const answer = card.locator("[data-ask-answer]");
+  await north.click();
+  await other.click();
+  await expect(other).toBeChecked();
+  await expect(answer).toBeFocused();
+  await answer.fill("Keep a spare in the east.");
+  await other.click();
+  await expect(other).not.toBeChecked();
+  await expect(north).toBeChecked();
+  await north.focus();
+  await page.keyboard.press("3");
+  await expect(other).toBeChecked();
+  await expect(north).toBeChecked();
+  await expect(answer).toBeFocused();
+  await expect(answer).toHaveValue("");
+  await north.focus();
+  await page.keyboard.press("3");
+  await expect(other).not.toBeChecked();
+  await expect(north).toBeChecked();
 });

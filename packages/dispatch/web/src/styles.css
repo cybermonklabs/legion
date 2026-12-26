@@ -699,6 +699,14 @@ html[data-issue-page-drawn] {
 }
 
 @media (any-pointer: coarse) {
+  [data-testid="inbox-pane-divider"] {
+    width: 44px;
+    margin-inline: 0;
+    border-width: 0;
+    background: linear-gradient(var(--color-line), var(--color-line)) center / 1px 100% no-repeat;
+    touch-action: none;
+  }
+
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
     --bar-control-target: 44px;
 

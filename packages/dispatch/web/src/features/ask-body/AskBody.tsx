@@ -656,6 +656,7 @@ export function AskBody({
                 focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
                 toggleOther();
               }}
+              onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
               option={{ label: ASK_FORM_WORDS.other }}
               other
               palette={palette}

@@ -93,6 +93,7 @@ export function AskChoiceRow({
   multiple,
   name,
   onChange,
+  onReselect,
   option,
   other = false,
   palette = "main",
@@ -108,6 +109,7 @@ export function AskChoiceRow({
   multiple: boolean;
   name: string;
   onChange: () => void;
+  onReselect?: () => void;
   option: AskOptionWithTrees;
   other?: boolean;
   palette?: AskPalette;
@@ -126,6 +128,7 @@ export function AskChoiceRow({
         data-ask-option={other ? undefined : ""}
         data-ask-option-key={hotkey}
         name={name}
+        onClick={held || multiple || !checked ? undefined : onReselect}
         type={multiple ? "checkbox" : "radio"}
       />
       <OptionText option={option} palette={palette} renderText={renderText} source={source} />

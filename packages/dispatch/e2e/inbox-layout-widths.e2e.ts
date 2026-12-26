@@ -15,7 +15,7 @@ import { seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
-import { touchDrag } from "./touch";
+import { centerOf, touchDrag } from "./touch";
 import { asUser, signIn } from "./users";
 
 /** Where the Inbox has `id` open: the reading view's row below the split width, the selected
@@ -107,6 +107,76 @@ test("crossing the split width keeps the open item", async ({ browser }) => {
   } finally {
     await alice.close();
   }
+});
+
+// SLOW(>=2s): seed the Inbox and cross the breakpoint once for each visible focus destination.
+test("resizing from Search hands focus to the visible reading or selection view", async ({ page }) => {
+  const { asks } = await seedQuestions(3, (index) => `Mirror replay window ${index + 1}?`);
+  const item = asks[2];
+  if (item === undefined) throw new Error("the Inbox needs three seeded questions");
+
+  for (const marked of [false, true]) {
+    await test.step(marked ? "the selection bar replaces Search" : "the open item replaces Search", async () => {
+      await openInbox(page, SPLIT_WIDTH, 3);
+      await expect(inboxPane(page)).toBeVisible();
+      if (marked) {
+        await page.locator('[data-inbox-row][data-inbox-selected="true"]').getByRole("checkbox").check();
+      } else {
+        await selectRow(page, item);
+      }
+      const search = page.getByRole("searchbox", { name: "Search asks" });
+      await search.fill("Mirror replay");
+      await expect(search).toBeFocused();
+      const query = () => new URL(page.url()).searchParams.get("q");
+      await expect.poll(query).toBe("Mirror replay");
+      await page.setViewportSize({ height: HEIGHT, width: PHONE_LAYOUT_WIDTH });
+
+      if (marked) {
+        const selection = page.getByRole("toolbar", { name: "Selected rows" });
+        await expect(selection).toBeFocused();
+        await expect(selection).toContainText("1 selected");
+        await selection.getByRole("button", { name: "Clear selection" }).click();
+      } else {
+        await expectOpen(page, item, "the item remains open below the split");
+        await expect(paneScroller(page)).toBeFocused();
+        await page.keyboard.press("Escape");
+      }
+      await expect.poll(query).toBe("Mirror replay");
+      await page.keyboard.press("f");
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue("Mirror replay");
+      await search.press("End");
+      await search.pressSequentially(" window");
+      await expect.poll(query).toBe("Mirror replay window");
+      await expect(search).toBeFocused();
+    });
+  }
+});
+
+// SLOW(>=2s): seed the real list, then drag the divider from both sides in a touch viewport.
+test("touch drags the split divider outside its visible line @phone @phone-only", async ({ page }) => {
+  const { asks } = await seedQuestions(3);
+  const item = asks[0];
+  if (item === undefined) throw new Error("the Inbox needs a seeded question");
+  await openInbox(page, SPLIT_WIDTH, 3);
+  await selectRow(page, item);
+  const divider = page.getByRole("separator", { name: "Resize the list" });
+  const dragSide = async (side: -1 | 1) => {
+    const center = await centerOf(divider);
+    const start = { x: center.x + side * 20, y: center.y };
+    const hits = await divider.evaluate((node, point) =>
+      document.elementFromPoint(point.x, point.y) === node, start);
+    expect(hits, `touch ${side * 20} px from the visible divider`).toBe(true);
+    await touchDrag(page, start, { x: start.x + side * 320, y: start.y }, 0);
+  };
+  await dragSide(-1);
+  await expect(divider).toHaveAttribute("aria-valuenow", "320");
+  await expectOpen(page, item, "the item stays open while the list shrinks");
+  await dragSide(1);
+  const pane = await boxOf(inboxPane(page), "pane after a rightward drag");
+  expect(pane.width).toBeGreaterThanOrEqual(480);
+  expect(pane.width).toBeLessThanOrEqual(482);
+  await expectOpen(page, item, "the item stays open while the list grows");
 });
 
 /** A question that holds a code block and a table wider than any phone, under enough paragraphs

@@ -2296,7 +2296,7 @@ function InboxBody({
     searchRef,
     phoneSearching,
     setPhoneSearching,
-    phoneReading ? paneRef : undefined
+    phoneReading ? paneScroller : phonePage && bulkBarShown ? () => bulkBarRef.current : undefined
   );
   const keysOnShownRow = mode === "columns" || mode === "reading";
   /** The reader's pick of a row: beside the list it selects the row, and below that width it

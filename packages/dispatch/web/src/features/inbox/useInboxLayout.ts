@@ -20,7 +20,6 @@ import {
   useMediaQuery,
 } from "../shell/useDialog";
 import { useUserPreference } from "../shell/userPreference";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
 
 /** How wide the list column is to begin with: room for a row's title beside its marks. At the
@@ -96,16 +95,16 @@ export function useInboxLayout(pane: boolean): InboxLayout {
 }
 
 /**
- * Hands search focus to the box in the new layout, or to the reading view if it replaces the
- * list. Read the focus while the old search box is still mounted. The phone list only draws its
- * search box while search is open.
+ * Hands search focus to the box in the new layout, or to the visible control that replaces it.
+ * Read the focus while the old search box is still mounted. The phone list only draws its search
+ * box while search is open.
  */
 export function useSearchFocusAcrossLayouts(
   phonePage: boolean,
   search: RefObject<HTMLInputElement | null>,
   phoneSearching: boolean,
   setPhoneSearching: (open: boolean) => void,
-  readingView: RefObject<HTMLElement | null> | undefined
+  fallbackFocus: (() => HTMLElement | null) | undefined
 ): void {
   const heldFocus = useRef(false);
   const layoutWas = useRef(phonePage);
@@ -115,9 +114,9 @@ export function useSearchFocusAcrossLayouts(
   }
   useLayoutEffect(() => {
     if (!heldFocus.current) return;
-    if (readingView !== undefined) {
-      const stop = readingView.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-      if (stop === undefined || stop === null) return;
+    if (fallbackFocus !== undefined) {
+      const stop = fallbackFocus();
+      if (stop === null) return;
       heldFocus.current = false;
       stop.focus({ preventScroll: true });
       return;

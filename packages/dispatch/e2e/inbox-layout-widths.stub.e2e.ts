@@ -1115,7 +1115,7 @@ async function auditsOnPhone(page: Page): Promise<void> {
 // SLOW(>=2s): the layout read at 337 widths, three items opened at four sizes, an item opened and
 // widened, two audited loads, two windows of row 8, six pages of row 9, the card read at seven
 // widths twice and at two divider places, and five hovered widths.
-test("with a mouse: c-two-layouts, c-no-empty-band, the divider's limits, row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card @pr", async ({
+test("with a mouse: two layouts, no empty band, the divider's limits, row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card @pr", async ({
   page,
   scene,
 }, testInfo) => {
