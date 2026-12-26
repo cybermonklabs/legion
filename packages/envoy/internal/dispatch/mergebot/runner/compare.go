@@ -56,7 +56,7 @@ func CompareGroup(native NativeEvidence, runner RunnerEvidence) Comparison {
 		nativeChecks["judge"] = Passed
 	}
 	var seen []string
-	for _, check := range RequiredChecks {
+	for _, check := range RequiredChecks() {
 		if check.Job == contracts.CIJob || slices.Contains(seen, check.ID) {
 			continue
 		}
@@ -114,7 +114,7 @@ func (c Comparison) Disagreements() []string {
 }
 
 func owedRunner(id string) func(RunnerEvidence) Outcome {
-	for _, check := range RequiredChecks {
+	for _, check := range RequiredChecks() {
 		if check.ID == id && check.Runner != nil {
 			return check.Runner
 		}
@@ -178,7 +178,7 @@ func (j NativeJob) step(label string) (NativeStep, bool) {
 
 func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 	out := map[string]Outcome{}
-	for _, check := range RequiredChecks {
+	for _, check := range RequiredChecks() {
 		if check.Job != job.Job {
 			continue
 		}
@@ -231,7 +231,7 @@ func NativeVerdict(n NativeEvidence) Verdict {
 	unadmitted := map[string]bool{}
 	var jobs []string
 	failsGroup := map[string]bool{}
-	for _, check := range RequiredChecks {
+	for _, check := range RequiredChecks() {
 		if check.FailsGroup && check.Runner != nil {
 			failsGroup[check.Job+"\x00"+check.ID] = true
 		}
