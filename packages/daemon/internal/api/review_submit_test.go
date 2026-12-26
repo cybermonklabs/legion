@@ -41,6 +41,10 @@ type reviewGitHub struct {
 	listFail bool
 	at       time.Time
 	posted   func()
+	// bearers records the method and credential of each call, so a test can prove which client
+	// read and which wrote: a stopped approval reads with the App's read-only lease and creates
+	// with a lease narrowed to the claim's repository.
+	bearers []string
 }
 
 func newReviewGitHub(t *testing.T) *reviewGitHub {
@@ -69,6 +73,11 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 			_ = json.NewEncoder(w).Encode(comments)
 		case reviews && r.Method == http.MethodGet:
 			g.mu.Lock()
+			if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer {
+				g.bearers = append(g.bearers, r.Method+" "+token)
+			} else {
+				g.bearers = append(g.bearers, r.Method+" ")
+			}
 			if g.listFail {
 				g.mu.Unlock()
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -82,6 +91,13 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 			}
 			_, _ = w.Write(listed)
 		case reviews && r.Method == http.MethodPost:
+			g.mu.Lock()
+			if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer {
+				g.bearers = append(g.bearers, r.Method+" "+token)
+			} else {
+				g.bearers = append(g.bearers, r.Method+" ")
+			}
+			g.mu.Unlock()
 			g.create(t, w, r, number)
 		default:
 			http.NotFound(w, r)
