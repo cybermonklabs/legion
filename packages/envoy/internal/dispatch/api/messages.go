@@ -356,6 +356,12 @@ func (s *server) createStoredMessage(
 	if err := tx.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, chosenID).Scan(&messageID, &createdAt); err != nil {
 		return model.Message{}, nil, err
 	}
+	var attemptActive bool
+	if input.Target != nil {
+		if attemptActive, err = store.EnterPostAttemptWrite(ctx, tx, []string{messageID}); err != nil {
+			return model.Message{}, nil, err
+		}
+	}
 	eventType := "message.created"
 	if input.InReplyTo != nil {
 		eventType = "message.answered"
@@ -479,17 +485,29 @@ func (s *server) createStoredMessage(
 		}
 		graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
 		if message.Target != nil {
-			b.Queue("", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by,
-				                                urgency, connected_only)
-				values ($1, 1, $2, '', 'pending', now(), $3, $4, $5)
-				returning `+messageDeliveryColumns,
-				messageID, delivery, author, input.Urgency, model.ConnectedOnlyColumn(connectedOnly),
-			).QueryRow(func(row pgx.Row) error {
+			readAttempt := func(row pgx.Row) error {
 				var err error
 				attempt, err = scanMessageDelivery(row)
 				return err
-			})
+			}
+			if attemptActive {
+				b.Queue("", `
+					insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id,
+					                                state, claimed_at, requested_by, urgency, connected_only)
+					select $1, p.post_attempt, $2, p.comment_attempt, $3, '', 'pending', now(), $4, $5, $6
+					from public.reserve_post_attempt($1, $2) p
+					returning `+messageDeliveryColumns,
+					messageID, *message.Target, delivery, author, input.Urgency, model.ConnectedOnlyColumn(connectedOnly),
+				).QueryRow(readAttempt)
+			} else {
+				b.Queue("", `
+					insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by,
+					                                urgency, connected_only)
+					values ($1, 1, $2, '', 'pending', now(), $3, $4, $5)
+					returning `+messageDeliveryColumns,
+					messageID, delivery, author, input.Urgency, model.ConnectedOnlyColumn(connectedOnly),
+				).QueryRow(readAttempt)
+			}
 			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
 				postKind:      model.IntentPostMessage,
 				postID:        messageID,
