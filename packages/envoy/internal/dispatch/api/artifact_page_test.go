@@ -69,6 +69,30 @@ func TestAFramedPageVersionAnswersASandboxedPage(t *testing.T) {
 	}
 }
 
+func TestAnOctetStreamFilePageIsHTMLInAFrame(t *testing.T) {
+	handler, routes := downloadRoutes(t)
+	for _, route := range routes {
+		t.Run(route.name, func(t *testing.T) {
+			content := []byte("<p>synthetic octet-stream file</p>")
+			artifact := uploadVersions(t, handler, route.owner, "page.html", "application/octet-stream", content)
+			target := fmt.Sprintf("/api/v2/artifacts/%s/versions/1/page", artifact.ID)
+			request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			request.Header.Set("Sec-Fetch-Dest", "iframe")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK || response.Body.String() != string(content) {
+				t.Fatalf("framed file: status %d body %q", response.Code, response.Body.String())
+			}
+			requireHeaders(t, target, response.Header(), map[string]string{
+				"Content-Type":           "text/html",
+				"Content-Disposition":    "inline",
+				"X-Content-Type-Options": "nosniff",
+			})
+			requirePagePolicy(t, response.Header().Get("Content-Security-Policy"))
+		})
+	}
+}
+
 func TestAPageVersionOutsideAFrameIsADownload(t *testing.T) {
 	handler, routes := downloadRoutes(t)
 	for _, route := range routes {
@@ -111,6 +135,39 @@ func TestAPageVersionOutsideAFrameIsADownload(t *testing.T) {
 						t.Errorf("top-level Vary = %q, want Sec-Fetch-Dest", response.Header().Values("Vary"))
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestAFilePageOutsideAFrameUsesBinaryMediaType(t *testing.T) {
+	handler, routes := downloadRoutes(t)
+	for _, route := range routes {
+		t.Run(route.name, func(t *testing.T) {
+			content := []byte("<p>synthetic attachment</p>")
+			artifact := uploadVersions(t, handler, route.owner, "page.html", "text/html; charset=utf-8", content)
+			target := fmt.Sprintf("/api/v2/artifacts/%s/versions/1/page", artifact.ID)
+			for _, dest := range []string{"", "document"} {
+				request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+				if dest != "" {
+					request.Header.Set("Sec-Fetch-Dest", dest)
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				if response.Code != http.StatusOK || response.Body.String() != string(content) {
+					t.Fatalf("destination %q: status %d body %q", dest, response.Code, response.Body.String())
+				}
+				requireHeaders(t, target, response.Header(), map[string]string{
+					"Content-Type":           "application/octet-stream",
+					"Cache-Control":          "private, no-cache",
+					"Referrer-Policy":        "no-referrer",
+					"X-Content-Type-Options": "nosniff",
+				})
+				requirePagePolicy(t, response.Header().Get("Content-Security-Policy"))
+				disposition, params, err := mime.ParseMediaType(response.Header().Get("Content-Disposition"))
+				if err != nil || disposition != "attachment" || params["filename"] != "page.html" {
+					t.Errorf("destination %q: Content-Disposition %q, error %v", dest, response.Header().Get("Content-Disposition"), err)
+				}
 			}
 		})
 	}
