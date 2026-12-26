@@ -547,6 +547,7 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+	"workflow.report.accepted",
 	"workflow.task.changed",
 }
 
