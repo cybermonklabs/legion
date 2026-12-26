@@ -9,7 +9,7 @@ bun_case_timeout_args() {
     arg=$1
     shift
     case "${arg%%=*}" in
-      --retry|--rerun-each|--reporter|--reporter-outfile|--dots|--test-worker|--config|-c|--cwd|--)
+      --retry|--rerun-each|--reporter|--reporter-outfile|--dots|--test-worker|--config|-c|--cwd|--conditions|--)
         printf 'Bun case cap: %s is not allowed in a capped Bun run\n' "$arg" >&2
         return 2 ;;
       --timeout)

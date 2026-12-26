@@ -288,8 +288,7 @@ elif any("--junit" in graph.values(name, "args") for name in tests):
     # no package.json is read a second time.
     check_bun_timeouts(graph, result.base, result.base_graph, bun_problems,
                        preloaded=manifests.texts(), rejected=manifests.rejected)
-    if bun_problems:
-        problems.append("Bun timeout ratchet: " + "\n".join(bun_problems))
+    problems.extend(f"Bun timeout ratchet: {finding}" for finding in bun_problems)
 else:
     problems.append("test case ratchet: Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout")
 go_name_status = go_names.wait()

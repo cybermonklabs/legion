@@ -133,6 +133,15 @@ if run retry --retry=1 > "$scratch/retry.log" 2>&1; then
   exit 1
 fi
 grep -F -- '--retry=1 is not allowed' "$scratch/retry.log"
+if run conditions --conditions=custom > "$scratch/conditions.log" 2>&1; then
+  exit 1
+fi
+grep -F -- '--conditions=custom is not allowed' "$scratch/conditions.log"
+if (export BUN_OPTIONS=--timeout=600000; run options --test-name-pattern '^control.title$') > "$scratch/options.log" 2>&1; then
+  echo 'the Bazel runner accepted BUN_OPTIONS, which can set the timeout' >&2
+  exit 1
+fi
+grep -F 'BUN_OPTIONS can set' "$scratch/options.log"
 printf 'test\nbun test && bun test\n' > "$runfiles/script"
 if run command > "$scratch/command.log" 2>&1; then
   echo 'the Bazel runner accepted a shell command instead of one literal Bun test' >&2
