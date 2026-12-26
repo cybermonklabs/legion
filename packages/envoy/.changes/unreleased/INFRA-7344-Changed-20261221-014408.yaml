@@ -90,6 +90,9 @@ body: |-
   loads and retained raw reports remain unchanged, and identity switches remove stale public raw text.
   Initial latency comparison and raw remeasurement require readable whole-object step summaries
   and refuse set-aside steps, even when their producer completed successfully.
+
+  The role-message answers regression waits for an inherited-target reply's delivery intent to
+  settle before requiring its sent attempt.
 time: 2026-12-21T01:44:08Z
 custom:
     Issue: INFRA-7344

@@ -717,6 +717,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	sentToSession(roleRoot)
 	cases["a Send to the session's role on the issue"] = targetedCase{ID: roleRoot, Targeted: true}
 	roleReply := f.message(t, map[string]any{"body": "The diff is up.", "in_reply_to": roleRoot}, "alice")
+	awaitIntentsSettled(t, f.database, roleReply)
 	sentToSession(roleReply)
 	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply, Targeted: true}
 	issueless := func(statement, from string) string {
