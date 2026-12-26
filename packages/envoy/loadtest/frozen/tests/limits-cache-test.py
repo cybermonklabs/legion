@@ -11,12 +11,12 @@ import tempfile
 tools = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent
 
 
-def run(arguments, environment):
-    return subprocess.run(arguments, env=environment, text=True, capture_output=True, timeout=30)
-
-
 with tempfile.TemporaryDirectory() as directory:
-    work = Path(directory)
+    work = Path(directory).resolve()
+
+    def run(arguments, environment):
+        return subprocess.run(arguments, cwd=work, env=environment, text=True, capture_output=True, timeout=30)
+
     repository = work / 'repository'
     source = repository / 'packages/envoy/loadtest/limits-job'
     source.mkdir(parents=True)
@@ -27,10 +27,13 @@ printf '%s\\n' '{"metadata":{"labels":{}},"spec":{"template":{"metadata":{"label
     (source / 'climits_report.py').write_text('print("fixture report")\n')
     (source / 'lib.sh').write_text('BUCKET=example-frozen-bucket\n')
     (source / 'stage.sh').write_text('url=https://storage.googleapis.com/upload/storage/v1/b/example-frozen-bucket/o?uploadType=media\n')
-    environment = {key: value for key, value in os.environ.items() if key not in ('FROZEN_LIMITS_CACHE', 'COPY_BUCKET')}
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith('GIT_') and key not in ('FROZEN_LIMITS_CACHE', 'COPY_BUCKET', 'BASH_ENV', 'ENV')}
     environment.pop('LABEL', None)
     environment.update(GIT_AUTHOR_NAME='fixture', GIT_AUTHOR_EMAIL='fixture@example.test',
-                       GIT_COMMITTER_NAME='fixture', GIT_COMMITTER_EMAIL='fixture@example.test')
+                       GIT_COMMITTER_NAME='fixture', GIT_COMMITTER_EMAIL='fixture@example.test',
+                       GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                       GIT_CEILING_DIRECTORIES=str(work))
     environment['COPY_BUCKET'] = 'example-frozen-bucket'
     for arguments in (['init', '-q', str(repository)], ['-C', str(repository), 'add', '.'],
                       ['-C', str(repository), 'commit', '-qm', 'fixture']):
