@@ -111,6 +111,10 @@ function reader(
 function model() {
   const db = new Database(":memory:");
   for (const migration of deploysMigrations) db.run(migration.sql);
+  // The Pull requests surface's credited-merge table, which the step reads for its merge universe.
+  db.run(
+    "CREATE TABLE pulls_credit (repo TEXT, number INTEGER, issue_key TEXT, project TEXT, terminal TEXT, terminal_at INTEGER)"
+  );
   return db;
 }
 
@@ -122,6 +126,8 @@ async function refresh(
     merges: readonly Merge[];
     repository: RepositoryReader;
     pathReads?: number;
+    /** Merges the Pull requests surface credits to no issue, so no check-in shows them. */
+    uncredited?: readonly number[];
   }
 ) {
   const step = deploysStep({
@@ -131,6 +137,14 @@ async function refresh(
     repository: options.repository,
     ...(options.pathReads === undefined ? {} : { pathReads: options.pathReads }),
   });
+  // Every merge the test names is a credited merge, the universe the step reads.
+  db.run("DELETE FROM pulls_credit");
+  const credit = db.query(
+    "INSERT INTO pulls_credit (repo, number, issue_key, project, terminal, terminal_at) VALUES (?,?,?,?,?,?)"
+  );
+  for (const row of options.merges)
+    if (!options.uncredited?.includes(row.number))
+      credit.run(row.repo, row.number, `KEY-${row.number}`, "DEMO", "merged", 0);
   const write = await step.prepare(cut, signal, {
     db,
     last: null,
@@ -357,6 +371,42 @@ test("keeps each merge's changed paths by commit and reads no commit's paths twi
   db.close();
 });
 
+test("reads only the merges a check-in credits, and never a merge no selection shows", async () => {
+  const root = await temp();
+  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const db = model();
+  const counts = { folders: 0, paths: 0 };
+  await refresh(db, {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "alpha", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      {
+        repo: widgets,
+        program: "nested-beta",
+        commit: commits.both ?? "",
+        deployedAt: at("09:00:00"),
+      },
+    ],
+    merges: [merge(widgets, 1, commits.alphaOnly ?? ""), merge(widgets, 9, commits.betaOnly ?? "")],
+    repository: reader(
+      ["alpha", "nested/beta"],
+      { [commits.alphaOnly ?? ""]: ["alpha/main.go"] },
+      counts
+    ),
+    uncredited: [9],
+  });
+  // Only the credited merge 1 had its changed paths read; the uncredited merge 9 is never read.
+  expect(counts.paths).toBe(1);
+  const production = readProduction(db, [
+    { repository: widgets, number: 1 },
+    { repository: widgets, number: 9 },
+  ]);
+  expect(production?.rows.get(`${widgets}#1`)?.affected).toBe(1);
+  // A merge the step never read, though its repository has deploys, reads as not known, not waiting.
+  expect(production?.rows.get(`${widgets}#9`)?.reason).toBe(notKnownReasons.uncovered);
+  expect(production?.counts.waiting).toBe(0);
+  db.close();
+});
 test("has no production state before a refresh prepares one", () => {
   const db = model();
   expect(readProduction(db, [{ repository: widgets, number: 1 }])).toBeNull();

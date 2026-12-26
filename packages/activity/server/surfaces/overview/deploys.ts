@@ -71,8 +71,10 @@ WHERE current = 1 AND commit_sha != '' AND written_at < ${observedParam}
 GROUP BY repo, program`;
 
 /**
- * The merge commit of each pull request merged in the window. The Pull requests surface keeps the
- * head commit, not the merge commit, so the merge commit comes from the delivery that closed it.
+ * The merge commit of the credited merged pull requests named in `numbers`. The Pull requests
+ * surface keeps the head commit, not the merge commit, so it comes from the delivery that closed
+ * the pull request. Only the merges a check-in can show (the credited ones) are read, never every
+ * merge of the window.
  */
 export const mergeCommitsSql = `/* overview: merge commits */
 SELECT lower(repository) AS repo, number,
@@ -80,11 +82,14 @@ SELECT lower(repository) AS repo, number,
   toUnixTimestamp64Milli(max(received_at)) AS receivedAt
 FROM events.github_deliveries_public
 WHERE kind = 'pr' AND action = 'closed' AND JSONExtractString(payload, 'merged') = 'true'
-  AND lower(repository) IN {repositories:Array(String)} AND number > 0
+  AND lower(repository) IN {repositories:Array(String)} AND number IN {numbers:Array(Int64)}
   AND JSONExtractString(payload, 'merge_commit_sha') != ''
-  AND received_at >= fromUnixTimestamp64Milli({from:Int64}, 'UTC')
   AND received_at < ${observedParam}
 GROUP BY repo, number`;
+
+/** The credited merged pull requests the Pull requests surface prepared, which the Done lists show. */
+export const creditedMergesSql =
+  "SELECT DISTINCT repo, number FROM pulls_credit WHERE terminal = 'merged'";
 
 const deployRow = z.object({
   repo: z.string().min(1),
@@ -232,51 +237,64 @@ export type DeploysOptions = {
   /** The root of the Change effect mirrors. */
   root: string;
   repository: RepositoryReader;
-  /** The most changed-path reads of one refresh; the rest keep their reason until the next. */
+  /** A cap on the changed-path reads of one refresh, for a test; by default the budget decides. */
   pathReads?: number;
   now?: () => number;
 };
 
-/** The most changed-path reads one refresh makes, so the step stays inside the surface budget. */
-export const defaultPathReads = 60;
+/** The step leaves this much of its budget for the ancestry walks and its write. */
+export const pathReadMarginMs = 20_000;
 
 /**
- * Prepares, at each refresh, which merged pull requests of the window the running builds contain.
+ * Prepares, at each refresh, how far each credited merged pull request has reached the running
+ * builds. The merges are the ones the Pull requests surface credits to issues, which the Done
+ * lists show — tens, not every merge of the window; a merge no check-in shows is never read.
  *
  * A merge affects the programs whose folder holds one of its changed paths; a repository whose
  * programs are not folders has every merge affecting every program. A merge is in production for a
  * program when the program's running build contains its merge commit. The step runs git on the
- * Change effect mirror only here, never in a request, and keeps each merge's changed paths by
- * commit, because the paths of a commit never change.
+ * Change effect mirror only here, never in a request, and keeps each merge's changed paths and
+ * each deploy commit's program folders by commit, permanently, because neither ever changes, so a
+ * later reader of the same tree pays nothing.
  */
 export function deploysStep({
   store,
   git,
   root,
   repository,
-  pathReads = defaultPathReads,
+  pathReads = Number.POSITIVE_INFINITY,
   now = Date.now,
 }: DeploysOptions): RefreshStep {
   return {
     surface: deploysSurface,
-    async prepare(cut, signal, { db }) {
+    async prepare(cut, signal, { db, budgetEndsAt }) {
       const observedAt = cut.observedAt ?? cut.to;
       const deploys = await collect(
         store(currentDeploysSql, { observedAt }, (raw) => deployRow.parse(raw), signal, 30)
       );
       const repositories = [...new Set(deploys.map(({ repo }) => repo.toLowerCase()))].sort();
+      const credited = db
+        .query<{ repo: string; number: number }, []>(creditedMergesSql)
+        .all()
+        .filter(({ repo }) => repositories.includes(repo.toLowerCase()));
+      const numbers = [...new Set(credited.map(({ number }) => number))];
+      const creditedKeys = new Set(
+        credited.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`)
+      );
       const merges =
-        repositories.length === 0
+        repositories.length === 0 || numbers.length === 0
           ? []
-          : await collect(
-              store(
-                mergeCommitsSql,
-                { repositories, from: cut.from, observedAt },
-                (raw) => mergeRow.parse(raw),
-                signal,
-                30
+          : (
+              await collect(
+                store(
+                  mergeCommitsSql,
+                  { repositories, numbers, observedAt },
+                  (raw) => mergeRow.parse(raw),
+                  signal,
+                  30
+                )
               )
-            );
+            ).filter((merge) => creditedKeys.has(`${merge.repo}#${merge.number}`));
       const known = keptPaths(db, repositories);
       const kept = keptFolders(db, repositories);
       const states = new Map<string, RepoState>();
@@ -329,7 +347,8 @@ export function deploysStep({
             continue;
           }
           let dirs = known.get(`${repo}\n${merge.commit}`) ?? fresh.get(merge.commit);
-          if (dirs === undefined && budget > 0) {
+          const timeLeft = budgetEndsAt - now() > pathReadMarginMs;
+          if (dirs === undefined && budget > 0 && timeLeft) {
             budget--;
             try {
               const paths = await repository.changedPaths(repo, merge.commit, signal);
@@ -399,9 +418,8 @@ export function deploysStep({
           const dirs = fresh.get(row.commit);
           if (dirs) writeChange.run(row.repo, row.commit, JSON.stringify(dirs));
         }
-        db.run(
-          "DELETE FROM overview_deploy_change WHERE (repo, commit_sha) NOT IN (SELECT repo, commit_sha FROM overview_deploy_merge)"
-        );
+        // The changed paths of a commit never change, so the cache is permanent: a row is never
+        // deleted, and a later reader of the same tree pays nothing.
         const writeFolders = db.query(
           `INSERT INTO overview_deploy_folder (repo, commit_sha, folders) VALUES (?,?,?)
            ON CONFLICT(repo, commit_sha) DO UPDATE SET folders = excluded.folders`
@@ -410,10 +428,7 @@ export function deploysStep({
           const [repo = "", commit = ""] = key.split("\n");
           writeFolders.run(repo, commit, JSON.stringify(folders));
         }
-        db.run(
-          `DELETE FROM overview_deploy_folder WHERE (repo, commit_sha) NOT IN
-             (SELECT repo, commit_sha FROM overview_deploy_program)`
-        );
+        // The program folders at a commit never change either, so this cache is permanent too.
         db.run("INSERT INTO overview_deploy_publication VALUES (?,?,?)", [
           generation,
           Math.min(observedAt, preparedAt),
