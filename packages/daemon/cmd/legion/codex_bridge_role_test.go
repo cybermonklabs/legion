@@ -19,10 +19,18 @@ func codexLifecycleFixture(t *testing.T, script string) (io.WriteCloser, string,
 	if err := os.WriteFile(entry, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	bun := filepath.Join(dir, "bun")
+	if err := os.WriteFile(bun, []byte(`#!/bin/sh
+[ "$1" = "--no-env-file" ] && [ "$2" = "--config=/dev/null" ] || exit 2
+shift 2
+exec /bin/sh "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	seen := filepath.Join(dir, "consumed")
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
-	input, err := startCodexLifecycle(ctx, nil, dir, "/bin/sh", entry, seen)
+	input, err := startCodexLifecycle(ctx, nil, dir, bun, entry, seen)
 	if input != nil {
 		t.Cleanup(func() { _ = input.Close() })
 	}

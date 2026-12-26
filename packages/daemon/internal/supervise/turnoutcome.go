@@ -65,6 +65,16 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
 	m.turnOutcomeFailed = false
 	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message}
+	codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
+	if codex && r.Unprompted && r.Refused && m.askTakeBack(r) == askBackRetired && !m.cleanTurnAfter(o) {
+		window := m.claim.TurnOutcomes
+		at, seen := slices.BinarySearchFunc(window, o, compareTurnOutcomes)
+		if !seen && len(window)-at < m.turnOutcomeWindow() {
+			if _, err := m.retiredAskStands(ctx, m.askRetired); err != nil {
+				return err
+			}
+		}
+	}
 	kept := m.recordTurnOutcome(o)
 	m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
 		"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
@@ -72,7 +82,7 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	if !kept || r.Generation != m.claim.Generation {
 		return m.persist(ctx)
 	}
-	if r.Unprompted && r.Carried != "" && m.claim.RecordedSessionBackend() == runtime.BackendCodex {
+	if codex && r.Unprompted && r.Carried != "" {
 		defer m.settleAskedOutcome(r.Carried)
 	}
 	switch {
