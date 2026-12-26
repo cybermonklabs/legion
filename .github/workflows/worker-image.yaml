@@ -305,3 +305,57 @@ jobs:
           notes="$RUNNER_TEMP/notes/legion-notes/release-notes.md"
           printf '\n## Worker image\n\n`%s@%s`\n' "$WORKER_IMAGE" "$WORKER_DIGEST" >> "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-v$LEGION" "$notes" assets/*
+      - id: bazel_remote_archives
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).bazel_remote_build.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: bazel-remote-linux-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bazel-remote-incoming
+      - id: bazel_remote_verify
+        name: Verify and scan measured archives
+        if: ${{ !cancelled() && steps.bazel_remote_archives.outcome == 'success' }}
+        run: |
+          verified="$RUNNER_TEMP/bazel-remote-verified"
+          notes="$RUNNER_TEMP/bazel-remote-release-notes.md"
+          "$GITHUB_WORKSPACE/.github/scripts/release-bazel-remote-evidence.sh" prepare "$RUNNER_TEMP/bazel-remote-incoming" "$verified"
+          printf '%s\n' 'Bazel Remote 2.6.4 with opt-in cache evidence recording. Linux amd64 and arm64.' > "$notes"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" scan-release bazel-remote-v2.6.4-legion.1 "$notes" \
+            "$verified"/bazel-remote-*.tar.gz "$verified"/SHA256SUMS
+          "$GITHUB_WORKSPACE/.github/scripts/release-bazel-remote-evidence.sh" install-oras "$RUNNER_TEMP/bazel-remote-oras"
+      - id: bazel_remote_reserve
+        name: Reserve the exact Bazel Remote source tag
+        if: ${{ !cancelled() && steps.bazel_remote_verify.outcome == 'success' }}
+        env: *release_token
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-bazel-remote-evidence.sh" reserve'
+      - id: bazel_remote_attest
+        if: ${{ !cancelled() && steps.bazel_remote_reserve.outcome == 'success' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/bazel-remote-verified/bazel-remote-*
+      - id: bazel_remote_login
+        if: ${{ !cancelled() && steps.bazel_remote_attest.outcome == 'success' }}
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: bazel_remote_mirror
+        name: Copy measured archives and binaries to the tool mirror
+        if: ${{ !cancelled() && steps.bazel_remote_login.outcome == 'success' }}
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/release-bazel-remote-evidence.sh" mirror \
+            "$RUNNER_TEMP/bazel-remote-verified" "$RUNNER_TEMP/bazel-remote-oras"
+      - id: bazel_remote_release
+        name: Publish measured Bazel Remote archives
+        if: ${{ !cancelled() && steps.bazel_remote_mirror.outcome == 'success' }}
+        env: *release_token
+        run: |
+          verified="$RUNNER_TEMP/bazel-remote-verified"
+          notes="$RUNNER_TEMP/bazel-remote-release-notes.md"
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" bazel-remote-v2.6.4-legion.1 "$notes" \
+            "$verified"/bazel-remote-*.tar.gz "$verified"/SHA256SUMS
+      - name: Verify published Bazel Remote bytes at both addresses
+        if: ${{ !cancelled() && steps.bazel_remote_release.outcome == 'success' }}
+        env: *release_token
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-bazel-remote-evidence.sh" read-back "$RUNNER_TEMP/bazel-remote-oras"'

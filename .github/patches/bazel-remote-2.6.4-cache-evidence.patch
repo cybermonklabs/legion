@@ -1,0 +1,1002 @@
+diff --git a/BUILD.bazel b/BUILD.bazel
+index 16fdf97..17744fe 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -1,3 +1,5 @@
++# Modified by Theorem to build the cache evidence recorder.
++
+ load("@gazelle//:def.bzl", "gazelle")
+ load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+ load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load", "oci_push")
+@@ -14,6 +16,7 @@ go_library(
+     importpath = "github.com/buchgr/bazel-remote/v2",
+     visibility = ["//visibility:private"],
+     deps = [
++        "//cache:go_default_library",
+         "//cache/disk:go_default_library",
+         "//config:go_default_library",
+         "//ldap:go_default_library",
+diff --git a/cache/BUILD.bazel b/cache/BUILD.bazel
+index 75ecb84..23cfe3e 100644
+--- a/cache/BUILD.bazel
++++ b/cache/BUILD.bazel
+@@ -1,8 +1,17 @@
++# Modified by Theorem to build the cache evidence recorder.
++
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
+ 
+ go_library(
+     name = "go_default_library",
+-    srcs = ["cache.go"],
++    srcs = [
++        "cache.go",
++        "evidence.go",
++    ],
+     importpath = "github.com/buchgr/bazel-remote/v2/cache",
+     visibility = ["//visibility:public"],
++    deps = [
++        "@com_github_google_uuid//:go_default_library",
++        "@org_golang_google_grpc//stats:go_default_library",
++    ],
+ )
+diff --git a/cache/disk/disk.go b/cache/disk/disk.go
+index 4db928c..cf4dfcf 100644
+--- a/cache/disk/disk.go
++++ b/cache/disk/disk.go
+@@ -1,3 +1,5 @@
++// Modified by Theorem to retain cache object provenance.
++
+ package disk
+ 
+ import (
+@@ -64,7 +66,8 @@ type lruItem struct {
+ 
+ 	// If true, the blob is a raw CAS file (no header, uncompressed)
+ 	// with a ".v1" filename suffix.
+-	legacy bool
++	legacy   bool
++	evidence *cache.EvidenceObject
+ }
+ 
+ // diskCache is a filesystem-based LRU cache, with an optional backend proxy.
+@@ -347,7 +350,7 @@ func (c *diskCache) Put(ctx context.Context, kind cache.EntryKind, hash string,
+ 		}
+ 	}
+ 
+-	unreserve, removeTempfile, err = c.commit(key, legacy, blobFile, size, size, sizeOnDisk, random)
++	unreserve, removeTempfile, err = c.commit(key, legacy, blobFile, size, size, sizeOnDisk, random, nil)
+ 	if err != nil {
+ 		return internalErr(err)
+ 	}
+@@ -406,7 +409,7 @@ func (c *diskCache) writeAndCloseFile(ctx context.Context, r io.Reader, kind cac
+ }
+ 
+ // This must be called when the lock is not held.
+-func (c *diskCache) commit(key string, legacy bool, tempfile string, reservedSize int64, logicalSize int64, sizeOnDisk int64, random string) (unreserve bool, removeTempfile bool, err error) {
++func (c *diskCache) commit(key string, legacy bool, tempfile string, reservedSize int64, logicalSize int64, sizeOnDisk int64, random string, evidence *cache.EvidenceObject) (unreserve bool, removeTempfile bool, err error) {
+ 	unreserve = reservedSize > 0
+ 	removeTempfile = true
+ 
+@@ -427,6 +430,7 @@ func (c *diskCache) commit(key string, legacy bool, tempfile string, reservedSiz
+ 		sizeOnDisk: sizeOnDisk,
+ 		legacy:     legacy,
+ 		random:     random,
++		evidence:   evidence,
+ 	}
+ 
+ 	if !c.lru.Add(key, newItem) {
+@@ -447,7 +451,7 @@ func (c *diskCache) commit(key string, legacy bool, tempfile string, reservedSiz
+ // but that we can try the proxy backend.
+ //
+ // This function assumes that only CAS blobs are requested in zstd form.
+-func (c *diskCache) availableOrTryProxy(kind cache.EntryKind, hash string, size int64, offset int64, zstd bool) (io.ReadCloser, int64, bool, error) {
++func (c *diskCache) availableOrTryProxy(ctx context.Context, kind cache.EntryKind, hash string, size int64, offset int64, zstd bool) (io.ReadCloser, int64, bool, error) {
+ 	locked := true
+ 	var err error
+ 	c.mu.Lock()
+@@ -513,6 +517,7 @@ func (c *diskCache) availableOrTryProxy(kind cache.EntryKind, hash string, size
+ 					c.lru.RemoveElement(listElem)
+ 					c.mu.Unlock()
+ 				} else {
++					cache.SetEvidenceRead(ctx, item.evidence, "disk")
+ 					return rc, item.size, false, nil
+ 				}
+ 			} else {
+@@ -529,6 +534,7 @@ func (c *diskCache) availableOrTryProxy(kind cache.EntryKind, hash string, size
+ 						blobPath, size, foundSize)
+ 				} else {
+ 					_, err = f.Seek(offset, io.SeekStart)
++					cache.SetEvidenceRead(ctx, item.evidence, "disk")
+ 					return f, foundSize, false, err
+ 				}
+ 			}
+@@ -642,7 +648,7 @@ func (c *diskCache) get(ctx context.Context, kind cache.EntryKind, hash string,
+ 		}
+ 	}()
+ 
+-	f, foundSize, tryProxy, err := c.availableOrTryProxy(kind, hash, size, offset, zstd)
++	f, foundSize, tryProxy, err := c.availableOrTryProxy(ctx, kind, hash, size, offset, zstd)
+ 	if err != nil {
+ 		return nil, -1, err
+ 	}
+@@ -738,7 +744,7 @@ func (c *diskCache) get(ctx context.Context, kind cache.EntryKind, hash string,
+ 		return nil, -1, internalErr(err)
+ 	}
+ 
+-	unreserve, removeTempfile, err = c.commit(key, legacy, blobFile, size, foundSize, sizeOnDisk, random)
++	unreserve, removeTempfile, err = c.commit(key, legacy, blobFile, size, foundSize, sizeOnDisk, random, cache.ReadEvidenceObject(ctx))
+ 	if err != nil {
+ 		_ = rc.Close()
+ 		return nil, -1, internalErr(err)
+@@ -854,7 +860,8 @@ func (c *diskCache) GetValidatedActionResult(ctx context.Context, hash string) (
+ 
+ 	for _, d := range result.OutputDirectories {
+ 		// d was validated in validate.ActionResult but blobs were not checked for existence
+-		r, size, err := c.Get(ctx, cache.CAS, d.TreeDigest.Hash, d.TreeDigest.SizeBytes, 0)
++		dependencyCtx, _ := cache.FollowRead(ctx)
++		r, size, err := c.Get(dependencyCtx, cache.CAS, d.TreeDigest.Hash, d.TreeDigest.SizeBytes, 0)
+ 		if r == nil {
+ 			return nil, nil, err // aka "not found", or an err if non-nil
+ 		}
+diff --git a/cache/evidence.go b/cache/evidence.go
+new file mode 100644
+index 0000000..4b8879e
+--- /dev/null
++++ b/cache/evidence.go
+@@ -0,0 +1,281 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package cache
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"os"
++	"regexp"
++	"strconv"
++	"sync"
++	"time"
++
++	"github.com/google/uuid"
++	"google.golang.org/grpc/stats"
++)
++
++const EvidenceMetadata = "Legion-Cache-Upload"
++
++var (
++	AccessEvidence   *EvidenceRecorder
++	evidenceID       = regexp.MustCompile(`^[0-9a-f-]{36}:[1-9][0-9]*$`)
++	evidenceIdentity = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,127}$`)
++	evidenceKey      = regexp.MustCompile(`^[a-f0-9]{64}$`)
++)
++
++// EvidenceObject belongs to the same open object as its bytes, not to the mutable cache key.
++type EvidenceObject struct {
++	ID          string
++	StoredBytes int64
++}
++
++func NewEvidenceObject(id string, stored int64) *EvidenceObject {
++	if !evidenceID.MatchString(id) || stored < 0 {
++		return nil
++	}
++	return &EvidenceObject{ID: id, StoredBytes: stored}
++}
++
++type evidenceEvent struct {
++	Op       string `json:"op"`
++	At       int64  `json:"at"`
++	Method   string `json:"method,omitempty"`
++	Request  string `json:"request,omitempty"`
++	Kind     string `json:"kind,omitempty"`
++	Key      string `json:"key,omitempty"`
++	ObjectID string `json:"object_id,omitempty"`
++	Logical  int64  `json:"logical_bytes"`
++	Stored   *int64 `json:"stored_bytes"`
++	Offset   int64  `json:"offset"`
++	Response int64  `json:"response_bytes"`
++	Full     bool   `json:"full"`
++	Source   string `json:"source,omitempty"`
++	Attempts int    `json:"attempts,omitempty"`
++}
++
++type EvidenceRecorder struct {
++	mu       sync.Mutex
++	file     *os.File
++	enc      *json.Encoder
++	id       string
++	next     uint64
++	pending  int
++	stopping bool
++	idle     chan struct{}
++	err      error
++}
++
++func OpenEvidence(path, run, job, scope string) (*EvidenceRecorder, error) {
++	if !evidenceIdentity.MatchString(run) || !evidenceIdentity.MatchString(job) || (scope != "shared" && scope != "scratch") {
++		return nil, errors.New("invalid cache evidence identity or scope")
++	}
++	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
++	if err != nil {
++		return nil, err
++	}
++	r := &EvidenceRecorder{file: file, enc: json.NewEncoder(file), id: uuid.NewString(), idle: make(chan struct{})}
++	if err = r.enc.Encode(map[string]any{"format": 2, "run": run, "job": job, "scope": scope, "at": time.Now().UnixNano()}); err != nil {
++		return nil, errors.Join(err, file.Close())
++	}
++	return r, nil
++}
++
++func (r *EvidenceRecorder) idLocked() string {
++	r.next++
++	return r.id + ":" + strconv.FormatUint(r.next, 10)
++}
++
++func (r *EvidenceRecorder) writeLocked(event evidenceEvent) {
++	if r.err != nil || r.file == nil {
++		return
++	}
++	event.At = time.Now().UnixNano()
++	r.err = r.enc.Encode(event)
++}
++
++// Begin records accepted-for-consideration work so an interrupted upload cannot vanish.
++func (r *EvidenceRecorder) Begin(ctx context.Context, kind EntryKind, key string, logical, stored int64) string {
++	if r == nil || !evidenceKey.MatchString(key) {
++		return ""
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if r.stopping {
++		return ""
++	}
++	id := r.idLocked()
++	request := id
++	if call := callEvidence(ctx); call != nil {
++		request = call.id
++	}
++	r.pending++
++	r.writeLocked(evidenceEvent{Op: "queued", Request: request, Kind: kind.String(), Key: key, ObjectID: id, Logical: logical, Stored: &stored})
++	return id
++}
++
++func (r *EvidenceRecorder) UploadEnd(op, id string, kind EntryKind, key string, logical, stored int64, attempts int) {
++	if r == nil || id == "" {
++		return
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	r.pending--
++	r.writeLocked(evidenceEvent{Op: op, Kind: kind.String(), Key: key, ObjectID: id, Logical: logical, Stored: &stored, Attempts: attempts})
++	if r.stopping && r.pending == 0 {
++		close(r.idle)
++	}
++}
++
++// Finish follows transport shutdown. A deadline may leave named queued uploads unresolved.
++func (r *EvidenceRecorder) Finish(ctx context.Context, clean bool) error {
++	r.mu.Lock()
++	r.stopping = true
++	if r.pending == 0 {
++		close(r.idle)
++	}
++	r.mu.Unlock()
++	select {
++	case <-r.idle:
++	case <-ctx.Done():
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if r.err == nil {
++		r.err = r.enc.Encode(map[string]any{"op": "end", "pending": r.pending, "at": time.Now().UnixNano(), "clean": clean})
++	}
++	file := r.file
++	r.file = nil
++	return errors.Join(r.err, file.Close())
++}
++
++type evidenceContextKey int
++
++const (
++	callKey evidenceContextKey = iota
++	readKey
++)
++
++type evidenceCall struct {
++	id     string
++	method string
++	events []evidenceEvent
++}
++
++func callEvidence(ctx context.Context) *evidenceCall {
++	call, _ := ctx.Value(callKey).(*evidenceCall)
++	return call
++}
++
++func (r *EvidenceRecorder) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
++	r.mu.Lock()
++	id := r.idLocked()
++	r.mu.Unlock()
++	call := &evidenceCall{id: id}
++	if info != nil {
++		call.method = info.FullMethodName
++	}
++	return context.WithValue(ctx, callKey, call)
++}
++
++func (r *EvidenceRecorder) HandleRPC(ctx context.Context, event stats.RPCStats) {
++	if end, ok := event.(*stats.End); ok {
++		r.finishCall(ctx, end.Error == nil)
++	}
++}
++
++func (r *EvidenceRecorder) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
++	return ctx
++}
++func (r *EvidenceRecorder) HandleConn(context.Context, stats.ConnStats) {}
++
++func (r *EvidenceRecorder) finishCall(ctx context.Context, served bool) {
++	call := callEvidence(ctx)
++	if call == nil {
++		return
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if call.method == "/build.bazel.remote.execution.v2.ContentAddressableStorage/GetTree" {
++		r.writeLocked(evidenceEvent{Op: "api_unobserved", Request: call.id, Method: "GetTree"})
++	}
++	for _, event := range call.events {
++		if !served {
++			event.Op = "api_unknown"
++		}
++		r.writeLocked(event)
++	}
++}
++
++func (r *EvidenceRecorder) HTTP(ctx context.Context) context.Context {
++	if r == nil {
++		return ctx
++	}
++	return r.TagRPC(ctx, nil)
++}
++
++func (r *EvidenceRecorder) FinishHTTP(ctx context.Context, flushed bool) {
++	if r != nil {
++		r.finishCall(ctx, flushed && ctx.Err() == nil)
++	}
++}
++
++func ReadEvidenceObject(ctx context.Context) *EvidenceObject {
++	if read, _ := ctx.Value(readKey).(*EvidenceRead); read != nil {
++		return read.Object
++	}
++	return nil
++}
++
++func (r *EvidenceRecorder) BackendOpen(ctx context.Context, kind EntryKind, key string, object *EvidenceObject) {
++	if r == nil || !evidenceKey.MatchString(key) {
++		return
++	}
++	call := callEvidence(ctx)
++	if call == nil {
++		return
++	}
++	event := evidenceEvent{Op: "backend_open", Kind: kind.String(), Key: key, Request: call.id}
++	if object != nil {
++		event.ObjectID = object.ID
++		event.Stored = &object.StoredBytes
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	r.writeLocked(event)
++}
++
++type EvidenceRead struct {
++	Object *EvidenceObject
++	Source string
++}
++
++func FollowRead(ctx context.Context) (context.Context, *EvidenceRead) {
++	if callEvidence(ctx) == nil {
++		return ctx, nil
++	}
++	read := &EvidenceRead{}
++	return context.WithValue(ctx, readKey, read), read
++}
++
++func SetEvidenceRead(ctx context.Context, object *EvidenceObject, source string) {
++	if read, _ := ctx.Value(readKey).(*EvidenceRead); read != nil {
++		read.Object = object
++		read.Source = source
++	}
++}
++
++func StageRead(ctx context.Context, read *EvidenceRead, kind EntryKind, key string, logical, offset, response int64, full bool) {
++	if read == nil || !evidenceKey.MatchString(key) {
++		return
++	}
++	call := callEvidence(ctx)
++	event := evidenceEvent{Op: "api_read", Request: call.id, Kind: kind.String(), Key: key,
++		Logical: logical, Offset: offset, Response: response, Full: full, Source: read.Source}
++	if read.Object != nil {
++		event.ObjectID = read.Object.ID
++		event.Stored = &read.Object.StoredBytes
++	}
++	call.events = append(call.events, event)
++}
+diff --git a/cache/s3proxy/s3proxy.go b/cache/s3proxy/s3proxy.go
+index 5104b44..d8a98c4 100644
+--- a/cache/s3proxy/s3proxy.go
++++ b/cache/s3proxy/s3proxy.go
+@@ -1,3 +1,5 @@
++// Modified by Theorem to record storage receipts.
++
+ package s3proxy
+ 
+ import (
+@@ -6,6 +8,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"log"
++	"net/http"
+ 	"path"
+ 
+ 	"github.com/buchgr/bazel-remote/v2/cache"
+@@ -18,6 +21,16 @@ import (
+ 	"github.com/prometheus/client_golang/prometheus/promauto"
+ )
+ 
++type evidenceAttemptsKey struct{}
++type evidenceTransport struct{ http.RoundTripper }
++
++func (t evidenceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
++	if attempts, ok := r.Context().Value(evidenceAttemptsKey{}).(*int); ok && r.Method == http.MethodPut {
++		*attempts++
++	}
++	return t.RoundTripper.RoundTrip(r)
++}
++
+ type s3Cache struct {
+ 	mcore            *minio.Core
+ 	prefix           string
+@@ -85,7 +98,7 @@ func New(
+ 
+ 		Region:    Region,
+ 		Secure:    secure,
+-		Transport: tr,
++		Transport: evidenceTransport{tr},
+ 	}
+ 	minioCore, err = minio.NewCore(Endpoint, opts)
+ 	if err != nil {
+@@ -157,21 +170,36 @@ func logResponse(log cache.Logger, method, bucket, key string, err error) {
+ }
+ 
+ func (c *s3Cache) UploadFile(item backendproxy.UploadReq) {
++	ctx := context.Background()
++	opts := minio.PutObjectOptions{UserMetadata: map[string]string{"Content-Type": "application/octet-stream"}}
++	attempts := 0
++	if item.EvidenceID != "" {
++		ctx = context.WithValue(ctx, evidenceAttemptsKey{}, &attempts)
++		opts.UserMetadata[cache.EvidenceMetadata] = item.EvidenceID
++	}
+ 	_, err := c.mcore.PutObject(
+-		context.Background(),
++		ctx,
+ 		c.bucket,                          // bucketName
+ 		c.objectKey(item.Hash, item.Kind), // objectName
+ 		item.Rc,                           // reader
+ 		item.SizeOnDisk,                   // objectSize
+ 		"",                                // md5base64
+ 		"",                                // sha256
+-		minio.PutObjectOptions{
+-			UserMetadata: map[string]string{
+-				"Content-Type": "application/octet-stream",
+-			},
+-		}, // metadata
++		opts,
+ 	)
+ 
++	if item.EvidenceID != "" {
++		outcome := "unknown"
++		if err == nil {
++			outcome = "commit"
++		} else if attempts == 1 {
++			switch minio.ToErrorResponse(err).Code {
++			case "AccessDenied", "InvalidArgument", "InvalidRequest", "EntityTooLarge", "PreconditionFailed":
++				outcome = "rejected"
++			}
++		}
++		cache.AccessEvidence.UploadEnd(outcome, item.EvidenceID, item.Kind, item.Hash, item.LogicalSize, item.SizeOnDisk, attempts)
++	}
+ 	logResponse(c.accessLogger, "UPLOAD", c.bucket, c.objectKey(item.Hash, item.Kind), err)
+ 
+ 	_ = item.Rc.Close()
+@@ -182,6 +210,7 @@ func (c *s3Cache) Put(ctx context.Context, kind cache.EntryKind, hash string, lo
+ 		_ = rc.Close()
+ 		return
+ 	}
++	id := cache.AccessEvidence.Begin(ctx, kind, hash, logicalSize, sizeOnDisk)
+ 
+ 	select {
+ 	case c.uploadQueue <- backendproxy.UploadReq{
+@@ -190,9 +219,11 @@ func (c *s3Cache) Put(ctx context.Context, kind cache.EntryKind, hash string, lo
+ 		SizeOnDisk:  sizeOnDisk,
+ 		Kind:        kind,
+ 		Rc:          rc,
++		EvidenceID:  id,
+ 	}:
+ 	default:
+ 		c.errorLogger.Printf("too many uploads queued\n")
++		cache.AccessEvidence.UploadEnd("dropped", id, kind, hash, logicalSize, sizeOnDisk, 0)
+ 		_ = rc.Close()
+ 	}
+ }
+@@ -239,6 +270,11 @@ func (c *s3Cache) Get(ctx context.Context, kind cache.EntryKind, hash string, _
+ 	}
+ 
+ 	logResponse(c.accessLogger, "DOWNLOAD", c.bucket, c.objectKey(hash, kind), nil)
++	if cache.AccessEvidence != nil {
++		object := cache.NewEvidenceObject(info.Metadata.Get("X-Amz-Meta-"+cache.EvidenceMetadata), info.Size)
++		cache.SetEvidenceRead(ctx, object, "backend")
++		cache.AccessEvidence.BackendOpen(ctx, kind, hash, object)
++	}
+ 
+ 	if kind == cache.CAS && c.v2mode {
+ 		return casblob.ExtractLogicalSize(rc)
+diff --git a/main.go b/main.go
+index 08c3017..b3d9c8d 100644
+--- a/main.go
++++ b/main.go
+@@ -1,3 +1,5 @@
++// Modified by Theorem to record cache evidence.
++
+ package main
+ 
+ import (
+@@ -11,10 +13,14 @@ import (
+ 	"os/signal"
+ 	"runtime"
+ 	"strings"
++	"sync"
++	"sync/atomic"
+ 	"syscall"
++	"time"
+ 
+ 	auth "github.com/abbot/go-http-auth"
+ 
++	"github.com/buchgr/bazel-remote/v2/cache"
+ 	"github.com/buchgr/bazel-remote/v2/cache/disk"
+ 
+ 	"github.com/buchgr/bazel-remote/v2/config"
+@@ -83,6 +89,24 @@ func run(ctx *cli.Context) error {
+ 		os.Exit(1)
+ 	}
+ 
++	drain := 60 * time.Second
++	if name := os.Getenv("BAZEL_REMOTE_EVIDENCE_FILE"); name != "" {
++		if c.S3CloudStorage == nil || c.S3CloudStorage.UpdateTimestamps {
++			return fmt.Errorf("cache evidence requires an S3 backend without object rewrites on read")
++		}
++		if seconds := os.Getenv("BAZEL_REMOTE_EVIDENCE_DRAIN"); seconds != "" {
++			drain, err = time.ParseDuration(seconds)
++			if err != nil || drain < 0 {
++				return fmt.Errorf("invalid cache evidence drain duration")
++			}
++		}
++		cache.AccessEvidence, err = cache.OpenEvidence(name, os.Getenv("BAZEL_REMOTE_EVIDENCE_RUN"),
++			os.Getenv("BAZEL_REMOTE_EVIDENCE_JOB"), os.Getenv("BAZEL_REMOTE_EVIDENCE_SCOPE"))
++		if err != nil {
++			return fmt.Errorf("open cache evidence: %w", err)
++		}
++	}
++
+ 	maybeGitCommitMsg := ""
+ 	if len(gitCommit) > 0 && gitCommit != "{STABLE_GIT_COMMIT}" {
+ 		maybeGitCommitMsg = fmt.Sprintf(" from git commit %s", gitCommit)
+@@ -106,6 +130,8 @@ func run(ctx *cli.Context) error {
+ 
+ 	sigChan := make(chan os.Signal, 1)
+ 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
++	stopping, stopped := make(chan struct{}), make(chan struct{})
++	var forced atomic.Bool
+ 	go func() {
+ 		select {
+ 		case sig := <-sigChan:
+@@ -113,23 +139,46 @@ func run(ctx *cli.Context) error {
+ 		case <-idleTimeoutChan:
+ 			log.Println("Idle timeout reached, attempting graceful shutdown")
+ 		}
++		close(stopping)
++		var wg sync.WaitGroup
++		wg.Add(2)
++		shutdown := context.Background()
++		if cache.AccessEvidence != nil {
++			var cancel context.CancelFunc
++			shutdown, cancel = context.WithTimeout(shutdown, 4*time.Second)
++			defer cancel()
++		}
+ 
+ 		go func() {
++			defer wg.Done()
+ 			if !grpcSem.TryAcquire(1) {
+ 				if grpcServer != nil {
+ 					log.Println("Stopping gRPC server")
+-					grpcServer.GracefulStop()
++					done := make(chan struct{})
++					go func() {
++						grpcServer.GracefulStop()
++						close(done)
++					}()
++					select {
++					case <-done:
++					case <-shutdown.Done():
++						forced.Store(true)
++						go grpcServer.Stop()
++					}
+ 					log.Println("gRPC server stopped")
+ 				}
+ 			}
+ 		}()
+ 
+ 		go func() {
++			defer wg.Done()
+ 			if !httpSem.TryAcquire(1) {
+ 				if httpServer != nil {
+ 					log.Println("Stopping HTTP server")
+-					err := httpServer.Shutdown(context.Background())
++					err := httpServer.Shutdown(shutdown)
+ 					if err != nil {
++						forced.Store(true)
++						_ = httpServer.Close()
+ 						log.Println("Error occurred while stopping HTTP server:", err)
+ 					} else {
+ 						log.Println("HTTP server stopped")
+@@ -137,6 +186,17 @@ func run(ctx *cli.Context) error {
+ 				}
+ 			}
+ 		}()
++		done := make(chan struct{})
++		go func() {
++			wg.Wait()
++			close(done)
++		}()
++		select {
++		case <-done:
++		case <-shutdown.Done():
++			forced.Store(true)
++		}
++		close(stopped)
+ 	}()
+ 
+ 	log.Println("Storage mode:", c.StorageMode)
+@@ -208,7 +268,7 @@ func run(ctx *cli.Context) error {
+ 	if c.GRPCAddress != "none" {
+ 		servers.Go(func() error {
+ 			err := startGrpcServer(c, &grpcServer, htpasswdSecrets, idleTimer, grpcSem, diskCache)
+-			if err != nil {
++			if err != nil && err != grpc.ErrServerStopped {
+ 				log.Fatal("gRPC server returned fatal error:", err)
+ 			}
+ 			return nil
+@@ -230,7 +290,24 @@ func run(ctx *cli.Context) error {
+ 		idleTimer.Start()
+ 	}
+ 
+-	return servers.Wait()
++	if cache.AccessEvidence == nil {
++		return servers.Wait()
++	}
++	served := make(chan error, 1)
++	go func() { served <- servers.Wait() }()
++	select {
++	case <-stopping:
++	case err := <-served:
++		select {
++		case <-stopping:
++		default:
++			return err
++		}
++	}
++	<-stopped
++	drainCtx, cancel := context.WithTimeout(context.Background(), drain)
++	defer cancel()
++	return cache.AccessEvidence.Finish(drainCtx, !forced.Load())
+ }
+ 
+ func startHttpServer(c *config.Config, httpServer **http.Server,
+@@ -391,6 +468,9 @@ func startGrpcServer(c *config.Config, grpcServer **grpc.Server,
+ 	grpcSem *semaphore.Weighted, diskCache disk.Cache) error {
+ 
+ 	opts := []grpc.ServerOption{}
++	if cache.AccessEvidence != nil {
++		opts = append(opts, grpc.StatsHandler(cache.AccessEvidence))
++	}
+ 	streamInterceptors := []grpc.StreamServerInterceptor{}
+ 	unaryInterceptors := []grpc.UnaryServerInterceptor{}
+ 
+diff --git a/server/grpc_ac.go b/server/grpc_ac.go
+index ed6357f..b478a86 100644
+--- a/server/grpc_ac.go
++++ b/server/grpc_ac.go
+@@ -1,3 +1,5 @@
++// Modified by Theorem to record action-cache reads.
++
+ package server
+ 
+ import (
+@@ -69,6 +71,7 @@ func (s *grpcServer) GetActionResult(ctx context.Context,
+ 	// Clients provides hash and size of the Action, but not size of the ActionResult
+ 	// checked by the the disk cache.
+ 	const unknownActionResultSize = -1
++	ctx, evidence := cache.FollowRead(ctx)
+ 
+ 	if !s.depsCheck {
+ 		logPrefix = "GRPC AC GET NODEPSCHECK"
+@@ -106,10 +109,13 @@ func (s *grpcServer) GetActionResult(ctx context.Context,
+ 		}
+ 
+ 		s.accessLogger.Printf("%s %s OK", logPrefix, req.ActionDigest.Hash)
++		if evidence != nil {
++			cache.StageRead(ctx, evidence, cache.AC, req.ActionDigest.Hash, int64(len(acdata)), 0, int64(proto.Size(result)), true)
++		}
+ 		return result, nil
+ 	}
+ 
+-	result, _, err := s.cache.GetValidatedActionResult(ctx, req.ActionDigest.Hash)
++	result, stored, err := s.cache.GetValidatedActionResult(ctx, req.ActionDigest.Hash)
+ 	if err != nil {
+ 		s.accessLogger.Printf("%s %s %s", logPrefix, req.ActionDigest.Hash, err)
+ 		return nil, status.Error(gRPCErrCode(err, codes.Unknown), err.Error())
+@@ -153,6 +159,9 @@ func (s *grpcServer) GetActionResult(ctx context.Context,
+ 	}
+ 
+ 	s.accessLogger.Printf("GRPC AC GET %s OK", req.ActionDigest.Hash)
++	if evidence != nil {
++		cache.StageRead(ctx, evidence, cache.AC, req.ActionDigest.Hash, int64(len(stored)), 0, int64(proto.Size(result)), true)
++	}
+ 
+ 	return result, nil
+ }
+@@ -209,11 +218,13 @@ func (s *grpcServer) maybeInline(ctx context.Context, inline bool, slice *[]byte
+ 
+ 	// Otherwise, attempt to inline.
+ 	if (*digest).SizeBytes > 0 {
++		ctx, evidence := cache.FollowRead(ctx)
+ 		data, err := s.getBlobData(ctx, (*digest).Hash, (*digest).SizeBytes)
+ 		if err != nil {
+ 			return err
+ 		}
+ 		*slice = data
++		cache.StageRead(ctx, evidence, cache.CAS, (*digest).Hash, (*digest).SizeBytes, 0, int64(len(data)), int64(len(data)) == (*digest).SizeBytes)
+ 		*inlinedSoFar += (*digest).SizeBytes
+ 	}
+ 
+diff --git a/server/grpc_bytestream.go b/server/grpc_bytestream.go
+index 099ebd6..26929ff 100644
+--- a/server/grpc_bytestream.go
++++ b/server/grpc_bytestream.go
+@@ -1,3 +1,5 @@
++// Modified by Theorem to record served content ranges.
++
+ package server
+ 
+ import (
+@@ -103,11 +105,12 @@ func (s *grpcServer) Read(req *bytestream.ReadRequest,
+ 
+ 	var rc io.ReadCloser
+ 	var foundSize int64
++	ctx, evidence := cache.FollowRead(resp.Context())
+ 
+ 	if cmp == casblob.Zstandard {
+-		rc, foundSize, err = s.cache.GetZstd(resp.Context(), hash, size, req.ReadOffset)
++		rc, foundSize, err = s.cache.GetZstd(ctx, hash, size, req.ReadOffset)
+ 	} else {
+-		rc, foundSize, err = s.cache.Get(resp.Context(), cache.CAS, hash, size, req.ReadOffset)
++		rc, foundSize, err = s.cache.Get(ctx, cache.CAS, hash, size, req.ReadOffset)
+ 	}
+ 
+ 	if rc != nil {
+@@ -142,6 +145,7 @@ func (s *grpcServer) Read(req *bytestream.ReadRequest,
+ 	buf := make([]byte, bufSize)
+ 
+ 	var chunkResp bytestream.ReadResponse
++	var sent int64
+ 	for {
+ 		n, err := rc.Read(buf)
+ 
+@@ -162,11 +166,14 @@ func (s *grpcServer) Read(req *bytestream.ReadRequest,
+ 				s.accessLogger.Printf(msg)
+ 				return status.Error(codes.Unknown, msg)
+ 			}
++			sent += int64(n)
+ 		}
+ 
+ 		if err == io.EOF {
+ 			s.accessLogger.Printf("GRPC BYTESTREAM READ COMPLETED %s",
+ 				req.ResourceName)
++			full := req.ReadOffset == 0 && (cmp == casblob.Zstandard || sent == size)
++			cache.StageRead(ctx, evidence, cache.CAS, hash, size, req.ReadOffset, sent, full)
+ 			return nil
+ 		}
+ 
+diff --git a/server/grpc_cas.go b/server/grpc_cas.go
+index b8f4f9b..12b43c2 100644
+--- a/server/grpc_cas.go
++++ b/server/grpc_cas.go
+@@ -1,3 +1,5 @@
++// Modified by Theorem to record successful items in a cache response.
++
+ package server
+ 
+ import (
+@@ -176,6 +178,7 @@ func (s *grpcServer) getBlobData(ctx context.Context, hash string, size int64) (
+ func (s *grpcServer) getBlobResponse(ctx context.Context, digest *pb.Digest, allowZstd bool) *pb.BatchReadBlobsResponse_Response {
+ 	r := pb.BatchReadBlobsResponse_Response{Digest: digest}
+ 
++	ctx, evidence := cache.FollowRead(ctx)
+ 	var data []byte
+ 	var err error
+ 
+@@ -211,6 +214,9 @@ func (s *grpcServer) getBlobResponse(ctx context.Context, digest *pb.Digest, all
+ 
+ 		r.Data = data
+ 		r.Compressor = pb.Compressor_ZSTD
++		if digest.SizeBytes > 0 {
++			cache.StageRead(ctx, evidence, cache.CAS, digest.Hash, digest.SizeBytes, 0, int64(len(data)), true)
++		}
+ 
+ 		return &r
+ 	}
+@@ -237,6 +243,9 @@ func (s *grpcServer) getBlobResponse(ctx context.Context, digest *pb.Digest, all
+ 
+ 	s.accessLogger.Printf("GRPC CAS GET %s OK", digest.Hash)
+ 	r.Status = &status.Status{Code: int32(codes.OK)}
++	if digest.SizeBytes > 0 {
++		cache.StageRead(ctx, evidence, cache.CAS, digest.Hash, digest.SizeBytes, 0, int64(len(data)), int64(len(data)) == digest.SizeBytes)
++	}
+ 	return &r
+ }
+ 
+diff --git a/server/http.go b/server/http.go
+index dafa13a..27c6d40 100644
+--- a/server/http.go
++++ b/server/http.go
+@@ -1,7 +1,10 @@
++// Modified by Theorem to record cache responses after flushing.
++
+ package server
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"encoding/json"
+ 	"fmt"
+ 	"html"
+@@ -148,7 +151,8 @@ func (h *httpCache) handleContainsValidAC(w http.ResponseWriter, r *http.Request
+ }
+ 
+ func (h *httpCache) handleGetValidAC(w http.ResponseWriter, r *http.Request, hash string) {
+-	_, data, err := h.cache.GetValidatedActionResult(r.Context(), hash)
++	ctx, evidence := cache.FollowRead(r.Context())
++	_, data, err := h.cache.GetValidatedActionResult(ctx, hash)
+ 	if err != nil {
+ 		http.Error(w, "Not found", http.StatusNotFound)
+ 		h.logResponse(http.StatusNotFound, r)
+@@ -175,11 +179,18 @@ func (h *httpCache) handleGetValidAC(w http.ResponseWriter, r *http.Request, has
+ 			h.logResponse(http.StatusInternalServerError, r)
+ 			return
+ 		}
+-		_, err = w.Write(md)
++		if evidence != nil {
++			w.Header().Set("Content-Length", strconv.Itoa(len(md)))
++		}
++		n, err := w.Write(md)
+ 		if err != nil {
+ 			h.logResponse(http.StatusInternalServerError, r)
+ 			return
+ 		}
++		if n == len(md) {
++			cache.StageRead(ctx, evidence, cache.AC, hash, int64(len(data)), 0, int64(n), true)
++			finishHTTPRead(r, ctx, w, int64(n))
++		}
+ 
+ 		return
+ 	}
+@@ -198,9 +209,33 @@ func (h *httpCache) handleGetValidAC(w http.ResponseWriter, r *http.Request, has
+ 		return
+ 	}
+ 
++	cache.StageRead(ctx, evidence, cache.AC, hash, int64(len(data)), 0, int64(bytesWritten), true)
++	finishHTTPRead(r, ctx, w, int64(bytesWritten))
+ 	h.logResponse(http.StatusOK, r)
+ }
+ 
++func finishHTTPRead(r *http.Request, ctx context.Context, w http.ResponseWriter, written int64) {
++	if cache.AccessEvidence == nil {
++		return
++	}
++	if r.ProtoMajor != 1 || w.Header().Get("Content-Length") != strconv.FormatInt(written, 10) {
++		cache.AccessEvidence.FinishHTTP(ctx, false)
++		return
++	}
++	for {
++		if f, ok := w.(interface{ FlushError() error }); ok {
++			cache.AccessEvidence.FinishHTTP(ctx, f.FlushError() == nil)
++			return
++		}
++		wrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
++		if !ok {
++			cache.AccessEvidence.FinishHTTP(ctx, false)
++			return
++		}
++		w = wrapper.Unwrap()
++	}
++}
++
+ // Helper function for logging responses
+ func (h *httpCache) logResponse(code int, r *http.Request) {
+ 	// Parse the client ip:port
+@@ -227,6 +262,9 @@ func (h *httpCache) CacheHandler(w http.ResponseWriter, r *http.Request) {
+ 		hash = cache.TransformActionCacheKey(hash, instance, h.accessLogger)
+ 	}
+ 
++	if cache.AccessEvidence != nil && (r.Method == http.MethodGet || r.Method == http.MethodPut) {
++		r = r.WithContext(cache.AccessEvidence.HTTP(r.Context()))
++	}
+ 	switch m := r.Method; m {
+ 	case http.MethodGet:
+ 		if h.checkClientCertForReads && !h.hasValidClientCert(w, r) {
+@@ -242,13 +280,14 @@ func (h *httpCache) CacheHandler(w http.ResponseWriter, r *http.Request) {
+ 
+ 		var rdr io.ReadCloser
+ 		var sizeBytes int64
++		ctx, evidence := cache.FollowRead(r.Context())
+ 
+ 		zstdCompressed := false
+ 		if kind == cache.CAS && strings.Contains(r.Header.Get("Accept-Encoding"), "zstd") {
+-			rdr, sizeBytes, err = h.cache.GetZstd(r.Context(), hash, -1, 0)
++			rdr, sizeBytes, err = h.cache.GetZstd(ctx, hash, -1, 0)
+ 			zstdCompressed = true
+ 		} else {
+-			rdr, sizeBytes, err = h.cache.Get(r.Context(), kind, hash, -1, 0)
++			rdr, sizeBytes, err = h.cache.Get(ctx, kind, hash, -1, 0)
+ 		}
+ 		if err != nil {
+ 			if clientGone(r.Context(), err) {
+@@ -281,7 +320,7 @@ func (h *httpCache) CacheHandler(w http.ResponseWriter, r *http.Request) {
+ 			w.Header().Set("Content-Length", strconv.FormatInt(sizeBytes, 10))
+ 		}
+ 
+-		_, err := io.Copy(w, rdr)
++		n, err := io.Copy(w, rdr)
+ 		if err != nil {
+ 			// No point calling http.Error here because we've already started writing data
+ 			if clientGone(r.Context(), err) {
+@@ -294,6 +333,8 @@ func (h *httpCache) CacheHandler(w http.ResponseWriter, r *http.Request) {
+ 			return
+ 		}
+ 
++		cache.StageRead(ctx, evidence, kind, hash, sizeBytes, 0, n, zstdCompressed || n == sizeBytes)
++		finishHTTPRead(r, ctx, w, n)
+ 		h.logResponse(http.StatusOK, r)
+ 
+ 	case http.MethodPut:
+diff --git a/utils/backendproxy/backendproxy.go b/utils/backendproxy/backendproxy.go
+index 51ea373..b86e2fc 100644
+--- a/utils/backendproxy/backendproxy.go
++++ b/utils/backendproxy/backendproxy.go
+@@ -1,3 +1,5 @@
++// Modified by Theorem to carry upload provenance through the queue.
++
+ package backendproxy
+ 
+ import (
+@@ -12,6 +14,7 @@ type UploadReq struct {
+ 	SizeOnDisk  int64
+ 	Kind        cache.EntryKind
+ 	Rc          io.ReadCloser
++	EvidenceID  string
+ }
+ 
+ type Uploader interface {
