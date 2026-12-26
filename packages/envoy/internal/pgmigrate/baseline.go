@@ -272,7 +272,7 @@ func PlanRun(migrations []Migration, recorded map[int]bool, selected func(versio
 			}
 			old, ok := supersededMigration(migrations, *m.Supersedes)
 			if ok && !recorded[old.Version] && (selected(m.Version) || recorded[m.Version]) {
-				skipped[old.Version] = true
+				skipped[old.Version] = false
 				repairs[m.Version] = recorded[m.Version] && selected(old.Version)
 			}
 		}
