@@ -167,6 +167,7 @@ test("S3+S4 behind: every check-in and work figure is partial with the older dat
       sessions: "complete",
       hosts: "complete",
       merged: "complete",
+      production: "complete",
       agentHours: "complete",
     });
     expect(behind.values).toEqual({
@@ -228,6 +229,7 @@ test("S3+S4 never prepared, with its earlier rows left in its tables: no check-i
       sessions: "complete",
       hosts: "complete",
       merged: "complete",
+      production: "complete",
       agentHours: "complete",
       openPulls: "partial",
       doneThrough: "partial",
@@ -313,6 +315,7 @@ test("S3+S4 still loading earlier days: every check-in and work figure is partia
       sessions: "complete",
       hosts: "complete",
       merged: "complete",
+      production: "complete",
       agentHours: "complete",
     });
     expect(loading.values).toEqual({ ...baseline, merged: [[11, null]], open: [[12, null]] });
@@ -721,6 +724,7 @@ function claimsOfCase(item: Case, experiments = false) {
     sessions: sourceStates[item.sessions],
     overview: sourceStates[item.overview],
     pulls: sourceStates[item.pulls],
+    deploys: sourceStates[item.pulls],
     hours: sourceStates[item.hours],
     hosts: item.sessions === "current" ? hostCases[item.hosts] : [],
     refreshError: item.refresh === "failed" ? "The activity data refresh failed." : null,

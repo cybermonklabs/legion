@@ -9,6 +9,7 @@ import { preparePulls } from "../pulls/schema";
 import { migrations as timelineMigrations } from "../timeline/storage";
 import { stampTargets } from "../timeline/target-work";
 import { checkinHistorySql, checkinWindowSql, windowKinds } from "./checkin/storage";
+import { deploysSurface } from "./deploys";
 import { migrations, refresh, routes } from "./index";
 import { workCommentsSql, workLivesSql, workSnapshotsSql } from "./work/source";
 
@@ -242,6 +243,49 @@ function pullsStep(failing: () => boolean): RefreshStep {
   };
 }
 
+/**
+ * The production state of the fixture's one merge: both programs of the repository run it. The
+ * real step reads git and GitHub, which a claims fixture has neither of.
+ */
+function deploysStep(): RefreshStep {
+  return {
+    surface: deploysSurface,
+    async prepare(cut) {
+      return (db, generation) => {
+        db.run(
+          "DELETE FROM overview_deploy_repo; DELETE FROM overview_deploy_program; DELETE FROM overview_deploy_merge; DELETE FROM overview_deploy_publication;"
+        );
+        db.run("INSERT INTO overview_deploy_repo VALUES (?,?,?,?,NULL)", [
+          repo,
+          2,
+          to - 30 * minute,
+          0,
+        ]);
+        const program = db.query("INSERT INTO overview_deploy_program VALUES (?,?,?,?,NULL)");
+        for (const [name, at] of [
+          ["blue", to - 30 * minute],
+          ["green", to - hour],
+        ] as const)
+          program.run(repo, name, "a".repeat(40), at);
+        db.run("INSERT INTO overview_deploy_merge VALUES (?,?,?,?,?,?,NULL)", [
+          repo,
+          11,
+          "b".repeat(40),
+          to - hour,
+          2,
+          2,
+        ]);
+        db.run("INSERT INTO overview_deploy_publication VALUES (?,?,?)", [
+          generation,
+          cut.observedAt ?? cut.to,
+          cut.from,
+        ]);
+        return undefined;
+      };
+    },
+  };
+}
+
 type Row = Record<string, SQLQueryBindings>;
 
 function changing(
@@ -274,7 +318,7 @@ export async function overviewFixture(path = ":memory:") {
   const model = openModel(path, [...pullsMigrations, ...timelineMigrations, ...migrations]);
   const failing = { overview: false, pulls: false };
   const store = overviewStore(() => failing.overview);
-  const steps = [...refresh(store), pullsStep(() => failing.pulls)];
+  const steps = [...refresh(store), pullsStep(() => failing.pulls), deploysStep()];
   const generation = () =>
     model.db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? "";
   // The Timeline prepares the agent time of each issue tree, and stamps it with the generation
