@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rectest",
+    srcs = ["rectest.go"],
+    importpath = "github.com/sjawhar/legion/tools/reusego/rechook/rectest",
+    visibility = ["//visibility:public"],
+    deps = ["//tools/reusego/rechook"],
+)
+
+go_test(
+    name = "rectest_test",
+    size = "small",
+    srcs = ["rectest_test.go"],
+    embed = [":rectest"],
+)

@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "rewrite_lib",
+    srcs = [
+        "decls.go",
+        "hash.go",
+        "main.go",
+        "report.go",
+        "rewrite.go",
+        "testwrap.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/reusego/rewrite",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "rewrite",
+    embed = [":rewrite_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "rewrite_test",
+    size = "small",
+    srcs = [
+        "build_test.go",
+        "hash_test.go",
+        "rewrite_test.go",
+    ],
+    data = [
+        "//tools/reusego/rechook:go_files",  # keep
+        "//tools/reusego/rechook/rectest:go_files",  # keep
+    ],
+    embed = [":rewrite_lib"],
+    tools = ["go"],  # keep
+)
