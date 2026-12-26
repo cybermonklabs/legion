@@ -1,13 +1,13 @@
 kind: Fixed
 body: |
-  Test cluster startup waits until every member's JetStream meta group has begun
-  its first term, then has the member with the most votes campaign at once. A
-  cluster is ready only with the whole route pool to each peer, a measured round
-  trip on every route and peer registration on each required account's route;
-  callout clusters prove their routes through probe users. Account interest is
-  selected with the advertising peer's configured pool size, including unequal
-  pools and the real-hub fixture, whose interest flushes keep the test's
-  deadline and cancellation even when it has no timeout. A connection whose
+  When no member knows the JetStream meta leader, test cluster startup waits for
+  every member's first term, then makes the member with the most votes campaign.
+  A cluster is ready only with the whole route pool to each peer and peer
+  registration on each required account's route. Ordinary routes also need a
+  measured round trip; callout clusters prove their routes through probe users.
+  Account interest is selected with the advertising peer's configured pool size,
+  including unequal pools and the real-hub fixture, whose interest flushes keep
+  the test's deadline and cancellation even when it has no timeout. A connection whose
   subscriptions disappear during legacy server teardown is retried instead of
   reported as a configuration refusal. A stream held without a leader is built by
   stopping its leader and a peer and making the copy left running campaign.
