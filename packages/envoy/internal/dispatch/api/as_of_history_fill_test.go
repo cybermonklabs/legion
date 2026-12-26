@@ -196,6 +196,10 @@ func readsAtACutAnswerTheSameAcrossTheirHistoryFills(t *testing.T, entities []st
 	t.Helper()
 	validateHistoryFillReadDeclarations(t)
 	selection := historyFillReadSelection(t, entities)
+	asof.ControlEarly = 0
+	for _, entity := range entities {
+		asof.ControlEarly |= store.HistoryDone(1) << store.HistoryIndex(entity)
+	}
 	last := -1
 	for turn, entity := range store.HistoryEntities {
 		if selection[entity] {

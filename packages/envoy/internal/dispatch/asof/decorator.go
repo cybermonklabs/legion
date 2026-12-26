@@ -50,11 +50,13 @@ type decorator struct {
 	histories *store.HistoryGate
 }
 
+var ControlEarly store.HistoryDone
+
 func (d decorator) done() store.HistoryDone {
 	if d.histories == nil {
-		return 0
+		return ControlEarly
 	}
-	return d.histories.Done()
+	return d.histories.Done() | ControlEarly
 }
 
 // CheckContext refuses method under a context that carries a cut, and answers nil under one that
