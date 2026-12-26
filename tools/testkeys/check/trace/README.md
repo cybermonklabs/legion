@@ -3,7 +3,8 @@
 `testkeys` counts the packages it analyses and prints that count.
 This trace counts them from outside the tool, so a claim about how much a run analysed rests on something the tool does not write.
 
-`build-traced-testkeys.sh` copies the Go toolchain's source to a scratch directory, adds four calls to it, and builds `tools/testkeys` against the copy.
+`goroot-trace.patch` adds four calls to the Go toolchain's source, and one package that writes them out.
+`build-traced-testkeys.sh` copies that source to a scratch directory, applies the patch to the copy and builds `tools/testkeys` against it.
 The tool's own source is read as it stands.
 Each added call appends one line to the file `TESTKEYS_TRACE` names, and writes nothing when the variable is unset or empty.
 
@@ -14,9 +15,9 @@ TESTKEYS_TRACE=/tmp/testkeys-trace/run.tsv /tmp/testkeys-trace/testkeys-traced \
   keys -store /tmp/testkeys-trace/store ./packages/envoy/internal/cistore
 ```
 
-A second run of the script with the same Go toolchain keeps the patched copy and builds the binary again, so an edit to the tool costs one build.
-A copy that lost one of the four calls, to a hand edit, is named and refused rather than built against.
-`traced-build-note.txt` in the scratch directory names the Go version, the script and its SHA-256, and the commit the script came from.
+A second run of the script with the same Go toolchain and the same patch keeps the patched copy and builds the binary again, so an edit to the tool costs one build.
+A copy that no longer holds the whole patch, after a hand edit, is named and refused rather than built against.
+`traced-build-note.txt` in the scratch directory names the Go version, the toolchain it was copied from, and the patch with its SHA-256.
 
 ## The records
 
@@ -79,9 +80,12 @@ The store is another matter.
 `testkeys` names every record it writes by the SHA-256 of its own executable, so a traced binary and an ordinary one share no record.
 Give each its own `-store` directory; a store that both write holds two sets of records.
 
-`build-traced-testkeys.test.sh` beside this file builds both binaries and checks all of that.
-It is run by hand, from anywhere, and takes a scratch directory and a package:
+`build-traced-testkeys.test.sh` beside this file checks all of that, over the module in `testdata/fixture`.
+Bazel runs it as `//tools/testkeys/check/trace:build_traced_testkeys_test`, with both binaries as declared inputs: `traced.bzl` builds the traced one against a second Go SDK, which `MODULE.bazel` takes from `go.work` and patches with `goroot-trace.patch`.
+Nineteen of its twenty-one checks read what the two binaries do; the last two give the script a scratch directory inside the Go toolchain, which it refuses before it copies anything.
+The copy, the patch and the stamp above run only when a developer runs the script, which this file's own run does.
+By hand it runs from anywhere, and builds each binary that it is not given:
 
 ```bash
-tools/testkeys/check/trace/build-traced-testkeys.test.sh /tmp/testkeys-trace-test
+tools/testkeys/check/trace/build-traced-testkeys.test.sh --scratch /tmp/testkeys-trace-test
 ```
