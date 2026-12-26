@@ -38,7 +38,7 @@ func TestAStagingRefMovesOnlyAtItsFirstPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2, "automation/merge-bot/"))
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	req := conflicts.StageRequest{Repo: "o/r", Base: o.SHA("main"), Members: []conflicts.StageMember{{Number: 1, Head: o.SHA("m_new")}}}

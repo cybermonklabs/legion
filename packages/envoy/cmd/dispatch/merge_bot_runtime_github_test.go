@@ -33,6 +33,9 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 		conclusion = "success"
 	}
 	path := ".github/workflows/ci.yaml"
+	if run.Event == "push" && h.scenario.StagingWorkflow != "" {
+		path = ".github/workflows/" + h.scenario.StagingWorkflow
+	}
 	_, writer := h.writerApp()
 	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
 	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
@@ -45,6 +48,12 @@ const runtimeBEPMixedTestLabel = "//tools/tagged-tests:interrupted_test"
 
 func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 	i := slices.Index(h.jobNames, name)
+	if run.Event == "push" && len(h.scenario.StagingJobs) != 0 {
+		i = slices.Index(h.scenario.StagingJobs, name)
+	}
+	if run.Event == "pull_request" && name == mergebot.CICheck {
+		i = 0
+	}
 	if i < 0 {
 		panic(fmt.Sprintf("runtime fixture has no job %q", name))
 	}
@@ -53,7 +62,14 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 
 func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	jobs := []any{}
-	for _, name := range h.jobNames {
+	names := h.jobNames
+	if run.Event == "pull_request" {
+		names = []string{mergebot.CICheck}
+	}
+	if run.Event == "push" && len(h.scenario.StagingJobs) != 0 {
+		names = h.scenario.StagingJobs
+	}
+	for _, name := range names {
 		conclusion := "success"
 		step := "Judge every job of this run"
 		switch name {
@@ -86,7 +102,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 			}
 		}
 		id := h.jobID(run, name)
-		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
+		job := map[string]any{"id": id, "run_id": run.ID, "run_attempt": run.Attempt, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs
@@ -187,7 +203,11 @@ func (h *mergeBotRuntime) startPushRuns() {
 	}
 	for line := range strings.SplitSeq(out, "\n") {
 		branch, sha, ok := strings.Cut(line, " ")
-		if !ok || !runtimeStagingBranch(branch) || h.pushed[branch] == sha {
+		prefix := h.scenario.StagingTriggerPrefix
+		if prefix == "" {
+			prefix = "automation/merge-bot/"
+		}
+		if !ok || !strings.HasPrefix(branch, prefix) || h.pushed[branch] == sha {
 			continue
 		}
 		h.pushed[branch] = sha
@@ -366,11 +386,21 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 			return encode(map[string]any{"sha": sha, "commit": map[string]any{"message": message}})
 		}
-	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs":
-		h.startPushRuns()
+	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs" ||
+		(h.scenario.StagingWorkflow != "" && path == runtimeRepoPath+"/actions/workflows/"+h.scenario.StagingWorkflow+"/runs"):
+		wantWorkflow := h.scenario.StagingWorkflow
+		if wantWorkflow == "" {
+			wantWorkflow = "ci.yaml"
+		}
+		if path == runtimeRepoPath+"/actions/workflows/"+wantWorkflow+"/runs" {
+			h.startPushRuns()
+		}
 		runs := []any{}
 		for _, id := range sortedRuntimeRunIDs(h.runs) {
 			run := h.runs[id]
+			if run.Event == "push" && path != runtimeRepoPath+"/actions/workflows/"+wantWorkflow+"/runs" {
+				continue
+			}
 			if (r.URL.Query().Get("head_sha") == "" || run.SHA == r.URL.Query().Get("head_sha")) && (r.URL.Query().Get("event") == "" || run.Event == r.URL.Query().Get("event")) {
 				runs = append(runs, h.runJSON(run, false))
 			}

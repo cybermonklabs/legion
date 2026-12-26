@@ -31,7 +31,7 @@ const stagingRef = "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
 func TestDiskPressureRefusesStagingBurstAndAllowsRecovery(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	gitDir := t.TempDir()
-	handler := conflicts.NewDiskGuardedHandler(gitDir, o.URL(), 2)
+	handler := conflicts.NewDiskGuardedHandler(gitDir, o.URL(), 2, "automation/merge-bot/")
 	var total, available atomic.Uint64
 	total.Store(100)
 	var knownBlockSize atomic.Bool
@@ -129,7 +129,7 @@ func TestDiskPressureRefusesStagingBurstAndAllowsRecovery(t *testing.T) {
 func TestStageKeepsTheTokenOutOfArgvAndErrors(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	gitDir := t.TempDir()
-	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 2))
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 2, "automation/merge-bot/"))
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	const token = "staging-token-7f5c2431"
@@ -199,7 +199,7 @@ func TestStageRefusesAStaleStackWithItsUpperMember(t *testing.T) {
 	upper := o.Commit(t, work, lower, "upper layer", map[string]string{"upper.txt": "upper\n"})
 	movedLower := o.Commit(t, work, lower, "lower layer moved", map[string]string{"lower.txt": "two\n"})
 	currentUpper := o.Commit(t, work, movedLower, "current upper layer", map[string]string{"upper.txt": "upper\n"})
-	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2, "automation/merge-bot/"))
 	defer server.Close()
 	req := conflicts.StageRequest{Repo: "o/r", Base: base, Members: []conflicts.StageMember{{Number: 11, Head: movedLower}, {Number: 12, Head: currentUpper, Below: movedLower}}}
 	control, err := conflicts.NewClient(server.URL, server.Client()).Stage(t.Context(), req)

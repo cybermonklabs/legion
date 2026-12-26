@@ -162,7 +162,7 @@ func TestMergeBotOffAndPrintSendNoWrite(t *testing.T) {
 			records := mergebotstore.New(database.Pool)
 			reads := mergebotgithub.New(client)
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records,
-				GitHub: reads, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+				GitHub: reads, StagingConfig: legionStagingConfig, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 			bot.OnPass(t.Context(), botRepo)
 			bot.Step(t.Context())
 			_, writes := g.requests()
@@ -186,7 +186,7 @@ func TestMergeBotStageReadsTheSeededSentPushsRun(t *testing.T) {
 	records := mergebotstore.New(database.Pool)
 	reads := mergebotgithub.New(client)
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records,
-		GitHub: reads, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+		GitHub: reads, StagingConfig: legionStagingConfig, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 	bot.OnPass(t.Context(), botRepo)
 	bot.Step(t.Context())
 	read, writes := g.requests()
@@ -204,7 +204,7 @@ func TestMergeBotStageWritesOnlyStagingRefs(t *testing.T) {
 	records := mergebotstore.New(database.Pool)
 	reads := mergebotgithub.New(client)
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records,
-		GitHub: reads, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+		GitHub: reads, StagingConfig: legionStagingConfig, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 	bot.OnPass(t.Context(), botRepo)
 	bot.Step(t.Context())
 	requests, _ := paths.snapshot()

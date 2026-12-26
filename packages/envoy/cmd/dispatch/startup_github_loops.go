@@ -159,6 +159,11 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
 			"ci_gate", boot.MergeWindowCIGate, "worker", redact.URL(boot.MergeWindowWorkerURL))
+		if staging := boot.MergeBotStaging; staging.RefPrefix != "" {
+			slog.Info("dispatch: merge bot GitHub staging configuration", "workflow", staging.Workflow, "ref_prefix", staging.RefPrefix,
+				"verdict_job", staging.VerdictJob, "single_job", staging.SingleJob, "exempt_job", staging.ExemptJob,
+				"run_grace", staging.RunGrace, "stall_after", staging.StallAfter, "own_ci_repositories", boot.MergeBotOwnCIRepos)
+		}
 		startMergeBotLoop(bot, mergeWindow, func() { go bot.Run(ctx) })
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:

@@ -20,10 +20,10 @@ func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.
 	})
 }
 
-// ListRunsAt lists ci.yaml's runs of event at the exact commit.
-func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, event, headSHA string) ([]FetchedRun, error) {
+// ListRunsAt lists the selected workflow's runs of event at the exact commit.
+func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflow, event, headSHA string) ([]FetchedRun, error) {
 	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", event, headSHA, pageRetry(waits), decode)
+		return client.ListWorkflowRunsAtHead(ctx, owner, repo, workflow, event, headSHA, pageRetry(waits), decode)
 	})
 }
 

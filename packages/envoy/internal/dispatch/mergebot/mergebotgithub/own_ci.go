@@ -116,7 +116,7 @@ func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "repository"), err)
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, ownCIEvent, head)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, "ci.yaml", ownCIEvent, head)
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "runs"), err)
 	}

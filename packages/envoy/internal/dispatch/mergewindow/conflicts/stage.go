@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -72,17 +72,18 @@ type stagingRefusal struct {
 	Number int    `json:"number"`
 }
 
-var stagingRefRule = regexp.MustCompile(`^(` + regexp.QuoteMeta(GitHubStagingRefs) + `|` + regexp.QuoteMeta(BuildStagingRefs) + `|` + regexp.QuoteMeta(ShadowStagingRefs) +
-	`)[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
-
-func parseStagingRef(ref string) (string, error) {
-	if !stagingRefRule.MatchString(ref) {
-		return "", fmt.Errorf("ref must be %s, %s or %s, then <lowercase UUIDv7>/<positive push number>", GitHubStagingRefs, BuildStagingRefs, ShadowStagingRefs)
+func (h *handler) parseStagingRef(ref string) (string, error) {
+	prefix, err := StagingRefPrefix(ref)
+	if err != nil {
+		return "", fmt.Errorf("ref must be a permitted staging ref: %w", err)
+	}
+	if !slices.Contains(h.stagingPrefixes, prefix) {
+		return "", errors.New("ref must be within the worker's allowed staging prefixes")
 	}
 	return ref, nil
 }
 
-func parseStage(req StageRequest) (StageRequest, error) {
+func (h *handler) parseStage(req StageRequest) (StageRequest, error) {
 	if len(req.Members) == 0 || len(req.Members) > maxQuestions {
 		return StageRequest{}, fmt.Errorf("a staging request carries 1 to %d members", maxQuestions)
 	}
@@ -111,7 +112,7 @@ func parseStage(req StageRequest) (StageRequest, error) {
 		}
 	}
 	if req.Push {
-		if req.Ref, err = parseStagingRef(req.Ref); err != nil {
+		if req.Ref, err = h.parseStagingRef(req.Ref); err != nil {
 			return StageRequest{}, err
 		}
 		if req.ExpectSHA, err = parseCommit("expect_sha", req.ExpectSHA); err != nil {
@@ -126,7 +127,7 @@ func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
 	if !decode(w, request, &raw) {
 		return
 	}
-	req, err := parseStage(raw)
+	req, err := h.parseStage(raw)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -245,7 +246,7 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 		return
 	}
 	for i, ref := range req.Refs {
-		if req.Refs[i], err = parseStagingRef(ref); err != nil {
+		if req.Refs[i], err = h.parseStagingRef(ref); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}

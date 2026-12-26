@@ -293,6 +293,52 @@ func TestMergeBotModesRender(t *testing.T) {
 	}
 }
 
+func TestMergeBotStagingSettingsRender(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, prefix, workflow, verdict, single, exempt, grace, stall string
+		ownCI                                                         []string
+	}{
+		{"Legion", "automation/merge-bot/", "ci.yaml", "ci-ok", "ci", "private-names", "10m", "30m", []string{"owner-a/repo-a"}},
+		{"operator", "integration/queue/", "group.yml", "approved group", "test group", "policy scan", "2m", "18m", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a")
+			inputs["mergeWindowStagingRefPrefixes"] = stringArray("previous/staging/")
+			inputs["mergeBotStaging"] = property.New(property.NewMap(map[string]property.Value{
+				"refPrefix": property.New(row.prefix), "workflow": property.New(row.workflow),
+				"verdictJob": property.New(row.verdict), "singleJob": property.New(row.single),
+				"exemptJob": property.New(row.exempt), "runGrace": property.New(row.grace),
+				"stallAfter": property.New(row.stall), "ownCIRepos": stringArray(row.ownCI...),
+			}))
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			for key, want := range map[string]string{
+				"DISPATCH_MERGE_BOT_STAGING_REF_PREFIX":  row.prefix,
+				"DISPATCH_MERGE_BOT_STAGING_WORKFLOW":    row.workflow,
+				"DISPATCH_MERGE_BOT_STAGING_VERDICT_JOB": row.verdict,
+				"DISPATCH_MERGE_BOT_STAGING_SINGLE_JOB":  row.single,
+				"DISPATCH_MERGE_BOT_STAGING_EXEMPT_JOB":  row.exempt,
+				"DISPATCH_MERGE_BOT_STAGING_RUN_GRACE":   row.grace,
+				"DISPATCH_MERGE_BOT_STAGING_STALL_AFTER": row.stall,
+			} {
+				require.Equal(t, want, env[key], key)
+			}
+			if len(row.ownCI) == 0 {
+				require.NotContains(t, env, "DISPATCH_MERGE_BOT_OWN_CI_REPOS")
+			} else {
+				require.Equal(t, "owner-a/repo-a", env["DISPATCH_MERGE_BOT_OWN_CI_REPOS"])
+			}
+			worker := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch-merge-window"), "merge-window")
+			require.Equal(t, row.prefix+",previous/staging/", containerEnv(t, worker)["MERGE_WINDOW_STAGING_REF_PREFIXES"])
+		})
+	}
+}
+
 func TestMergeBotStacksRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_BOT_STACKS"

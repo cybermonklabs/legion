@@ -23,6 +23,7 @@ import (
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -105,6 +106,15 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotGroupSizesWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
+	boot.MergeBotStaging = readStagingConfig(env, boot.MergeBotModes, problems)
+	if mergeWindowReposValid {
+		boot.MergeBotOwnCIRepos, err = mergewindow.ParseCIGate(env.get(ownCIRepos), boot.MergeWindowRepos)
+	} else {
+		err = mergewindow.CheckCIGate(env.get(ownCIRepos))
+	}
+	if err != nil {
+		problems.invalid(ownCIRepos, fmt.Errorf("%s: %w", ownCIRepos, err))
+	}
 	if mergeWindowReposValid {
 		boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos)
 	} else {

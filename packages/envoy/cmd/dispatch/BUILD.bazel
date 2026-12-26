@@ -361,6 +361,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestMergeBotOneJobLandRead",
+            "TestMergeBotOperatorStaging",
             "TestMergeGroupCIAndDispatchResultsAreIndependent",
             "TestMergeBotResultsReadsRuntime",
             "TestMergeBotStagingRuntime",

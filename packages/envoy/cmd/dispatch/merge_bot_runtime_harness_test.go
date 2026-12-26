@@ -157,6 +157,11 @@ type runtimeScenario struct {
 	EventCI                   bool
 	CIRuns                    map[int][]runtimeCIRun
 	NoRecordRow               []int
+	StagingEnv                map[string]string
+	StagingJobs               []string
+	StagingTriggerPrefix      string
+	StagingWorkflow           string
+	HideOwnCIRuns             bool
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -362,6 +367,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		}
 		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
+		if !scenario.HideOwnCIRuns {
+			id := int64(700 + i + 1)
+			h.runs[id] = runtimeRun{ID: id, SHA: head, Branch: h.headRef(i + 1), Event: "pull_request",
+				Title: "pull request CI", Status: "completed", Conclusion: "success", Attempt: 1}
+		}
 	}
 	h.database = storetest.Open(t)
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
@@ -410,6 +420,12 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	}
 	cmd := exec.Command(worker)
 	cmd.Env = append(h.origin.Environment(), "PATH="+os.Getenv("PATH"), "GOMAXPROCS=4", "MERGE_WINDOW_ORIGIN="+h.origin.URL(), "MERGE_WINDOW_GIT_DIR="+t.TempDir(), "MERGE_WINDOW_LISTEN=127.0.0.1:0", "MERGE_WINDOW_PARALLEL=2")
+	const prefixSetting = "MERGE_WINDOW_STAGING_REF_PREFIXES"
+	prefixes, set := scenario.StagingEnv[prefixSetting]
+	if !set {
+		prefixes = "automation/merge-bot/"
+	}
+	cmd.Env = append(cmd.Env, prefixSetting+"="+prefixes)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	h.worker = cmdtest.Start(t, "real conflict worker", cmd)
 	var address string
@@ -650,11 +666,31 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 		t.Fatalf("seed inactive push: %t %v", intended, err)
 	}
 }
+
+func withLegionStagingEnv(env map[string]string) map[string]string {
+	env[stagingRefPrefix] = "automation/merge-bot/"
+	env[stagingWorkflow] = "ci.yaml"
+	env[stagingVerdict] = "ci-ok"
+	env[stagingSingle] = "ci"
+	env[stagingExempt] = "private-names"
+	env[stagingRunGrace] = "10m"
+	env[stagingStall] = "30m"
+	return env
+}
+
 func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
+	withLegionStagingEnv(env)
+	env[stagingRunGrace] = "10s"
+	env[ownCIRepos] = runtimeRepo
+	for name, value := range h.scenario.StagingEnv {
+		if strings.HasPrefix(name, "DISPATCH_") {
+			env[name] = value
+		}
+	}
 	env["GOMAXPROCS"] = "4"
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"
@@ -662,10 +698,6 @@ func (h *mergeBotRuntime) startServer() {
 	h.process = startDispatchProcessWith(h.t, h.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: h.nats, SigningKey: "merge-bot-runtime-signing-key", Binary: h.binary, Env: env})
 	h.processes = append(h.processes, h.process)
 	h.process.waitHealthy(h.t)
-}
-
-func runtimeStagingBranch(branch string) bool {
-	return strings.HasPrefix(branch, "automation/merge-bot/")
 }
 
 func (h *mergeBotRuntime) recordLegionAcceptance(issue string, p runtimePull) {

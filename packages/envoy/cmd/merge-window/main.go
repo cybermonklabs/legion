@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -43,7 +44,11 @@ func run() error {
 			return errors.New("MERGE_WINDOW_ORIGIN may use plain http only on a loopback host, got " + strconv.Quote(origin))
 		}
 	}
-	server := &http.Server{Addr: addr, Handler: conflicts.NewDiskGuardedHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	prefixes, err := conflicts.ParseGitHubStagingRefPrefixes(os.Getenv("MERGE_WINDOW_STAGING_REF_PREFIXES"))
+	if err != nil {
+		return fmt.Errorf("MERGE_WINDOW_STAGING_REF_PREFIXES: %w", err)
+	}
+	server := &http.Server{Addr: addr, Handler: conflicts.NewDiskGuardedHandler(gitDir, origin, parallel, prefixes...), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err

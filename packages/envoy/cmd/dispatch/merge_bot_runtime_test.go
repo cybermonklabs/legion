@@ -69,7 +69,7 @@ var runtimeControls = map[string]runtimeControl{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
 	}},
-	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1)`, `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+2)`}}},
+	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `conflicts.StagingRef(b.StagingConfig.RefPrefix, s.ID.String(), after+1)`, `conflicts.StagingRef(b.StagingConfig.RefPrefix, s.ID.String(), after+2)`}}},
 	"results-any-app": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
 		"at.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)",
 		"ciMap := ciMaps[refs.RepoKey(head.Repo)]\n\t\tapps := map[string]int64{}\n\t\tmaps.Copy(apps, ciMap.Apps)\n\t\tfor _, run := range recorded.Runs {\n\t\t\tapps[run.Name] = run.AppID\n\t\t}\n\t\tciMap.Apps = apps\n\t\tat.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMap, asked, ciOpenCurrent(head, attributed), head)"}}},
@@ -239,6 +239,77 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 			sub.run(t)
 		})
 	}
+}
+
+func TestMergeBotOperatorStaging(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, prefix, workflow, aggregate, single string
+		jobs                                      []string
+	}{
+		{"Legion aggregate", "automation/merge-bot/", "ci.yaml", "ci-ok", "ci", []string{"private-names", "ci-ok", "test-arm64 (1)"}},
+		{"Legion single", "automation/merge-bot/", "ci.yaml", "ci-ok", "ci", []string{"ci"}},
+		{"custom prefix", "integration/queue/", "ci.yaml", "ci-ok", "ci", []string{"ci-ok"}},
+		{"custom workflow", "automation/merge-bot/", "group-checks.yml", "ci-ok", "ci", []string{"ci-ok"}},
+		{"custom aggregate", "automation/merge-bot/", "ci.yaml", "approve group", "", []string{"approve group", "test widgets"}},
+		{"custom single", "automation/merge-bot/", "ci.yaml", "", "test group", []string{"test group"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startMergeBotRuntime(t, mergebot.ModeStage, runtimeScenario{
+				Name: row.name, StagingTriggerPrefix: row.prefix, StagingWorkflow: row.workflow, StagingJobs: row.jobs,
+				StagingEnv: map[string]string{
+					"DISPATCH_MERGE_BOT_STAGING_REF_PREFIX":  row.prefix,
+					"MERGE_WINDOW_STAGING_REF_PREFIXES":      row.prefix,
+					"DISPATCH_MERGE_BOT_STAGING_WORKFLOW":    row.workflow,
+					"DISPATCH_MERGE_BOT_STAGING_VERDICT_JOB": row.aggregate,
+					"DISPATCH_MERGE_BOT_STAGING_SINGLE_JOB":  row.single,
+					"DISPATCH_MERGE_BOT_STAGING_RUN_GRACE":   "10m",
+					"DISPATCH_MERGE_BOT_STAGING_STALL_AFTER": "30m",
+				},
+			})
+			s := h.awaitStaging("staging verdict or a completed run without a verdict", func(s mergebot.Staging) bool {
+				if !s.EndedAt.IsZero() {
+					return true
+				}
+				if len(s.Pushes) == 0 {
+					return false
+				}
+				p := s.Pushes[len(s.Pushes)-1]
+				if !strings.HasPrefix(p.Ref, row.prefix) || p.N > 1 {
+					return true
+				}
+				for _, call := range h.recorder.all() {
+					if clock := fmt.Sprintf("/actions/runs/%d/attempts/1/jobs", p.Run); p.Run != 0 && !p.CompletedAt.IsZero() && strings.Contains(call.URL, clock) {
+						return s.Verdict == mergebot.StagingPassed || strings.Contains(call.Answer, row.jobs[0]) && time.Since(p.CompletedAt) > 5*time.Second
+					}
+				}
+				return false
+			})
+			if len(s.Pushes) != 1 || !strings.HasPrefix(s.Pushes[0].Ref, row.prefix) || s.Verdict != mergebot.StagingPassed {
+				t.Fatalf("prefix=%s workflow=%s jobs=%v: verdict=%q pushes=%+v", row.prefix, row.workflow, row.jobs, s.Verdict, s.Pushes)
+			}
+			ref := s.Pushes[0].Ref
+			if got := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+ref); got != s.SHA {
+				t.Fatalf("ref %s points to %s, expected %s", ref, got, s.SHA)
+			}
+			t.Logf("ref=%s workflow=%s jobs=%v verdict=%q", ref, row.workflow, row.jobs, s.Verdict)
+		})
+	}
+	t.Run("repository without Legion pull-request CI", func(t *testing.T) {
+		t.Parallel()
+		h := startMergeBotRuntime(t, mergebot.ModeStage, runtimeScenario{
+			Name: "ordinary required head checks", HideOwnCIRuns: true, Pulls: 1,
+			StagingEnv: map[string]string{"DISPATCH_MERGE_BOT_OWN_CI_REPOS": ""},
+		})
+		s := h.awaitStaging("required head checks admit a head without a Legion pull-request run", func(s mergebot.Staging) bool {
+			return !s.EndedAt.IsZero()
+		})
+		if s.Verdict != mergebot.StagingPassed {
+			t.Fatalf("ordinary required head checks: verdict=%q, want passed", s.Verdict)
+		}
+		t.Logf("ordinary required head checks with no Legion pull-request run: verdict=%q", s.Verdict)
+	})
 }
 
 func runtimePushCI(t *testing.T) {

@@ -116,18 +116,20 @@ type DispatchArgs struct {
 	TailnetAuthKey  pulumi.StringInput   `pulumi:"tailnetAuthKey,optional" provider:"secret"`
 	TailnetIdentity *TailnetIdentityArgs `pulumi:"tailnetIdentity,optional"`
 
-	EnvoyImage                         string            `pulumi:"envoyImage,optional"`
-	TailscaleImage                     string            `pulumi:"tailscaleImage,optional"`
-	CloudSqlProxyImage                 string            `pulumi:"cloudSqlProxyImage,optional"`
-	MergeWindowImage                   string            `pulumi:"mergeWindowImage,optional"`
-	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
-	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
-	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
-	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
-	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
-	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
-	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
-	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
+	EnvoyImage                         string                       `pulumi:"envoyImage,optional"`
+	TailscaleImage                     string                       `pulumi:"tailscaleImage,optional"`
+	CloudSqlProxyImage                 string                       `pulumi:"cloudSqlProxyImage,optional"`
+	MergeWindowImage                   string                       `pulumi:"mergeWindowImage,optional"`
+	MergeWindowRepos                   []string                     `pulumi:"mergeWindowRepos,optional"`
+	MergeWindowQueueCaps               map[string]int               `pulumi:"mergeWindowQueueCaps,optional"`
+	MergeBotModes                      map[string]string            `pulumi:"mergeBotModes,optional"`
+	MergeBotGroupSizes                 map[string]int               `pulumi:"mergeBotGroupSizes,optional"`
+	MergeBotStaging                    *DispatchMergeBotStagingArgs `pulumi:"mergeBotStaging,optional"`
+	MergeWindowStagingRefPrefixes      []string                     `pulumi:"mergeWindowStagingRefPrefixes,optional"`
+	MergeBotStacks                     []string                     `pulumi:"mergeBotStacks,optional"`
+	MergeWindowCIGateRepos             []string                     `pulumi:"mergeWindowCIGateRepos,optional"`
+	MergeBotRunnerGoogleServiceAccount string                       `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
+	FrontDoorToolsImage                string                       `pulumi:"frontDoorToolsImage,optional"`
 
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
@@ -323,6 +325,21 @@ type DispatchProcessArgs struct {
 // Annotate names the type gcp:DispatchProcess in the schema, for the reason NATSUserArgs's gives.
 func (p *DispatchProcessArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchProcess") }
 
+type DispatchMergeBotStagingArgs struct {
+	RefPrefix  string   `pulumi:"refPrefix,optional"`
+	Workflow   string   `pulumi:"workflow,optional"`
+	VerdictJob string   `pulumi:"verdictJob,optional"`
+	SingleJob  string   `pulumi:"singleJob,optional"`
+	ExemptJob  string   `pulumi:"exemptJob,optional"`
+	RunGrace   string   `pulumi:"runGrace,optional"`
+	StallAfter string   `pulumi:"stallAfter,optional"`
+	OwnCIRepos []string `pulumi:"ownCIRepos,optional"`
+}
+
+func (a *DispatchMergeBotStagingArgs) Annotate(an infer.Annotator) {
+	an.SetToken("gcp", "DispatchMergeBotStaging")
+}
+
 // DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
 type DispatchLegionStateTokenArgs struct {
 	Project  string             `pulumi:"project"`
@@ -450,6 +467,16 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for repo := range args.MergeBotGroupSizes {
 		if bus.HoldsSeed(repo) {
 			return "mergeBotGroupSizes", true
+		}
+	}
+	for _, setting := range args.MergeBotStaging.envSettings() {
+		if bus.HoldsSeed(setting.value) {
+			return "mergeBotStaging", true
+		}
+	}
+	for i, prefix := range args.MergeWindowStagingRefPrefixes {
+		if bus.HoldsSeed(prefix) {
+			return fmt.Sprintf("mergeWindowStagingRefPrefixes[%d]", i), true
 		}
 	}
 	for i, repo := range args.MergeBotStacks {
@@ -939,6 +966,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
+		{"mergeBotStaging", args.MergeBotStaging != nil},
+		{"mergeWindowStagingRefPrefixes", len(args.MergeWindowStagingRefPrefixes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
@@ -1706,6 +1735,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchStagingSettings(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRepositoryList("mergeBotStacks", args.MergeBotStacks, args.MergeWindowRepos); err != nil {

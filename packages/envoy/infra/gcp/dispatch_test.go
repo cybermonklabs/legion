@@ -770,6 +770,12 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeBotGroupSizes = map[string]int{"owner-a/" + lower: 4}
 		}},
+		{"a seed as a staging workflow name", "mergeBotStaging", func(a *gcp.DispatchArgs) {
+			a.MergeBotStaging = &gcp.DispatchMergeBotStagingArgs{Workflow: seed}
+		}},
+		{"a seed in the worker's staging prefixes", "mergeWindowStagingRefPrefixes[0]", func(a *gcp.DispatchArgs) {
+			a.MergeWindowStagingRefPrefixes = []string{seed}
+		}},
 		{"a seed in a proven stack route's repository", "mergeBotStacks[1]", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}

@@ -67,8 +67,13 @@ func TestTheBootsMergeBotReadsItsPullRequestsOwnCIThroughTheApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if newMergeBot(bootConfig{}, nil, client, api.Deps{}, nil, mergeBotWriter{}).OwnCI == nil {
-		t.Fatal("the boot's merge bot reads no fact on a pull request's own ci, though it has the App's client")
+	if newMergeBot(bootConfig{}, nil, client, api.Deps{}, nil, mergeBotWriter{}).OwnCI != nil {
+		t.Fatal("the boot's merge bot enabled Legion's pull-request CI proof without a repository")
+	}
+	boot := bootConfig{MergeBotOwnCIRepos: []string{"acme/widgets"}}
+	bot := newMergeBot(boot, nil, client, api.Deps{}, nil, mergeBotWriter{})
+	if bot.OwnCI == nil || len(bot.OwnCIRepos) != 1 || bot.OwnCIRepos[0] != "acme/widgets" {
+		t.Fatalf("the boot's merge bot did not wire the App reader for acme/widgets: %v", bot.OwnCIRepos)
 	}
 }
 

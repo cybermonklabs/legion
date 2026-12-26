@@ -68,6 +68,44 @@ func stagingZip(t *testing.T, name string, data []byte, extra ...stagingZipMembe
 	return out.Bytes()
 }
 
+func TestBaseEvidenceUsesRepositoryDefaultBranch(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"main", "releases/trunk"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			other := "different"
+			if branch != "main" {
+				other = "main"
+			}
+			zipped := stagingZip(t, "event-fields.json", []byte(fmt.Sprintf(
+				`{"event_name":"workflow_dispatch","sha":%q,"ref":%q,"inputs":{}}`, head, "refs/heads/"+branch)))
+			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/" + repo:
+					_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, repo, branch)
+				case "/repos/" + repo + "/actions/workflows/ci.yaml/runs":
+					_, _ = fmt.Fprintf(w, `{"total_count":2,"workflow_runs":[{"id":100,"head_sha":%q,"head_branch":%q,"event":"workflow_dispatch"},{"id":101,"head_sha":%q,"head_branch":%q,"event":"workflow_dispatch"}]}`, head, branch, head, other)
+				case "/repos/" + repo + "/actions/runs/100/artifacts":
+					_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"event-fields","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
+				case "/repos/" + repo + "/actions/artifacts/1/zip":
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
+					w.WriteHeader(http.StatusFound)
+				case "/storage/1":
+					_, _ = w.Write(zipped)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			})
+			runs, listErr := reads.MainRunsAt(t.Context(), repo, head)
+			inputs, artifactErr := reads.MainRunInputs(t.Context(), repo, head, 100)
+			if listErr != nil || len(runs) != 1 || runs[0].ID != 100 || artifactErr != nil || string(inputs) != "{}" {
+				t.Fatalf("default=%s runs=%+v list error=%v inputs=%s artifact error=%v", branch, runs, listErr, inputs, artifactErr)
+			}
+			t.Logf("default=%s runs=%+v inputs=%s", branch, runs, inputs)
+		})
+	}
+}
+
 func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 	const counts = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":null,"after":null},"control":"ran"}`
 	for _, row := range []struct {
@@ -75,6 +113,7 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 		extra                                   []stagingZipMember
 	}{
 		{"same package is not input evidence", oneJobTestBEP, "pkg/source.go", "//pkg:x_test", "", []stagingZipMember{{"oom-kills.json", []byte(counts)}}},
+		{"renamed sole job", oneJobTestBEP, "pkg/source.go", "//pkg:x_test", "", []stagingZipMember{{"oom-kills.json", []byte(counts)}}},
 		{"missing counts", oneJobTestBEP, "pkg/other/source.go", "//pkg:x_test", "no readable out-of-memory", nil},
 		{"invalid counts", oneJobTestBEP, "pkg/source.go", "//pkg:x_test", "no readable out-of-memory", []stagingZipMember{{"oom-kills.json", []byte(`{"cgroup":`)}}},
 		{"two count files", oneJobTestBEP, "pkg/source.go", "//pkg:x_test", "no readable out-of-memory", []stagingZipMember{{"oom-kills.json", []byte(counts)}, {"oom-kills.json", []byte(counts)}}},
@@ -84,12 +123,16 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			zipped := stagingZip(t, "bep.json", []byte(row.events), row.extra...)
+			single := "ci"
+			if row.name == "renamed sole job" {
+				single = "test widgets"
+			}
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/" + repo + "/actions/runs/100":
 					_, _ = fmt.Fprint(w, `{"id":100,"run_attempt":1}`)
 				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
-					_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":"Build and test","status":"completed","conclusion":"failure"}]}]}`, head)
+					_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":%q,"head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":"Build and test","status":"completed","conclusion":"failure"}]}]}`, single, head)
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
 					_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
 				case "/repos/" + repo + "/actions/artifacts/1/zip":
@@ -102,7 +145,8 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
+			reads = reads.ForStaging(nil).WithStagingConfig(mergebot.StagingConfig{VerdictJob: single, SingleJob: single})
+			failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -119,6 +163,7 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 				(target != "" && cause.Complete) || (row.unknown == "" && cause.Unknown != "") || !strings.Contains(cause.Unknown, row.unknown) {
 				t.Fatalf("verdict %s named %v, want split and no member; target %q, want %q; unknown should contain %q: %+v", verdict, named, target, row.wantTarget, row.unknown, cause)
 			}
+			t.Logf("failed sole job %q supplied target %q with verdict %q", single, target, verdict)
 		})
 	}
 }

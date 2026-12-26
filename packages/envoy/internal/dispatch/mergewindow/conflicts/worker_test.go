@@ -152,7 +152,7 @@ func TestWorkerAnswersARepositoryOfEitherObjectFormat(t *testing.T) {
 			t.Parallel()
 			o := mergewindowtest.NewOriginFormat(t, format)
 			for _, deleteFirst := range []bool{false, true} {
-				server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1))
+				server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1, "automation/merge-bot/"))
 				client := conflicts.NewClient(server.URL, server.Client())
 				if deleteFirst {
 					if err := client.DeleteStagingRefs(t.Context(), conflicts.DeleteRefsRequest{

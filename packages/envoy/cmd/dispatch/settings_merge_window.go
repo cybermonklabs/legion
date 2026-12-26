@@ -1,5 +1,28 @@
 package main
 
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
+
+const (
+	stagingRefPrefix = "DISPATCH_MERGE_BOT_STAGING_REF_PREFIX"
+	stagingWorkflow  = "DISPATCH_MERGE_BOT_STAGING_WORKFLOW"
+	stagingVerdict   = "DISPATCH_MERGE_BOT_STAGING_VERDICT_JOB"
+	stagingSingle    = "DISPATCH_MERGE_BOT_STAGING_SINGLE_JOB"
+	stagingExempt    = "DISPATCH_MERGE_BOT_STAGING_EXEMPT_JOB"
+	stagingRunGrace  = "DISPATCH_MERGE_BOT_STAGING_RUN_GRACE"
+	stagingStall     = "DISPATCH_MERGE_BOT_STAGING_STALL_AFTER"
+	ownCIRepos       = "DISPATCH_MERGE_BOT_OWN_CI_REPOS"
+)
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 50,
 	Settings: []setting{
@@ -12,9 +35,25 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_MERGE_GROUP_CANCELS", Required: "no",
 			Description: "Comma-separated `owner/name/workflow file` entries, such as `acme/widgets/ci.yaml`, naming the workflows whose merge-group runs the merge-group cancel acts on, with the cancel App of the `DISPATCH_CANCEL_APP_*` settings; empty turns the cancel off, and no cancel App client is built. Each repository is lowercased and checked as a `DISPATCH_MERGE_WINDOW_REPOS` entry is, each workflow is a file name ending `.yaml` or `.yml`, and a repeated entry is taken once. It is apart from the merge window: either runs without the other. Requires NATS, the three cancel App settings, and the primary GitHub App's key (the intake that records the events needs it); an invalid entry, DISPATCH_NATS_DISABLED=1 or a cancel App setting left unset refuses startup, and without the primary App's key the cancel stays off and its boot line says why."},
 		{Name: "DISPATCH_MERGE_BOT_MODES", Default: "every repository's merge bot is off", Required: "no",
-			Description: "Comma-separated `owner/name=<mode>` entries for DISPATCH_MERGE_WINDOW_REPOS. Repository names are trimmed, lowercased and unique. Modes are `off`, `print`, `stage`, `drain` and `land`. An omitted repository is off; a blank setting leaves every repository off. Print records changed proposals, queue outcomes and run causes without GitHub writes. Stage also builds and pushes staging refs, whose push starts ci.yaml's run there, and records their results. Land also merges each passed group itself, with no merge queue, one unit at a time in the group's order: after it reads that the default branch is where its last merge left it, the bot posts the merge-bot check's success on the unit's heads and at once squash-merges a pull request pinned to its tested head, or a GitHub stack through one asynchronous squash merge of its top layer pinned to that layer's tested head (only in a repository DISPATCH_MERGE_BOT_STACKS names); after the last merge the default branch's tree must be the tree the staging tested. Each head the bot posted success on and did not merge gets the check's failure, also after a restart. Drain is the handover out of land: the bot merges nothing new, waits for a stack merge GitHub is running and then ends the landing in flight, lets an in-flight staging run on to its verdict and land nothing, records no group, starts no staging, posts the check's failure on each head where it posted success and did not merge, and writes a `drained` row to the merge journal only after a read shows no such success standing. Move a repository from land to drain, and wait until no staging is in flight and the latest action in GET /api/v2/merge-bot/journal is `drained`, before moving it to off or print. Values take effect at startup. Invalid entries refuse startup and name this setting and the entry. A repository in stage, drain or land mode refuses startup where the GitHub App's private key is missing, naming the repository and its mode, since the merge window that runs the bot needs the key; off and print start without it, the merge window off."},
+			Description: "Comma-separated `owner/name=<mode>` entries for DISPATCH_MERGE_WINDOW_REPOS. Repository names are trimmed, lowercased and unique. Modes are `off`, `print`, `stage`, `drain` and `land`. An omitted repository is off. Print records changed proposals, queue outcomes and run causes without GitHub writes. Stage also builds and pushes staging refs, whose push starts the configured workflow, and records their results. Land also merges each passed group itself, with no merge queue, one unit at a time in the group's order: after it reads that the default branch is where its last merge left it, the bot posts the merge-bot check's success on the unit's heads and at once squash-merges a pull request pinned to its tested head, or a GitHub stack through one asynchronous squash merge of its top layer pinned to that layer's tested head (only in a repository DISPATCH_MERGE_BOT_STACKS names); after the last merge the default branch's tree must be the tree the staging tested. Each head the bot posted success on and did not merge gets the check's failure, also after a restart. Drain is the handover out of land: the bot merges nothing new, waits for a stack merge GitHub is running and then ends the landing in flight, lets an in-flight staging run on to its verdict and land nothing, records no group, starts no staging, posts the check's failure on each head where it posted success and did not merge, and writes a `drained` row to the merge journal only after a read shows no such success standing. Move a repository from land to drain, and wait until no staging is in flight and the latest action in GET /api/v2/merge-bot/journal is `drained`, before moving it to off or print. Values take effect at startup. Invalid entries refuse startup and name this setting and the entry. A repository in stage, drain or land mode refuses startup where the GitHub App's private key is missing, naming the repository and its mode, since the merge window that runs the bot needs the key; off and print start without it, the merge window off."},
 		{Name: "DISPATCH_MERGE_BOT_GROUP_SIZES", Required: "when a repository is in print, stage, drain or land mode",
 			Description: "Comma-separated `owner/name=<N>` entries. Repository names are trimmed, lowercased, in DISPATCH_MERGE_WINDOW_REPOS and unique; N is a whole number from 1 through 2147483647, both included. Stage, drain and land require N at most 43, so a stack's unit, which takes a group to N plus half of N, stays within the staging worker's 64 members. Each print, stage, drain or land repository needs N. The bot takes ready pull requests in shared delivery-rank order: a plain one while the group then holds at most N, a GitHub stack's unit while it then holds at most N plus half of N, independent of GitHub's queue capacity or recorded outcomes. A blank setting is allowed only when every repository is off. Values take effect at startup. Any other entry refuses startup. A stage, drain or land size refusal names the setting and its allowed bound without echoing the value; other entry refusals name the setting and entry."},
+		{Name: stagingRefPrefix, Required: "in stage, drain or land mode",
+			Description: "Branch prefix for GitHub Actions staging refs, ending in `/`. Add `<prefix>**` to the staging workflow's `on.push.branches` and allow the prefix in the conflict worker's MERGE_WINDOW_STAGING_REF_PREFIXES. The workflow and prefix are a convention Dispatch does not validate at startup. The prefix must be separate from the build and shadow namespaces."},
+		{Name: stagingWorkflow, Required: "in stage, drain or land mode",
+			Description: "Filename of the staging workflow under `.github/workflows`, including its `.yml` or `.yaml` extension. The workflow must run on pushes to staging refs."},
+		{Name: stagingVerdict, Required: "in stage, drain or land mode unless DISPATCH_MERGE_BOT_STAGING_SINGLE_JOB is set",
+			Description: "Exact GitHub Actions display name of the job that reports the group verdict in a workflow with multiple jobs."},
+		{Name: stagingSingle, Required: "in stage, drain or land mode unless DISPATCH_MERGE_BOT_STAGING_VERDICT_JOB is set",
+			Description: "Exact GitHub Actions display name accepted when it is the only job in the staging run."},
+		{Name: stagingExempt, Required: "no",
+			Description: "Exact display name of a job exempt from ordinary job-level verdict and retry classification. The job must complete, the workflow must succeed for a green verdict, and explicit timeouts and failed work steps still count."},
+		{Name: stagingRunGrace, Required: "in stage, drain or land mode",
+			Description: "Positive duration to wait for the expected Actions run to appear after the worker pushes. Exceeding it counts as a missed start and can cause a new push."},
+		{Name: stagingStall, Required: "in stage, drain or land mode",
+			Description: "Positive duration allowed for the initial build and push, a subsequent push, or a verdict after Dispatch observes the run complete."},
+		{Name: ownCIRepos, Required: "no",
+			Description: "Comma-separated repositories from DISPATCH_MERGE_WINDOW_REPOS that use Legion's separate pull-request CI proof. It reads the newest ci.yaml pull_request run and its ci job. Every repository still uses its required head checks."},
 		{Name: "DISPATCH_MERGE_BOT_STACKS", Default: "no repository's stack route is proven", Required: "no",
 			Description: "Comma-separated `owner/name` entries, each trimmed, lowercased, one of DISPATCH_MERGE_WINDOW_REPOS and named once: the repositories whose stack route is proven, where, in a throwaway repository with the same rules, one asynchronous squash merge of a GitHub stack's top layer, made as land mode makes it, landed every layer of the stack as tested. Until a repository is named, land mode leaves every layer of a GitHub stack, its bottom layer included, out of its groups with the reason `stack_not_proven`, and takes the other pull requests as before; print and stage take stacks whatever this setting says. A blank setting names no repository. Values take effect at startup. Any other entry refuses startup, naming the setting and the entry."},
 		{Name: "DISPATCH_MERGE_WINDOW_CI_GATE", Default: "no repository is gated", Required: "no",
@@ -27,3 +66,64 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `on` to close attributed pull requests of done issues, issues in backlog for at least 1 hour, and priority issues with no running Legion tree or live or unresponsive session claim after more than 7 days without a GitHub update. Each delivery reconcile pass reads at most 20 pull requests afresh and records at most 5 closes. The GitHub App installation needs `pull_requests: write`; when the close step finds the grant missing, it logs it each pass, makes no write in that repository, and does not fail the pass. Leave unset in test, development and load-run Dispatch so a process with real App credentials and its own store does not close real pull requests. Any set value other than `on` refuses startup."},
 	},
 })
+
+var stagingWorkflowName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.ya?ml$`)
+
+func readStagingConfig(env settingValues, modes mergebot.Modes, problems *settingProblems) mergebot.StagingConfig {
+	required := false
+	for repo := range modes {
+		required = required || modes.HeadChecksEnabled(repo)
+	}
+	text := func(name string, required bool, check func(string) error) string {
+		value := strings.TrimSpace(env.get(name))
+		if value == "" {
+			if required {
+				problems.add(name, "required", fmt.Errorf("%s is required in stage, drain or land mode", name))
+			}
+			return ""
+		}
+		if err := check(value); err != nil {
+			problems.invalid(name, fmt.Errorf("%s: %w", name, err))
+		}
+		return value
+	}
+	duration := func(name string) time.Duration {
+		var value time.Duration
+		text(name, required, func(raw string) error {
+			parsed, err := time.ParseDuration(raw)
+			if err != nil || parsed <= 0 {
+				return errors.New("expected a positive Go duration such as 5m")
+			}
+			value = parsed
+			return nil
+		})
+		return value
+	}
+	config := mergebot.StagingConfig{
+		RefPrefix: text(stagingRefPrefix, required, conflicts.CheckGitHubStagingRefPrefix),
+		Workflow: text(stagingWorkflow, required, func(value string) error {
+			if !stagingWorkflowName.MatchString(value) {
+				return errors.New("expected a workflow filename ending in .yml or .yaml")
+			}
+			return nil
+		}),
+	}
+	jobName := func(name string) string {
+		return text(name, false, func(value string) error {
+			if strings.ContainsFunc(value, unicode.IsControl) {
+				return errors.New("a job name cannot contain control characters")
+			}
+			return nil
+		})
+	}
+	config.VerdictJob, config.SingleJob, config.ExemptJob = jobName(stagingVerdict), jobName(stagingSingle), jobName(stagingExempt)
+	if required && config.VerdictJob == "" && config.SingleJob == "" {
+		err := fmt.Errorf("set %s or %s in stage, drain or land mode", stagingVerdict, stagingSingle)
+		problems.group("required", err, stagingVerdict, stagingSingle)
+	}
+	if config.ExemptJob != "" && (config.ExemptJob == config.VerdictJob || config.ExemptJob == config.SingleJob) {
+		problems.invalid(stagingExempt, fmt.Errorf("%s cannot be a verdict job", stagingExempt))
+	}
+	config.RunGrace, config.StallAfter = duration(stagingRunGrace), duration(stagingStall)
+	return config
+}

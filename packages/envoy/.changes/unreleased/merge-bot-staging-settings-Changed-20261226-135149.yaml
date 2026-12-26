@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Deployments choose the merge bot's GitHub Actions staging workflow, verdict jobs,
+  branch prefix, run grace and stall budget. Set the worker's staging prefix allowlist
+  and the workflow's push filters to match the bot's prefix. Dispatch reads the
+  repository's default branch for base-run evidence. Repositories opt into Legion's
+  separate pull-request CI proof and still need strict success on their required head checks.
+time: 2026-12-26T13:51:49Z

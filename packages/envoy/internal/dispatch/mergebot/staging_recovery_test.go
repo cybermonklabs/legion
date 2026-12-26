@@ -97,7 +97,7 @@ func TestMergeBotRecoveryPushesTheNextRefWithinFifteenMinutes(t *testing.T) {
 		push.SentAt.Sub(observed) >= 15*time.Minute || push.Ref != fmt.Sprintf("automation/merge-bot/%s/2", s.ID) {
 		t.Fatalf("restart was not intended and sent in the observing step: %+v", push)
 	}
-	if mergebot.StagingRunGrace+mergebot.StagingInterval >= 15*time.Minute {
+	if legionStagingConfig.RunGrace+mergebot.StagingInterval >= 15*time.Minute {
 		t.Fatal("a missing run cannot be restarted within fifteen minutes")
 	}
 }
@@ -148,7 +148,7 @@ func cancelRecoveryThreeTimes(t *testing.T, r *stagingRig, jobs []mergebot.RunJo
 	r.step(t)
 	for _, run := range []int64{100, 200, 300} {
 		r.g.jobs[run] = jobs
-		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder,
+		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingConfig: legionStagingConfig, StagingGitHub: r.g, Builder: r.builder,
 			Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 		r.step(t)
 	}
@@ -232,7 +232,7 @@ func TestMergeBotRecoveryAFailFastCancelOfUnrelatedFailureCountsThrice(t *testin
 	for n, run := range []int64{100, 200, 300} {
 		r.g.jobs[run] = jobs
 		r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: run, Attempt: 2, Completed: true, Conclusion: "failure"}, Branch: fmt.Sprintf("automation/merge-bot/%s/%d", r.first(t).ID, n+1)}}
-		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder,
+		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingConfig: legionStagingConfig, StagingGitHub: r.g, Builder: r.builder,
 			Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 		r.step(t)
 	}
@@ -347,7 +347,7 @@ func TestMergeBotStagingTwoOverlappingPodsCountEachCancelOnce(t *testing.T) {
 		}
 	}
 	pod := func() *mergebot.Bot {
-		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g,
+		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingConfig: legionStagingConfig, StagingGitHub: r.g,
 			Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
 	}
 	finished := make(chan struct{})

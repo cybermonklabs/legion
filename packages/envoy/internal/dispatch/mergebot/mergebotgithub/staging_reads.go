@@ -25,8 +25,8 @@ func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
 	return s
 }
 
-func onlyCIJob(jobs []delivery.FetchedJob) bool {
-	return len(jobs) == 1 && jobs[0].Name == mergebot.CICheck
+func onlyCIJob(jobs []delivery.FetchedJob, single string) bool {
+	return single != "" && len(jobs) == 1 && jobs[0].Name == single
 }
 
 func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
@@ -38,7 +38,8 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	if err != nil {
 		return nil, err
 	}
-	oneJob := onlyCIJob(jobs)
+	_, single := r.stagingJobs()
+	oneJob := onlyCIJob(jobs, single)
 	out := make([]mergebot.RunJob, len(jobs))
 	for i, job := range jobs {
 		j := mergebot.RunJob{CheckRunID: job.CheckRunID, Name: job.Name, HeadSHA: job.HeadSHA, Status: job.Status, Steps: len(job.Steps)}
@@ -53,7 +54,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 				j.FailedSteps++
 			}
 		}
-		j.FailedInGroupsStep = explains(job)
+		j.FailedInGroupsStep = explains(job, single)
 		j.FailedInSetupStep = failedInSetup(job, oneJob)
 		out[i] = j
 	}
@@ -62,18 +63,37 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 
 const mainRunEvent = "workflow_dispatch"
 
+func (r Reads) defaultBranch(ctx context.Context, owner, name string) (string, error) {
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	answer, err := r.client.Repository(ctx, token, owner, name)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(answer.FullName, owner+"/"+name) {
+		return "", fmt.Errorf("GitHub did not identify repository %s/%s", owner, name)
+	}
+	return answer.DefaultBranch, nil
+}
+
 func (r Reads) MainRunsAt(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, mainRunEvent, sha)
+	branch, err := r.defaultBranch(ctx, owner, name)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, r.stagingWorkflow(), mainRunEvent, sha)
 	if err != nil {
 		return nil, err
 	}
 	var out []mergebot.GroupRun
 	for _, run := range runs {
-		if run.HeadSHA == sha && run.HeadBranch != nil && *run.HeadBranch == "main" &&
+		if run.HeadSHA == sha && run.HeadBranch != nil && *run.HeadBranch == branch &&
 			run.Event != nil && *run.Event == mainRunEvent {
 			out = append(out, stagingRunOf(run).GroupRun)
 		}
@@ -90,7 +110,7 @@ func (r Reads) RunState(ctx context.Context, repo, sha string, id int64) (mergeb
 	if err != nil {
 		return mergebot.GroupRun{}, err
 	}
-	if run.RunID != id || run.HeadSHA != sha || run.Path != ".github/workflows/ci.yaml" ||
+	if run.RunID != id || run.HeadSHA != sha || run.Path != ".github/workflows/"+r.stagingWorkflow() ||
 		!strings.EqualFold(run.Repository, repo) || run.RunAttempt == nil || *run.RunAttempt <= 0 {
 		return mergebot.GroupRun{}, fmt.Errorf("run %d does not identify a CI attempt at %s", id, sha)
 	}
@@ -101,6 +121,10 @@ func (r Reads) RunState(ctx context.Context, repo, sha string, id int64) (mergeb
 
 func (r Reads) MainRunInputs(ctx context.Context, repo, sha string, run int64) (json.RawMessage, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	branch, err := r.defaultBranch(ctx, owner, name)
 	if err != nil {
 		return nil, err
 	}
@@ -125,8 +149,8 @@ func (r Reads) MainRunInputs(ctx context.Context, repo, sha string, run int64) (
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	if fields.SHA != sha || fields.Ref != "refs/heads/main" || fields.Event != mainRunEvent {
-		return nil, fmt.Errorf("run %d's event fields do not identify a dispatch of main at %s", run, sha)
+	if fields.SHA != sha || fields.Ref != "refs/heads/"+branch || fields.Event != mainRunEvent {
+		return nil, fmt.Errorf("run %d's event fields do not identify a dispatch of %s at %s", run, branch, sha)
 	}
 	return fields.Inputs, nil
 }

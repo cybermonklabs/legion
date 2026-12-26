@@ -36,7 +36,7 @@ func newStagingBuildRig(t *testing.T) *stagingBuildRig {
 	second := o.Commit(t, work, first, "second member", map[string]string{"a.txt": "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\nEIGHT\n"})
 	third := o.Commit(t, work, base, "third member", map[string]string{"b.txt": "third\n"})
 	gitDir := t.TempDir()
-	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 2))
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 2, "automation/merge-bot/"))
 	t.Cleanup(server.Close)
 	return &stagingBuildRig{o: o, work: work, gitDir: gitDir, server: server,
 		client: conflicts.NewClient(server.URL, server.Client()),
@@ -228,7 +228,7 @@ func TestMergeBotStagingStacksAGroupOnAStagedCommitAfterARestart(t *testing.T) {
 	r := newStagingBuildRig(t)
 	first := r.push(t, stagingRef+"1")
 	r.server.Close()
-	restarted := httptest.NewServer(conflicts.NewHandler(r.gitDir, r.o.URL(), 2))
+	restarted := httptest.NewServer(conflicts.NewHandler(r.gitDir, r.o.URL(), 2, "automation/merge-bot/"))
 	t.Cleanup(restarted.Close)
 	r.server, r.client = restarted, conflicts.NewClient(restarted.URL, restarted.Client())
 	fourth := r.o.Commit(t, r.work, r.req.Base, "fourth member", map[string]string{"c.txt": "fourth\n"})
@@ -356,7 +356,7 @@ func TestMergeBotStagingDeletesOnlyItsRefs(t *testing.T) {
 		r.assertNoRefs(t)
 	}
 	r.o.Git(t, r.work, "push", "origin", r.req.Base+":refs/heads/"+stagingRef+"1")
-	fresh := httptest.NewServer(conflicts.NewHandler(t.TempDir(), r.o.URL(), 2))
+	fresh := httptest.NewServer(conflicts.NewHandler(t.TempDir(), r.o.URL(), 2, "automation/merge-bot/"))
 	defer fresh.Close()
 	if err := conflicts.NewClient(fresh.URL, fresh.Client()).DeleteStagingRefs(t.Context(), req); err != nil {
 		t.Fatal(err)
