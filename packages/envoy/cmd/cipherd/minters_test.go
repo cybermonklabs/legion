@@ -63,6 +63,7 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	minters := typeMinters(
 		secrets.GitHubApp{Base: github.URL, HTTP: github.Client()},
 		secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client()},
+		secrets.GoogleSession{},
 		secrets.AzureLogin{},
 		&secrets.GoogleServiceAccount{
 			BaseURL: iam.URL, HTTP: iam.Client(),

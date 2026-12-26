@@ -655,6 +655,7 @@ func TestARefusalOfAStoredValueHoldsNoPartOfIt(t *testing.T) {
 		policy.TypeGoogleLogin: `{"type": "` + marker + `", "client_id": "` + marker + `", "client_secret": "` + marker +
 			`", "refresh_token": "` + marker + `"}`,
 		policy.TypeGoogleServiceAccount: `{"service_account": "` + marker + `"}`,
+		policy.TypeGoogleSession:        `{"kms_key_version":"` + marker + `","issuer":"` + marker + `","audience":"` + marker + `","kid":"` + marker + `","accounts":{"fleet":"` + marker + `"}}`,
 		policy.TypeAzureLogin:           `{"tenant_id": "` + marker + `", "client_id": " "}`,
 		policy.TypeAnthropicFederation: `{"organization_id": "` + marker + `", "federation_rule_id": "` + marker +
 			`", "service_account_id": "` + marker + `", "service_account": "` + marker + `", "workspace_id": "` + marker + `"}`,

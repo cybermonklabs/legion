@@ -356,6 +356,30 @@ func TestKMSAppBindingSettingIsRead(t *testing.T) {
 	}
 }
 
+func TestGoogleSessionBindingSetting(t *testing.T) {
+	const setting = "BROKER_GOOGLE_SESSION_SECRETS"
+	const key = "projects/acme/locations/global/keyRings/sessions/cryptoKeys/federation/cryptoKeyVersions/1"
+	e := validEnv()
+	e["BROKER_KMS_APP_SECRETS"] = "APP_KEY=" + key
+	cfg, err := Load(env(e))
+	if err != nil || cfg.GoogleSessionSecrets != nil || cfg.KMSAppSecrets["APP_KEY"] != key {
+		t.Fatalf("Load without %s: Google bindings %v, App bindings %v, err %v", setting, cfg.GoogleSessionSecrets, cfg.KMSAppSecrets, err)
+	}
+	e[setting] = " SESSION=" + key + "\tgoogle.session=" + key + "\n"
+	cfg, err = Load(env(e))
+	want := map[string]string{"SESSION": key, "google.session": key}
+	if err != nil || !maps.Equal(cfg.GoogleSessionSecrets, want) || !maps.Equal(cfg.KMSAppSecrets, map[string]string{"APP_KEY": key}) {
+		t.Fatalf("Load with %s: Google bindings %v, App bindings %v, err %v", setting, cfg.GoogleSessionSecrets, cfg.KMSAppSecrets, err)
+	}
+	for _, entry := range []string{"SESSION", "google.ses_sion=" + key, "OTHER=not-a-version", "SESSION=" + key} {
+		e[setting] = "SESSION=" + key + " " + entry
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), strconv.Quote(entry)) {
+			t.Errorf("Load with %q = %v, want refusal naming the setting and entry", entry, err)
+		}
+	}
+}
+
 func TestSlackChainKMSKeySetting(t *testing.T) {
 	const setting = "BROKER_SLACK_CHAIN_KMS_KEY"
 	const key = "projects/acme/locations/global/keyRings/agent-secrets/cryptoKeys/slack-login-chains"
