@@ -76,16 +76,23 @@ func typedSpans(root ast.Node) []typedSpan {
 				}
 				continue
 			}
-			span := typedSpan{name: directive.Name, attrs: directive.Attrs, from: directive.opener, to: directive.end}
-			if !directive.Closed && enclosing >= 0 {
-				span.to = enclosing
-			}
+			span := typedSpan{name: directive.Name, attrs: directive.Attrs, from: directive.opener, to: directive.endWithin(enclosing)}
 			spans = append(spans, span)
 			walk(directive, span.to)
 		}
 	}
 	walk(root, -1)
 	return spans
+}
+
+// endWithin is where the typed block's bytes end within its enclosing block: an enclosing typed
+// block's closing line (enclosing, or -1 for none) closes any unclosed typed block it holds,
+// otherwise the block ends at its own last content line (end).
+func (d *typedDirective) endWithin(enclosing int) int {
+	if !d.Closed && enclosing >= 0 {
+		return enclosing
+	}
+	return d.end
 }
 
 func storedOffsets(markdown, normalized string, rest int, offsets markdownOffsets) func(int) int {
