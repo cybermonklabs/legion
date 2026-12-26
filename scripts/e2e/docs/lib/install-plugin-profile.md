@@ -47,12 +47,18 @@ Each item below names a flag, then what it means.
   [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) passes `LEGION_OMP_PATH` here where it is set, as a Legion issue pod sets it to its own Oh My Pi: mise has no build of the pin there, and an install would download one for these two steps alone.
   Refused when empty, beside `--omp`, when it is not an absolute path, and when it is not an executable file.
 
+- `--tarball <file>`
+
+  optional: a tarball made by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), installed without packing again.
+  The skill-scenario rig passes the current checkout's `rig_plugins` archives through `SKILL_SCENARIOS_PREBUILT_PLUGINS`.
+  An empty value, a missing file or a manifest naming another package than `packages/<package>/package.json` is refused.
+
 The first four flags are required; each refusal names its flag and exits 2.
 Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PROFILE=<name> omp plugin list --json` reports the plugin;
 for `pi-legion` that is the manifest the daemon's contract gate reads under the same profile (`pluginManifestPath`, `packages/daemon/internal/daemon/bootgate.go`).
 Every step's own output goes to stderr.
 
-The plugin is packed by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), the release's pack steps run in a staged copy of the checkout, into the run's `mktemp -d` directory (never beside `package.json`, so an interrupted run strands no `.tgz` in the checkout).
+Without `--tarball`, the plugin is packed by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), the release's pack steps run in a staged copy of the checkout, into the run's `mktemp -d` directory (never beside `package.json`, so an interrupted run strands no `.tgz` in the checkout).
 Then:
 
 1. unpack the tarball into `<dir>` (`worker.Dockerfile`'s `mkdir -p /out/<package>` and `tar xzf ./*.tgz -C /out/<package> --strip-components=1`);

@@ -116,6 +116,7 @@ filegroup(
         "lib/pg-url.sh",
         "lib/project-access-stack.sh",
         "lib/rig-banner.sh",
+        "//scripts/e2e/lib:credential_guard",
     ],
     visibility = ["//scripts:__pkg__"],
 )

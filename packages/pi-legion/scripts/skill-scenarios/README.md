@@ -14,6 +14,19 @@ The task record belongs to the newest stored version only when that answer's Mar
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
 
+## Controller process checks
+
+`//packages/pi-legion:bun_test_controller_p0_t36` runs the kept-tick controller row, and `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row.
+Each target selects one case and keeps a 60-second deadline.
+T36 sends no prompt and keeps its 3000 ms startup cap.
+`:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
+The controller's current-prebuilt batch preparation checks the binaries with `build --compile`; historical checkouts and other scenarios still run the default checks during preparation.
+
+`:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
+The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for the checkout matching `SKILL_SCENARIOS_PREBUILT_KEY`.
+With no Bazel prebuilts, the test's existing build hook builds its programs and packs both plugins before the case deadlines start.
+The test keeps the checkout's tree-key checks; a changed checkout cannot use those prebuilts.
+
 ## Inspect a run's visible world
 
 Run `bun scripts/skill-scenarios/visible-world.ts <run-dir> [--live]` from `packages/pi-legion`.

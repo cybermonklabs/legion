@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2317,SC2329 # cleanup is trap-invoked and each reader is invoked by name
 set -euo pipefail
+set +x
 
 refuse_old_bash() {
   if (($1 < 5 || ($1 == 5 && $2 < 1))); then
@@ -20,6 +21,8 @@ HELD_PORT="$REPO_ROOT/scripts/e2e/lib/held-port.py"
 . "$SCRIPT_DIR/lib/exec-env.sh"
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/host-tools.sh
 . "$REPO_ROOT/scripts/e2e/lib/host-tools.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/loopback-dsn.sh
+. "$REPO_ROOT/scripts/e2e/lib/loopback-dsn.sh"
 
 DEFAULT_STOP_GRACE_SECONDS=10
 DEFAULT_READINESS_REQUEST_SECONDS=5
@@ -192,6 +195,10 @@ postgres://postgres:dispatch@127.0.0.1:55432/postgres?sslmode=disable.
 EOF
   exit 2
 fi
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+db_host=''
+require_loopback_env db_host ADMIN_URL "this run creates and drops databases there" --reject-sslpassword ||
+  { printf 'dev-stack: %s\n' "$db_host" >&2; exit 2; }
 if ! [[ "$ADMIN_URL" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]]; then
   echo "dev-stack: the Postgres URL must be postgres://<user>@<host>:<port>/<database>" >&2
   exit 2

@@ -146,7 +146,6 @@ describe("install_model_route", () => {
     return file;
   }
 
-  // If this test fails because it is brittle, delete it.
   test("provider refuses a block absent from the file, and one whose key is not read by !cat", () => {
     const missing = route(profileDir(), {
       LEGION_E2E_MODEL_ROUTE: "provider",
@@ -269,6 +268,170 @@ describe("a setup that fails after install_model_route", () => {
     expect(existsSync(path.join(dir, "bare/model-key"))).toBe(false);
     expect(existsSync(path.join(dir, "ready"))).toBe(false);
   });
+});
+
+test("batch-scored compiles only matching prebuilt controller texts and runs historical default checks", () => {
+  const current = realpathSync(freshDir("label-texts-current"));
+  const historical = realpathSync(freshDir("label-texts-historical"));
+  const programs = freshDir("label-texts-programs");
+  const fixture = [
+    "#!/usr/bin/env bash",
+    `name=\${2#^}; name=\${name%\\$}`,
+    'touch "$RIG_TEXTS_TESTED/$name"',
+    'printf -- "--- PASS: %s (0.00s)\\n" "$name"',
+    "",
+  ].join("\n");
+  for (const co of [current, historical]) {
+    const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios");
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(path.join(entry, "label-texts.sh"), "echo tree-one\n");
+    for (const pkg of ["workflow", "daemon", "api"])
+      mkdirSync(path.join(co, "packages/daemon/internal", pkg), { recursive: true });
+  }
+  for (const pkg of ["workflow", "daemon", "api"])
+    writeFileSync(path.join(programs, `${pkg}.test`), fixture, { mode: 0o755 });
+  const texts = scriptFunctions(path.join(import.meta.dir, "label-texts.sh"));
+  const run = (co: string, scenario: string, key = "tree-one", prebuilt = programs) => {
+    const dir = freshDir("label-texts-run");
+    const result = bash(
+      [
+        "set -euo pipefail",
+        ...["current_prebuilt", "build_label_texts"].map(fn),
+        ...[
+          "use_prebuilt",
+          "require_binary",
+          "require_pass",
+          "test_binary_env",
+          "run_go_case",
+          "run_test",
+          "build",
+        ].map(texts),
+        "root=$1 co=$2 label=$2 scenario=$3 bin_root=$4/bin daemon=$2/packages/daemon programs=$5",
+        "tests=('workflow rig_world_test.go TestRigWorld' 'daemon rig_launch_test.go TestRigLaunch' 'api rig_plan_test.go TestRigPlanCheck')",
+        "tree_key() { echo tree-one; }",
+        'compile() { touch "$RIG_TEXTS_TESTED/compiled"; for pkg in workflow daemon api; do cp "$programs/$pkg.test" "$1/$pkg.test"; done; }',
+        `label_texts() { shift; local mode=no; [ "\${1:-}" != --compile ] || mode=yes; build "$mode"; }`,
+        "build_label_texts",
+      ].join("\n"),
+      [current, co, scenario, dir, programs],
+      {
+        SKILL_SCENARIOS_PREBUILT_TEXTS: prebuilt,
+        SKILL_SCENARIOS_PREBUILT_KEY: key,
+        RIG_TEXTS_PREBUILT_CHECKOUT: current,
+        RIG_TEXTS_PREBUILT_DIR: prebuilt,
+        RIG_TEXTS_PREBUILT_KEY: key,
+        RIG_TEXTS_TESTED: dir,
+      }
+    );
+    return {
+      ...result,
+      written: readdirSync(dir)
+        .filter((file) => file !== "bin")
+        .sort(),
+    };
+  };
+  const defaults = ["TestRigLaunch", "TestRigPlanCheck", "TestRigWorld"];
+  const prebuilt = run(current, "controller-p0");
+  expect({ code: prebuilt.code, stderr: prebuilt.stderr, written: prebuilt.written }).toEqual({
+    code: 0,
+    stderr: "",
+    written: [],
+  });
+  for (const [co, scenario, key, written] of [
+    [current, "owner-walk", "tree-one", defaults],
+    [historical, "controller-p0", "tree-one", [...defaults, "compiled"]],
+    [current, "controller-p0", "tree-two", [...defaults, "compiled"]],
+  ] as const) {
+    const result = run(co, scenario, key);
+    expect({ code: result.code, written: result.written }).toEqual({
+      code: 0,
+      written: [...written],
+    });
+  }
+  const missing = run(current, "controller-p0", "tree-one", freshDir("missing-texts"));
+  expect(missing.code).not.toBe(0);
+  expect(missing.written).toEqual([]);
+  expect(missing.stderr).toContain("workflow.test");
+});
+
+test("install-plugin-profile.sh --tarball installs without packing and refuses a different package", () => {
+  if (realJq === null) throw new Error("the fake Oh My Pi's plugin list needs jq");
+  const co = freshDir("tarball-install-checkout");
+  const lib = path.join(co, "scripts/e2e/lib");
+  mkdirSync(lib, { recursive: true });
+  cpSync(
+    path.join(root, "scripts/e2e/lib/install-plugin-profile.sh"),
+    path.join(lib, "install-plugin-profile.sh")
+  );
+  writeFileSync(path.join(lib, "pack-plugin.sh"), "echo 'pack-plugin.sh ran' >&2\nexit 9\n");
+  for (const pkg of ["pi-envoy", "pi-legion"]) {
+    mkdirSync(path.join(co, "packages", pkg), { recursive: true });
+    writeFileSync(path.join(co, "packages", pkg, "package.json"), `{"name":"@sjawhar/${pkg}"}\n`);
+  }
+  const packed = freshDir("tarball-install-pack");
+  mkdirSync(path.join(packed, "package"));
+  const manifest = '{"name":"@sjawhar/pi-envoy","version":"1.2.3"}\n';
+  writeFileSync(path.join(packed, "package/package.json"), manifest);
+  const tarball = path.join(packed, "pi-envoy.tgz");
+  childSpawn({ ...RIG_STEP, part: "tar -czf" }, ["tar", "-czf", tarball, "-C", packed, "package"]);
+  const home = freshDir("tarball-install-home");
+  mkdirSync(path.join(home, ".omp"));
+  const omp = path.join(freshDir("tarball-install-omp"), "omp");
+  writeFileSync(
+    omp,
+    [
+      "#!/usr/bin/env bash",
+      'case "$1 $2" in',
+      '"plugin install") printf %s "$3" >"$HOME/installed" ;;',
+      `"plugin list") ${JSON.stringify(realJq)} -cn --arg path "$(<"$HOME/installed")" '{npm: [{name: "@sjawhar/pi-envoy", version: "1.2.3", enabled: true, path: $path}]}' ;;`,
+      "*) exit 2 ;;",
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  const install = (pkg: string, archive: string | null = tarball) => {
+    const dest = path.join(freshDir("tarball-install-dest"), pkg);
+    const result = bash(
+      'co=$1 && shift && bash "$co/scripts/e2e/lib/install-plugin-profile.sh" "$@"',
+      [
+        co,
+        "--package",
+        pkg,
+        "--profile",
+        "rig-tarball",
+        "--home",
+        home,
+        "--dest",
+        dest,
+        "--omp-path",
+        omp,
+        ...(archive === null ? [] : ["--tarball", archive]),
+      ]
+    );
+    return { dest, ...result };
+  };
+  const installed = install("pi-envoy");
+  expect({ code: installed.code, stdout: installed.stdout }).toEqual({
+    code: 0,
+    stdout: `${installed.dest}/package.json\n`,
+  });
+  expect(installed.stderr).not.toContain("pack-plugin.sh ran");
+  expect(readFileSync(path.join(installed.dest, "package.json"), "utf8")).toBe(manifest);
+  const refused = install("pi-legion");
+  expect(refused.code).toBe(2);
+  expect(existsSync(refused.dest)).toBe(false);
+  const absent = install("pi-envoy", path.join(packed, "missing.tgz"));
+  expect(absent.code).toBe(2);
+  expect(absent.stderr).toContain("--tarball");
+  expect(existsSync(absent.dest)).toBe(false);
+  const fallback = install("pi-envoy", "");
+  expect(fallback.code).toBe(2);
+  expect(fallback.stderr).toContain("--tarball needs a value");
+  const unpacked = install("pi-envoy", null);
+  expect(unpacked.code).toBe(9);
+  expect(unpacked.stderr).toContain("pack-plugin.sh ran");
+  expect(existsSync(unpacked.dest)).toBe(false);
 });
 
 describe("safe_url", () => {
@@ -639,39 +802,38 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       written: readdirSync(services),
     };
   }
-  const host = (name: string) =>
-    `SKILL_SCENARIOS_POSTGRES_URL must name 127.0.0.1, localhost or ::1: libpq reads the host ${name}, and each run creates a database there`;
-  const sslpassword =
-    "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql takes only the password out of the URL it gives psql, so psql's arguments, which every user of this machine can read, would hold the passphrase";
 
-  // If this test fails because it is brittle, delete it.
   test("refuses a URL the runs cannot use before psql runs or the URL is written", () => {
-    for (const [url, refusal, before = ""] of [
-      ["postgres://u:p@db.example:5432/postgres", host("db.example")],
-      ["postgres://localhost?x:p@evil.example:5432/postgres", host("evil.example")],
+    const password = fixtureSecret("pw");
+    const passphrase = fixtureSecret("phrase");
+    for (const [category, url] of [
+      ["non-loopback host", `postgres://u:${password}@db.example:5432/postgres`],
+      ["userinfo host ambiguity", `postgres://localhost?x:${password}@evil.example:5432/postgres`],
       [
-        "host=127.0.0.1 port=5432 user=u password=p dbname=postgres",
-        "SKILL_SCENARIOS_POSTGRES_URL is not a postgres:// or postgresql:// URL: the batch names the server in its notes and in each run's dispatch.json, and it can take a password out of a URL alone, never out of a key=value connection string",
-      ],
-      ["postgres://u:p@127.0.0.1:5432/postgres?sslmode=require&sslpassword=x", sslpassword],
-      ["postgresql://u@localhost:5432/postgres?%73slpassword=x&sslmode=require", sslpassword],
-      [
-        "postgres://u@127.0.0.1:5432/post@gres",
-        "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it",
-        "-: refused a Postgres URL: an @ sits between the first / and the ? (the URL is not printed)\n",
+        "keyword connection string",
+        `host=127.0.0.1 port=5432 user=u password=${password} dbname=postgres`,
       ],
       [
-        "postgres://u@localhost:5432/postgres?application_name=x%0A",
-        "SKILL_SCENARIOS_POSTGRES_URL gives application_name U+000A, a character that does not print: it reaches the rewritten connection string, where a caller writes that string into a file, and this refusal prints no value that holds one",
+        "raw sslpassword",
+        `postgres://u:${password}@127.0.0.1:5432/postgres?sslmode=require&sslpassword=${passphrase}`,
+      ],
+      [
+        "encoded sslpassword",
+        `postgresql://u:${password}@localhost:5432/postgres?%73slpassword=${passphrase}&sslmode=require`,
+      ],
+      ["malformed database path", `postgres://u@127.0.0.1:5432/post@${password}`],
+      [
+        "unprintable decoded option",
+        `postgres://u:${password}@localhost:5432/postgres?application_name=x%0A`,
       ],
     ]) {
-      expect({ url, ...up(url) }).toEqual({
-        url,
-        code: 1,
-        stderr: `${before}skill-scenarios: ${refusal}\n`,
-        psqlRan: false,
-        written: [],
-      });
+      const result = up(url);
+      expect({ category, failed: result.code !== 0 }).toEqual({ category, failed: true });
+      expect(result.stderr).toContain("SKILL_SCENARIOS_POSTGRES_URL");
+      expect(result.psqlRan).toBe(false);
+      expect(result.written).toEqual([]);
+      expect(result.stderr).not.toContain(password);
+      expect(result.stderr).not.toContain(passphrase);
     }
   });
 

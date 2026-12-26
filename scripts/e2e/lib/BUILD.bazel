@@ -7,6 +7,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 tool_harness_test(
     name = "loopback_dsn_test",
     size = "small",
+    timeout = "short",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/e2e/lib",
@@ -14,8 +15,8 @@ tool_harness_test(
     ],
     data = [
         "delivery-intents-db.py",
-        "loopback-dsn.py",
         "loopback_dsn_test.py",
+        ":credential_guard",
     ],
     tools = ["postgresql"],
 )
@@ -449,6 +450,24 @@ with_tools_test(
     ],
 )
 
+filegroup(
+    name = "credential_guard",
+    srcs = [
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+    ],
+    visibility = [
+        "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+filegroup(
+    name = "dispatch_credential_settings",
+    srcs = ["dispatch-compose-credential.sh"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # keep
 filegroup(
     name = "reads_stage1_skeleton",
@@ -481,6 +500,7 @@ filegroup(
         "codex-host.sh",
         "held-port.py",
         "host-tools.sh",
+        ":credential_guard",
     ],
     visibility = ["//scripts:__pkg__"],
 )
@@ -566,10 +586,7 @@ filegroup(
 
 filegroup(
     name = "reads_delivery_rank",
-    srcs = [
-        "loopback-dsn.py",
-        "loopback-dsn.sh",
-    ],
+    srcs = [":credential_guard"],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -608,11 +625,13 @@ exports_files(
         "dispatch-read.sh",
         "host-tools.sh",
         "pack-plugin.sh",
+        "plugin_pack.bzl",
         "step-models-check.ts",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 
