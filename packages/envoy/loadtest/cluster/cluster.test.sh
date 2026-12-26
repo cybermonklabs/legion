@@ -4020,6 +4020,11 @@ pass "up --database cloudsql names the database by address and login: it refuses
 part_github_fake_up() {
 
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+local costs=$tmp/github-fake-graphql-costs.json empty_costs=$tmp/github-fake-graphql-costs-empty.json
+local big_costs=$tmp/github-fake-graphql-costs-big.json bad_costs
+printf '[]\n' >"$costs"
+: >"$empty_costs"
+head -c 1048577 /dev/zero >"$big_costs"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-github-fake-refused
 export "${dsn_sentinel_env[@]}"
@@ -4028,6 +4033,22 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake sample
 { ((RC != 0)) && grep -q -- "--github-fake-image <ref@sha256> is required" "$tmp/out"; } || fail "up took --github-fake with no --github-fake-image: exit $RC"
 [ ! -f "$fake/applied.yaml" ] || ! grep -q '^kind:' "$fake/applied.yaml" || fail "a refused up applied a manifest"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake-graphql-costs "$costs"
+{ ((RC != 0)) && grep -qF -- '--github-fake-graphql-costs' "$tmp/out" && grep -qF -- '--github-fake sample|0' "$tmp/out"; } ||
+  fail "up took --github-fake-graphql-costs without --github-fake: exit $RC: $(cat "$tmp/out")"
+no_create || fail "up created something before refusing GraphQL costs without the GitHub fake"
+for bad_costs in "$tmp/no-such-graphql-costs.json" "$tmp" "$empty_costs" "$big_costs"; do
+  reset_fake
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake sample --github-fake-image "$fake_image" \
+    --github-fake-graphql-costs "$bad_costs" --merge-window-no-record "the test's merge window worker has no record of the day"
+  { ((RC != 0)) && grep -qF -- '--github-fake-graphql-costs' "$tmp/out" && grep -qF -- "$bad_costs" "$tmp/out"; } ||
+    fail "up took GraphQL costs from '$bad_costs', or did not name the refused file: exit $RC: $(cat "$tmp/out")"
+  if [ "$bad_costs" = "$big_costs" ]; then
+    grep -qF '1 MiB (1048576-byte) limit' "$tmp/out" || fail "up's oversize GraphQL cost refusal did not state the ConfigMap limit: $(cat "$tmp/out")"
+  fi
+  no_create || fail "up created something before refusing GraphQL costs from '$bad_costs'"
+  [ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing GraphQL costs from '$bad_costs'"
+done
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-github-fake-up
@@ -4937,7 +4958,7 @@ local mountdir; mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts
 [ "$mountdir" = /etc/loadtest-run-job ] || fail "run-job mounted files outside /etc/loadtest-run-job: $mountdir"
 jq -e --arg p "$mountdir/mix/${mixfile##*/}" '.spec.template.spec.containers[0].args | index("--mix") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's --mix arg does not keep the base name in its mounted path: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
-local problems="" file_flags=(mix schedule reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base)
+local problems="" file_flags=(mix schedule reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base github-fake-graphql-costs)
 [ "$(jq -r '.data.schedule' <<<"$cm")" = "$(cat "$replay_schedule_file")" ] ||
   problems+="the ConfigMap does not carry the schedule's bytes"$'\n'
 jq -e --arg p "$mountdir/schedule/${replay_schedule_file##*/}" '.spec.template.spec.containers[0].args | index("--schedule") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
@@ -4970,6 +4991,21 @@ for flag in chat-sample gateway-sample merge-window-sample; do
   jq -e --arg f "$flag" --arg p "$flag/${file##*/}" '.spec.template.spec.volumes[0].configMap.items | any(.key == $f and .path == $p)' <<<"$job" >/dev/null ||
     fail "the Job's --$flag volume item loses the original sample's base name"
 done
+local costs=$tmp/run-job-graphql-costs.json
+printf '[\r\n  {"kind":"synthetic","query_sha256":"%064d","cost":7,"source":"synthetic wrapper fixture"}\r\n]\r\n\r\n' 0 >"$costs"
+run_cluster run-job --name graphql-costs --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+  -- tenfold --github-fake sample --github-fake-graphql-costs "$costs"
+((RC == 0)) || fail "run-job could not carry GraphQL costs: $(cat "$tmp/out")"
+jq -j '.items[] | select(.kind == "ConfigMap")
+  | if .binaryData["github-fake-graphql-costs"] != null then .binaryData["github-fake-graphql-costs"] else .data["github-fake-graphql-costs"] | @base64 end' \
+  "$tmp/out" | base64 -d >"$tmp/run-job-graphql-costs-mounted.json"
+cmp -s "$costs" "$tmp/run-job-graphql-costs-mounted.json" || fail "run-job changed the GraphQL costs file's bytes"
+jq -e --arg p "$mountdir/github-fake-graphql-costs/${costs##*/}" '
+  .items[] | select(.kind == "Job") | .spec.template.spec as $pod
+  | ($pod.containers[0].args | index("--github-fake-graphql-costs") as $i | .[$i + 1] == $p)
+    and ($pod.containers[0].volumeMounts | any(.name == "run-job-files" and .readOnly == true))
+    and ($pod.volumes[0].configMap.items | any(.key == "github-fake-graphql-costs" and .path == ("github-fake-graphql-costs/" + ($p | split("/") | last))))' \
+  "$tmp/out" >/dev/null || fail "run-job did not mount and forward GraphQL costs under their flag and original base name"
 local -a all_files=(tenfold)
 local all_input=$tmp/all-file-input.json
 printf '%s\n' '{"day":"2026-11-30","source":"test","lines":["timing"]}' >"$all_input"
@@ -5276,6 +5312,8 @@ pass "tenfold refuses production's data without --github-fake before external wo
 part_tenfold_github_fake() {
 
 local fake_image change pr_at fake_at scale_at run_at stub_at render_at creds_at settings_at replay_token mw_sample=$tmp/merge-window-sample.json
+local costs=$tmp/tenfold-graphql-costs.json
+printf '[\r\n  {"kind":"synthetic","query_sha256":"%064d","cost":7,"source":"synthetic wrapper fixture"}\r\n]\r\n\r\n' 0 >"$costs"
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 change='move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
 reset_fake
@@ -5296,7 +5334,8 @@ printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, the worker'"'"'s contain
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
   --mix-change "$change" --github-fake sample --github-fake-image "$fake_image" \
-  --merges-per-day 1450 --merge-views 20 --merge-window-sample "$mw_sample" --webhook-no-record "the test's day holds no delivery"
+  --merges-per-day 1450 --merge-views 20 --merge-window-sample "$mw_sample" --webhook-no-record "the test's day holds no delivery" \
+  --github-fake-graphql-costs "$costs"
 ((RC == 0)) || fail "tenfold --github-fake exited $RC: $(cat "$tmp/out")"
 # shellcheck disable=SC2016 # "$f" is the runner's own shell variable, matched as written.
 { grep -q '^pr-heads sh -c' "$fake/runner-starts" &&
@@ -5305,6 +5344,42 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   fail "tenfold --merges-per-day ran no loadgen pr-heads on the copy naming the merge window repositories, or gave it -delivery-settings: $(grep -- /work/loadgen "$fake/runner-starts")"
 awk '/^# github-fake.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# github-fake.yaml:/ { d = 0 } d' "$fake/applied.yaml" >"$tmp/github-fake.yaml"
 github_fake_reads_the_database "$tmp/github-fake.yaml" "$fake_image" "acme/gears,acme/widgets,cybermonklabs/legion"
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
+PATH=$real_path python3 - "$fake/applied.yaml" "$costs" "$run_dir/state.json" <<'PY' ||
+import base64
+import hashlib
+import json
+from pathlib import Path
+import shlex
+import sys
+import yaml
+
+documents = [doc for doc in yaml.safe_load_all(Path(sys.argv[1]).read_text()) if doc]
+deployment = next(doc for doc in documents if doc.get("kind") == "Deployment" and doc["metadata"]["name"] == "github-fake")
+pod = deployment["spec"]["template"]["spec"]
+container = next(item for item in pod["containers"] if item["name"] == "github-fake")
+args = shlex.split(container["args"][0].splitlines()[-1])
+assert args[0:3] == ["exec", "/usr/local/bin/loadgen", "github-fake"], args
+assert args.count("-graphql-costs") == 1, args
+path = args[args.index("-graphql-costs") + 1]
+assert path == "/etc/github-fake/graphql-costs.json", path
+mount = next(item for item in container["volumeMounts"] if path.startswith(item["mountPath"] + "/"))
+assert mount["readOnly"] is True, mount
+volume = next(item for item in pod["volumes"] if item["name"] == mount["name"])
+configmap = next(doc for doc in documents if doc.get("kind") == "ConfigMap" and doc["metadata"]["name"] == volume["configMap"]["name"])
+key = path[len(mount["mountPath"]) + 1:]
+if "items" in volume["configMap"]:
+    key = next(item["key"] for item in volume["configMap"]["items"] if item["path"] == key)
+expected = Path(sys.argv[2]).read_bytes()
+actual = configmap.get("data", {}).get(key)
+actual = actual.encode("utf-8") if actual is not None else base64.b64decode(configmap["binaryData"][key], validate=True)
+assert actual == expected, "mounted GraphQL costs differ from the file"
+state = json.loads(Path(sys.argv[3]).read_text())
+assert configmap["metadata"]["namespace"] == state["namespace"], configmap["metadata"]
+assert configmap["metadata"]["labels"]["dispatch-loadtest/run"] == state["run"], configmap["metadata"]
+assert state["github_fake"]["graphql_costs"]["sha256"] == hashlib.sha256(expected).hexdigest(), state["github_fake"]
+PY
+  fail "tenfold did not mount the unchanged GraphQL cost file, name it in the fake command line, and record its sha256"
 pr_at=$(grep -n -m1 'pr-heads' "$fake/kubectl.log" | cut -d: -f1)
 fake_at=$(grep -n -m1 'rollout status deployment/github-fake' "$fake/kubectl.log" | cut -d: -f1)
 scale_at=$(grep -n -m1 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
@@ -5416,6 +5491,11 @@ list=$(find "$LOADTEST_CLUSTER_ROOT" -name seeded-heads.json -print -quit)
 { [ -n "$list" ] && (($(wc -c <"$list") > 1048576)); } || fail "UNKNOWN: the copy's list of heads ($list) is not past 1 MiB, so this run proves nothing"
 awk '/^# github-fake.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# github-fake.yaml:/ { d = 0 } d' "$fake/applied.yaml" >"$tmp/github-fake.yaml"
 github_fake_reads_the_database "$tmp/github-fake.yaml" "$fake_image" "acme/widgets"
+! grep -qF -- '-graphql-costs' "$tmp/github-fake.yaml" || fail "the fake without --github-fake-graphql-costs names a cost file"
+! grep -qF -- 'github-fake-graphql-costs' "$fake/applied.yaml" || fail "the fake without GraphQL costs applied their ConfigMap or mount"
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
+jq -e '.github_fake.graphql_costs == null' "$run_dir/state.json" >/dev/null ||
+  fail "the fake without GraphQL costs recorded a cost file in state.json"
 { grep -q 'rollout status deployment/github-fake' "$fake/kubectl.log" && grep -q 'scale deployment dispatch --replicas 1' "$fake/kubectl.log"; } ||
   fail "tenfold did not roll out the fake and start the copy's Dispatch on a copy whose list of heads is past 1 MiB"
 pass "tenfold --github-fake rolls out the fake reading the copy's open and merged heads from the copy's database through a DSN its pod composes from the run's address and login Secret, with no ConfigMap of the heads, so a copy whose list of heads is past 1 MiB starts"

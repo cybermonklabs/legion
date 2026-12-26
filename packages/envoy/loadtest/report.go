@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
 const (
@@ -55,22 +57,23 @@ type fleetPeer struct {
 }
 
 type reportRun struct {
-	RunID              string             `json:"run_id"`
-	ServerImageDigest  string             `json:"server_image_digest"`
-	ServerCommit       string             `json:"server_commit"`
-	ServerCommitUnread string             `json:"server_commit_unread,omitempty"`
-	HarnessCommit      string             `json:"harness_commit"`
-	MixSHA256          string             `json:"mix_sha256"`
-	MixMode            string             `json:"mix_mode"`
-	CreateProject      string             `json:"create_project"`
-	CreatesByProject   map[string]int64   `json:"creates_by_project"`
-	MixChanges         []string           `json:"mix_changes"`
-	CopyRecordSHA256   string             `json:"copy_record_sha256"`
-	Multiples          reportMultiples    `json:"multiples"`
-	FamiliesVersion    int                `json:"families_version"`
-	Window             reportWindow       `json:"window"`
-	NamedChanges       []heldChange       `json:"named_changes,omitempty"`
-	Schedule           *mixScheduleRecord `json:"schedule,omitempty"`
+	RunID              string                     `json:"run_id"`
+	ServerImageDigest  string                     `json:"server_image_digest"`
+	ServerCommit       string                     `json:"server_commit"`
+	ServerCommitUnread string                     `json:"server_commit_unread,omitempty"`
+	HarnessCommit      string                     `json:"harness_commit"`
+	MixSHA256          string                     `json:"mix_sha256"`
+	MixMode            string                     `json:"mix_mode"`
+	CreateProject      string                     `json:"create_project"`
+	CreatesByProject   map[string]int64           `json:"creates_by_project"`
+	MixChanges         []string                   `json:"mix_changes"`
+	CopyRecordSHA256   string                     `json:"copy_record_sha256"`
+	Multiples          reportMultiples            `json:"multiples"`
+	FamiliesVersion    int                        `json:"families_version"`
+	Window             reportWindow               `json:"window"`
+	NamedChanges       []heldChange               `json:"named_changes,omitempty"`
+	Schedule           *mixScheduleRecord         `json:"schedule,omitempty"`
+	GraphQLPricing     *githubfake.GraphQLPricing `json:"graphql_pricing,omitempty"`
 }
 
 type reportMultiples struct {
@@ -201,4 +204,32 @@ func renderFleetMarkdown(b *strings.Builder, f *reportFleet) {
 	if len(f.MissingImages) > 0 {
 		fmt.Fprintf(b, "\nBuilds -images did not name (empty digest): %s.\n", strings.Join(f.MissingImages, ", "))
 	}
+}
+
+func renderGraphQLPricingMarkdown(b *strings.Builder, p *githubfake.GraphQLPricing) {
+	if p == nil {
+		return
+	}
+	fmt.Fprint(b, "\n## GraphQL pricing\n\n")
+	if p.TableSHA256 == "" {
+		fmt.Fprint(b, "Unrecorded: no GraphQL cost table was loaded.\n\n")
+	} else {
+		fmt.Fprintf(b, "Cost table SHA-256 `%s`.\n\n", p.TableSHA256)
+	}
+	fmt.Fprintf(b, "Priced requests in the window, by kind: %s.\n", pricedRequestsText(p.Priced))
+	if len(p.Unpriced) > 0 {
+		fmt.Fprintf(b, "\nUnpriced requests in the window, by fingerprint: %s.\n", pricedRequestsText(p.Unpriced))
+	}
+}
+
+func pricedRequestsText(counts map[string]int) string {
+	if len(counts) == 0 {
+		return "none"
+	}
+	keys := sortedKeys(counts)
+	parts := make([]string, len(keys))
+	for i, key := range keys {
+		parts[i] = fmt.Sprintf("`%s` %d", key, counts[key])
+	}
+	return strings.Join(parts, ", ")
 }

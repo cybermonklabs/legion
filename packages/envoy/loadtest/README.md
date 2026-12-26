@@ -1,28 +1,27 @@
 # Dispatch load test
 
-This harness drives Dispatch and Envoy API traffic, notifications, dashboard streams and document editing on an isolated stack.
-It replays captured writes or a saved production day against prepared data.
-The judge writes named limits and results to *REPORT.md* and *report.json*.
+This harness drives Dispatch and Envoy APIs, notifications, dashboard streams and document editing on an isolated stack.
+It replays captured writes or a saved production day against prepared data; the judge writes *REPORT.md* and *report.json*.
 
 Choose the workflow that answers your question:
 
 | Workflow | Use it to |
 | --- | --- |
-| [Local stack](#local-stack) | Compare builds or isolate a failure mechanism on one Linux machine. |
-| [Polls run](#polls-run) | Hold Dispatch's question map and answers poll to their latency limits at a base and a head commit. |
-| [Open documents](#open-documents) | Hold a multiple of production's peak of open documents open and judge Dispatch's memory under it. |
-| [Replay](#replay) | Rerun captured project writes against a restored seed, with optional simulated reads. |
-| [Cluster copy](#cluster-copy) | Run a load series, soak, or replay on a Kubernetes copy with separate resource limits. |
-| [VM deployment](#vm-deployment) | Run the spec-loop workload against dedicated virtual machines and their database. |
-| [Ten-times run](#ten-times-run) | Replay a saved production mix at ten times its rate on a multiplied copy of production and judge it against the run's limits. |
-| [Results check](#the-github-fake-and-the-results-check) | Judge the results reads and their GitHub calls against the GitHub fake, on one machine or at ten times. |
+| [Local stack](#local-stack) | Compare builds or isolate failures on one Linux machine. |
+| [Polls run](#polls-run) | Judge question-map and answers-poll latency at base/head commits. |
+| [Open documents](#open-documents) | Hold a multiple of peak open documents and judge memory. |
+| [Replay](#replay) | Replay captured writes on a restored seed, with optional simulated reads. |
+| [Cluster copy](#cluster-copy) | Run a series, soak or replay on an isolated Kubernetes copy. |
+| [VM deployment](#vm-deployment) | Drive the spec-loop on dedicated VMs and their database. |
+| [Ten-times run](#ten-times-run) | Replay a saved mix at ten times on multiplied data and judge its limits. |
+| [Results check](#the-github-fake-and-the-results-check) | Judge results reads and GitHub calls locally or at ten times. |
 
-For past results, see the dated readings in Dispatch: the [historical load-test readings](dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md), the [CPU-quota and busy-box readings](dispatch://INFRA-592/artifact/loadtest-readings-cpu-quota-and-busy-box-md), and the [readings of closed issues](dispatch://INFRA-7294/artifact/loadtest-readings-of-closed-issues-md).
-For flags, defaults, environment variables, output files and their fields, see [Command help](#command-help): every command documents itself.
+Past results: [historical readings](dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md), [CPU-quota and busy-box readings](dispatch://INFRA-592/artifact/loadtest-readings-cpu-quota-and-busy-box-md), [closed-issue readings](dispatch://INFRA-7294/artifact/loadtest-readings-of-closed-issues-md).
+[Command help](#command-help) gives each command's flags, defaults, environment variables and output fields.
 
 ## Requirements
 
-- Use Linux and a quiet machine for local runs. The samplers read Linux process and cgroup data.
+- Use quiet Linux for local runs: samplers read Linux process and cgroup data.
 
 - Install the Go toolchain, `jq`, `curl`, `flock` and GNU `find` 4.9 or later. `stack.sh setup` builds the binaries and `nats-server`.
 
@@ -30,14 +29,14 @@ For flags, defaults, environment variables, output files and their fields, see [
 
 - Install `taskset` to pin the server or generator to a CPU list (the runtime must enforce the mask), and `git` to build a commit other than the checkout.
 
-- Allow disk space under `LOADTEST_ROOT` for binaries, Postgres data and templates, and the reports, logs and profiles for every step you keep.
-  The root defaults to a directory named `dispatch-loadtest` under `TMPDIR` (or the system temporary directory).
-  Start PostgreSQL 18 on a fresh root: the stack refuses a root whose data another major wrote (`stack.sh --help`).
+- Allow disk under `LOADTEST_ROOT` for binaries, Postgres data/templates and retained reports, logs and profiles.
+  Its default is `dispatch-loadtest` under `TMPDIR` (or the system temporary directory).
+  Use fresh PostgreSQL 18 data: another major's data is refused (`stack.sh --help`).
 
 - Use one run at a time per `LOADTEST_ROOT`, the same root for every command of one local comparison, and stop the local stack when done.
 
-Run the examples from the repository root. Set the variables in the remote examples to values for the **isolated test deployment**, not production. Pass credentials through the file-based inputs command help gives, never on the command line.
-Pass absolute paths to commands run through the stack wrapper: it starts the generator in `LOADTEST_ROOT`, not in your current directory.
+Run examples from the repo root against **isolated test deployments**, never production. Give credentials through help's file inputs, never command arguments.
+Use absolute paths through the stack wrapper: the generator starts in `LOADTEST_ROOT`.
 
 ## Local stack
 
@@ -50,17 +49,16 @@ packages/envoy/loadtest/stack.sh status
 packages/envoy/loadtest/stack.sh stop
 ```
 
-The step script builds the binaries and starts and, if needed, seeds the stack; each step restores the database template, starts NATS with a fresh store and restarts the listener and Dispatch before sending load.
-The stack runs a build's `envoy-dispatch migrate` first, then waits for `/readyz`; an older build migrates at boot (`stack.sh --help`).
-For the standard grid, run the series instead: it builds once, resets between steps and writes one report across them.
+The step script builds, starts and, if needed, seeds the stack; each step restores its database template, resets NATS and restarts listener and Dispatch.
+It runs `envoy-dispatch migrate` before `/readyz` where supported; older builds migrate at boot (`stack.sh --help`).
+The series builds once, resets between steps and writes one report:
 
 ```bash
 packages/envoy/loadtest/run-series.sh
 packages/envoy/loadtest/stack.sh stop
 ```
 
-For a before-and-after comparison, keep generator, seed, input mix and resource limits fixed.
-Build and seed from this checkout. For the first step only, set `LOADTEST_DISPATCH_SRC` to the baseline checkout.
+For comparisons, fix generator, seed, mix and limits. Build and seed from this checkout; use `LOADTEST_DISPATCH_SRC` for the baseline:
 
 ```bash
 packages/envoy/loadtest/stack.sh setup
@@ -72,17 +70,16 @@ packages/envoy/loadtest/run-step.sh after --events 4 --sessions 400 --requests 6
 packages/envoy/loadtest/stack.sh stop
 ```
 
-Use a seed both builds can open: a build missing the seed's migrations is refused, and a newer one can start migrations or backfills on each restored copy, which affects the comparison.
-Interleave five or more runs of each build on the same machine in one session. Compare the two medians, not one run of each build.
+Both builds must open the seed. Missing migrations refuse it; newer builds can migrate or backfill each restored copy.
+Interleave at least five runs per build on one quiet machine and compare medians.
 
 `run-step.sh --help` gives the schedule, restart and `--before-window` options; `restart-step.sh --help` restarts the listener.
 
 ### Read a step
 
-Start with the step's *TABLES.md*, by default in `LOADTEST_ROOT`'s runs directory under the step's name, then use the raw summaries, logs and profiles to explain what changed.
-If a step never opened its measurement window, look for the adjacent file ending in *.not-run.json*.
-A step marked *set aside* cannot count as a pass or a failure: the generator did not keep or record its schedule.
-An unmeasured table cell is not a measured zero.
+Start with the step's *TABLES.md* in `LOADTEST_ROOT`'s runs directory; use summaries, logs and profiles to explain changes.
+A step without a measurement window has an adjacent *.not-run.json*. A *set aside* step kept or recorded no valid schedule and proves neither pass nor fail.
+Unmeasured is not zero.
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen tables -h
@@ -132,11 +129,9 @@ Each command's `-h` gives its rules, files and fields.
 
 ## Replay
 
-Use the [replay manifest](replay-2026-10-26.json) with its matching bundle and seed dump.
-The manifest lists part names and digests, not the issue that stores them: search Dispatch for a bundle part's name without its archive suffix, then set `LOADTEST_REPLAY_ISSUE` to that issue's key, and `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` to download its artifacts.
-Replay sends writes only to the local stack.
-
-Run a single replay step, not a local series:
+Use the [replay manifest](replay-2026-10-26.json), matching bundle and seed dump.
+Search Dispatch for a manifest part's name without its archive suffix. Set `LOADTEST_REPLAY_ISSUE` to its issue, and `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` for downloads.
+Replay sends writes only to the local stack. Run one replay step, not a series:
 
 ```bash
 export LOADTEST_REPLAY_ISSUE DISPATCH_URL DISPATCH_TOKEN_FILE
@@ -162,11 +157,10 @@ For replay in Kubernetes, prepare the same inputs with the cluster script after 
 
 ## Cluster copy
 
-Use a dedicated namespace where you may create, inspect and delete the copy's workloads, Jobs, Services, Secrets and volumes.
-Check that the namespace quota fits the totals in `cluster/cluster.sh --help` and that the storage class can provision the volumes.
-From the worker, provide `kubectl`, `gh`, and read access to the deployment repository. The script's help lists the remaining tools and prebuilt-binary options.
-Supply a Dispatch commit that has an image (`cluster.sh --help`), and use the deployment's Postgres major version.
-If the commit lacks the stored-order checker, provide its source commit as described in help.
+Use a dedicated namespace with permission to manage the copy's workloads, Jobs, Services, Secrets and volumes.
+Check quota and storage against `cluster/cluster.sh --help`.
+The worker needs `kubectl`, `gh` and read access to the deployment repo; help lists other tools and prebuilt binaries.
+Use a Dispatch commit with an image and production's Postgres major. Supply a stored-order checker commit if that build lacks one.
 
 Run the quick profile first:
 
@@ -348,6 +342,20 @@ Its test derives requests from server code. Unknown paths and queries answer 501
 It counts requests by endpoint/token and installation budgets between window snapshots.
 `cluster.sh up --github-fake sample|0 --github-fake-image <ref>` gives the copy a throwaway App, one installation per repository owner and production-shaped rate-limit headers.
 The copy runs production's merge window with `stub-merge-window` answering conflicts; its listener uses production's GitHub route, `ENVOY_CI_VERIFY=on` and a throwaway webhook secret in state.json.
+
+Add `-graphql-costs FILE` to `loadgen github-fake`, or `--github-fake-graphql-costs FILE` to `cluster.sh up`/`tenfold`, including through `run-job`.
+The JSON array entries hold `kind`, `query_sha256`, optional `variables` (an object), integer `cost` ≥ 1 and measurement `source`.
+`query_sha256` is lowercase SHA-256 of the exact request body's `query` string: no query normalization or wildcard prices.
+The first fingerprint and named-variable match wins; unnamed variables do not restrict it, and explicit null is not absent.
+Unreadable/malformed tables, missing required fields, invalid costs/fingerprints and exact duplicate entries refuse startup.
+The price sets `rateLimit.cost`, rate-limit headers and GraphQL budget points; request/App counts stay requests, REST stays 1 and 304 stays free.
+Unmatched queries answer at 1 but are unpriced, not measured.
+*github-fake.json* records `graphql_pricing.table_sha256` over unchanged file bytes, `priced` request counts by kind and `unpriced` counts by fingerprint.
+Reports retain window deltas. Missing/changed tables or unpriced window requests leave GraphQL budgets unmeasured, naming fingerprints/counts; REST/App judgments stay unchanged.
+Without a file the hash is empty; `[]` has a hash but prices nothing.
+Cluster inputs must be readable, nonempty regular files ≤ 1 MiB; `run-job` also caps all carried inputs together at 1 MiB.
+The wrapper preserves bytes in a read-only ConfigMap, mounts `/etc/github-fake/graphql-costs.json` and records `github_fake.graphql_costs.sha256` in *state.json*.
+An exact match does not qualify unmeasured populated subtrees or broader query shapes.
 
 `loadgen pr-heads` replicates source heads at the fake's SHAs; *seeded-heads.json* lists heads and checks.
 Replicas remap typed commit keys and matching cached head identities, preserve parser versions and NULL debt, and replace reusable input digests with `''`.

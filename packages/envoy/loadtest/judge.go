@@ -561,6 +561,7 @@ func renderReportMarkdown(r report) string {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", m.ID, m.State, value, limit, basis, strings.ReplaceAll(m.Reason, "|", "\\|"))
 	}
+	renderGraphQLPricingMarkdown(&b, r.Run.GraphQLPricing)
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
 	renderArtifactsMarkdown(&b, r.Measures)

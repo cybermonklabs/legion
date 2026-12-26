@@ -680,6 +680,8 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 		To: withInstallation(withInstallation(withInstallation(withInstallation(withInstallation(budgetCounts(1000+7500, 100+6251, 12001, 6250, 70, 0),
 			"inst-3", 5999, 10001), "inst-4", 12000, 4999), "inst-5", 6000, 10000), "inst-6", 6001, 5001), "inst-7", 7501, 5000),
 	}}
+	in.GitHubFake.From = withSyntheticGraphQLPricing(t, in.GitHubFake.From, `{"table_sha256":"`+syntheticPricingHash+`","priced":{"synthetic.query":11},"unpriced":{}}`)
+	in.GitHubFake.To = withSyntheticGraphQLPricing(t, in.GitHubFake.To, `{"table_sha256":"`+syntheticPricingHash+`","priced":{"synthetic.query":12},"unpriced":{}}`)
 	ms := runJudgeMeasures(in)
 	for _, c := range []struct {
 		id    string
@@ -766,6 +768,144 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 	unread.GitHubFake = &githubFakeWindow{Error: "GET http://github-fake:9022/_githubfake/counts: connection refused"}
 	if m := measureByID(t, runJudgeMeasures(unread), "github.fake.unhandled"); m.State != measureUnmeasured || !m.Gated || m.Reason == "" {
 		t.Errorf("counts the run could not read: %+v, want gated unmeasured with the reason", m)
+	}
+}
+
+const syntheticPricingHash = "1111111111111111111111111111111111111111111111111111111111111111"
+
+func withSyntheticGraphQLPricing(t *testing.T, counts *githubfake.Counts, raw string) *githubfake.Counts {
+	t.Helper()
+	if raw == "" {
+		return counts
+	}
+	b, err := json.Marshal(struct {
+		*githubfake.Counts
+		Pricing json.RawMessage `json:"graphql_pricing"`
+	}{counts, json.RawMessage(raw)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, counts); err != nil {
+		t.Fatal(err)
+	}
+	return counts
+}
+
+func TestGraphQLBudgetRequiresWindowPricing(t *testing.T) {
+	t.Parallel()
+	const priced = `{"table_sha256":"` + syntheticPricingHash + `","priced":{"synthetic.query":11},"unpriced":{}}`
+	const first = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const last = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+	const old = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	for _, tc := range []struct {
+		name            string
+		from, to        string
+		backwardsBudget bool
+		want            []string
+	}{
+		{name: "old snapshots", want: []string{"pricing metadata", "start", "end"}},
+		{name: "missing start metadata", to: priced, want: []string{"pricing metadata", "start"}},
+		{name: "missing end metadata", from: priced, want: []string{"pricing metadata", "end"}},
+		{name: "no table", from: `{"table_sha256":""}`, to: `{"table_sha256":""}`, want: []string{"table hash", "start", "end"}},
+		{name: "missing start hash", from: `{"table_sha256":""}`, to: priced, want: []string{"table hash", "start"}},
+		{name: "missing end hash", from: priced, to: `{"table_sha256":""}`, want: []string{"table hash", "end"}},
+		{name: "changed table", from: priced, to: `{"table_sha256":"2222222222222222222222222222222222222222222222222222222222222222"}`, want: []string{"table hash", "changed", syntheticPricingHash, strings.Repeat("2", 64)}},
+		{name: "unpriced in window",
+			from: `{"table_sha256":"` + syntheticPricingHash + `","unpriced":{"` + last + `":3,"` + first + `":7,"` + old + `":9}}`,
+			to:   `{"table_sha256":"` + syntheticPricingHash + `","unpriced":{"` + last + `":4,"` + first + `":9,"` + old + `":9}}`,
+			want: []string{"unpriced", first + ": 2", last + ": 1"}},
+		{name: "priced count decreased", from: priced,
+			to:   `{"table_sha256":"` + syntheticPricingHash + `","priced":{"synthetic.query":10}}`,
+			want: []string{"priced", "decreased", "synthetic.query"}},
+		{name: "priced kind disappeared", from: priced,
+			to:   `{"table_sha256":"` + syntheticPricingHash + `","priced":{}}`,
+			want: []string{"priced", "decreased", "synthetic.query"}},
+		{name: "unpriced fingerprint disappeared",
+			from: `{"table_sha256":"` + syntheticPricingHash + `","unpriced":{"` + first + `":2}}`,
+			to:   `{"table_sha256":"` + syntheticPricingHash + `","unpriced":{}}`,
+			want: []string{"unpriced", "decreased", first}},
+		{name: "charged points decreased", from: priced, to: priced, backwardsBudget: true, want: []string{"charged", "decreased", "inst-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &githubFakeWindow{
+				From: withSyntheticGraphQLPricing(t, budgetCounts(1000, 100, 0, 0, 10, 0), tc.from),
+				To:   withSyntheticGraphQLPricing(t, budgetCounts(8500, 6350, 12001, 10000, 70, 1), tc.to),
+			}
+			if tc.backwardsBudget {
+				installation := fake.To.Installations["inst-1"]
+				installation.GraphQL.Charged = 99
+				fake.To.Installations["inst-1"] = installation
+			}
+			for _, span := range []time.Duration{time.Hour, 30 * time.Minute} {
+				ms := githubBudgetMeasures(fake, reportWindow{From: winStart, To: winStart.Add(span)})
+				for _, installation := range []string{"inst-1", "inst-2"} {
+					for _, line := range []struct {
+						name  string
+						limit float64
+						gated bool
+					}{{"calls_per_hour", 6250, true}, {"busiest_hour", 10000, span == time.Hour}, {"f349", 5000, false}} {
+						m := measureByID(t, ms, "github."+installation+".graphql."+line.name)
+						if m.State != measureUnmeasured || m.Value != nil || m.Limit == nil || *m.Limit != line.limit || m.Gated != line.gated || m.Comparison != compareAtMost || m.Unit != unitCallsPerHour {
+							t.Errorf("%s over %s = %+v, want unmeasured with its existing limit and gate", m.ID, span, m)
+						}
+						for _, want := range tc.want {
+							if !strings.Contains(m.Reason, want) {
+								t.Errorf("%s reason %q lacks %q", m.ID, m.Reason, want)
+							}
+						}
+						if tc.name == "unpriced in window" && (strings.Index(m.Reason, first) >= strings.Index(m.Reason, last) || strings.Contains(m.Reason, old)) {
+							t.Errorf("%s reason %q does not list only window fingerprints in sorted order", m.ID, m.Reason)
+						}
+					}
+				}
+				for _, installation := range []string{"inst-1", "inst-2"} {
+					charged := 7500
+					if installation == "inst-2" {
+						charged = 12001
+					}
+					value := float64(charged) * float64(time.Hour) / float64(span)
+					for _, line := range []struct {
+						name  string
+						limit float64
+						gated bool
+					}{{"calls_per_hour", 7500, true}, {"busiest_hour", 12000, span == time.Hour}, {"f349", 6000, false}} {
+						m := measureByID(t, ms, "github."+installation+".core."+line.name)
+						wantState := measurePass
+						if value > line.limit {
+							wantState = measureFail
+						}
+						if m.State != wantState || m.Value == nil || *m.Value != value || m.Limit == nil || *m.Limit != line.limit || m.Gated != line.gated {
+							t.Errorf("pricing changed REST line %s: %+v", m.ID, m)
+						}
+					}
+				}
+				app := measureByID(t, ms, measureGitHubApp)
+				if app.State != measurePass || app.Value == nil || *app.Value != 60*float64(time.Hour)/float64(span) || app.Gated || app.Limit != nil {
+					t.Errorf("pricing changed App reporting: %+v", app)
+				}
+				if m := measureByID(t, ms, measureFakeUnhandled); m.State != measureFail || m.Value == nil || *m.Value != 1 || !m.Gated {
+					t.Errorf("pricing changed unhandled requests: %+v", m)
+				}
+			}
+		})
+	}
+}
+
+func TestGraphQLBudgetIgnoresUnpricedRequestsBeforeWindow(t *testing.T) {
+	t.Parallel()
+	const raw = `{"table_sha256":"` + syntheticPricingHash + `","unpriced":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":7}}`
+	fake := &githubFakeWindow{
+		From: withSyntheticGraphQLPricing(t, budgetCounts(0, 100, 0, 200, 0, 0), raw),
+		To:   withSyntheticGraphQLPricing(t, budgetCounts(0, 5100, 0, 5200, 0, 0), raw),
+	}
+	ms := githubBudgetMeasures(fake, reportWindow{From: winStart, To: winStart.Add(time.Hour)})
+	for _, installation := range []string{"inst-1", "inst-2"} {
+		for _, line := range []string{"calls_per_hour", "busiest_hour", "f349"} {
+			m := measureByID(t, ms, "github."+installation+".graphql."+line)
+			if m.State != measurePass || m.Value == nil || *m.Value != 5000 {
+				t.Errorf("%s = %+v, want a pass at 5,000 points with no unpriced request in the window", m.ID, m)
+			}
+		}
 	}
 }
 

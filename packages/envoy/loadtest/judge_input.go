@@ -225,6 +225,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	j.DeployLock = &deployLockReading{Samples: u.Samples, Errors: u.Errors, LongestS: u.DeployLockLongestWaitS, IntervalS: u.IntervalS}
 	if found {
 		j.GitHubFake = &githubFake
+		j.Run.GraphQLPricing, _ = graphQLPricingWindow(githubFake.From, githubFake.To)
 	}
 	if mergesFound {
 		j.Merges = &merges

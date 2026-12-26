@@ -158,6 +158,13 @@
 #       stub-merge-window (Deployment and Service stub-merge-window) in place of its worker, and
 #       the copy's listener runs production's GitHub route with ENVOY_CI_VERIFY=on and a throwaway
 #       webhook secret.
+#   cluster.sh up ... --github-fake sample|0 --github-fake-graphql-costs FILE
+#       Carries FILE unchanged in ConfigMap github-fake-graphql-costs, mounted read-only at
+#       /etc/github-fake/graphql-costs.json, and starts the fake with -graphql-costs at that path.
+#       FILE must be a readable, nonempty regular file of at most 1 MiB (1048576 bytes), the
+#       ConfigMap data limit. The fake validates the JSON table at startup (loadgen github-fake -h).
+#       state.json records its sha256 as github_fake.graphql_costs.sha256. tenfold takes this up
+#       flag too; without it, the fake starts with no cost table and GraphQL budgets are unmeasured.
 #   cluster.sh up ... --bus-allow-batched
 #       The copy's ENVOY_NOTIFICATIONS takes JetStream fast batch publishes: each time the listener
 #       has made the stream (up, and each reset of NATS after it), before Dispatch starts, up sets
@@ -656,7 +663,7 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --bus-allow-batched, --merge-window-sample,
+#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --merge-window-sample,
 #                  --merge-window-no-record and --mix> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
@@ -759,7 +766,7 @@
 #       (dispatch://INFRA-7159): a v1 List of one batch/v1 Job and, when the args name a local
 #       --mix, --schedule or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
-#       --file-store-sample),
+#       --file-store-sample), --github-fake-graphql-costs,
 #       --webhook-rates or --background-base, one ConfigMap holding them, mounted read-only; files
 #       over 1 MiB, alone or together, are refused, since Kubernetes holds one ConfigMap's data to
 #       1 MiB. Carrying a sample needs loadgen sample-filter on PATH or the prebuilt
@@ -1774,22 +1781,23 @@ OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS "
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|graphqlcosts|nographqlcosts)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
 
 render_manifest() {
-  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" values v
+  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" graphql_costs="" values v
   shift
   if [ -f "${STATE:-}" ]; then
     values=$(jq -r '(.database // "incluster"), (if .github_fake then .github_fake.latency else "" end),
-      (if .stub_embed then .stub_embed | tojson else "" end)' "$STATE") ||
+      (if .stub_embed then .stub_embed | tojson else "" end),
+      (.github_fake.graphql_costs.sha256 // "")' "$STATE") ||
       die "render: reading the run's database, GitHub fake and stub embedder from state.json failed"
     mapfile -t v <<<"$values"
-    mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-}
+    mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @graphqlcosts/# @nographqlcosts marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
@@ -1797,7 +1805,12 @@ render_manifest() {
   fi
   [ -n "$fake_latency" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|end\)$/d'$'\n'
+  if [ -n "$graphql_costs" ]; then
+    script+='/^[[:space:]]*# @nographqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
+  else
+    script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
+  fi
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|graphqlcosts\|nographqlcosts\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     kind=${PLACEHOLDER_KIND[$key]:-}
@@ -5642,7 +5655,7 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched"
 REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
@@ -5959,6 +5972,12 @@ up_run() {
       --rawfile ck <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0) --rawfile w <(random_hex 32)
     [ "$(state '.secrets.github_app_pem_b64 | length')" -gt 100 ] && [ "$(state '.secrets.cancel_app_pem_b64 | length')" -gt 100 ] ||
       die "up: openssl genpkey made no App key for the GitHub fake"
+    if [ -n "$GITHUB_FAKE_GRAPHQL_COSTS" ]; then
+      install -m 600 -- "$GITHUB_FAKE_GRAPHQL_COSTS" "$RUN_DIR/tmp/github-fake-graphql-costs.json" ||
+        die "up: copying --github-fake-graphql-costs into $RUN_DIR/tmp failed"
+      # shellcheck disable=SC2016
+      state_set '.github_fake.graphql_costs = {sha256: $s}' --arg s "$(sha256_of "$RUN_DIR/tmp/github-fake-graphql-costs.json")"
+    fi
   fi
   if [ -n "$legion_answer" ]; then
     # shellcheck disable=SC2016 # $a and $t are jq's variables
@@ -7419,7 +7438,7 @@ cmd_run_job() {
   fi
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
-      --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --webhook-rates | --background-base | --ci-backfill-check)
+      --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
@@ -7496,13 +7515,21 @@ cmd_run_job() {
       else . end') || die "run-job: could not render the Job"
   local items_json
   if ((has_files)); then
-    local cm_data='{}' idx cm
+    local cm_data='{}' cm_binary='{}' idx cm
     for idx in "${!found_flags[@]}"; do
-      cm_data=$(jq --arg k "${found_flags[idx]}" --rawfile v "${found_files[idx]}" '. + {($k): $v}' <<<"$cm_data") ||
-        die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"
+      if [ "${found_flags[idx]}" = github-fake-graphql-costs ]; then
+        cm_binary=$(base64 -w0 <"${found_files[idx]}" |
+          jq -Rs --arg k "${found_flags[idx]}" '{($k): .}') ||
+          die "run-job: could not encode GraphQL costs for the Job's ConfigMap"
+      else
+        cm_data=$(jq --arg k "${found_flags[idx]}" --rawfile v "${found_files[idx]}" '. + {($k): $v}' <<<"$cm_data") ||
+          die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"
+      fi
     done
     cm=$(jq --arg name "$cmname" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" \
-      '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}, data: .}' <<<"$cm_data") ||
+      --slurpfile binary <(printf '%s' "$cm_binary") \
+      '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}, data: .}
+        | if $binary[0] == {} then . else .binaryData = $binary[0] end' <<<"$cm_data") ||
       die "run-job: could not render the Job's ConfigMap"
     items_json=$(jq -c --argjson job "$job" '[., $job]' <<<"$cm")
   else

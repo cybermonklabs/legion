@@ -23,17 +23,28 @@ STUB_FILE_STORE_CERT_TRIES=40
 STUB_FILE_STORE_DIR=/work/stub-file-store
 STAND_IN_SERVED_ROUTE=/loadgen/served
 
-GITHUB_FAKE_LATENCY="" GITHUB_FAKE_IMAGE=""
+GITHUB_FAKE_LATENCY="" GITHUB_FAKE_IMAGE="" GITHUB_FAKE_GRAPHQL_COSTS=""
 github_fake_opts() {
   GITHUB_FAKE_LATENCY=${OPT[github-fake]:-} GITHUB_FAKE_IMAGE=${OPT[github-fake-image]:-}
+  GITHUB_FAKE_GRAPHQL_COSTS=${OPT[github-fake-graphql-costs]:-}
   if [ -z "$GITHUB_FAKE_LATENCY" ]; then
     [ -z "$GITHUB_FAKE_IMAGE" ] ||
       die "up: --github-fake-image is only for a run that names the GitHub fake (--github-fake sample|0)"
+    [ -z "${OPT[github-fake-graphql-costs]+set}" ] ||
+      die "up: --github-fake-graphql-costs is only for a run that names the GitHub fake (--github-fake sample|0)"
     return 0
   fi
   valid latency "$GITHUB_FAKE_LATENCY" || die "up: --github-fake '$GITHUB_FAKE_LATENCY' is not sample or 0: the fake's delay"
   [ -n "$GITHUB_FAKE_IMAGE" ] || die "up: --github-fake-image <ref@sha256> is required with --github-fake: the loadtest image whose loadgen github-fake serves the copy's GitHub"
   valid image "$GITHUB_FAKE_IMAGE" || die "up: --github-fake-image '$GITHUB_FAKE_IMAGE' is not registry/repository@sha256:<digest>"
+  if [ -n "${OPT[github-fake-graphql-costs]+set}" ]; then
+    [ -f "$GITHUB_FAKE_GRAPHQL_COSTS" ] ||
+      die "up: --github-fake-graphql-costs '$GITHUB_FAKE_GRAPHQL_COSTS' is not a regular file: the fake's GraphQL cost table, one JSON array"
+    [ -r "$GITHUB_FAKE_GRAPHQL_COSTS" ] || die "up: --github-fake-graphql-costs '$GITHUB_FAKE_GRAPHQL_COSTS' cannot be read"
+    [ -s "$GITHUB_FAKE_GRAPHQL_COSTS" ] ||
+      die "up: --github-fake-graphql-costs '$GITHUB_FAKE_GRAPHQL_COSTS' is empty: the fake reads one JSON array of cost entries from it"
+    sample_file_ok up github-fake-graphql-costs
+  fi
   command -v openssl >/dev/null || die "up needs openssl on PATH to make the run's throwaway App key for the GitHub fake"
 }
 
@@ -283,6 +294,15 @@ github_fake_start() {
   valid repos "$repos" || die "github fake: the copy's heads name no repository the fake can serve ('$repos')"
   # shellcheck disable=SC2016 # $r is jq's variable
   state_set '.github_fake.repos = $r' --arg r "$repos"
+  if [ -n "$(state '.github_fake.graphql_costs.sha256 // empty')" ]; then
+    # shellcheck disable=SC2016 # $ns, $l and $r are jq's variables
+    base64 -w0 <"$RUN_DIR/tmp/github-fake-graphql-costs.json" |
+      jq -Rs --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" '{
+        apiVersion: "v1", kind: "ConfigMap",
+        metadata: {name: "github-fake-graphql-costs", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+        binaryData: {"graphql-costs.json": .}}' | kube "${SSA[@]}" >/dev/null ||
+      die "github fake: kubectl could not apply ConfigMap github-fake-graphql-costs"
+  fi
   apply_manifest github-fake.yaml
   kube_for 600 rollout status deployment/github-fake --timeout=540s >/dev/null || die "the GitHub fake (deployment github-fake) was not ready within 9 min"
   note "github fake: serving the copy's $(tr ',' '\n' <<<"$repos" | wc -l | tr -d ' ') repositories at -latency $(state .github_fake.latency)"

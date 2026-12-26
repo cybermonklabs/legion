@@ -97,3 +97,114 @@ func TestFixturePreparationReportsTheRecordedChangedEventCount(t *testing.T) {
 		t.Errorf("an absent preparation record is not unrecorded: %s", absent.String())
 	}
 }
+
+func TestGraphQLPricingWindowIsReported(t *testing.T) {
+	t.Parallel()
+	const fingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, tc := range []struct {
+		name     string
+		unpriced int
+	}{{"fully priced window", 0}, {"unpriced in window", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := judgeInputFixture(t)
+			fake := githubFakeWindow{
+				From: withSyntheticGraphQLPricing(t, budgetCounts(0, 100, 0, 0, 0, 0),
+					`{"table_sha256":"`+syntheticPricingHash+`","priced":{"synthetic.z":4,"synthetic.a":7,"synthetic.before":9},"unpriced":{"`+fingerprint+`":7}}`),
+				To: withSyntheticGraphQLPricing(t, budgetCounts(0, 5100, 0, 0, 0, 0),
+					`{"table_sha256":"`+syntheticPricingHash+`","priced":{"synthetic.z":6,"synthetic.a":10,"synthetic.before":9},"unpriced":{"`+fingerprint+`":`+strconv.Itoa(7+tc.unpriced)+`}}`),
+			}
+			writeJudgeStepJSON(t, step, githubFakeFile, fake)
+			assembled := readAssembledInput(t, step)
+			assertPricing := func(name string, value any) {
+				t.Helper()
+				b, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var run struct {
+					Pricing *struct {
+						TableSHA256 string         `json:"table_sha256"`
+						Priced      map[string]int `json:"priced"`
+						Unpriced    map[string]int `json:"unpriced"`
+					} `json:"graphql_pricing"`
+				}
+				if err := json.Unmarshal(b, &run); err != nil {
+					t.Fatal(err)
+				}
+				if run.Pricing == nil {
+					t.Fatalf("%s JSON has no window pricing record: %s", name, b)
+				}
+				if p := run.Pricing; p.TableSHA256 != syntheticPricingHash || len(p.Priced) != 2 || p.Priced["synthetic.a"] != 3 || p.Priced["synthetic.z"] != 2 || len(p.Unpriced) != tc.unpriced || p.Unpriced[fingerprint] != tc.unpriced {
+					t.Errorf("%s pricing = %+v, want the table hash, priced window counts a:3 and z:2, and %d unpriced", name, p, tc.unpriced)
+				}
+			}
+			assertPricing("assembled judge input", assembled.Run)
+			in, run, err := readJudgeInput(step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep := reportOf(in, run, runJudgeMeasures(in))
+			b, err := json.Marshal(rep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Run json.RawMessage `json:"run"`
+			}
+			if err := json.Unmarshal(b, &wire); err != nil {
+				t.Fatal(err)
+			}
+			assertPricing("report", wire.Run)
+			md := renderReportMarkdown(rep)
+			for _, want := range []string{"GraphQL pricing", syntheticPricingHash, "synthetic.a", "synthetic.z"} {
+				if !strings.Contains(md, want) {
+					t.Errorf("REPORT.md lacks pricing identity %q:\n%s", want, md)
+				}
+			}
+			if strings.Contains(md, "synthetic.before") || strings.Index(md, "synthetic.a") >= strings.Index(md, "synthetic.z") {
+				t.Errorf("REPORT.md does not name only the window's priced kinds in sorted order:\n%s", md)
+			}
+		})
+	}
+}
+
+func TestGraphQLPricingWithoutTableReportsUnpricedWindow(t *testing.T) {
+	t.Parallel()
+	step := judgeInputFixture(t)
+	const fingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	fake := githubFakeWindow{
+		From: withSyntheticGraphQLPricing(t, budgetCounts(0, 100, 0, 0, 0, 0),
+			`{"table_sha256":"","priced":{},"unpriced":{"`+fingerprint+`":7}}`),
+		To: withSyntheticGraphQLPricing(t, budgetCounts(0, 101, 0, 0, 0, 0),
+			`{"table_sha256":"","priced":{},"unpriced":{"`+fingerprint+`":8}}`),
+	}
+	writeJudgeStepJSON(t, step, githubFakeFile, fake)
+	readAssembledInput(t, step)
+	in, run, err := readJudgeInput(step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := reportOf(in, run, runJudgeMeasures(in))
+	b, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Run struct {
+			Pricing *struct {
+				TableSHA256 string         `json:"table_sha256"`
+				Unpriced    map[string]int `json:"unpriced"`
+			} `json:"graphql_pricing"`
+		} `json:"run"`
+	}
+	if err := json.Unmarshal(b, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if p := wire.Run.Pricing; p == nil || p.TableSHA256 != "" || len(p.Unpriced) != 1 || p.Unpriced[fingerprint] != 1 {
+		t.Fatalf("no-table report lost the unpriced window: %s", b)
+	}
+	md := renderReportMarkdown(rep)
+	if !strings.Contains(md, "GraphQL pricing") || !strings.Contains(md, "Unrecorded") || !strings.Contains(md, fingerprint) {
+		t.Errorf("no-table report does not show missing pricing and the unpriced fingerprint:\n%s", md)
+	}
+}
