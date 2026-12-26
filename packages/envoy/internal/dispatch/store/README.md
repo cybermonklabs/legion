@@ -9,7 +9,7 @@ Give each migration's own `.up.sql` a header comment that describes it, as `0129
 This README sits beside the directory because the directory is embedded with `all:`.
 Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
-`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`), and so does the boot with `DISPATCH_MIGRATE_STEP` off, but for the optional index migrations (`deferredIndexVersion`), which it builds once it serves; a database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
+`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`), and so does the boot with `DISPATCH_MIGRATE_STEP` off, but for the optional index migrations (`deferredIndexVersion`); a database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
@@ -170,7 +170,7 @@ The runner takes the exclusive lock for `20261223223505_document_block_position`
 If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
 
-The Dispatch server starts serving before building the optional indexes that `deferredIndexVersion` names.
+A Dispatch process whose roles include `worker` builds the optional indexes that `deferredIndexVersion` names after the server starts serving.
 Until each is valid, the reads it serves use a narrower index or scan their table.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
@@ -244,7 +244,7 @@ Ship the contraction no earlier than the following release, once no running buil
 - To narrow a type, make a nullable column `NOT NULL` or add a check, first release code that writes only values the narrower shape allows.
   Apply the narrowing in a later release.
 
-- An index the release before reads is dropped no earlier than the release after the one that stops reading it, and by the store once the process serves rather than by a migration ([Retired indexes](#retired-indexes)).
+- An index the release before reads is dropped no earlier than the release after the one that stops reading it, and by the store, in a process whose roles include `worker` once it serves, rather than by a migration ([Retired indexes](#retired-indexes)).
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
@@ -480,7 +480,7 @@ Both put their words through `SearchNameWords`, which writes them in lower case 
 A row holds no issue status, no issue `updated_at` and no visibility, so a status change, and a change of who may see an item, write nothing to it.
 A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
 A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction; a message with no issue, which no arm searches, writes none.
-A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222175301_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`) wakes on it, at most once a second.
+A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222175301_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`), which runs in each process whose roles include `worker`, wakes on it, at most once a second.
 The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
 The fill (`Store.FillSearchItems`) writes the rows of the items stored before those triggers, once: it walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
 The migration records the fill done itself on a database that holds no searchable item.
@@ -500,14 +500,14 @@ The text is never put in `artifact_versions.markdown`, which other readers take 
 Migration `20261224024627`'s trigger on `artifact_versions` marks the row `pending` at each new version of a file, from either build of a roll, only where that version is at least the one the row names, and clears its text and its claim and sets `owed_at` to its transaction's time; the same migration marks `pending` the latest version of each file stored before it, owed at the time that version was created (`artifact_versions.created_at`).
 Two writers then write the result, each only `where number = <its version> and state = 'pending'` (`store.WriteFileText`), so a result read from an older version's bytes never lands over a newer version:
 an upload of this build writes it after its version's insert, in that transaction, from the bytes it holds (`api`'s `storeArtifact`);
-and the extractor (`Store.ExtractFileTexts`, which `api.RunFileTextExtractor` runs every second in every process) claims up to `FileTextBatch` owed rows in one short statement, reads each version's bytes as serving the version reads them, from its row and otherwise from the file store by its hash, with no transaction open and no connection held during the read, and writes the result.
+and the extractor (`Store.ExtractFileTexts`, which `api.RunFileTextExtractor` runs every second in every process whose roles include `worker`) claims up to `FileTextBatch` owed rows in one short statement, reads each version's bytes as serving the version reads them, from its row and otherwise from the file store by its hash, with no transaction open and no connection held during the read, and writes the result.
 A batch claims the rows owed latest first (`owed_at desc`, then key order, through the partial index `file_text_pending`), so a version the release before inserts during the first deploy's backfill waits for one batch, not for every file stored before the migration, and the backfill reads those files newest first.
 A claim keeps every other batch off the row for a minute, with `for update skip locked` between two batches at once, so two processes read no file twice within a minute, and a batch takes a row a stopped process left once its claim is a minute old; a row whose bytes could not be read stays `pending` and is claimed again only after its backoff (above).
 
 **An ask's inbound count is kept across requests, and a read answers it only where it is exact.**
 Migration `20261221015400_backlink_counts` creates `backlink_counts`, `backlink_marks`, `backlink_pending` and `backlink_count_epochs`, and `20261221015401` to `20261221015412` put four marking triggers on each of the twelve tables the count reads, one migration per table; its header gives the design.
 A write marks, in its own transaction, each ask whose links its rows name (`backlink_marks`), and leaves a pending row for a change found only through other rows (`backlink_pending`), which the worker turns into marks after the commit.
-Every process runs the worker (`refs.KeptCounts`), which counts each marked ask again under REPEATABLE READ and stores its parts, and the read of an ask (`refs.QueueAskBacklinkCounts`) answers them only where its own snapshot holds no mark of the ask and no pending row that reaches it, which the read expands itself as the worker will, under this build's definition and the storage identity it reads (`store.StorageIdentity`); otherwise it counts live, as before.
+Each process whose roles include `worker` runs the worker (`refs.KeptCounts`, the job `kept backlink counts`), which counts each marked ask again under REPEATABLE READ and stores its parts, and the read of an ask (`refs.QueueAskBacklinkCounts`) answers them only where its own snapshot holds no mark of the ask and no pending row that reaches it, which the read expands itself as the worker will, under this build's definition and the storage identity it reads (`store.StorageIdentity`); otherwise it counts live, as before.
 Every transaction of the worker, each unit and its read of the asks left to fill, begins in one message whose statements after BEGIN set, without taking a snapshot, a 4.5 s `transaction_timeout`, set to 0 first, and a 3.5 s `statement_timeout` (`refs.keptCountBegin`), so no unit holds a migration's concurrent index build, which waits for every older snapshot up to its 5-minute `lock_timeout`, for long.
 A unit those bounds end rolls back and is logged at WARN as a failed unit, and the worker rests 5 s (`refs.keptCountRetry`), or as long as the unit took where that is longer; the pending rows and marks it read stay for a later unit, a batch of asks to fill, taken off the list before its unit began, waits for the next read of that list, and a read of that list that they end is read again only after `refs.keptCountRoll`, 10 minutes.
 From the first unit those bounds end, the worker counts one ask per unit, and a recount that cannot count its one ask within the bounds leaves it marked and goes on with the marked asks after it, so an ask that cannot be counted within the bounds holds back no other ask; it is tried again once per sweep of the marked asks, and its reads count live.
@@ -597,7 +597,7 @@ Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vecto
 
 An index that no statement of a release reads any longer is dropped by a later release, never by a migration.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
-The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and each of its processes drops the index once it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
+The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and each of its processes whose roles include `worker` drops the index once it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
 
 The drop runs in the background once the registry has admitted the process and it serves, so it never holds the boot or readiness.
 It is `DROP INDEX CONCURRENTLY IF EXISTS`, run through the migration runner's concurrent-index path (`pgmigrate.Locking.ExecIndexDrop`) on one connection of the shared pool, under the advisory key `store.IndexRetirementLockKey`, so two processes of a roll never drop one index at once.
@@ -626,7 +626,7 @@ The removal writes these lines:
 
 - `dispatch: retired the indexes this release no longer reads`, with the indexes dropped, once the removal is complete; a process that finds nothing retired standing writes nothing.
 
-Migration `0072` still builds `embeddings_cosine` on a new database, and is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server does once it serves.
+Migration `0072` still builds `embeddings_cosine` on a new database, and is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server process whose roles include `worker` does once it serves.
 
 **`embeddings_cosine` is retired.**
 It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
@@ -645,7 +645,7 @@ The release that drops it deploys in this order:
 
 A rollback onto the release before this one needs nothing: that release neither reads nor builds the graph.
 A rollback onto a build before that release needs the graph back first, since that build's search at a past time walks it and, without it, reads and sorts every comment and document vector:
-first replace every process of this release with the release before it, since a process of this release drops the graph again;
+first replace every process of this release with the release before it, since a process of this release whose roles include `worker` drops the graph again;
 then drop whatever graph of that name stands and build it again concurrently, neither of which holds off a read or a write;
 then start the earlier build only once the catalog reads the graph valid, ready and live (`pg_index`).
 The drop comes first whatever stands: a graph this release has not dropped yet has had no index cleanup since 2026-12-13, so an HNSW walk over it fails, and a drop or build cut short leaves it not valid, which `create index … if not exists` would leave as it is.

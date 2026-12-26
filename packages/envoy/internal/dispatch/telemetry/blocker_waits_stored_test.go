@@ -107,8 +107,10 @@ func storedBlockersStore(t *testing.T, fixture *timelineFixture) (store *telemet
 	}
 	return store, func(old, stored, columns string) string {
 		t.Helper()
-		return store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT (SELECT count() FROM (SELECT %[3]s FROM %[1]s EXCEPT ALL SELECT %[3]s FROM %[2]s)), "+
-			"(SELECT count() FROM (SELECT %[3]s FROM %[2]s EXCEPT ALL SELECT %[3]s FROM %[1]s)), (SELECT count() FROM %[1]s)", old, stored, columns))
+		return store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT sum(greatest(old_rows, stored_rows) - stored_rows), "+
+			"sum(greatest(old_rows, stored_rows) - old_rows), sum(old_rows) FROM ("+
+			"SELECT * EXCEPT (comparison_side), countIf(comparison_side = 1) AS old_rows, countIf(comparison_side = 2) AS stored_rows FROM ("+
+			"SELECT %[3]s, 1 AS comparison_side FROM %[1]s UNION ALL SELECT %[3]s, 2 AS comparison_side FROM %[2]s) GROUP BY ALL)", old, stored, columns))
 	}
 }
 

@@ -7513,7 +7513,14 @@ var keywordFillHolderPattern = regexp.MustCompile(`holder=(\S+)`)
 
 func keywordFillHolder(t *testing.T, p *dispatchProcess, within time.Duration) string {
 	t.Helper()
+	if within <= 0 {
+		t.Fatalf("no time remains for the process to take the keyword fill's hold: %v", within)
+	}
+	deadline := time.Now().Add(within)
 	p.waitForLog(t, within, keywordFillTookLine)
+	if !time.Now().Before(deadline) {
+		t.Fatalf("the process did not take the keyword fill's hold within %v:\n%s", within, p.Output.String())
+	}
 	line := p.logLines(keywordFillTookLine)[0]
 	holder := keywordFillHolderPattern.FindStringSubmatch(line)
 	if holder == nil {
