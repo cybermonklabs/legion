@@ -32,6 +32,8 @@ _AGENTSESSION_PARTS = {
     "fault-starting": [],
 }
 
+_CONTROL_SCRIPT = "agentsession/control-run.sh"
+
 AGENTSESSION_PART_IDS = ["agentsession/" + part for part in _AGENTSESSION_PARTS]
 
 def agentsession_targets(catalog_reads):
@@ -59,6 +61,43 @@ def agentsession_targets(catalog_reads):
                 "source_tree",
             ],
         )
+
+    for patch in native.glob(["agentsession/proof-controls/*.patch"], allow_empty = False):
+        part = patch.split("/")[-1].removesuffix(".patch")
+        with_tools_test(
+            name = "control_agentsession_" + part.replace("-", "_"),
+            size = "small",
+            args = [
+                "--",
+                "bash",
+                _CONTROL_SCRIPT,
+                "proof",
+                part,
+                "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            ],
+            data = catalog_reads + ["matrix-leg.sh", _CONTROL_SCRIPT],
+            deadline = 59,
+            tags = ["block-network"] + _AGENTSESSION_PARTS[part],
+            test = "//bazel/sh:checkout.sh",
+            tools = ["git", "go", "jq", "model_tools", "source_tree"],
+        )
+
+    with_tools_test(
+        name = "control_agentsession_summary_drifts",
+        size = "small",
+        args = ["--", "bash", _CONTROL_SCRIPT, "summary-drifts"],
+        data = [
+            _CONTROL_SCRIPT,
+            "agentsession/agentsession.qnt",
+            "agentsession/faults/summary-drifts.patch",
+            "agentsession/protocol.qnt",
+            "//:bazel_pins",
+        ],
+        deadline = 60,
+        tags = ["block-network"],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["git", "quint", "source_tree"],
+    )
 
     with_tools_test(
         name = "formal_model_agentsession_liveness",

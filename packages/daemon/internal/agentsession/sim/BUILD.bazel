@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_run_test")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags simparts
@@ -10,6 +11,12 @@ QUINT_INPUTS = [
     QUINT_MAIN,
     "//tests/models:agentsession/protocol.qnt",
 ]
+
+# keep
+SIM_TAGS = ["block-network", "x86_64"]
+
+# keep
+QUINT_TRACE_ENV = {"LEGION_TEST_SIM_TRACES": "$(rlocationpath :quint_replay_traces)"}
 
 # keep
 SIM_PARTS = {
@@ -83,10 +90,7 @@ go_test(
     embed = [":sim"],
     gotags = ["simparts"],  # keep
     shared_inner = True,  # keep
-    tags = [
-        "block-network",  # keep
-        "x86_64",  # keep
-    ],
+    tags = SIM_TAGS,  # keep
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
@@ -128,11 +132,41 @@ go_test(
             "-sim-part-count=%d" % count,
         ],
         data = [":quint_replay_traces"] if kind == "quint" else None,
-        env = {"LEGION_TEST_SIM_TRACES": "$(rlocationpath :quint_replay_traces)"} if kind == "quint" else {},
+        env = QUINT_TRACE_ENV if kind == "quint" else {},
         services = ["postgres"],
         shared = True,
     )
     for kind, part, count, test in SIM_PART_TESTS
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_sim_%s_run" % control.replace("-", "_"),
+        library = library,
+        patch = "controls/%s.patch" % control,
+        test = ":sim_%s_%d_test" % (kind, shard),
+        filter = "TestSimulation%s%d/%s" % (kind.capitalize(), shard, witness),
+        test_args = [
+            "-test.run=^TestSimulation%s%d$/^%s$" % (kind.capitalize(), shard, witness.replace(".", "\\.")),
+            "-test.v",
+            "-test.count=1",
+        ],
+        message = message,
+        deadline = 59,
+        env = QUINT_TRACE_ENV if kind == "quint" else {},
+        services = ["postgres"],
+        size = "small",
+        tags = SIM_TAGS,
+    )
+    for control, library, kind, shard, witness, message in [
+        ("ack-before-commit", "//packages/daemon/internal/agentsession/gateway", "quint", 1, "trace_0.itf.json", "answered before the model acknowledged"),
+        ("fence-without-epoch", "//packages/daemon/internal/agentsession/sessionlog", "quint", 1, "trace_0.itf.json", "want ErrFenced"),
+        ("start-without-fenced-write", "//packages/daemon/internal/agentsession/executor", "quint", 5, "trace_101.itf.json", "returned before its tool_started held"),
+        ("act-before-saving", "//packages/daemon/internal/agentsession/driver", "saved", 1, "kill-during-tool", "SavedBeforeActed:"),
+        ("rerun-in-doubt", "//packages/daemon/internal/agentsession/driver", "saved", 1, "lost-record", "NoSecondStart:"),
+        ("result-after-cancel", "//packages/daemon/internal/core/agentsession", "saved", 4, "cancel-running", "CancelEndsTurn:"),
+    ]
 ]
 
 # keep
