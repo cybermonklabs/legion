@@ -41,10 +41,16 @@ const firstVersionToken = "037f74cb-0e19-4a2d-b95f-6fba44b44b4d"
 var awsAccountID = regexp.MustCompile(`^[0-9]{12}$`)
 
 func OpenAWS(ctx context.Context, region, account string) (Store, error) {
+	return openAWS(ctx, region, account, func(ctx context.Context, region string) (aws.Config, error) {
+		return checkedAWSConfig(ctx, region, nil)
+	})
+}
+
+func openAWS(ctx context.Context, region, account string, load func(context.Context, string) (aws.Config, error)) (Store, error) {
 	if account != "" && !awsAccountID.MatchString(account) {
 		return nil, refuse("--expect-account is a 12-digit AWS account id")
 	}
-	cfg, err := checkedAWSConfig(ctx, region)
+	cfg, err := load(ctx, region)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +83,7 @@ func OpenAWS(ctx context.Context, region, account string) (Store, error) {
 	return &awsStore{client: client, region: cfg.Region, account: account}, nil
 }
 
-func checkedAWSConfig(ctx context.Context, region string) (aws.Config, error) {
+func checkedAWSConfig(ctx context.Context, region string, httpClient aws.HTTPClient) (aws.Config, error) {
 	if bus.HoldsSeed(region) {
 		return aws.Config{}, awsConfigSeed("--region")
 	}
@@ -92,10 +98,12 @@ func checkedAWSConfig(ctx context.Context, region string) (aws.Config, error) {
 			return aws.Config{}, awsConfigSeed(file.source)
 		}
 	}
-	cfg, err := loadAWSConfig(ctx, region)
+	cfg, err := loadAWSConfig(ctx, region, httpClient)
 	if err != nil {
-		if source := failedLoadSeed(ctx); source != "" {
-			return aws.Config{}, awsConfigSeed(source)
+		if shared, loadErr := loadDefaultAWSProfile(ctx); loadErr == nil {
+			if where := sharedConfigSeed(shared); where != "" {
+				return aws.Config{}, awsConfigSeed(where)
+			}
 		}
 		var missing config.SharedConfigProfileNotExistError
 		switch {
@@ -113,20 +121,15 @@ func checkedAWSConfig(ctx context.Context, region string) (aws.Config, error) {
 }
 
 func awsEnvironmentSeed() string {
-	var names []string
+	var first string
 	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(name, "AWS_") || name == "_X_AMZN_TRACE_ID" {
-			names = append(names, name)
+		name, value, _ := strings.Cut(entry, "=")
+		if (strings.HasPrefix(name, "AWS_") || name == "_X_AMZN_TRACE_ID") &&
+			(first == "" || name < first) && bus.HoldsSeed(value) {
+			first = name
 		}
 	}
-	slices.Sort(names)
-	for _, name := range slices.Compact(names) {
-		if bus.HoldsSeed(os.Getenv(name)) {
-			return name
-		}
-	}
-	return ""
+	return first
 }
 
 func configSeed(cfg aws.Config) string {
@@ -143,16 +146,16 @@ func configSeed(cfg aws.Config) string {
 	return ""
 }
 
-func failedLoadSeed(ctx context.Context) string {
+func loadDefaultAWSProfile(ctx context.Context) (config.SharedConfig, error) {
 	env, err := config.NewEnvConfig()
 	if err != nil {
-		return ""
+		return config.SharedConfig{}, err
 	}
 	profile := env.SharedConfigProfile
 	if profile == "" {
 		profile = config.DefaultSharedConfigProfile
 	}
-	shared, err := config.LoadSharedConfigProfile(ctx, profile, func(o *config.LoadSharedConfigOptions) {
+	return config.LoadSharedConfigProfile(ctx, profile, func(o *config.LoadSharedConfigOptions) {
 		if env.SharedConfigFile != "" {
 			o.ConfigFiles = []string{env.SharedConfigFile}
 		}
@@ -161,10 +164,6 @@ func failedLoadSeed(ctx context.Context) string {
 		}
 		o.Logger = logging.Nop{}
 	})
-	if err != nil {
-		return ""
-	}
-	return sharedConfigSeed(shared)
 }
 
 func sharedConfigSeed(shared config.SharedConfig) string {
@@ -325,10 +324,11 @@ func endpointSeed(ctx context.Context, secrets secretsmanager.Options, identity 
 	return ""
 }
 
-func loadAWSConfig(ctx context.Context, region string) (aws.Config, error) {
+func loadAWSConfig(ctx context.Context, region string, httpClient aws.HTTPClient) (aws.Config, error) {
 	options := []func(*config.LoadOptions) error{
 		config.WithLogger(logging.Nop{}),
 		config.WithClientLogMode(0),
+		config.WithHTTPClient(httpClient),
 	}
 	if region != "" {
 		options = append(options, config.WithRegion(region))
