@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -165,6 +166,61 @@ type causeRig struct {
 	hooks *causeHooks
 }
 
+type causeRouteClock struct {
+	*heldBounds
+}
+
+type causeDeadlineObservationKey struct{}
+
+type causeDeadlineObservation struct {
+	mu          sync.Mutex
+	request     context.Context
+	initial     time.Time
+	initialSeen bool
+	confirms    []time.Time
+}
+
+func (c *causeRouteClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	if observation, ok := ctx.Value(causeDeadlineObservationKey{}).(*causeDeadlineObservation); ok {
+		observation.mu.Lock()
+		switch {
+		case ctx == observation.request:
+			if !observation.initialSeen {
+				observation.initial = at
+				observation.initialSeen = true
+			}
+		case ctx.Done() == nil && bus.LockHeld(ctx):
+			observation.confirms = append(observation.confirms, at)
+		}
+		observation.mu.Unlock()
+	}
+	return c.heldBounds.WithDeadline(ctx, at)
+}
+
+func (o *causeDeadlineObservation) require(t *testing.T, sessionID, what string, want causeWant, ends time.Time, budget time.Duration) {
+	t.Helper()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.initialSeen {
+		if want.path == causeFull || want.path == causeUnchanged {
+			t.Errorf("%s recorded no initial registration deadline (session %s)", what, sessionID)
+		}
+	} else if !o.initial.Equal(ends) {
+		t.Errorf("%s armed its initial registration deadline at %s, want the registration's end at %s: the route clock's moment plus the %s registration budget (session %s)",
+			what, o.initial.Format(time.RFC3339Nano), ends.Format(time.RFC3339Nano), budget, sessionID)
+	}
+	if want.path == causeFull && want.status == http.StatusOK && len(o.confirms) != 1 {
+		t.Errorf("%s recorded %d consumer confirm deadlines, want exactly one for a full-path consumer registration (session %s)",
+			what, len(o.confirms), sessionID)
+	}
+	for _, asked := range o.confirms {
+		if !asked.Equal(ends) {
+			t.Errorf("%s armed its consumer confirm's deadline at %s, want the registration's end at %s: the route clock's moment plus the %s registration budget (session %s)",
+				what, asked.Format(time.RFC3339Nano), ends.Format(time.RFC3339Nano), budget, sessionID)
+		}
+	}
+}
+
 func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *causeRig {
 	t.Helper()
 	clientURL := url
@@ -186,7 +242,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
 	consumers.deps.consumers.checkCounters = counters
-	consumers.deps.clock = heldBoundsToTheGiveUp(t)
+	consumers.deps.clock = &causeRouteClock{heldBounds: &heldBounds{Fake: heldToTheGiveUpOn(t, clocktest.New(time.Now()))}}
 	if cfg.grantNow != nil {
 		consumers.deps.consumers.now = cfg.grantNow
 	}
@@ -214,9 +270,16 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 }
 
 func (r *causeRig) send(method, path, body string, caller *ciphertoken.Caller) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	return r.sendWithContext(context.Background(), method, path, body, caller)
+}
+
+func (r *causeRig) sendWithContext(ctx context.Context, method, path, body string, caller *ciphertoken.Caller) *httptest.ResponseRecorder {
+	request := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 	if caller != nil {
 		request = request.WithContext(withBrokerCaller(request.Context(), *caller))
+	}
+	if observation, ok := request.Context().Value(causeDeadlineObservationKey{}).(*causeDeadlineObservation); ok {
+		observation.request = request.Context()
 	}
 	recorder := httptest.NewRecorder()
 	r.mux.ServeHTTP(recorder, request)
@@ -287,7 +350,17 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 	encoded := s.encoded(t, body)
 	rig := c.a
 	answer, from := registerOnWire(t, c.wire, rig.sessionConsumerRig, rig.met, s, what, want, func() *httptest.ResponseRecorder {
-		return rig.send(http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
+		route, recorded := rig.deps.clock.(*causeRouteClock)
+		if !recorded {
+			return rig.send(http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
+		}
+		observation := &causeDeadlineObservation{}
+		ctx := context.WithValue(context.Background(), causeDeadlineObservationKey{}, observation)
+		budget := rig.deps.registrationBudgetOr()
+		ends := route.Now().Add(budget)
+		recorder := rig.sendWithContext(ctx, http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
+		observation.require(t, s.id, what, want, ends, budget)
+		return recorder
 	})
 	c.lastFrom = from
 	return answer

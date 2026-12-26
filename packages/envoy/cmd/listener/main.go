@@ -54,6 +54,7 @@ type listenerDeps struct {
 	legionAgents                 *legionAgentRegistry
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
+	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
@@ -472,6 +473,24 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 	return roleLaneErr
 }
 
+func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets, caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+	checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	err := checkSelfHealth(caches, roleLane, durable)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		held := missing.list()
+		checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+		for _, c := range caches {
+			if c.bucketMissing() && !c.readsAnyOf(held) {
+				return missing.err()
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return missing.err()
+}
+
 func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.SessionCache {
 	watchError := ""
 	if err := sessions.WatchErr(); err != nil {
@@ -803,12 +822,14 @@ var (
 	sessionScanIdleBuild    string
 	sessionRereadDelayBuild string
 	listStaleBoundBuild     string
+	interestScanIdleBuild   string
 )
 
 var (
 	listenerSessionScanIdle    = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
 	listenerSessionRereadDelay = listenerBuildDuration("sessionRereadDelayBuild", sessionRereadDelayBuild, 0)
 	listenerListStaleBound     = listenerBuildDuration("listStaleBoundBuild", listStaleBoundBuild, 0)
+	listenerInterestScanIdle   = listenerBuildDuration("interestScanIdleBuild", interestScanIdleBuild, 0)
 )
 
 const ciSummaryTick = time.Second
@@ -915,6 +936,11 @@ func main() {
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
+	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
 	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
@@ -1050,6 +1076,7 @@ func main() {
 	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Receipts sent to the sender session of a role message, a Legion daemon's under its own session, once the holder's session answered the frame done to its relay, by result: stored, refused for good and not sent again, or not_stored at the frame's twentieth delivery")
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
+	handoversPending := newHandoversPending(met)
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
 	roleKeptSweepPasses := met.NewCounter("envoy_role_kept_sweep_passes_total", "Completed passes of the kept-role sweep: one for each pass whose bounded walk read to its end and whose context did not end, the passes that move where the next walk starts and set envoy_role_kept_sweep_hold_age_seconds. A pass whose walk failed or whose context ended counts none, though the copies its walk read count on envoy_role_kept_sweep_walked_total, so a completed pass can be told from a walk that only read copies")
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the kept role copy the kept-role sweep's next walk starts at because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when no copy holds the walk. Set by each completed pass")
@@ -1215,7 +1242,7 @@ func main() {
 
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound))
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle))
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -1373,6 +1400,7 @@ func main() {
 		roleReceipts:          roleReceipts,
 		roleKeptExpiryNotices: roleKeptExpiryNotices,
 		roleKeptUndecodable:   roleKeptUndecodable,
+		handoversPending:      handoversPending,
 		roleKeptSweepWalked:   roleKeptSweepWalked,
 		roleKeptSweepPasses:   roleKeptSweepPasses,
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
@@ -1415,6 +1443,7 @@ func main() {
 	rewrites := newSessionRewrites(sessions, clock.Real(), checkCounters.SessionConsumerRepairRewrites, logger)
 	delivery.rewrites = rewrites
 	delivery.registrationCallBudget = storeRequestWait()
+	serveInterestRowHeld(met, delivery)
 	delivery.consumerCounts = deliverySeries.consumers
 	delivery.outcomes = deliverySeries.outcomes
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
@@ -1540,6 +1569,7 @@ func main() {
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
+		legionKeyPolicy:              legionKeys,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
@@ -1634,6 +1664,10 @@ func main() {
 	kvLoopsDone = append(kvLoopsDone, startSessionConsumerSweep(kvLoopsCtx, clock.Real(), delivery, ready, consumerSweep, sessions,
 		sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
 
+	kvLoopsDone = append(kvLoopsDone, startSweep(kvLoopsCtx, clock.Real(), interestRowRecheckInterval,
+		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
+		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
+
 	kvLoopsDone = append(kvLoopsDone, registry.StartInterestMarkerCollector(kvLoopsCtx, client.JS, 5*time.Minute))
 
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
@@ -1679,11 +1713,7 @@ func main() {
 			logger,
 			func() error {
 				observeBeforeHealthCheck(stopping)
-				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
-				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
-					return err
-				}
-				return missing.err()
+				return probeSelfHealth(monitorCtx, logger, client.JS(), copied, known, missing, caches, lane.client, probeDurable)
 			},
 			func(err error) bool {
 				return isUnrecoverableSelfHealthFailure(err, client, caches)
