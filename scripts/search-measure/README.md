@@ -182,6 +182,7 @@ Otherwise, it draws up to 200 pool pairs with a fixed seed.
 If the second judge matches the set's model and prompt hash, the command uses pool grades for that judge without a gateway call.
 For other judges it uses their judgments document for the run's prompt.
 Under `--no-judge`, kappa covers only pairs both judges graded, even if the second judge's document is missing or incomplete.
+From version 3, offline failure reports cover both ranking candidates and the agreement sample.
 
 All four scoring commands validate their set, judge selection, and scoring inputs before reading result items, writing artifacts, or searching.
 They load the prompt for a Dispatch-backed set even with `--no-judge`.

@@ -21,7 +21,7 @@ from quality_judge_test import OTHER_MODEL, PROMPT
 from quality_run import MODES, SavedRun, write_saved_run
 from quality_score import ScoreRefused
 from quality_score_test import answer, request
-from quality_set import ClassRule, classify, read_set
+from quality_set import CLASSES, REFERENCE_SET_ISSUE, ClassRule, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, ITEM, agent, context, data, header, held_out, person, sourced
 from score_set import main
 
@@ -218,11 +218,12 @@ class LeaveOutGateTest(unittest.TestCase):
                         content = gzip.decompress(content)
                     self.assertNotIn(hidden.encode(), content)
 
-    def version_three(self, *, prompt_name=None):
+    def version_three(self, *, prompt_name=None, extra_tuning_pool=()):
         by_id, by_wording = self.held[:2]
         tuning_left, _ = self.tuning
         rows = [agent(qid, pool={ITEM: 3, BAD: 0}) for qid in self.ids]
         rows[1] = {**rows[1], "text": "ＢＬＵＥ parcel, label!"}
+        rows[-1]["pool"].update(dict.fromkeys(extra_tuning_pool, 0))
         people = person("P003")
         self.assertTrue(people["held_out"])
         self.held.append(people["id"])
@@ -275,16 +276,17 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_v3_gate_skips_missing_grades_and_metrics_for_excluded_queries(self):
         by_id, by_wording = self.version_three()
-        extra = "issue:ACME-900"
         excluded_ids = {by_id, by_wording, self.tuning[0]}
         step_paths = [self.root / f"step-{mode}.gz" for mode in MODES]
         paths = self.paths | {("step-1", mode): path for mode, path in zip(MODES, step_paths, strict=True)}
-        expected = [
-            answer(qid, ITEM, extra, requests=[request() | {"degraded": "meaning_timeout"}])
-            if qid in excluded_ids else answer(qid, ITEM) for qid in self.ids
-        ]
-        for (side, mode), path in paths.items():
-            self.write_run(path, mode, 3, side, expected)
+        expected = {}
+        for index, ((side, mode), path) in enumerate(paths.items()):
+            hits = [f"issue:ACME-{900 + index * 12 + rank}" for rank in range(12)]
+            expected[side, mode] = [
+                answer(qid, ITEM, *hits, requests=[request() | {"degraded": "meaning_timeout"}])
+                if qid in excluded_ids else answer(qid, ITEM) for qid in self.ids
+            ]
+            self.write_run(path, mode, 3, side, expected[side, mode])
         out, err = self.gate("--step", "placement=" + ",".join(map(str, step_paths)))
         self.assertEqual(err, "")
         self.assert_default_sources(out, (by_id, by_wording))
@@ -295,7 +297,7 @@ class LeaveOutGateTest(unittest.TestCase):
             [payload] = self.records[ISSUE, f"answers-gate-{CHANGE.lower()}-{side}-{mode}.jsonl.gz"]
             _, *answers = map(json.loads, gzip.decompress(payload).splitlines())
             self.assertEqual([(row["id"], row["results"]) for row in answers],
-                             [(row["id"], row["results"]) for row in expected])
+                             [(row["id"], row["results"]) for row in expected[side, mode]])
 
     def test_v3_gate_sends_only_retained_candidates_to_the_judges(self):
         excluded, _ = self.version_three()
@@ -788,7 +790,10 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assert_stored_judgment_report("refused", 0, 1)
 
     def test_v3_gate_retains_sampled_second_judge_failures_offline(self):
-        self.version_three()
+        supplemental, owner_excluded = ("issue:ACME-901", "issue:ACME-902")
+        self.version_three(extra_tuning_pool=(supplemental, owner_excluded))
+        self.client.routes[f"/api/v1/issues/{REFERENCE_SET_ISSUE}"] = {"children": [{"key": "ACME-902"}]}
+        self.client.routes["/api/v1/issues/ACME-902"] = {"children": []}
         index = f"/api/v1/issues/{ISSUE}/artifacts"
         second = Judge("kimi-k3.1-pro", JudgePrompt.parse(PROMPT))
         self.client.routes[index].extend([
@@ -813,6 +818,7 @@ class LeaveOutGateTest(unittest.TestCase):
             for qid in self.ids for key in ((ITEM,) if qid == self.held[-1] else (ITEM, BAD))
         ]
         primary.append(judgment(OTHER_MODEL, tuning, extra, 0))
+        primary.extend(judgment(OTHER_MODEL, tuning, item, 0) for item in (supplemental, owner_excluded))
         local = self.root / "primary-judgments.jsonl"
         local.write_text("".join(json.dumps(row) + "\n" for row in primary), encoding="utf-8")
         secondary = [
@@ -820,6 +826,8 @@ class LeaveOutGateTest(unittest.TestCase):
             judgment(second.model, tuning, BAD, None, unjudged=secret),
             judgment(second.model, tuning, extra, None, refused=secret),
             judgment(second.model, excluded, ITEM, None, refused=secret),
+            judgment(second.model, tuning, owner_excluded, None, refused=secret),
+            judgment(second.model, "H0129", BAD, None, refused=secret),
         ]
         self.client.routes[f"{index}/second-judgments/versions/1"] = (
             "".join(json.dumps(row) + "\n" for row in secondary).encode())
@@ -829,12 +837,14 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertIn(f"refused tuning pair {tuning}|{ITEM} ({second.model})", out)
         self.assertIn(f"refused tuning pair {tuning}|{ITEM} ({OTHER_MODEL})", out)
         self.assertIn(f"unjudged tuning pair {tuning}|{BAD} ({second.model})", out)
-        self.assertIn("over 1 pairs", out)
+        self.assertIn(f"refused tuning pair {tuning}|{owner_excluded} ({second.model})", out)
+        self.assertIn("over 2 pairs", out)
+        self.assertIn("refused pairs, held-out: 0", out)
         self.assertNotIn(extra, out)
         self.assertNotIn(f"refused tuning pair {excluded}|", out)
         self.assert_hidden([secret], out, err)
         stats = json.loads(self.records[CHANGE, GATE_RECORD][-1])["numbers"]["judge_stats"]
-        self.assertEqual((stats["calls"], stats["unjudged"], stats["refused"]), (0, 1, 2))
+        self.assertEqual((stats["calls"], stats["unjudged"], stats["refused"]), (0, 1, 3))
 
 
     def assert_stored_judgment_report(self, category, unjudged, refused):

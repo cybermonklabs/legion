@@ -531,6 +531,7 @@ class JudgingResult:
     refused: dict
     second_model: str
     agreement: str
+    agreement_pairs: frozenset[tuple[str, str]] = field(default_factory=frozenset, repr=False)
 
     def public_id(self):
         model_name, _, digest = self.judge_id.partition("@")
@@ -709,8 +710,9 @@ def read_known_grades(query_set, setup):
         else:
             second_grades = {}
         sample = {pair: second_grades.get(pair) for pair in pairs}
+    agreement_pairs = frozenset(sample) if query_set.version >= 3 else frozenset()
     return JudgingResult(judge_id, grades, 0, unjudged, refused, setup.second_model,
-                         kappa_text(original if setup.set_judge else grades, sample))
+                         kappa_text(original if setup.set_judge else grades, sample), agreement_pairs)
 
 
 def grade_runs(query_set, items, candidates, setup, *, baseline_runs=()):

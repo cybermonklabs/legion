@@ -223,9 +223,10 @@ def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_
         if not (judged.refused or judged.unjudged):
             return judged
         candidates = _ranked_candidates(query_set, groups, keep_item, run_removals)
+        reported_pairs = candidates.keys() | judged.agreement_pairs
         return replace(judged,
-                       refused={pair: reason for pair, reason in judged.refused.items() if pair[1:] in candidates},
-                       unjudged={pair: reason for pair, reason in judged.unjudged.items() if pair[1:] in candidates})
+                       refused={pair: reason for pair, reason in judged.refused.items() if pair[1:] in reported_pairs},
+                       unjudged={pair: reason for pair, reason in judged.unjudged.items() if pair[1:] in reported_pairs})
     candidates = _ranked_candidates(query_set, groups, keep_item, run_removals)
     return grade_runs(query_set, items, candidates, judging, baseline_runs=baseline_runs)
 
