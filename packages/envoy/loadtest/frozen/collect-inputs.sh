@@ -42,9 +42,42 @@ of_record() {
   got=$(sha256sum < "$1" | cut -c1-64)
   [ "$got" = "$want" ] || { echo "collect-inputs.sh: $1 (sha256 $got) is not $2's source of record ${record[$2]} (sha256 $want)" >&2; return 1; }
 }
+step1_inputs() {
+  python3 -B - "$1" <<'PY'
+import base64
+import hashlib
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1]) / "step1-m9"
+paths = ("csame-job.sh", "ckept-job.sh", "kept-nv/combined-job.sh")
+if not any((root / path).is_file() for path in paths):
+    sys.exit(0)
+try:
+    same, kept, combined = ((root / path).read_text() for path in paths)
+    for script in (same, kept):
+        if 'base_binary="${TEST_TMPDIR:?}/base-dispatch"' not in script or "/work/base-dispatch" in script:
+            raise ValueError("the base binary is outside the declared service scratch")
+    if 'src="${TEST_TMPDIR:?}/kept-nv-source"' not in combined or '/work/kept-nv-source' in combined:
+        raise ValueError("embedded sources are outside the declared service scratch")
+    if 'sha256sum "${TEST_TMPDIR:?}/base-dispatch"' not in combined or "/work/base-dispatch" in combined:
+        raise ValueError("the binary receipt reads outside the declared service scratch")
+    encoded, = re.findall(r"^printf '%s' '([^']*)' \| base64 -d > \"\$src/ckept-job\.sh\" \|\| exit 3$", combined, re.M)
+    payload = base64.b64decode(encoded, validate=True)
+    if payload != kept.encode():
+        raise ValueError("the embedded c-kept command differs from its active source")
+    digest = hashlib.sha256(payload).hexdigest()
+    if f"'{digest}' \"$src/ckept-job.sh\" | sha256sum -c - || exit 3" not in combined:
+        raise ValueError("the embedded c-kept command differs from its checksum")
+except (OSError, ValueError) as error:
+    sys.exit(f"collect-inputs.sh: {root}: {error}. Synchronize its active source before collection.")
+PY
+}
 if [ "${1:-}" = --check ]; then
   bad=0
   for p in "${!record[@]}"; do of_record "$here/inputs/$p" "$p" || bad=1; done
+  step1_inputs "$here/inputs" || bad=1
   exit "$bad"
 fi
 paths=("$@")
@@ -71,6 +104,9 @@ for p in "${paths[@]}"; do
         grep -q '^frozen_remote_test "\$out.remote-test.receipt" --ref ' "$src/$p" &&
         ! grep -qE -- '--browser|--postgres-|../../../legion-remote-test.sh' "$src/$p" ||
         { echo "collect-inputs.sh: $src/$p lacks the external runner or manifest-free browser payload. Synchronize its active source before collection." >&2; exit 1; }
+      ;;
+    step1-m9/csame-job.sh | step1-m9/ckept-job.sh | step1-m9/kept-nv/combined-job.sh)
+      step1_inputs "$src" || exit 1
       ;;
   esac
 done
