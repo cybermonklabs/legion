@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -416,6 +419,39 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 		}
 		assertSessionEnded(t, rig)
 	})
+}
+
+// A lapsed membership the issuer cannot confirm, here because it answered 502, is refused
+// ErrSignInUnavailable with one WARN line that names the failure in redact.Class's fixed words,
+// never the error's own text, and that carries no address of the person.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestALapsedMembershipTheIssuerCannotConfirmLogsItsCauseAndNoEmail(t *testing.T) {
+	rig := newMembershipRig(t)
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	rig.issuer.FailToken(http.StatusBadGateway, "")
+	rig.now = rig.now.Add(2 * time.Hour)
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrSignInUnavailable) {
+		t.Fatalf("Confirm while the issuer answers 502: err = %v, want ErrSignInUnavailable", err)
+	}
+	var warnings []string
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, " level=WARN ") {
+			warnings = append(warnings, line)
+		}
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("Confirm wrote %d WARN lines, want one naming the cause:\n%s", len(warnings), logged.String())
+	}
+	for _, want := range []string{`msg="dispatch: the sign-in issuer could not confirm a lapsed membership`, `error="the server answered HTTP 502"`} {
+		if !strings.Contains(warnings[0], want) {
+			t.Errorf("its WARN line does not hold %s: %s", want, warnings[0])
+		}
+	}
+	if strings.Contains(logged.String(), memberEmail) {
+		t.Errorf("a line carries the person's address %s:\n%s", memberEmail, logged.String())
+	}
 }
 
 func TestMembershipEndsTheSessionWhenThePersonLeavesTheGroup(t *testing.T) {
