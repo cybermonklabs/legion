@@ -350,7 +350,11 @@ use_repo(webkit, "playwright_webkit_linux_amd64")
 
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
-bun_checkout(name = "bun_checkout")
+bun_checkout(
+    name = "bun_checkout",
+    # Extracting the pinned archive is cheaper than checking every output blob in the remote cache.
+    remote_cache_store = False,
+)
 
 bun_checkout(
     name = "codegraph_plugin_checkout",
@@ -371,6 +375,13 @@ quality_npm_cache = use_repo_rule("//tools/quality/internal/tools:npm_cache.bzl"
 quality_npm_cache(name = "quality_npm_cache")
 
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
+
+deb_package(
+    name = "dispatch_script_shells",
+    executables = {"bash": "usr/bin/bash"},
+    lock = "//bazel/deb:dispatch-script-shells.lock.json",
+    static_executables = ["usr/bin/busybox"],
+)
 
 deb_package(
     name = "bubblewrap",

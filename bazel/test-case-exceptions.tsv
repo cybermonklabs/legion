@@ -313,7 +313,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestGhRepoGitConfigRefusalSeesWhatALaterGitReads"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestGhRepoGitConfigRefusalSeesWhatALaterGitReads"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestGhRunWatchArgsReadsTheIntervalAsPflagDoes"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestGhTellsAVisibilityRead404AsNotFound"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestGhTellsAVisibilityRead404AsNotFound"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestGhVisibilityReadLetsThroughOnlyTheExactReads"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestGhVisibilityReadLetsThroughOnlyTheExactReads"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestGhsChildEnvironmentGivesGhNeitherOfLegionGhsOwnVariables"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestGhsChildEnvironmentGivesGhNeitherOfLegionGhsOwnVariables"]]
@@ -408,6 +407,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhLookupFixtureReadsFormattedJSON"]	300	["//packages/daemon/cmd/legion:legion_test_shard_5","go",["TestLegionGhLookupFixtureReadsFormattedJSON"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhNamesAStrayArgumentOrOptionWithoutItsValue"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestLegionGhNamesAStrayArgumentOrOptionWithoutItsValue"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPassesAHelpCallAndOpensNothing"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhPassesAHelpCallAndOpensNothing"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPassesARunWatchHelpCall"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestLegionGhRunWatchHelpGetsNoInterval"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrintsNoCredentialARemotesURLCarries"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhPrintsNoCredentialARemotesURLCarries"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhPrivateNamesAlias"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhPrivateNamesAlias"]]
@@ -427,14 +427,13 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesAReadWhoseGuardCannotRun"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestLegionGhRefusesAReadWhoseGuardCannotRun"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesAReadWhoseGuardIsStopped"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestLegionGhRefusesAReadWhoseGuardIsStopped"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesARealGhThatRunsLegionGhAgain"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestLegionGhRefusesARealGhThatRunsLegionGhAgain"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestLegionGhRunWatchIntervalFloor"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesDuplicateRESTHistoryKeys"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestLegionGhRefusesDuplicateRESTHistoryKeys"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesUnscannedTypedRESTField"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestLegionGhRefusesUnscannedTypedRESTField"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRefusesUnseenPrivateNamesInput"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestLegionGhRefusesUnseenPrivateNamesInput"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRequiresPrivateNamesRulesForProtectedWrites"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhRequiresPrivateNamesRulesForProtectedWrites"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunWatchHelpGetsNoInterval"]	300	-
-//packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunWatchIntervalFloor"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestLegionGhRunWatchIntervalFloor"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunsAWriteWithNoRuleFile"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestLegionGhRunsAWriteWithNoRuleFile"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunsItsGuardUnderTheCallersDeadline"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestLegionGhRunsItsGuardUnderTheCallersDeadline"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestLegionGhRunsOneGhProcessForARepeatedAPICall"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestLegionGhRunsOneGhProcessForARepeatedAPICall"]]
@@ -4671,7 +4670,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_14","go",["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSlotAndRoleWaitsAreDatedAndNamed"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_51","go",["TestSlotAndRoleWaitsAreDatedAndNamed"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_84","go",["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestSpawnSpecPluginsCoversTheDaemonsControllerToo"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestSpawnSpecPluginsCoversTheDaemonsControllerToo"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_85","go",["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_20","go",["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_89","go",["TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits"]]
@@ -5421,7 +5419,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestApplyHandlersCarriesTheStartedRole"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestBaselineReviewEventsAcceptCarryProvenance"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestCapturedIssueUpdatedEnvelopeDecodes"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestClearingAnIntakeFailureCountsAsSupervision"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt"]	300	-
@@ -12090,7 +12087,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionExcludesTheCodegraphDirectoryFromEveryWorkspaceOfTheClone"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionFailsWhenTheCheckoutOutlivesItsBound"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_4","go",["TestProvisionFailsWhenTheCheckoutOutlivesItsBound"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionFinishesACheckoutThatNeverRan"]	300	-
-//packages/daemon/internal/workspace:workspace_test	go	["TestProvisionForgetsRegisteredMissingWorkspace"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionHoldsACheckoutPlaceAroundTheCheckoutAlone"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_2","go",["TestProvisionHoldsACheckoutPlaceAroundTheCheckoutAlone"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionHoldsTheStoreLockForEverythingButTheCheckout"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_4","go",["TestProvisionHoldsTheStoreLockForEverythingButTheCheckout"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestProvisionKeepsTheFilesOfAWorkspaceItDidNotCheckOut"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestProvisionKeepsTheFilesOfAWorkspaceItDidNotCheckOut"]]
@@ -12324,7 +12320,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexJudgesAnEmptyLockByItsAge"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestWarmCodegraphIndexJudgesAnEmptyLockByItsAge"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexLogsOneSuccessLine"]	300	-
-//packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexNeverFailsWhenTheCliIsMissing"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexNowRepairsOnceForEachDaemon"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_2","go",["TestWarmCodegraphIndexNowRepairsOnceForEachDaemon"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_2","go",["TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexReadsAnUnreadableRecordAsNone"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_4","go",["TestWarmCodegraphIndexReadsAnUnreadableRecordAsNone"]]
@@ -13002,7 +12997,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:issue_create_receiver_test	go	["TestIssueCreateReceiverLive"]	180	-
 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test	go	["TestCodeSurvivalLive"]	120	-
 //packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test	go	["TestGitFactsLive"]	120	-
-//packages/envoy/cmd/listener:event_store_containers_test	go	["TestOneRecordThroughTheListener"]	180	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice"]	270	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestABatchFailureAnswersItsOwnStatusWithWhatItWrote"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestABatchFailureAnswersItsOwnStatusWithWhatItWrote"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestABoundDurableNeverFailsItsProbe"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestABoundDurableNeverFailsItsProbe"]]
@@ -16881,7 +16875,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_42","go",["TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStopUsesTheDatabasePressTimeDespiteHostClockSkew"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_44","go",["TestAStopUsesTheDatabasePressTimeDespiteHostClockSkew"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_43","go",["TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_21","go",["TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStoredSizeInEitherSpellingReadsAsOneNumber"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestAStoredSizeInEitherSpellingReadsAsOneNumber"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAStoredUnitFormSizeReadsAsTheCountItSpells"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_6","go",["TestAStoredUnitFormSizeReadsAsTheCountItSpells"]]
@@ -23253,7 +23246,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestFoldIdleTimeAnswersEachRoleItsPartsHold"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestFoldSlotWaitMergesTheDaysSamplesOfItsCut"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOutOfATurn"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestInsertCostQuantiles"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestKeptForgetsTheIssuesUsedLongestAgo"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestNoQueueOrParkedHourEntersTheWorkTime"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestOnlyAnAskOpenedByASessionOfTheIssuesOwnTreeMakesItWaitOnAPerson"]	300	-
@@ -26166,7 +26158,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesBuiltAssets"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesDistDirectorySpelledThroughDotDot"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesFaviconIcoAsSvg"]	300	-
-//packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesIndexAtRoot"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesSpaShellForBrowserDeepLink"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesSpaShellForUnknownRoute"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap"]	300	-
@@ -27593,23 +27584,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/natscred:natscred_test	go	["TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser"]	300	-
 //packages/envoy/positions:positions_test	go	["TestEachWriteRefusesWhatNamesNoOneKeyBeforeAnyRequest"]	300	-
 //packages/envoy/presence:presence_test	go	["TestEachOperationRefusesWhatNamesNoOneKeyBeforeAnyRequest"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestARelayWithRootsTrustsNoSystemRoot"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestAnInactiveTokenIsDroppedAndTradedAgain"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestRewriteRouteMovesEveryProviderToTheRelay"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestRewriteRoutePreservesModelSettingsAndCatalogOverrides"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestRewriteRouteRefusesAProviderWithNoBaseURL"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestRewriteRouteRefusesRoutesThatCannotShareTheRelay"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestServeReleasesItsListenerWhenCanceled"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheDefaultTokenTransportDoesNotUseGatewayRefusals"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheDoorsNameIsTrustedOnlyThroughItsCA"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayDialsOnlyItsUpstream"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayDoesNotWarnAfterCallerCancellation"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayPresentsTheSessionsCredentialWithAProof"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayRefusesANonLoopbackListen"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayRefusesMissingOrPlainHTTPOrigins"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayReportsForwardingFailuresWithoutLoggingCredentials"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayStreams"]	300	-
-//packages/envoy/servicerelay:servicerelay_test	go	["TestTheRelayStripsTheAgentsCredentialHeaders"]	300	-
 //packages/pi-envoy:bun_test_stall	bun	["packages/pi-envoy/extensions/envoy.test.ts","against a real natsd and Envoy listener","a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once"]	120	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a peer card that reaches the operator's controller before its start command runs waits for the start turn"]	300	-
