@@ -189,6 +189,7 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 				args = append(args, "--run", "101", "--sha", fixture.ExpectedSHA)
 			case "required-set":
 				args = append(args, "--profile", "cutover", "--before", filepath.Join("testdata", "required-set", "profile-cutover.json"))
+				args = append(args, legionRequiredSetFlags()...)
 			}
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), args, &stdout, &stderr); code != 3 || strings.Contains(stdout.String(), "PASS") {

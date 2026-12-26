@@ -265,17 +265,19 @@ func TestRequiredSetProfileArguments(t *testing.T) {
 	}{
 		{"no profile", []string{"--before", before}, "--profile must be one of cutover, cutover-rollback, cutover-rollback-unwritten, trigger-removed"},
 		{"an unknown profile", []string{"--profile", "stage", "--before", before}, "--profile must be one of"},
-		{"no record taken before the write", []string{"--profile", "cutover"}, "--before must name the record of ruleset 12331919 taken before the write"},
+		{"no record taken before the write", []string{"--profile", "cutover"}, "--before must name the ruleset JSON taken before the write"},
 		{"unwritten with no times", []string{"--profile", "cutover-rollback-unwritten", "--before", before}, "--before-taken must be an RFC 3339 time"},
 		{"unwritten with no rollback start", []string{"--profile", "cutover-rollback-unwritten", "--before", before, "--before-taken", "2026-12-25T15:50:00Z"}, "--rollback-started must be an RFC 3339 time"},
 		{"a time that is not RFC 3339", []string{"--profile", "cutover", "--before", before, "--before-taken", "yesterday"}, "--before-taken must be an RFC 3339 time"},
+		{"workflow outside Actions directory", []string{"--profile", "cutover", "--before", before, "--workflow", "docs/verify.yml"}, "--workflow must name a .yml or .yaml file directly under .github/workflows/"},
 		{"a profile beside a recorded input", []string{"--from-file", record, "--profile", "cutover"}, "the record names its own"},
 		{"a record beside a recorded input", []string{"--from-file", record, "--before", before}, "the record names its own"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), append([]string{"required-set", "--github-api", "http://127.0.0.1:1"}, tc.args...), &stdout, &stderr)
+			args := append([]string{"required-set", "--repo", "acme/widgets", "--github-api", "http://127.0.0.1:1"}, legionRequiredSetFlags()...)
+			code := run(t.Context(), append(args, tc.args...), &stdout, &stderr)
 			if code != 2 || !strings.Contains(stderr.String(), tc.fault) {
 				t.Fatalf("exit=%d, want 2 naming %q: stdout=%s stderr=%s", code, tc.fault, &stdout, &stderr)
 			}
@@ -321,7 +323,8 @@ func TestRequiredSetRecordsTheDispatchApp(t *testing.T) {
 			t.Setenv("DISPATCH_APP_ID", tc.env)
 			record := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--profile", "cutover", "--before", before, "--record", record}, &stdout, &stderr)
+			args := []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--profile", "cutover", "--before", before, "--record", record}
+			code := run(t.Context(), append(args, legionRequiredSetFlags()...), &stdout, &stderr)
 			if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.want) {
 				t.Fatalf("exit=%d, want %d naming %q: %s%s", code, tc.code, tc.want, &stdout, &stderr)
 			}

@@ -37,15 +37,16 @@ func (r *result) judged(check func()) bool {
 }
 
 type subcommand struct {
-	name        string
-	description string
-	flags       func(*flag.FlagSet, *options)
-	args        func(*options) error
-	liveArgs    func(*options, *flag.FlagSet) error
-	newRecord   func() any
-	collect     func(context.Context, *apiClient, options, any) error
-	check       func(any, options) result
-	failFirst   bool
+	name          string
+	description   string
+	flags         func(*flag.FlagSet, *options)
+	args          func(*options) error
+	liveArgs      func(*options, *flag.FlagSet) error
+	newRecord     func() any
+	collect       func(context.Context, *apiClient, options, any) error
+	prepareReplay func(any, options) error
+	check         func(any, options) result
+	failFirst     bool
 }
 
 func failingFirst(command subcommand) subcommand {
@@ -105,7 +106,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.PrintDefaults()
 	}
 	var o options
-	fs.StringVar(&o.repo, "repo", "cybermonklabs/legion", "GitHub owner/repository")
+	defaultRepo := productionRepo
+	if command.name == "required-set" {
+		defaultRepo = ""
+	}
+	fs.StringVar(&o.repo, "repo", defaultRepo, "GitHub owner/repository")
 	fs.StringVar(&o.fromFile, "from-file", "", "read recorded JSON instead of live APIs")
 	fs.StringVar(&o.record, "record", "", "write the input JSON, including inputs that fail")
 	fs.StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub REST API base URL")
@@ -122,7 +127,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
-	if !repoName.MatchString(o.repo) {
+	if (o.fromFile == "" || o.repo != "" || defaultRepo != "") && !repoName.MatchString(o.repo) {
 		_, _ = fmt.Fprintln(stderr, "--repo must name owner/repository")
 		return 2
 	}
@@ -167,6 +172,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "UNKNOWN: cannot read recorded input: %v\n", err)
 			return 3
+		}
+		if command.prepareReplay != nil && collection.ReadError == "" {
+			if err := command.prepareReplay(data, o); err != nil {
+				collection.ReadError = err.Error()
+			}
 		}
 	} else {
 		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}

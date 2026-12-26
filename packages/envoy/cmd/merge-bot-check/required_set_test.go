@@ -18,11 +18,21 @@ import (
 const ciJobs = "\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
 
 const (
-	stagingPush = "  push:\n    branches: ['automation/merge-bot/**']\n"
-	stagingOn   = "on:\n  pull_request:\n" + stagingPush
+	githubActionsAppID int64 = 15368
+	stagingPush              = "  push:\n    branches: ['automation/merge-bot/**']\n"
+	stagingOn                = "on:\n  pull_request:\n" + stagingPush
 )
 
+func legionRequiredSetFlags() []string {
+	return []string{"--ruleset-id", "12331919", "--branch", "main", "--workflow", ".github/workflows/ci.yaml", "--ci-app-id", "15368", "--merge-bot-app-id", "5341240"}
+}
+
 func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any)) (int, string) {
+	t.Helper()
+	return replayRequiredSet(t, r, raw, legionRequiredSetFlags()...)
+}
+
+func replayRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any), flags ...string) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -43,7 +53,8 @@ func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any))
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"required-set", "--from-file", path}, &stdout, &stderr)
+	args := append([]string{"required-set", "--from-file", path}, flags...)
+	code := run(t.Context(), args, &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
 }
 
@@ -713,7 +724,8 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			if err := os.WriteFile(before, fixture.Before, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			code := run(t.Context(), []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--profile", fixture.Profile, "--before", before, "--record", record}, &stdout, &stderr)
+			args := []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--profile", fixture.Profile, "--before", before, "--record", record}
+			code := run(t.Context(), append(args, legionRequiredSetFlags()...), &stdout, &stderr)
 			if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.want) {
 				t.Fatalf("exit=%d, want %d naming %q: stdout=%s stderr=%s", code, tc.code, tc.want, &stdout, &stderr)
 			}
@@ -755,4 +767,181 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRequiredSetHasNoLegionDefaults(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"required-set", "--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("help exit = %d: %s", code, &stderr)
+	}
+	for _, literal := range []string{"cybermonklabs/legion", "12331919", "5341240", "15368", "ci.yaml", " to main", " on main"} {
+		if strings.Contains(stderr.String(), literal) {
+			t.Errorf("required-set help names a deployment-specific value %q", literal)
+		}
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("required-set queried GitHub without --repo: %s", r.URL)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	stdout.Reset()
+	stderr.Reset()
+	before := filepath.Join("testdata", "required-set", "cutover-base.json")
+	code := run(t.Context(), []string{"required-set", "--github-api", server.URL, "--profile", "cutover", "--before", before}, &stdout, &stderr)
+	checkResult(t, fixtureCase{"repository omitted", 2, "--repo"}, code, stdout.String()+stderr.String())
+}
+
+func operatorRequiredSetRecord(t *testing.T) requiredSetRecord {
+	t.Helper()
+	const rulesetID, ciApp, mergeBotApp = 7462, int64(902), int64(903)
+	fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+	fixture.Repo = "acme/widgets"
+	fixture.Ruleset.ID = rulesetID
+	for i := range *fixture.MainRules {
+		(*fixture.MainRules)[i].RulesetID = rulesetID
+	}
+	checkFrom("merge-bot", new(mergeBotApp))(&fixture)
+	var before ruleset
+	if err := json.Unmarshal(fixture.Before, &before); err != nil {
+		t.Fatal(err)
+	}
+	before.ID = rulesetID
+	for i := range before.Rules {
+		for j := range before.Rules[i].Parameters.RequiredChecks {
+			check := &before.Rules[i].Parameters.RequiredChecks[j]
+			if check.Context == "ci" {
+				check.IntegrationID = new(ciApp)
+			}
+		}
+	}
+	fixture.Before = rulesetJSON(before)
+	fixture.CIWorkflow.Ref = "release/stable"
+	fixture.CIWorkflow.Path = ".github/workflows/verify.yml"
+	return fixture
+}
+
+func TestRequiredSetReplaysAnOperatorRepository(t *testing.T) {
+	t.Parallel()
+	fixture := operatorRequiredSetRecord(t)
+	for _, tc := range []struct {
+		mergeBotApp string
+		want        fixtureCase
+	}{
+		{"903", fixtureCase{"operator App", 0, "at release/stable"}},
+		{"904", fixtureCase{"different App", 1, "merge-bot from App 903, not App 904"}},
+	} {
+		t.Run(tc.want.name, func(t *testing.T) {
+			code, text := replayRequiredSet(t, fixture, nil,
+				"--ruleset-id", "7462", "--branch", "release/stable", "--workflow", ".github/workflows/verify.yml",
+				"--ci-app-id", "902", "--merge-bot-app-id", tc.mergeBotApp)
+			checkResult(t, tc.want, code, text)
+		})
+	}
+}
+
+func TestRequiredSetNamesTheRulesetSelectedFromBefore(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		want fixtureCase
+		edit func(*requiredSetRecord)
+	}{
+		{fixtureCase{"only the before ruleset applies", 0, "ruleset: 7462 on release/stable"}, nil},
+		{fixtureCase{"two rulesets apply", 1, "release/stable has rules from multiple rulesets [7462 8812]"}, func(fixture *requiredSetRecord) {
+			other := slices.Clone(*fixture.MainRules)
+			for i := range other {
+				other[i].RulesetID = 8812
+			}
+			*fixture.MainRules = append(*fixture.MainRules, other...)
+		}},
+		{fixtureCase{"one identical rule from another ruleset fails the audit", 1, "required_status_checks rule from ruleset 8812, not only rules from ruleset 7462"}, func(fixture *requiredSetRecord) {
+			rule := (*fixture.MainRules)[mainRule(fixture, "required_status_checks")]
+			rule.RulesetID = 8812
+			*fixture.MainRules = append(*fixture.MainRules, rule)
+		}},
+		{fixtureCase{"no ruleset applies", 1, "release/stable has no rules from any ruleset"}, func(fixture *requiredSetRecord) {
+			fixture.MainRules = &[]branchRule{}
+		}},
+	} {
+		t.Run(tc.want.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := operatorRequiredSetRecord(t)
+			if tc.edit != nil {
+				tc.edit(&fixture)
+			}
+			code, text := replayRequiredSet(t, fixture, nil, "--branch", "release/stable", "--workflow", ".github/workflows/verify.yml",
+				"--ci-app-id", "902", "--merge-bot-app-id", "903")
+			checkResult(t, tc.want, code, text)
+		})
+	}
+}
+
+func TestRequiredSetUsesRepositoryDefaults(t *testing.T) {
+	t.Parallel()
+	fixture := operatorRequiredSetRecord(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/repos/acme/widgets":
+			_, _ = fmt.Fprint(w, `{"default_branch":"release/stable"}`)
+		case "/repos/acme/widgets/rulesets/7462":
+			_ = json.NewEncoder(w).Encode(fixture.Ruleset)
+		case "/repos/acme/widgets/rules/branches/release%2Fstable":
+			_ = json.NewEncoder(w).Encode(fixture.MainRules)
+		case "/repos/acme/widgets/branches/release%2Fstable/protection":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, `{"message":"Branch not protected"}`)
+		case "/repos/acme/widgets/contents/.github/workflows/verify.yml":
+			if ref := r.URL.Query().Get("ref"); ref != "release/stable" {
+				t.Errorf("workflow read at ref %q, want release/stable", ref)
+			}
+			_, _ = fmt.Fprintf(w, `{"path":".github/workflows/verify.yml","sha":%q,"encoding":"base64","content":%q}`,
+				fixture.CIWorkflow.SHA, base64.StdEncoding.EncodeToString([]byte(fixture.CIWorkflow.Text)))
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	before, record := filepath.Join(dir, "before.json"), filepath.Join(dir, "record.json")
+	if err := os.WriteFile(before, fixture.Before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL,
+		"--profile", "cutover", "--before", before, "--record", record, "--workflow", ".github/workflows/verify.yml",
+		"--ci-app-id", "902", "--merge-bot-app-id", "903"}, &stdout, &stderr)
+	checkResult(t, fixtureCase{"live operator repository", 0, "ruleset: 7462 on release/stable (acme/widgets)"}, code, stdout.String()+stderr.String())
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run(t.Context(), []string{"required-set", "--from-file", record}, &stdout, &stderr)
+	checkResult(t, fixtureCase{"replay recorded target", 0, "ruleset: 7462 on release/stable (acme/widgets)"}, code, stdout.String()+stderr.String())
+}
+
+func TestRequiredSetReplayRejectsADifferentRepository(t *testing.T) {
+	t.Parallel()
+	fixture := operatorRequiredSetRecord(t)
+	code, text := replayRequiredSet(t, fixture, nil, "--repo", "other/widgets", "--ruleset-id", "7462", "--branch", "release/stable",
+		"--workflow", ".github/workflows/verify.yml", "--ci-app-id", "902", "--merge-bot-app-id", "903")
+	checkResult(t, fixtureCase{"replay names a different repository", 3, `--repo names other/widgets, but the record is for "acme/widgets"`}, code, text)
+}
+
+func TestRequiredSetRerecordKeepsTheAppOverride(t *testing.T) {
+	t.Parallel()
+	fixture := operatorRequiredSetRecord(t)
+	fixture.Target = &requiredSetTarget{
+		RulesetID: 7462, Branch: "release/stable", Workflow: ".github/workflows/verify.yml",
+		CIAppID: 902, MergeBotAppID: 903,
+	}
+	record := filepath.Join(t.TempDir(), "rerecorded.json")
+	code, text := replayRequiredSet(t, fixture, nil, "--merge-bot-app-id", "904", "--record", record)
+	want := fixtureCase{"wrong App", 1, "merge-bot from App 903, not App 904"}
+	checkResult(t, want, code, text)
+
+	var stdout, stderr bytes.Buffer
+	code = run(t.Context(), []string{"required-set", "--from-file", record}, &stdout, &stderr)
+	checkResult(t, want, code, stdout.String()+stderr.String())
 }

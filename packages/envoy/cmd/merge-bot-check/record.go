@@ -80,16 +80,17 @@ type branchParameterFields struct {
 }
 
 type requiredSetRecord struct {
-	Repo            string            `json:"repo"`
-	Profile         string            `json:"profile"`
-	DispatchAppID   *int64            `json:"dispatch_app_id,omitempty"`
-	Ruleset         ruleset           `json:"ruleset"`
-	Before          json.RawMessage   `json:"before"`
-	BeforeTaken     *time.Time        `json:"before_taken,omitempty"`
-	RollbackStarted *time.Time        `json:"rollback_started,omitempty"`
-	MainRules       *[]branchRule     `json:"main_rules"`
-	MainProtection  *branchProtection `json:"main_protection"`
-	CIWorkflow      workflowFile      `json:"ci_workflow"`
+	Repo            string             `json:"repo"`
+	Profile         string             `json:"profile"`
+	DispatchAppID   *int64             `json:"dispatch_app_id,omitempty"`
+	Target          *requiredSetTarget `json:"target,omitempty"`
+	Ruleset         ruleset            `json:"ruleset"`
+	Before          json.RawMessage    `json:"before"`
+	BeforeTaken     *time.Time         `json:"before_taken,omitempty"`
+	RollbackStarted *time.Time         `json:"rollback_started,omitempty"`
+	MainRules       *[]branchRule      `json:"main_rules"`
+	MainProtection  *branchProtection  `json:"main_protection"`
+	CIWorkflow      workflowFile       `json:"ci_workflow"`
 }
 
 type branchProtection struct {

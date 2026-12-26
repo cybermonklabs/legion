@@ -83,6 +83,10 @@ func (c *apiClient) get(ctx context.Context, path string, dst any) error {
 	return nil
 }
 
+func readMainProtection(ctx context.Context, c *apiClient, repo string) (branchProtection, error) {
+	return readBranchProtection(ctx, c, repo, "main")
+}
+
 func (c *apiClient) send(ctx context.Context, method, path string, body, dst any) error {
 	b, _, err := c.request(ctx, method, path, body)
 	if err != nil {
