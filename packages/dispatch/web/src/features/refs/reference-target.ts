@@ -415,17 +415,18 @@ export function useQuestionMap(source: TextSource | undefined, enabled: boolean)
   const sourceRead = useReferenceQuery(
     enabled && source !== undefined && named === undefined ? questionsQuery(source) : undefined
   );
+  const sourceAnswer = answeredMissing(sourceRead?.error) ? undefined : sourceRead?.data;
   const document =
     named !== undefined
       ? (named ?? undefined)
       : source?.kind === "artifact"
         ? undefined
-        : sourceRead?.data?.document;
+        : sourceAnswer?.document;
   const documentRead = useReferenceQuery(
     enabled && document !== undefined ? documentQuestionsQuery(document) : undefined
   );
   return {
-    answer: documentRead?.data ?? sourceRead?.data,
+    answer: documentRead?.data ?? sourceAnswer,
     awaiting: !held && (answerStillOut(sourceRead) || answerStillOut(documentRead)),
   };
 }
