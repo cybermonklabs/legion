@@ -1,0 +1,1875 @@
+diff --git a/.dispatch/architecture/contracts.md b/.dispatch/architecture/contracts.md
+index 12b25a0200..3d55b30ff4 100644
+--- a/.dispatch/architecture/contracts.md
++++ b/.dispatch/architecture/contracts.md
+@@ -2,5 +2,5 @@
+ title: Contracts
+ parent: legion
+ depends_on: {envoy: build, envoy-listener: build, daemon: runtime, dispatch-web: runtime, release-engineering: runtime}
+-paths: [packages/contracts, packages/envoy/internal/contracts, packages/envoy/internal/prtext, packages/envoy/listenerwire/envelope_generated.go, packages/envoy/listenerwire/legion_project_token_generated.go, packages/envoy/listenerwire/catchup_generated.go, packages/envoy/listenerwire/retirements_generated.go, packages/envoy/listenerwire/retirements.go, packages/envoy/listenerwire/retirements_test.go, packages/envoy/listenerwire/testdata/catchup, packages/envoy/listenerwire/testdata/retirements, packages/envoy/listenerwire/native]
++paths: [packages/contracts, packages/envoy/attributiontext, packages/envoy/internal/contracts, packages/envoy/internal/prtext, packages/envoy/listenerwire/envelope_generated.go, packages/envoy/listenerwire/legion_project_token_generated.go, packages/envoy/listenerwire/catchup_generated.go, packages/envoy/listenerwire/retirements_generated.go, packages/envoy/listenerwire/retirements.go, packages/envoy/listenerwire/retirements_test.go, packages/envoy/listenerwire/testdata/catchup, packages/envoy/listenerwire/testdata/retirements, packages/envoy/listenerwire/native]
+ ---
+diff --git a/MODULE.bazel b/MODULE.bazel
+index ad0934a3b3..27f570f757 100644
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -481,6 +481,7 @@
+         "packages/envoy/internal/fold/",
+         "packages/envoy/internal/id/",
+         "packages/envoy/internal/logtest/",
++        "packages/envoy/internal/prtext/",
+         "packages/envoy/internal/stacktest/",
+         "packages/envoy/internal/testwait/",
+         "packages/envoy/internal/weborigin/",
+diff --git a/go.work.sum b/go.work.sum
+index d670ccaae6..5c8fd53200 100644
+--- a/go.work.sum
++++ b/go.work.sum
+@@ -487,10 +487,14 @@
+ github.com/goccy/go-json v0.10.2 h1:CrxCmQqYDkv1z7lO7Wbh2HN93uovUHgrECaO5ZrCXAU=
+ github.com/goccy/go-json v0.10.2/go.mod h1:6MelG93GURQebXPDq3khkgXZkazVtN9CRI+MGFi0w8I=
+ github.com/godbus/dbus/v5 v5.0.4 h1:9349emZab16e7zQvpmsbtjc18ykshndd8y2PG3sgJbA=
++github.com/gogo/protobuf v1.3.2 h1:Ov1cvc58UF3b5XjBnZv7+opcTcQFZebYjWzi34vdm4Q=
++github.com/gogo/protobuf v1.3.2/go.mod h1:P1XiOD3dCwIKUDQYPy72D8LYyHL2YPYrpS2s69NZV8Q=
+ github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=
+ github.com/golang-jwt/jwt/v5 v5.3.1/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
+ github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 h1:DACJavvAHhabrF08vX0COfcOBJRhZ8lUbR+ZWIs0Y5g=
+ github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0/go.mod h1:E/TSTwGwJL78qG/PmXZO1EjYhfJinVAhrmmHX6Z8B9k=
++github.com/golang/glog v1.2.5 h1:DrW6hGnjIhtvhOIiAKT6Psh/Kd/ldepEa81DKeiRJ5I=
++github.com/golang/glog v1.2.5/go.mod h1:6AhwSGph0fcJtXVM/PEHPqZlFeoLxhs7/t5UDAwmO+w=
+ github.com/golang/mock v1.4.0 h1:Rd1kQnQu0Hq3qvJppYSG0HtP+f5LPPUiDswTLiEegLg=
+ github.com/golang/mock v1.7.0-rc.1 h1:YojYx61/OLFsiv6Rw1Z96LpldJIy31o+UHmwAUMJ6/U=
+ github.com/golang/mock v1.7.0-rc.1/go.mod h1:s42URUywIqd+OcERslBJvOjepvNymP31m3q8d/GkuRs=
+@@ -510,6 +514,8 @@
+ github.com/google/go-pkcs11 v0.3.0/go.mod h1:6eQoGcuNJpa7jnd5pMGdkSaQpNDYvPlXWMcjXXThLlY=
+ github.com/google/go-querystring v1.1.0 h1:AnCroh3fv4ZBgVIf1Iwtovgjaw/GiKJo8M8yD/fhyJ8=
+ github.com/google/go-querystring v1.1.0/go.mod h1:Kcdr2DB4koayq7X8pmAG4sNG59So17icRSOU623lUBU=
++github.com/google/go-tpm-tools v0.3.13-0.20230620182252-4639ecce2aba h1:qJEJcuLzH5KDR0gKc0zcktin6KSAwL7+jWKBYceddTc=
++github.com/google/go-tpm-tools v0.3.13-0.20230620182252-4639ecce2aba/go.mod h1:EFYHy8/1y2KfgTAsx7Luu7NGhoxtuVHnNo8jE7FikKc=
+ github.com/google/gofuzz v1.0.0 h1:A8PeW59pxE9IoFRqBp37U+mSNaQoZ46F1f0f863XSXw=
+ github.com/google/renameio v0.1.0 h1:GOZbcHa3HfsPKPlmyPyN2KEohoMXOhdMbHrvbpl2QaA=
+ github.com/google/renameio/v2 v2.0.2 h1:qKZs+tfn+arruZZhQ7TKC/ergJunuJicWS6gLDt/dGw=
+@@ -682,6 +688,8 @@
+ github.com/sagikazarmark/crypt v0.19.0/go.mod h1:c6vimRziqqERhtSe0MhIvzE1w54FrCHtrXb5NH/ja78=
+ github.com/sahilm/fuzzy v0.1.1 h1:ceu5RHF8DGgoi+/dR5PsECjCDH1BE3Fnmpo7aVXOdRA=
+ github.com/sahilm/fuzzy v0.1.1/go.mod h1:VFvziUEIMCrT6A6tw2RFIXPXXmzXbOsSHF0DOI8ZK9Y=
++github.com/santhosh-tekuri/jsonschema/v5 v5.3.1 h1:lZUw3E0/J3roVtGQ+SCrUrg3ON6NgVqpn3+iol9aGu4=
++github.com/santhosh-tekuri/jsonschema/v5 v5.3.1/go.mod h1:uToXkOrWAZ6/Oc07xWQrPOhJotwFIyu2bBVN41fcDUY=
+ github.com/shirou/gopsutil/v3 v3.22.3 h1:UebRzEomgMpv61e3hgD1tGooqX5trFbdU/ehphbHd00=
+ github.com/shirou/gopsutil/v3 v3.22.3/go.mod h1:D01hZJ4pVHPpCTZ3m3T2+wDF2YAGfd+H4ifUguaQzHM=
+ github.com/shurcooL/httpfs v0.0.0-20190707220628-8d4bc4ba7749 h1:bUGsEnyNbVPw06Bs80sCeARAlK8lhwqGyi6UT8ymuGk=
+diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
+index d1140d727e..b5b538ba26 100644
+--- a/packages/envoy/ARCHITECTURE.md
++++ b/packages/envoy/ARCHITECTURE.md
+@@ -299,6 +299,11 @@ ## Invariants
+   A restore's `restored_through` is checked against the captured stream tail, not this mailbox-specific `tail_seq`, which may be lower.
+   An answer's gap number still uses the captured stream tail where no returned copy supplies its number.
+ 
++- `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
++  The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
++  The public package defines its own input type and converts it by value at the parser boundary.
++  The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
++
+ - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
+   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
+   It does not exempt other imports or members in the file.
+diff --git a/packages/envoy/BUILD.bazel b/packages/envoy/BUILD.bazel
+index d0377f3db5..6051f69719 100644
+--- a/packages/envoy/BUILD.bazel
++++ b/packages/envoy/BUILD.bazel
+@@ -221,7 +221,7 @@
+ 
+ _VET_TAG_SETS = [
+     "basebuild,bazel,catchupload,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
+-    "basebuild,bazel,catchupload,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
++    "basebuild,bazel,catchupload,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
+ ]
+ 
+ # keep
+diff --git a/packages/envoy/attributiontext/BUILD.bazel b/packages/envoy/attributiontext/BUILD.bazel
+new file mode 100644
+index 0000000000..a94f078ac7
+--- /dev/null
++++ b/packages/envoy/attributiontext/BUILD.bazel
+@@ -0,0 +1,17 @@
++load("//bazel/go:defs.bzl", "go_library", "go_test")
++
++go_library(
++    name = "attributiontext",
++    srcs = ["attributiontext.go"],
++    importpath = "github.com/sjawhar/envoy/attributiontext",
++    visibility = ["//visibility:public"],
++    deps = ["//packages/envoy/internal/prtext"],
++)
++
++go_test(
++    name = "attributiontext_test",
++    size = "small",  # keep
++    timeout = "short",  # keep
++    srcs = ["attributiontext_test.go"],
++    deps = [":attributiontext"],
++)
+diff --git a/packages/envoy/attributiontext/attributiontext.go b/packages/envoy/attributiontext/attributiontext.go
+new file mode 100644
+index 0000000000..6421b4f130
+--- /dev/null
++++ b/packages/envoy/attributiontext/attributiontext.go
+@@ -0,0 +1,70 @@ type BodyInputs struct {
++// Package attributiontext reads the issue keys, GitHub issue citations and Dispatch trailers
++// that attribute a pull request to an issue. It shares the listener's parser, so a whole body
++// and the inputs carried in a cut envelope have the same meaning at Version.
++//
++// A reading that finds nothing returns an empty list, never nil: Dispatch stores a nil input
++// as one it never read.
++package attributiontext
++
++import "github.com/sjawhar/envoy/internal/prtext"
++
++// Version names the parser's readings of keys, citations and trailers. A change to those
++// readings raises it, so inputs read by another version are not combined with this build's.
++const Version = prtext.Version
++
++// BodyInputs is what a pull request body gives its attribution, read by Version: the issue
++// keys it names, the GitHub issue URLs it cites and its whole Dispatch trailer lines.
++// The trailer lines stand in for the body wherever attribution reads a trailer.
++type BodyInputs struct {
++	Version  int      `json:"version"`
++	Keys     []string `json:"keys"`
++	Cites    []string `json:"cites"`
++	Trailers []string `json:"trailers"`
++}
++
++// Keys is the issue keys texts name, in the order they first appear.
++func Keys(texts ...string) []string {
++	return prtext.Keys(texts...)
++}
++
++// IsKey reports whether text is one issue key and nothing else.
++func IsKey(text string) bool {
++	return prtext.IsKey(text)
++}
++
++// TrailerLines is each whole Dispatch trailer line of text, in order: a line that starts,
++// after spaces or tabs, with `dispatch:` in any case, then a space or a tab.
++func TrailerLines(text string) []string {
++	return prtext.TrailerLines(text)
++}
++
++// TrailerKeys is the issue keys the Dispatch trailer lines of texts name, in the order
++// they first appear.
++func TrailerKeys(texts ...string) []string {
++	return prtext.TrailerKeys(texts...)
++}
++
++// TrailerNaming is the first Dispatch trailer line of text that names key, trimmed of
++// spaces, tabs and carriage returns at its ends, and "" where none does.
++func TrailerNaming(text, key string) string {
++	return prtext.TrailerNaming(text, key)
++}
++
++// ReadBody reads the attribution inputs of body, the body of a pull request of repo.
++func ReadBody(repo, body string) BodyInputs {
++	return BodyInputs(prtext.ReadBody(repo, body))
++}
++
++// Encode is b as an envelope carries it: a JSON object with version, keys, cites and trailers
++// present. Empty lists encode as [], and nil lists encode as null, marking unread inputs.
++func (b BodyInputs) Encode() string {
++	return prtext.BodyInputs(b).Encode()
++}
++
++// ParseBodyInputs is the BodyInputs text encodes, and false where text is not an object of
++// this build's Version with all three lists present and nonnull. Refused inputs read as none,
++// rather than partial inputs or ones another parser read.
++func ParseBodyInputs(text string) (BodyInputs, bool) {
++	b, ok := prtext.ParseBodyInputs(text)
++	return BodyInputs(b), ok
++}
+diff --git a/packages/envoy/attributiontext/attributiontext_test.go b/packages/envoy/attributiontext/attributiontext_test.go
+new file mode 100644
+index 0000000000..b733431296
+--- /dev/null
++++ b/packages/envoy/attributiontext/attributiontext_test.go
+@@ -0,0 +1,131 @@ func TestBodyInputsPreservesWireLists(t *testing.T) {
++package attributiontext_test
++
++import (
++	"encoding/json"
++	"reflect"
++	"testing"
++
++	"github.com/sjawhar/envoy/attributiontext"
++)
++
++func TestBodyInputsPreservesWireLists(t *testing.T) {
++	t.Parallel()
++	for _, row := range []struct {
++		name   string
++		inputs attributiontext.BodyInputs
++		wire   string
++		valid  bool
++	}{
++		{
++			name: "populated lists",
++			inputs: attributiontext.BodyInputs{
++				Version:  attributiontext.Version,
++				Keys:     []string{"ACME-9", "ACME-7"},
++				Cites:    []string{"https://github.com/acme/widgets/issues/12"},
++				Trailers: []string{"\tdIsPaTcH:\tACME-7\r"},
++			},
++			wire:  `{"version":1,"keys":["ACME-9","ACME-7"],"cites":["https://github.com/acme/widgets/issues/12"],"trailers":["\tdIsPaTcH:\tACME-7\r"]}`,
++			valid: true,
++		},
++		{
++			name: "empty lists are read inputs",
++			inputs: attributiontext.BodyInputs{
++				Version: attributiontext.Version, Keys: []string{}, Cites: []string{}, Trailers: []string{},
++			},
++			wire:  `{"version":1,"keys":[],"cites":[],"trailers":[]}`,
++			valid: true,
++		},
++		{
++			name:   "nil lists are unread inputs",
++			inputs: attributiontext.BodyInputs{Version: attributiontext.Version},
++			wire:   `{"version":1,"keys":null,"cites":null,"trailers":null}`,
++		},
++		{
++			name: "empty and unread lists stay distinct",
++			inputs: attributiontext.BodyInputs{
++				Version: attributiontext.Version, Keys: []string{}, Trailers: []string{},
++			},
++			wire: `{"version":1,"keys":[],"cites":null,"trailers":[]}`,
++		},
++	} {
++		t.Run(row.name, func(t *testing.T) {
++			if got := row.inputs.Encode(); got != row.wire {
++				t.Errorf("Encode() = %s, want %s", got, row.wire)
++			}
++			encoded, err := json.Marshal(row.inputs)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if string(encoded) != row.wire {
++				t.Errorf("json.Marshal(BodyInputs) = %s, want %s", encoded, row.wire)
++			}
++			got, ok := attributiontext.ParseBodyInputs(row.wire)
++			if ok != row.valid {
++				t.Fatalf("ParseBodyInputs(%s) = %+v, %v, want valid %v", row.wire, got, ok, row.valid)
++			}
++			want := attributiontext.BodyInputs{}
++			if row.valid {
++				want = row.inputs
++			}
++			if !reflect.DeepEqual(got, want) {
++				t.Errorf("ParseBodyInputs(%s) = %#v, want %#v", row.wire, got, want)
++			}
++		})
++	}
++}
++
++func TestParseBodyInputsRefusesIncompleteOrOtherVersion(t *testing.T) {
++	t.Parallel()
++	for _, text := range []string{
++		`{"version":2,"keys":["ACME-7"],"cites":[],"trailers":[]}`,
++		`{"keys":["ACME-7"],"cites":[],"trailers":[]}`,
++		`{"version":0,"keys":["ACME-7"],"cites":[],"trailers":[]}`,
++		`{"version":null,"keys":["ACME-7"],"cites":[],"trailers":[]}`,
++		`{"version":1,"cites":[],"trailers":[]}`,
++		`{"version":1,"keys":["ACME-7"],"trailers":[]}`,
++		`{"version":1,"keys":["ACME-7"],"cites":[]}`,
++		`{"version":1,"keys":null,"cites":[],"trailers":[]}`,
++		`{"version":1,"keys":["ACME-7"],"cites":null,"trailers":[]}`,
++		`{"version":1,"keys":["ACME-7"],"cites":[],"trailers":null}`,
++		`{"version":1,"keys":"ACME-7","cites":[],"trailers":[]}`,
++		`{"version":1,"keys":["ACME-7"],"cites":[12],"trailers":[]}`,
++		`{"version":1,"keys":[],"cites":[],"trailers":[]`,
++		`null`,
++		`[]`,
++		``,
++	} {
++		if got, ok := attributiontext.ParseBodyInputs(text); ok || !reflect.DeepEqual(got, attributiontext.BodyInputs{}) {
++			t.Errorf("ParseBodyInputs(%q) = %#v, %v, want no inputs", text, got, ok)
++		}
++	}
++}
++
++func TestReadBodyPreservesFirstSeenInputs(t *testing.T) {
++	t.Parallel()
++	const body = "ACME-9 and ACME-7, then ACME-9. Fixes #12.\n" +
++		"See https://GitHub.COM/other/repo/issues/5, then github.com/acme/widgets/issues/12.\n" +
++		"Ignore https://evilgithub.com/acme/widgets/issues/88 and https://github.com/acme/widgets/blob/main/docs/issues/99.\n" +
++		"\tdIsPaTcH:\tACME-7 ACME-3\r\n" +
++		"Dispatch: ACME-9\n" +
++		"Dispatch: ACME-9\n"
++	want := attributiontext.BodyInputs{
++		Version: 1,
++		Keys:    []string{"ACME-9", "ACME-7", "ACME-3"},
++		Cites: []string{
++			"https://github.com/acme/widgets/issues/12",
++			"https://github.com/other/repo/issues/5",
++		},
++		Trailers: []string{"\tdIsPaTcH:\tACME-7 ACME-3\r", "Dispatch: ACME-9", "Dispatch: ACME-9"},
++	}
++	if got := attributiontext.ReadBody("acme/widgets", body); !reflect.DeepEqual(got, want) {
++		t.Errorf("ReadBody() = %#v, want %#v", got, want)
++	}
++}
++
++func TestReadBodyReturnsReadEmptyLists(t *testing.T) {
++	t.Parallel()
++	want := attributiontext.BodyInputs{Version: 1, Keys: []string{}, Cites: []string{}, Trailers: []string{}}
++	if got := attributiontext.ReadBody("acme/widgets", "no attribution inputs"); !reflect.DeepEqual(got, want) {
++		t.Errorf("ReadBody() = %#v, want %#v", got, want)
++	}
++}
+diff --git a/packages/envoy/infra/go.mod b/packages/envoy/infra/go.mod
+index 970c860916..b290478992 100644
+--- a/packages/envoy/infra/go.mod
++++ b/packages/envoy/infra/go.mod
+@@ -6,6 +6,7 @@
+ 	cloud.google.com/go/secretmanager v1.22.0
+ 	github.com/aws/aws-sdk-go-v2 v1.47.4
+ 	github.com/aws/aws-sdk-go-v2/config v1.33.10
++	github.com/aws/aws-sdk-go-v2/credentials v1.20.10
+ 	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.50.4
+ 	github.com/aws/aws-sdk-go-v2/service/sts v1.51.5
+ 	github.com/aws/smithy-go v1.28.6
+@@ -57,7 +58,6 @@
+ 	github.com/agext/levenshtein v1.2.3 // indirect
+ 	github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op // indirect
+ 	github.com/apparentlymart/go-textseg/v15 v15.0.0 // indirect
+-	github.com/aws/aws-sdk-go-v2/credentials v1.20.10 // indirect
+ 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.4 // indirect
+ 	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.7 // indirect
+ 	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.7 // indirect
+diff --git a/packages/envoy/internal/catchup/collect_live_test.go b/packages/envoy/internal/catchup/collect_live_test.go
+index e3d1a11596..bcdcb34349 100644
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -2229,6 +2229,7 @@ type partResult struct {
+ 		err    error
+ 	}
+ 	done := make(chan partResult, 1)
++	published, pinned := len(a.subjects(t)), len(a.pinnedSubjects(t))
+ 	go func() {
+ 		answer, err := catchup.ContextPartForTest(testnats.Context(t), a.service, c.sid, c.ctx, listenerwire.CatchupVerbFollow, native.ContextPartRequest{
+ 			Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: []byte(topic)}},
+@@ -2254,22 +2255,31 @@ type partResult struct {
+ 	if text, f := collectionPresent(t, r, collectionTopic(t, c.ctx, topic)), collectionPresent(t, r, follower); text.Sequence != stored-1 || f.Sequence != stored {
+ 		t.Fatalf("the text is at %d and its follower index key at %d, want the unacknowledged batch at %d and %d", text.Sequence, f.Sequence, stored-1, stored)
+ 	}
+-	after, err := client.StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	budget := "$KV." + native.ContextRecordsBucket + "." + budgetKey(t, c)
+-	for seq := charged; seq <= after.LastSequence; seq++ {
+-		if seq == stored-1 || seq == stored {
++	testwait.Until(t, "the part request's pending refunds to end", func() (int, bool) {
++		n := catchup.PendingContextRefundsForTest(a.service)
++		return n, n == 0
++	})
++	prefix := "$KV." + native.ContextRecordsBucket + "."
++	text := prefix + collectionTopic(t, c.ctx, topic)
++	index := prefix + follower
++	budget := prefix + budgetKey(t, c)
++	textWrites, indexWrites := 0, 0
++	for _, subject := range slices.Concat(a.subjects(t)[published:], a.pinnedSubjects(t)[pinned:]) {
++		if !strings.HasPrefix(subject, prefix) {
+ 			continue
+ 		}
+-		msg, err := client.MessageAt(testnats.Context(t), catchuptest.ContextRecordsStream, seq)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		if msg.Subject != budget {
+-			t.Fatalf("the part request stored %s at %d beside its unacknowledged batch at %d and %d, want only its byte budget's charge and refund", msg.Subject, seq, stored-1, stored)
+-		}
++		switch subject {
++		case text:
++			textWrites++
++		case index:
++			indexWrites++
++		case budget:
++		default:
++			t.Errorf("the part request published on %s beside its unacknowledged batch, want only %s, %s and %s", subject, text, index, budget)
++		}
++	}
++	if textWrites != 1 || indexWrites != 1 {
++		t.Errorf("the part request published the text %d times and its follower index key %d times, want exactly one of each", textWrites, indexWrites)
+ 	}
+ }
+ 
+diff --git a/packages/envoy/internal/catchup/contexts_live_test.go b/packages/envoy/internal/catchup/contexts_live_test.go
+index dab984dd5f..802e1b9964 100644
+--- a/packages/envoy/internal/catchup/contexts_live_test.go
++++ b/packages/envoy/internal/catchup/contexts_live_test.go
+@@ -1957,29 +1957,21 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
+ 	}
+ }
+ 
+-// publishesOn subscribes the operator to subject, a key of a bucket, and returns how many publishes
+-// on it the operator has heard since: each store of the key, one its stream refused included, which
+-// a stream that keeps one message for each key cannot show once a later store replaced it. The
+-// replica that stores must reach the operator's member, so no route delays its publish past the
+-// operator's flush.
+ func publishesOn(t *testing.T, r *rig, subject string) func() int {
+ 	t.Helper()
+-	sub, err := r.operator.SubscribeSync(subject)
+-	if err != nil {
+-		t.Fatalf("subscribe to %s: %v", subject, err)
+-	}
+-	t.Cleanup(func() { _ = sub.Unsubscribe() })
+-	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+-		t.Fatalf("flush the subscription to %s: %v", subject, err)
+-	}
++	r.replicas.mu.Lock()
++	before := make(map[*replica]int, len(r.replicas.all))
++	for _, p := range r.replicas.all {
++		before[p] = p.count(t, subject)
++	}
++	r.replicas.mu.Unlock()
+ 	return func() int {
+ 		t.Helper()
+-		if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+-			t.Fatalf("flush the subscription to %s: %v", subject, err)
+-		}
+-		n, _, err := sub.Pending()
+-		if err != nil {
+-			t.Fatalf("the publishes heard on %s: %v", subject, err)
++		r.replicas.mu.Lock()
++		defer r.replicas.mu.Unlock()
++		n := 0
++		for _, p := range r.replicas.all {
++			n += p.count(t, subject) - before[p]
+ 		}
+ 		return n
+ 	}
+diff --git a/packages/envoy/internal/catchup/read_misses_live_test.go b/packages/envoy/internal/catchup/read_misses_live_test.go
+index d3987561f3..7314da04e9 100644
+--- a/packages/envoy/internal/catchup/read_misses_live_test.go
++++ b/packages/envoy/internal/catchup/read_misses_live_test.go
+@@ -184,6 +184,10 @@ func TestAFalseAbsenceOfAListedPositionKeyIsReadAgain(t *testing.T) {
+ 	e, n := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
+ 	e.registered(alphaTopic)
+ 	mark := watermarkRow{t: t, r: r, sid: rigSession}.mark(e)
++	testwait.Until(t, "the tail check's oldest-owed observation to end before injecting position misses", func() (int64, bool) {
++		n, _ := catchup.OwedObservationsRunning(a.service)
++		return n, n == 0
++	})
+ 	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: n.ctx})
+ 	healed, persisting := keyMisses(t, a.service)
+ 	reads, restore := keySeam(t, a, "KV_"+native.PositionsBucket, positionKeyOf(t, rigSession, e.ctx), nil, missFirst)
+@@ -211,6 +215,10 @@ func TestAListedKeyThatMissesTwiceAnswersUnavailable(t *testing.T) {
+ 	e, n := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
+ 	e.registered(alphaTopic)
+ 	watermarkRow{t: t, r: r, sid: rigSession}.mark(e)
++	testwait.Until(t, "the tail check's oldest-owed observation to end before injecting position misses", func() (int64, bool) {
++		n, _ := catchup.OwedObservationsRunning(a.service)
++		return n, n == 0
++	})
+ 	healed, persisting := keyMisses(t, a.service)
+ 	reads, restore := keySeam(t, a, "KV_"+native.PositionsBucket, positionKeyOf(t, rigSession, e.ctx), nil, missEvery)
+ 	answer, _ := n.admit(n.registerRequest(alphaTopic))
+diff --git a/packages/envoy/internal/catchup/readers_live_test.go b/packages/envoy/internal/catchup/readers_live_test.go
+index 339490d562..2025059249 100644
+--- a/packages/envoy/internal/catchup/readers_live_test.go
++++ b/packages/envoy/internal/catchup/readers_live_test.go
+@@ -536,9 +536,7 @@ func everyReaderAnswers(t *testing.T, name string) {
+ 		a := r.start("reader", 2, config)
+ 		r.cover(a)
+ 		revision, before := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+-		observed := *r
+-		observed.operator = r.cluster.Connect(t, a.member, r.cluster.Operator)
+-		fences, fenced := publishesOn(t, &observed, fenceSubject(t, c.sid)), 0
++		fences, fenced := publishesOn(t, r, fenceSubject(t, c.sid)), 0
+ 		what := "the tail check of " + row.name
+ 		answer := readerTail(t, r, a, row.name, c)
+ 		switch state.want.Outcome {
+diff --git a/packages/envoy/internal/catchup/retirement_decision_live_test.go b/packages/envoy/internal/catchup/retirement_decision_live_test.go
+index f151bc1a2f..055a69c72b 100644
+--- a/packages/envoy/internal/catchup/retirement_decision_live_test.go
++++ b/packages/envoy/internal/catchup/retirement_decision_live_test.go
+@@ -192,7 +192,7 @@ func TestTheRetirementDecisionDatesARetiredHead43b3(t *testing.T) {
+ 			snapshot := snapshotBucket(t, s.r)
+ 			s.at(0.5)
+ 			replaced := s.commit(c, newChangeID(), listenerwire.CatchupChangeRegistration)
+-			resumeHeadSource(t, s.r, 1)
++			resumeAfterHeadReplacement(t, s.r, 1, replaced.Revision)
+ 			s.landed(c.contextSubject(), replaced.Revision)
+ 			s.skipped(c, retired.Revision)
+ 			s.at(4)
+@@ -223,7 +223,7 @@ func TestARecordOfAnEarlierChangeThatNamesASkippedOneIsAReadMiss(t *testing.T) {
+ 	skipped := s.commit(c, newChangeID(), listenerwire.CatchupChangeRegistration)
+ 	s.at(-1)
+ 	replaced := s.commit(c, newChangeID(), listenerwire.CatchupChangeRegistration)
+-	resumeHeadSource(t, s.r, 1)
++	resumeAfterHeadReplacement(t, s.r, 1, replaced.Revision)
+ 	s.landed(c.contextSubject(), replaced.Revision)
+ 	s.skipped(c, skipped.Revision)
+ 	s.at(0)
+@@ -857,7 +857,7 @@ func TestTheRetirementDecisionDatesARetiredHead43j(t *testing.T) {
+ 			}
+ 			later := newChangeID()
+ 			replaced := s.commit(c, later, listenerwire.CatchupChangeRegistration)
+-			resumeHeadSource(t, s.r, 1)
++			resumeAfterHeadReplacement(t, s.r, 1, replaced.Revision)
+ 			s.landed(c.contextSubject(), replaced.Revision)
+ 			s.skipped(c, retired.Revision)
+ 			if run.removed {
+@@ -1179,6 +1179,17 @@ func (s *retirementRig) skipped(c *contextClient, revision uint64) {
+ 	}
+ }
+ 
++func resumeAfterHeadReplacement(t *testing.T, r *rig, epoch, revision uint64) {
++	t.Helper()
++	r.cluster.AwaitStreamStored(t, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream, len(r.cluster.Servers), revision)
++	admin, err := r.operator.JetStream(testnats.MaxWait(t))
++	if err != nil {
++		t.Fatal(err)
++	}
++	r.cluster.AwaitStreamRestored(t, admin, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream)
++	resumeHeadSource(t, r, epoch)
++}
++
+ // walksThrough fails t unless the bucket's visible records decode and the chain walk from its
+ // identity back to the identity from reads the records of epochs, newest first.
+ func (s *retirementRig) walksThrough(from string, epochs ...uint64) {
+diff --git a/packages/envoy/internal/catchup/writer_auth_hold_live_test.go b/packages/envoy/internal/catchup/writer_auth_hold_live_test.go
+index 337386e763..47acf94ee6 100644
+--- a/packages/envoy/internal/catchup/writer_auth_hold_live_test.go
++++ b/packages/envoy/internal/catchup/writer_auth_hold_live_test.go
+@@ -197,6 +197,13 @@ func (h *authHoldRun) hold(during func()) {
+ 		default:
+ 		}
+ 	}
++	select {
++	case got := <-h.follow:
++		t.Fatalf("the follow was answered %+v before the hold, so its commit was not in flight", got)
++	case got := <-h.answer:
++		t.Fatalf("the dead letter was answered %+v before the hold, so its write was not in flight", got)
++	default:
++	}
+ 	h.r.cluster.WriteToken(t, testnats.CatchupToken(t, time.Now().Add(time.Hour)), time.Now())
+ 	before := len(h.r.cluster.Callout().Requests())
+ 	for member := range h.r.cluster.Servers {
+@@ -212,19 +219,15 @@ func (h *authHoldRun) hold(during func()) {
+ 		})
+ 	}
+ 	h.began = time.Now()
+-	select {
+-	case got := <-h.follow:
+-		t.Fatalf("the follow was answered %+v before the hold, so its commit was not in flight", got)
+-	case got := <-h.answer:
+-		t.Fatalf("the dead letter was answered %+v before the hold, so its write was not in flight", got)
+-	default:
+-	}
+ 	if head := h.r.writer.Head(h.c.sid, h.c.ctx); head.Revision != h.head.Revision {
+ 		t.Fatalf("the head moved to %d before the hold, past the revision %d the held commit expects", head.Revision, h.head.Revision)
+ 	}
+ 	if record, _, stands := newestConfirmation(t, h.r); stands {
+ 		t.Fatalf("a confirmation record of copy %d stands when the hold begins: %+v", record.Confirmed, record)
+ 	}
++	if letters := lettersOf(h.c.deadLetters(), h.digest); len(letters) != 0 {
++		t.Fatalf("the dead-letter subject holds %+v of the refused copy when the hold begins, want no record", letters)
++	}
+ 	for _, w := range h.held {
+ 		w.Drop()
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/check_states.go b/packages/envoy/internal/dispatch/api/check_states.go
+index 03e8e66110..9e8d6f8b70 100644
+--- a/packages/envoy/internal/dispatch/api/check_states.go
++++ b/packages/envoy/internal/dispatch/api/check_states.go
+@@ -525,7 +525,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
+ 			return computed, err
+ 		}
+ 	}
+-	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil)
++	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
+ 	if err != nil {
+ 		return computed, err
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/check_states_applicability_test.go b/packages/envoy/internal/dispatch/api/check_states_applicability_test.go
+index 93abcc4dd4..963890eb87 100644
+--- a/packages/envoy/internal/dispatch/api/check_states_applicability_test.go
++++ b/packages/envoy/internal/dispatch/api/check_states_applicability_test.go
+@@ -151,7 +151,7 @@ func TestTheSettlerUnionsChecksOfParentAndForkPullRequestsWithTheSameNumber(t *t
+ 	writeSettlerBranchHead(t, rig, parent, 70, settlerWholeBranch, "", formerA, formerSecond(10))
+ 	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
+ 
+-	heads, err := rig.settler.heads.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{}, nil)
++	heads, err := rig.settler.heads.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{}, nil, nil)
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/close_checks.go b/packages/envoy/internal/dispatch/api/close_checks.go
+index 11868897e1..b387dfb959 100644
+--- a/packages/envoy/internal/dispatch/api/close_checks.go
++++ b/packages/envoy/internal/dispatch/api/close_checks.go
+@@ -135,7 +135,7 @@ func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, 
+ 	if err != nil {
+ 		return false, false, err
+ 	}
+-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links})
++	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links}, nil)
+ 	if err != nil {
+ 		return false, false, err
+ 	}
+@@ -148,7 +148,7 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
+ 
+ func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
+ 	var basis closeCheckBasis
+-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil)
++	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
+ 	if err != nil {
+ 		return basis, err
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/gate_results.go b/packages/envoy/internal/dispatch/api/gate_results.go
+index 323690ab42..aecdf8e521 100644
+--- a/packages/envoy/internal/dispatch/api/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/gate_results.go
+@@ -103,7 +103,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
+ }
+ 
+ func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {
+-	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil)
++	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil, nil)
+ 	if err == nil {
+ 		heads, err = claims.heads(ctx, g.s, issueKey, heads)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/results.go b/packages/envoy/internal/dispatch/api/results.go
+index 367ac31872..a0d003043b 100644
+--- a/packages/envoy/internal/dispatch/api/results.go
++++ b/packages/envoy/internal/dispatch/api/results.go
+@@ -215,7 +215,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
+ 		return
+ 	}
+ 	if request.input.CarriedFrom != nil {
+-		if _, err := prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
++		if _, err := s.prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+ 			s.writeHandlerError(w, r, err)
+ 			return
+ 		}
+@@ -521,7 +521,7 @@ func (s *server) recordResultUnderOwnerLocks(
+ 	}
+ 	current := resolvedCheck{checkBlockRef: check, checkResolution: resolved}
+ 	if input.CarriedFrom != nil {
+-		resolved.commitRepo, err = prepareResultCarry(ctx, tx, current, &input)
++		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, current, &input)
+ 	} else {
+ 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/results_carry.go b/packages/envoy/internal/dispatch/api/results_carry.go
+index 6ea9a410b6..ebef00f07c 100644
+--- a/packages/envoy/internal/dispatch/api/results_carry.go
++++ b/packages/envoy/internal/dispatch/api/results_carry.go
+@@ -10,7 +10,6 @@
+ 	"github.com/sjawhar/envoy/commitid"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+ 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+ 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+@@ -91,7 +90,7 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
+ 	}...), more...)
+ }
+ 
+-func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite) (*string, error) {
++func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite) (*string, error) {
+ 	if docs.CarriesCICheck(check.Attributes) {
+ 		return nil, errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
+ 	}
+@@ -99,7 +98,7 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
+ 		return nil, errorf(apicode.CheckCannotBeCarried, "check %s reads a live system; run it again and record a new result", check.BlockID)
+ 	}
+ 	from := *input.CarriedFrom
+-	repo, err := delivery.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
++	repo, err := s.deps.Attributor.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/results_carry_test.go b/packages/envoy/internal/dispatch/api/results_carry_test.go
+index 27812c6d1f..417ed46704 100644
+--- a/packages/envoy/internal/dispatch/api/results_carry_test.go
++++ b/packages/envoy/internal/dispatch/api/results_carry_test.go
+@@ -118,9 +118,51 @@ func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
+ 	}
+ }
+ 
++func TestACarryIsTakenBetweenAnyHeadsOfOneLinkedOrParentPullRequest(t *testing.T) {
++	t.Parallel()
++	const parentRepo = "acme-upstream/widgets"
++	for _, row := range []struct {
++		name, repo, issue, readVia, commitRepo string
++		ownHeldBoth                            bool
++	}{
++		{name: "a linked pull request", repo: marksLinkedRepo, commitRepo: marksLinkedRepo},
++		{name: "a linked pull request whose repository sorts before the issue's own, which learned both later",
++			repo: marksLinkedRepo, commitRepo: marksLinkedRepo, ownHeldBoth: true},
++		{name: "a parent's pull request read through the issue's repository", repo: parentRepo, issue: carryIssue, readVia: marksOwnRepo},
++	} {
++		t.Run(row.name, func(t *testing.T) {
++			t.Parallel()
++			r := newCarryRig(t, twoChecks)
++			r.head(t, row.repo, 80, formerC, "open", row.issue)
++			if row.readVia == "" {
++				r.link(t, carryIssue, "https://github.com/"+row.repo+"/pull/80")
++			} else {
++				r.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 80`, row.readVia, row.repo)
++			}
++			r.formerHead(t, row.repo, 80, formerA)
++			r.formerHead(t, row.repo, 80, formerB)
++			if row.ownHeldBoth {
++				r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
++				r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerB, formerC, 20))
++			}
++			r.carrySourceResult(t, formerA, "pass")
++			for _, to := range []struct{ name, commit string }{{"the current head", formerC}, {"another former head", formerB}} {
++				res := bearerRequest(t, r.handler, http.MethodPost, carryWritePath, carryBody(formerA, to.commit))
++				if res.Code != http.StatusCreated {
++					t.Fatalf("carry from a former head to %s = HTTP %d %s, want 201", to.name, res.Code, res.Body)
++				}
++				repo := storedCommitRepo(t, r.database, decodeBody[recordedResult](t, res).Result)
++				if deref(repo) != row.commitRepo {
++					t.Errorf("carry from a former head to %s stored commit_repo %q, want %q", to.name, deref(repo), row.commitRepo)
++				}
++			}
++		})
++	}
++}
++
+ func TestACarryFromAnotherPullRequestIsRefused(t *testing.T) {
+ 	t.Parallel()
+-	for _, name := range []string{"another pull request", "no pull request", "merged before heads were kept"} {
++	for _, name := range []string{"another pull request", "no pull request", "closed without a merge", "merged before heads were kept", "the parent's head and the fork's former head"} {
+ 		t.Run(name, func(t *testing.T) {
+ 			t.Parallel()
+ 			r := newCarryRig(t, twoChecks)
+@@ -130,6 +172,20 @@ func TestACarryFromAnotherPullRequestIsRefused(t *testing.T) {
+ 			}
+ 			r.carrySourceResult(t, source, "pass")
+ 			r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
++			if name == "closed without a merge" {
++				source = formerA
++				r.carrySourceResult(t, source, "pass")
++				r.writeHead(t, marksOwnRepo, 70, carryIssue, prEventOf("closed", formerB, 20))
++			}
++			if name == "the parent's head and the fork's former head" {
++				source = formerA
++				r.carrySourceResult(t, source, "pass")
++				r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerC, formerD, 20))
++				const parentRepo = "acme-upstream/widgets"
++				r.head(t, parentRepo, 70, formerB, "open", carryIssue)
++				r.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, marksOwnRepo, parentRepo)
++				r.formerHead(t, parentRepo, 70, formerE)
++			}
+ 			if name == "merged before heads were kept" {
+ 				source = formerA
+ 				r.carrySourceResult(t, source, "pass")
+diff --git a/packages/envoy/internal/dispatch/api/results_ci_absence.go b/packages/envoy/internal/dispatch/api/results_ci_absence.go
+index 9a3ff95e2f..3060798c14 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci_absence.go
++++ b/packages/envoy/internal/dispatch/api/results_ci_absence.go
+@@ -29,7 +29,7 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
+ 	refused := func(detail string) error {
+ 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
+ 	}
+-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, check.IssueKey, delivery.HeadAnswers{}, nil)
++	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
+ 	if err != nil {
+ 		return resolution, err
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/results_head_bases.go b/packages/envoy/internal/dispatch/api/results_head_bases.go
+index f24f531f88..75304987a1 100644
+--- a/packages/envoy/internal/dispatch/api/results_head_bases.go
++++ b/packages/envoy/internal/dispatch/api/results_head_bases.go
+@@ -46,7 +46,7 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
+ 	if heads, held := c.issueHeads[issueKey]; held {
+ 		return heads, nil
+ 	}
+-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers, nil)
++	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers, nil, nil)
+ 	if err == nil && c.gateHeads != nil {
+ 		heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/results_linked.go b/packages/envoy/internal/dispatch/api/results_linked.go
+index af6cc3e1f9..41ec7847c8 100644
+--- a/packages/envoy/internal/dispatch/api/results_linked.go
++++ b/packages/envoy/internal/dispatch/api/results_linked.go
+@@ -29,7 +29,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
+ 	if repo == nil {
+ 		return nil, nil
+ 	}
+-	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{}, nil)
++	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{}, nil, nil)
+ 	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
+ 		return headRepositoryOther(heads[at], *repo), nil
+ 	}
+diff --git a/packages/envoy/internal/dispatch/delivery/BUILD.bazel b/packages/envoy/internal/dispatch/delivery/BUILD.bazel
+index e4e80870a6..25869ccc13 100644
+--- a/packages/envoy/internal/dispatch/delivery/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/delivery/BUILD.bazel
+@@ -87,6 +87,7 @@
+     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
+     visibility = ["//packages/envoy:__subpackages__"],
+     deps = [
++        "//packages/envoy/attributiontext",
+         "//packages/envoy/cievidence",
+         "//packages/envoy/clock",
+         "//packages/envoy/commitid",
+@@ -122,7 +123,6 @@
+         "//packages/envoy/internal/kvwatch",
+         "//packages/envoy/internal/metrics",
+         "//packages/envoy/internal/nettimeout",
+-        "//packages/envoy/internal/prtext",
+         "//packages/envoy/oplimit",
+         "//packages/envoy/poolguard",
+         "@com_github_google_uuid//:uuid",
+@@ -287,6 +287,7 @@
+         "session_titles_plan_test.go",
+         "settings_cache_test.go",
+         "sha256_commits_test.go",
++        "shared_pull_request_head_repo_test.go",
+         "store_issues_test.go",
+         "store_jobs_test.go",
+         "store_order_test.go",
+@@ -366,6 +367,7 @@
+     ],  # keep
+     tools = ["git"],  # keep
+     deps = [
++        "//packages/envoy/attributiontext",
+         "//packages/envoy/checknames",
+         "//packages/envoy/cievidence",
+         "//packages/envoy/clock",
+@@ -411,7 +413,6 @@
+         "//packages/envoy/internal/metrics",
+         "//packages/envoy/internal/ordertest",
+         "//packages/envoy/internal/pglisten",
+-        "//packages/envoy/internal/prtext",
+         "//packages/envoy/internal/testnats",
+         "//packages/envoy/internal/testpg/testdb",
+         "//packages/envoy/internal/testport",
+diff --git a/packages/envoy/internal/dispatch/delivery/attribution.go b/packages/envoy/internal/dispatch/delivery/attribution.go
+index 19f0412001..096241ec19 100644
+--- a/packages/envoy/internal/dispatch/delivery/attribution.go
++++ b/packages/envoy/internal/dispatch/delivery/attribution.go
+@@ -11,12 +11,12 @@
+ 	"strings"
+ 	"time"
+ 
++	"github.com/sjawhar/envoy/attributiontext"
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
+ 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+ 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+-	"github.com/sjawhar/envoy/internal/prtext"
+ )
+ 
+ // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
+@@ -63,12 +63,12 @@
+ // (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
+ // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
+ // its own; the head row now carries the new rule, so nothing reads it again.
+-// Two other stores of such inputs record the parser that read them instead, prtext.Version, and
++// Two other stores of such inputs record the parser that read them instead, attributiontext.Version, and
+ // read as none at another: the commit keys a head write stores (pull_request_heads.commit_keys and
+ // commit_trailer_keys beside commit_keys_version, storedCommitKeys), and the body inputs a
+-// listener carries in a cut envelope (`body_inputs`, prtext.ParseBodyInputs). The digest of a
++// listener carries in a cut envelope (`body_inputs`, attributiontext.ParseBodyInputs). The digest of a
+ // read's other inputs (read_inputs_digest, readInputsDigest) folds the version in, so a digest of
+-// another version equals no event's. A change to prtext's readings raises prtext.Version, and those
++// another version equals no event's. A change to the parser's readings raises attributiontext.Version, and those
+ // inputs are read again from GitHub rather than judged by this rule.
+ const AttributionRuleVersion = 18
+ 
+@@ -120,11 +120,11 @@ func commitTrailerKeys(messages []string) []string {
+ 	for i, message := range messages {
+ 		_, belows[i], _ = strings.Cut(message, "\n")
+ 	}
+-	return prtext.TrailerKeys(belows...)
++	return attributiontext.TrailerKeys(belows...)
+ }
+ 
+ // attributionFacts is what the attribution reads of a pull request. body is the inputs the
+-// listener read from the whole body of an envelope whose body it cut (prtext.ReadBody), which stand
++// listener read from the whole body of an envelope whose body it cut (attributiontext.BodyInputs), which stand
+ // in for Body, nil where Body is the whole body; commits is the keys the commit messages at the head
+ // name as a write stored them (storedCommitKeys), which stand in for CommitMessages, nil where
+ // CommitMessages are the messages read.
+@@ -135,7 +135,7 @@ type attributionFacts struct {
+ 	Body           string
+ 	HeadRef        string
+ 	CommitMessages []string
+-	body           *prtext.BodyInputs
++	body           *attributiontext.BodyInputs
+ 	commits        *commitKeys
+ }
+ 
+@@ -143,32 +143,32 @@ type commitKeys struct {
+ 	keys, trailerKeys []string
+ }
+ 
+-func (f *attributionFacts) bodyInputs() prtext.BodyInputs {
++func (f *attributionFacts) bodyInputs() attributiontext.BodyInputs {
+ 	if f.body != nil {
+ 		return *f.body
+ 	}
+-	return prtext.ReadBody(f.Repo, f.Body)
++	return attributiontext.ReadBody(f.Repo, f.Body)
+ }
+ 
+ func (f *attributionFacts) bodyTrailerLines() []string {
+ 	if f.body != nil {
+ 		return f.body.Trailers
+ 	}
+-	return prtext.TrailerLines(f.Body)
++	return attributiontext.TrailerLines(f.Body)
+ }
+ 
+ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
+ 	body := facts.bodyInputs()
+ 	titleAndBody := distinct.New()
+-	titleAndBody.Add(prtext.Keys(facts.Title)...)
++	titleAndBody.Add(attributiontext.Keys(facts.Title)...)
+ 	titleAndBody.Add(body.Keys...)
+ 	inputs := AttributionInputs{
+-		TitleOnlyKeys:     prtext.Keys(facts.Title),
++		TitleOnlyKeys:     attributiontext.Keys(facts.Title),
+ 		TitleKeys:         titleAndBody.List(),
+ 		CitedIssues:       body.Cites,
+-		BranchKeys:        prtext.Keys(strings.ToUpper(facts.HeadRef)),
+-		CommitKeys:        prtext.Keys(facts.CommitMessages...),
+-		BodyTrailerKeys:   prtext.TrailerKeys(body.Trailers...),
++		BranchKeys:        attributiontext.Keys(strings.ToUpper(facts.HeadRef)),
++		CommitKeys:        attributiontext.Keys(facts.CommitMessages...),
++		BodyTrailerKeys:   attributiontext.TrailerKeys(body.Trailers...),
+ 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
+ 	}
+ 	if facts.commits != nil {
+@@ -180,14 +180,14 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
+ // readInputsDigest is the digest of the inputs other than the commits that a read of a pull
+ // request decides its issue from (pull_request_heads.read_inputs_digest): the keys of its title,
+ // of its title and body, of its branch and of its body's `Dispatch:` trailers, and the GitHub
+-// issues its body cites, as prtext.Version reads them. Two reads of one head and base with one
++// issues its body cites, as attributiontext.Version reads them. Two reads of one head and base with one
+ // digest differ at most in what Dispatch answers for those inputs, so an event whose digest is the
+ // one the row's read stored cannot change the issue that read decided (keptHeadRead).
+ func readInputsDigest(inputs AttributionInputs) string {
+ 	encoded, _ := json.Marshal(struct {
+ 		Version                                                 int
+ 		TitleOnly, TitleAndBody, Cited, Branch, BodyTrailerKeys []string
+-	}{prtext.Version, inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.BodyTrailerKeys})
++	}{attributiontext.Version, inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.BodyTrailerKeys})
+ 	sum := sha256.Sum256(encoded)
+ 	return hex.EncodeToString(sum[:])
+ }
+diff --git a/packages/envoy/internal/dispatch/delivery/attribution_first_source_test.go b/packages/envoy/internal/dispatch/delivery/attribution_first_source_test.go
+index 1fedadb86d..c770bdaaeb 100644
+--- a/packages/envoy/internal/dispatch/delivery/attribution_first_source_test.go
++++ b/packages/envoy/internal/dispatch/delivery/attribution_first_source_test.go
+@@ -227,7 +227,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
+ 
+ func headSetHolds(t *testing.T, ctx context.Context, pool *store.Pool, issue string, number int) bool {
+ 	t.Helper()
+-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
++	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+ 	if err != nil {
+ 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/delivery/attribution_reason.go b/packages/envoy/internal/dispatch/delivery/attribution_reason.go
+index 675cd6f245..436c62623a 100644
+--- a/packages/envoy/internal/dispatch/delivery/attribution_reason.go
++++ b/packages/envoy/internal/dispatch/delivery/attribution_reason.go
+@@ -5,7 +5,7 @@
+ 	"slices"
+ 	"strings"
+ 
+-	"github.com/sjawhar/envoy/internal/prtext"
++	"github.com/sjawhar/envoy/attributiontext"
+ )
+ 
+ const noAttributionReason = "no source names an issue of the pull request's repository"
+@@ -58,7 +58,7 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
+ 		}
+ 		for i, message := range texts.CommitMessages {
+ 			_, below, _ := strings.Cut(message, "\n")
+-			if line := prtext.TrailerNaming(below, key); line != "" {
++			if line := attributiontext.TrailerNaming(below, key); line != "" {
+ 				return fmt.Sprintf("the trailer %q of commit %d of %d", line, i+1, len(texts.CommitMessages))
+ 			}
+ 		}
+@@ -84,12 +84,12 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
+ }
+ 
+ func mentionsIssue(text, key string) bool {
+-	return slices.Contains(prtext.Keys(text), key)
++	return slices.Contains(attributiontext.Keys(text), key)
+ }
+ 
+ func trailerLineNaming(lines []string, key string) string {
+ 	for _, line := range lines {
+-		if named := prtext.TrailerNaming(line, key); named != "" {
++		if named := attributiontext.TrailerNaming(line, key); named != "" {
+ 			return named
+ 		}
+ 	}
+diff --git a/packages/envoy/internal/dispatch/delivery/linked_pull_requests.go b/packages/envoy/internal/dispatch/delivery/linked_pull_requests.go
+index 3ab2742f4e..81e067ac0c 100644
+--- a/packages/envoy/internal/dispatch/delivery/linked_pull_requests.go
++++ b/packages/envoy/internal/dispatch/delivery/linked_pull_requests.go
+@@ -2,11 +2,8 @@
+ 
+ import (
+ 	"context"
+-	"errors"
+ 	"fmt"
+ 
+-	"github.com/jackc/pgx/v5"
+-
+ 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ )
+@@ -78,30 +75,18 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
+ 	return linked, nil
+ }
+ 
+-var sharedPullRequestHeadRepoQuery = `
+-	with attributed as (` + headsAttributedWriterRead + `)
+-	select repo from attributed h
+-	where (h.head_sha = $2 or exists (
+-		select from pull_request_former_heads f
+-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+-		  and f.number = h.number and f.head_sha = $2
+-	)) and (h.head_sha = $3 or exists (
+-		select from pull_request_former_heads f
+-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+-		  and f.number = h.number and f.head_sha = $3
+-	))
+-	order by repo, number
+-	limit 1`
+-
+ // SharedPullRequestHeadRepo reads the repository of a stored open or merged issue pull request
+-// that has held both commits as heads. An empty repository means no such pull request is stored.
+-func SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
+-	var repo string
+-	err := q.QueryRow(ctx, sharedPullRequestHeadRepoQuery, issue, from, to).Scan(&repo)
+-	if errors.Is(err, pgx.ErrNoRows) {
++// that has held both commits as heads, the first by repository and number where several have.
++// An empty repository means no such pull request is stored.
++func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
++	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
++	if err != nil {
++		return "", err
++	}
++	if len(heads) == 0 {
+ 		return "", nil
+ 	}
+-	return repo, err
++	return heads[0].Repo, nil
+ }
+ 
+ func headAttributedQuery() string {
+diff --git a/packages/envoy/internal/dispatch/delivery/merges_test.go b/packages/envoy/internal/dispatch/delivery/merges_test.go
+index bd58677bb2..c3b3996d8e 100644
+--- a/packages/envoy/internal/dispatch/delivery/merges_test.go
++++ b/packages/envoy/internal/dispatch/delivery/merges_test.go
+@@ -457,7 +457,7 @@ func TestTheMergeRankNamesTheNewestMergeInTheIssueAndInEachRepository(t *testing
+ 	write("acme/tools", 9, headOfNine, "merged", "2026-03-04T10:00:00Z")
+ 	write("acme/tools", 10, headOfTen, "open", "")
+ 
+-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
++	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+ 	if err != nil {
+ 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/delivery/parent_pull_requests_test.go b/packages/envoy/internal/dispatch/delivery/parent_pull_requests_test.go
+index 6fb4071acc..113c76f35a 100644
+--- a/packages/envoy/internal/dispatch/delivery/parent_pull_requests_test.go
++++ b/packages/envoy/internal/dispatch/delivery/parent_pull_requests_test.go
+@@ -318,7 +318,7 @@ func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
+ 	if err != nil || len(merges) != 0 {
+ 		t.Fatalf("the merges of %s = %+v, %v; want none: the merge is the parent's", holder, merges, err)
+ 	}
+-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{}, nil)
++	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{}, nil, nil)
+ 	if err != nil {
+ 		t.Fatalf("read the heads of %s: %v", linker, err)
+ 	}
+@@ -703,7 +703,7 @@ func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *te
+ 				t.Fatalf("%s: store (%s, %d): %v", tc.name, row.repo, tc.number, err)
+ 			}
+ 		}
+-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
++		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+ 		if err != nil {
+ 			t.Fatalf("%s: read the heads of %s: %v", tc.name, issue, err)
+ 		}
+diff --git a/packages/envoy/internal/dispatch/delivery/pull_request_heads.go b/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+index 320514e852..6202e8e790 100644
+--- a/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
++++ b/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+@@ -14,6 +14,7 @@
+ 
+ 	"github.com/jackc/pgx/v5"
+ 
++	"github.com/sjawhar/envoy/attributiontext"
+ 	"github.com/sjawhar/envoy/commitid"
+ 	"github.com/sjawhar/envoy/httpoutage"
+ 	"github.com/sjawhar/envoy/internal/dispatch/events"
+@@ -23,7 +24,6 @@
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+-	"github.com/sjawhar/envoy/internal/prtext"
+ )
+ 
+ // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
+@@ -233,7 +233,7 @@ func markHeadNotStored(err error) error {
+ // carries the body, from those inputs (attributionFacts.body).
+ //
+ // A write that read the commit messages stores the keys they name with the head and base it read
+-// them at (storeCommitKeys) and prtext.Version, where it applies and the row stands at that head
++// them at (storeCommitKeys) and attributiontext.Version, where it applies and the row stands at that head
+ // and base. The messages are that head's: a merged pull request's own list, a list of one page
+ // whose last commit is the head, or else GitHub's comparison of the base and the head
+ // (commitHead.proves, CommitMessageReads.readAt). A later envelope of that head and base is
+@@ -528,7 +528,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
+ 			}
+ 		}
+ 		if keys := head.commitKeys; keys != nil {
+-			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, prtext.Version); err != nil {
++			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version); err != nil {
+ 				return headWritten{}, markHeadNotStored(err)
+ 			}
+ 		}
+@@ -1483,10 +1483,18 @@ func (a HeadAnswers) args() []any {
+ // writer's read passes none and reads the stored rows, and a read-only caller's read passes its
+ // own and reads the stored rows with them laid on.
+ // A proposed basis instead previews the edit against stored heads only.
+-func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis) ([]AttributedHead, error) {
++//
++// sharedCommits restricts the read to the first pull request, by repository and number, that held
++// both commits as heads. Current and former heads share one statement because a push can move a
++// commit between them. This stored-only evidence takes no request answers or proposed basis.
++func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, sharedCommits *[2]string) ([]AttributedHead, error) {
+ 	var rows pgx.Rows
+ 	var err error
+ 	switch {
++	case sharedCommits != nil && (proposed != nil || !answers.empty()):
++		return nil, fmt.Errorf("read the pull request heads of %s: shared commits are read from stored rows alone, with no answers and no proposed basis", issueKey)
++	case sharedCommits != nil:
++		rows, err = q.Query(ctx, sharedPullRequestHeadRepoQuery, issueKey, sharedCommits[0], sharedCommits[1])
+ 	case proposed != nil:
+ 		var urls []string
+ 		if proposed.Links != nil {
+@@ -1501,6 +1509,20 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
+ 	return scanAttributedHeads(rows, err, issueKey)
+ }
+ 
++var sharedPullRequestHeadRepoQuery = "with attributed as (" + headsAttributedWriterRead + `)
++	select h.* from attributed h
++	where (h.head_sha = $2 or exists (
++		select from pull_request_former_heads f
++		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
++		  and f.number = h.number and f.head_sha = $2
++	)) and (h.head_sha = $3 or exists (
++		select from pull_request_former_heads f
++		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
++		  and f.number = h.number and f.head_sha = $3
++	))
++	order by repo, number
++	limit 1`
++
+ var headsAttributedAfterRead = "with recursive " + linkedPullsTerm("\n\t"+storedIssueLinkURLs+` and not $3::boolean
+ 	union all
+ 	select unnest($4::text[]) where $3::boolean`, "", "link.repo is distinct from lower($2::text)") +
+@@ -2283,7 +2305,7 @@ func readCommitKeys(at commitHead, messages []string) *headCommitKeys {
+ 	if messages == nil || at.sha == "" || !at.baseRead {
+ 		return nil
+ 	}
+-	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: prtext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
++	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: attributiontext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
+ }
+ 
+ const storeCommitKeys = `
+@@ -2298,7 +2320,7 @@ func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, nu
+ 	err := db.QueryRow(ctx, `
+ 		select commit_keys, commit_trailer_keys from pull_request_heads
+ 		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
+-		order by repo limit 1`, repoFull, number, head, base, prtext.Version).Scan(&keys.keys, &keys.trailerKeys)
++		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version).Scan(&keys.keys, &keys.trailerKeys)
+ 	switch {
+ 	case errors.Is(err, pgx.ErrNoRows):
+ 		return nil, nil
+@@ -2924,7 +2946,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
+ 	headRepo := payload["head_repo"]
+ 	deleted := headRepo == "" && payload["head_repo_deleted"] == "true"
+ 	read := payload["body_truncated"] != "true"
+-	if inputs, carried := prtext.ParseBodyInputs(payload["body_inputs"]); !read && carried {
++	if inputs, carried := attributiontext.ParseBodyInputs(payload["body_inputs"]); !read && carried {
+ 		facts.body, read = &inputs, true
+ 	}
+ 	state, stated := envelopeHeadState(payload)
+diff --git a/packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go b/packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
+index 2de2994988..866f5de21c 100644
+--- a/packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
++++ b/packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
+@@ -453,7 +453,7 @@ func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
+ 			} else if len(pulls) != 0 {
+ 				t.Errorf("LinkedPullRequests(%q) = %+v, want none", tc.url, pulls)
+ 			}
+-			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
++			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+ 			if err != nil {
+ 				t.Fatal(err)
+ 			}
+@@ -496,7 +496,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
+ 	}
+ 	assertHeads := func() {
+ 		t.Helper()
+-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
++		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+ 		if err != nil {
+ 			t.Fatal(err)
+ 		}
+@@ -538,7 +538,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
+ 			t.Fatal(err)
+ 		}
+ 	}
+-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
++	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -2574,7 +2574,7 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
+ 	storeAttributedHead(t, ctx, pool, deliveryRepo, 70, shared, issue, at)
+ 	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, shared, issue, at)
+ 	repos := func() []string {
+-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
++		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+ 		if err != nil {
+ 			t.Fatalf("read the heads of %s: %v", issue, err)
+ 		}
+@@ -2596,3 +2596,73 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
+ 		t.Fatalf("with %s#70 linked too, the heads of %s are %v, want %v: the row both arms read once, as the linked arm's", gadgetsRepo, issue, got, want)
+ 	}
+ }
++
++func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T) {
++	t.Parallel()
++	pool, ctx := deliveryTestPool(t)
++	issue := seedHeadIssue(t, ctx, pool, 802)
++	at := formerHeadsAt(0)
++	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, formerH1, issue, at)
++	storeAttributedHead(t, ctx, pool, deliveryRepo, 71, formerH2, issue, at.Add(time.Second))
++	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, 70, $2), ($3, 71, $2), ($3, 71, $4)`,
++		gadgetsRepo, formerH0, deliveryRepo, formerH1); err != nil {
++		t.Fatal(err)
++	}
++	a := NewAttributor()
++	heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
++	if err != nil || len(heads) != 2 || heads[0].Repo != deliveryRepo {
++		t.Fatalf("ordinary heads = %+v, %v, want the newest learned head first", heads, err)
++	}
++	counter := &storetest.StatementCounter{}
++	traced := storetest.Traced(t, pool, counter, nil)
++	for _, row := range []struct {
++		commits [2]string
++		repo    string
++		number  int
++	}{
++		{commits: [2]string{formerH0, formerH1}, repo: gadgetsRepo, number: 70},
++		{commits: [2]string{formerH1, formerH2}, repo: deliveryRepo, number: 71},
++	} {
++		before := counter.Count()
++		heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &row.commits)
++		if err != nil || len(heads) != 1 || heads[0].Repo != row.repo || heads[0].Number != row.number {
++			t.Fatalf("heads holding %v = %+v, %v, want %s#%d", row.commits, heads, err, row.repo, row.number)
++		}
++		if got := counter.Count() - before; got != 1 {
++			t.Fatalf("stored pair read used %d statements, want one snapshot", got)
++		}
++	}
++	before := counter.Count()
++	heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &[2]string{formerH0, formerH3})
++	if err != nil || len(heads) != 0 {
++		t.Fatalf("heads holding an absent pair = %+v, %v, want none", heads, err)
++	}
++	if got := counter.Count() - before; got != 1 {
++		t.Fatalf("absent pair read used %d statements, want one snapshot", got)
++	}
++	var answers HeadAnswers
++	answer := foldHead(gadgetsRepo, 70, formerH3)
++	answer.IssueKey = &issue
++	answers.Add(CommitPulls{Heads: []PullRequestHead{answer}})
++	for _, row := range []struct {
++		name     string
++		answers  HeadAnswers
++		proposed *ProposedHeadBasis
++	}{
++		{name: "a request's answers", answers: answers},
++		{name: "a proposed basis", proposed: &ProposedHeadBasis{}},
++	} {
++		t.Run(row.name, func(t *testing.T) {
++			t.Parallel()
++			counter := &storetest.StatementCounter{}
++			traced := storetest.Traced(t, pool, counter, nil)
++			heads, err := a.HeadsAttributedTo(ctx, traced, issue, row.answers, row.proposed, &[2]string{formerH0, formerH1})
++			if err == nil || heads != nil {
++				t.Fatalf("stored pair with %s = %+v, %v, want refusal", row.name, heads, err)
++			}
++			if got := counter.Count(); got != 0 {
++				t.Fatalf("refused pair with %s used %d statements, want none", row.name, got)
++			}
++		})
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/delivery/pull_request_state_test.go b/packages/envoy/internal/dispatch/delivery/pull_request_state_test.go
+index f0458915b2..f65ac3a8a6 100644
+--- a/packages/envoy/internal/dispatch/delivery/pull_request_state_test.go
++++ b/packages/envoy/internal/dispatch/delivery/pull_request_state_test.go
+@@ -62,7 +62,7 @@ func (s stateIntake) deliverPayload(number int, payload map[string]string) {
+ 
+ func (s stateIntake) subjects(issue string) []int {
+ 	s.t.Helper()
+-	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{}, nil)
++	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{}, nil, nil)
+ 	if err != nil {
+ 		s.t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/delivery/read_only_fold_test.go b/packages/envoy/internal/dispatch/delivery/read_only_fold_test.go
+index 7f824bd20d..6dbbbc188e 100644
+--- a/packages/envoy/internal/dispatch/delivery/read_only_fold_test.go
++++ b/packages/envoy/internal/dispatch/delivery/read_only_fold_test.go
+@@ -22,6 +22,7 @@ function  string
+ 
+ var resultsHeadsReads = []resultsHeadsRead{
+ 	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
++	{read: "sharedPullRequestHeadRepoQuery", function: "Attributor.HeadsAttributedTo", statement: "sharedPullRequestHeadRepoQuery", text: sharedPullRequestHeadRepoQuery},
+ 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
+ 	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
+ 	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
+@@ -79,6 +80,38 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
+ 			})
+ 		}
+ 	})
++	t.Run("stored-only shared head read", func(t *testing.T) {
++		t.Parallel()
++		index := slices.IndexFunc(resultsHeadsReads, func(read resultsHeadsRead) bool {
++			return read.read == "sharedPullRequestHeadRepoQuery"
++		})
++		if index < 0 {
++			t.Fatal("resultsHeadsReads does not name the stored pair read")
++		}
++		registered := resultsHeadsReads[index]
++		stored := timed(credited(foldHead("Acme/Widgets", 5, sha("1")), foldIssue), at(1), read(10))
++		pushed := timed(credited(foldHead("Acme/Widgets", 5, sha("2")), foldIssue), at(2), read(20))
++		pushed.FromEvent, pushed.Before = true, sha("1")
++		pool, ctx, _ := foldSetup(t, []foldStep{delivered(stored), delivered(pushed)})
++		recorder := &storetest.StatementRecorder{}
++		traced := storetest.Traced(t, pool, recorder, nil)
++		attributor := NewAttributor()
++		for _, commits := range [][2]string{{sha("1"), sha("2")}, {sha("2"), sha("1")}} {
++			before := len(recorder.Statements())
++			repo, err := attributor.SharedPullRequestHeadRepo(ctx, traced, foldIssue, commits[0], commits[1])
++			if err != nil || repo != "Acme/Widgets" {
++				t.Errorf("shared head repository = %q, %v; want %q, nil", repo, err, "Acme/Widgets")
++			}
++			sent := recorder.Statements()[before:]
++			if len(sent) != 1 || !strings.HasSuffix(sent[0], registered.text) {
++				t.Fatalf("shared head read sent %d statements: %q; want one, %s (resultsHeadsReads)", len(sent), sent, registered.statement)
++			}
++			if strings.HasSuffix(sent[0], headsAttributedQuery) {
++				t.Fatalf("the stored pair read sent the ordinary heads statement without the pair filter: %q", sent[0])
++			}
++			t.Logf("one statement; SQL after the stored heads read: %s", strings.TrimPrefix(sent[0], "with attributed as ("+headsAttributedWriterRead))
++		}
++	})
+ }
+ 
+ const (
+@@ -446,6 +479,8 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
+ 	var questions []foldQuestion
+ 	for _, read := range resultsHeadsReads {
+ 		switch read.read {
++		case "sharedPullRequestHeadRepoQuery":
++			continue
+ 		case "headsAttributedQuery", "mergeOfIssueQuery", "NewestPullRequestHead":
+ 			for _, issue := range []string{foldIssue, foldLinkingIssue} {
+ 				questions = append(questions, foldQuestion{read: read.read, args: []string{issue}})
+@@ -560,7 +595,7 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
+ 	args := question.args
+ 	switch question.read {
+ 	case "headsAttributedQuery":
+-		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil)
++		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil, nil)
+ 		return describeAttributedHeads(heads), err
+ 	case "HeadStoredAt":
+ 		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
+diff --git a/packages/envoy/internal/dispatch/delivery/shared_pull_request_head_repo_test.go b/packages/envoy/internal/dispatch/delivery/shared_pull_request_head_repo_test.go
+new file mode 100644
+index 0000000000..899cebd050
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/delivery/shared_pull_request_head_repo_test.go
+@@ -0,0 +1,180 @@ func TestSharedPullRequestHeadRepoUsesStoredHistory(t *testing.T) {
++package delivery
++
++import (
++	"errors"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/jackc/pgx/v5/pgconn"
++
++	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
++)
++
++func TestSharedPullRequestHeadRepoUsesStoredHistory(t *testing.T) {
++	t.Parallel()
++	closed := credited(head(5, sha("3")), foldIssue)
++	closed.State = "closed"
++	parent := credited(foldHead("Upstream/Widgets", 5, sha("3")), foldIssue)
++	parent.ReadVia = "Acme/Widgets"
++	linkedParent := credited(foldHead("Acme/Widgets", 5, sha("3")), foldIssue)
++	linkedParent.ReadVia = "Fork/Widgets"
++	type history struct {
++		head   PullRequestHead
++		former []string
++	}
++	for _, row := range []struct {
++		name, issue string
++		histories   []history
++		want        string
++	}{
++		{
++			name: "former heads of one open pull request", issue: foldIssue,
++			histories: []history{{credited(head(5, sha("3")), foldIssue), []string{sha("1"), sha("2")}}},
++			want:      deliveryRepo,
++		},
++		{
++			name: "former heads of one merged pull request", issue: foldIssue,
++			histories: []history{{credited(merged(head(5, sha("3")), "main", sha("4")), foldIssue), []string{sha("1"), sha("2")}}},
++			want:      deliveryRepo,
++		},
++		{
++			name: "a closed pull request proves no membership even with stored history", issue: foldIssue,
++			histories: []history{{closed, []string{sha("1"), sha("2")}}},
++		},
++		{
++			name: "former heads split across pull request numbers", issue: foldIssue,
++			histories: []history{
++				{credited(head(5, sha("3")), foldIssue), []string{sha("1")}},
++				{credited(head(6, sha("4")), foldIssue), []string{sha("2")}},
++			},
++		},
++		{
++			name: "former heads split across repositories with the same number", issue: foldIssue,
++			histories: []history{
++				{credited(head(5, sha("3")), foldIssue), []string{sha("1")}},
++				{credited(foldHead(gadgetsRepo, 5, sha("4")), foldIssue), []string{sha("2")}},
++			},
++		},
++		{
++			name: "a pull request of another issue proves no membership", issue: foldIssue,
++			histories: []history{{credited(head(6, sha("3")), foldLinkingIssue), []string{sha("1"), sha("2")}}},
++		},
++		{
++			name: "linked pull request history keeps its stored spelling", issue: foldLinkingIssue,
++			histories: []history{{credited(foldHead("Acme/Widgets", 5, sha("3")), foldIssue), []string{sha("1"), sha("2")}}},
++			want:      "Acme/Widgets",
++		},
++		{
++			name: "read via returns the attributed repository from actual pull request history", issue: foldIssue,
++			histories: []history{{parent, []string{sha("1"), sha("2")}}},
++			want:      "Acme/Widgets",
++		},
++		{
++			name: "read via history cannot substitute for actual pull request history", issue: foldIssue,
++			histories: []history{
++				{parent, nil},
++				{foldHead("Acme/Widgets", 5, sha("4")), []string{sha("1"), sha("2")}},
++			},
++		},
++		{
++			name: "a linked parent learned through another repository proves no membership", issue: foldLinkingIssue,
++			histories: []history{{linkedParent, []string{sha("1"), sha("2")}}},
++		},
++		{
++			name: "repository order wins over pull request number and recency", issue: foldIssue,
++			histories: []history{
++				{timed(credited(foldHead("Zeta/Widgets", 1, sha("3")), foldIssue), at(30), read(30)), []string{sha("1"), sha("2")}},
++				{timed(credited(foldHead("Acme/Widgets", 90, sha("3")), foldIssue), at(20), read(20)), []string{sha("1"), sha("2")}},
++				{timed(credited(foldHead("Acme/Widgets", 5, sha("3")), foldIssue), at(10), read(10)), []string{sha("1"), sha("2")}},
++			},
++			want: "Acme/Widgets",
++		},
++		{name: "no stored pull requests", issue: foldIssue},
++	} {
++		t.Run(row.name, func(t *testing.T) {
++			t.Parallel()
++			pool, ctx, _ := foldSetup(t, nil)
++			for _, history := range row.histories {
++				foldWrite(t, ctx, pool, delivered(history.head))
++				for _, commit := range history.former {
++					if _, err := pool.Exec(ctx, `
++						insert into pull_request_former_heads (repo, number, head_sha, event_at)
++						values ($1, $2, $3, $4)
++					`, history.head.Repo, history.head.Number, commit, at(1)); err != nil {
++						t.Fatalf("store former head %s of %s#%d: %v", commit, history.head.Repo, history.head.Number, err)
++					}
++				}
++			}
++			recorder := &storetest.StatementRecorder{}
++			traced := storetest.Traced(t, pool, recorder, nil)
++			repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, row.issue, sha("1"), sha("2"))
++			if err != nil || repo != row.want {
++				t.Errorf("shared head repository of %s = %q, %v; want %q, nil", row.issue, repo, err, row.want)
++			}
++			if sent := recorder.Statements(); len(sent) != 1 || !strings.HasSuffix(sent[0], sharedPullRequestHeadRepoQuery) {
++				t.Errorf("shared head read sent %d statements: %q; want its one statement", len(sent), sent)
++			}
++		})
++	}
++}
++
++func TestSharedPullRequestHeadRepoReturnsQueryErrors(t *testing.T) {
++	t.Parallel()
++	pool, ctx, _ := foldSetup(t, nil)
++	if _, err := pool.Exec(ctx, `alter table pull_request_former_heads rename to unavailable_former_heads`); err != nil {
++		t.Fatalf("make former heads unavailable: %v", err)
++	}
++	recorder := &storetest.StatementRecorder{}
++	traced := storetest.Traced(t, pool, recorder, nil)
++	repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, foldIssue, sha("1"), sha("2"))
++	var databaseError *pgconn.PgError
++	if repo != "" || !errors.As(err, &databaseError) || databaseError.Code != "42P01" {
++		t.Errorf("shared head repository with former heads unavailable = %q, %v; want empty repository and PostgreSQL undefined-table error", repo, err)
++	}
++	if sent := recorder.Statements(); len(sent) != 1 || !strings.HasSuffix(sent[0], sharedPullRequestHeadRepoQuery) {
++		t.Errorf("failed shared head read sent %d statements: %q; want its one statement", len(sent), sent)
++	}
++}
++
++func TestSharedPullRequestHeadRepoDoesNotJoinHeadsAcrossSnapshots(t *testing.T) {
++	t.Parallel()
++	const repo, number = "Acme/Widgets", 5
++	a, b, c := sha("1"), sha("2"), sha("3")
++	rig := newFormerHeadsRig(t, 701)
++	rig.deliver(repo, number, opened(a, formerHeadsAt(0)))
++	requireHeads := func(state, current string, former ...string) {
++		t.Helper()
++		var gotState, gotCurrent string
++		var gotFormer []string
++		err := rig.pool.QueryRow(rig.ctx, `
++			select h.state, h.head_sha, array(
++				select f.head_sha from pull_request_former_heads f
++				where f.repo = h.repo and f.number = h.number order by f.head_sha
++			)
++			from pull_request_heads h where h.repo = $1 and h.number = $2
++		`, repo, number).Scan(&gotState, &gotCurrent, &gotFormer)
++		if err != nil || gotState != state || gotCurrent != current || !slices.Equal(gotFormer, former) {
++			t.Fatalf("state, current and former heads = %q, %q, %v, %v; want %q, %q, %v, nil",
++				gotState, gotCurrent, gotFormer, err, state, current, former)
++		}
++	}
++	requireHeads("open", a)
++	commits := storetest.NewCommitBetweenReads("from pull_request_heads h")
++	traced := storetest.Traced(t, rig.pool, commits, nil)
++	commits.Arm(func() {
++		rig.deliver(repo, number, closedUnmerged(b, formerHeadsAt(5)))
++		requireHeads("closed", b)
++		rig.deliver(repo, number, reopened(b, formerHeadsAt(10)))
++		requireHeads("open", b)
++		rig.deliver(repo, number, pushed(b, c, formerHeadsAt(11)))
++	})
++	gotRepo, err := NewAttributor().SharedPullRequestHeadRepo(rig.ctx, traced, rig.issue, a, b)
++	if !commits.Fired() {
++		t.Fatal("the close, reopen and push did not commit after the first read")
++	}
++	requireHeads("open", c, b)
++	if err != nil || gotRepo != "" {
++		t.Fatalf("shared head repository for A and B = %q, %v; want empty, nil: A was current before B entered history", gotRepo, err)
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/delivery/unique_strings_test.go b/packages/envoy/internal/dispatch/delivery/unique_strings_test.go
+index ae7473d60d..82907755a9 100644
+--- a/packages/envoy/internal/dispatch/delivery/unique_strings_test.go
++++ b/packages/envoy/internal/dispatch/delivery/unique_strings_test.go
+@@ -8,8 +8,8 @@ func appendUniqueByScan(list []string, values ...string) []string {
+ 	"strings"
+ 	"testing"
+ 
++	"github.com/sjawhar/envoy/attributiontext"
+ 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
+-	"github.com/sjawhar/envoy/internal/prtext"
+ )
+ 
+ func appendUniqueByScan(list []string, values ...string) []string {
+@@ -65,8 +65,8 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
+ 			commits = append(commits, "dispatch: "+key+"\n\n"+line+"\n"+line)
+ 		}
+ 		scanTrailers := func(text string, kept []string) []string {
+-			for _, line := range prtext.TrailerLines(text) {
+-				kept = appendUniqueByScan(kept, prtext.Keys(line)...)
++			for _, line := range attributiontext.TrailerLines(text) {
++				kept = appendUniqueByScan(kept, attributiontext.Keys(line)...)
+ 			}
+ 			return kept
+ 		}
+diff --git a/packages/envoy/internal/dispatch/delivery/window_snapshot.go b/packages/envoy/internal/dispatch/delivery/window_snapshot.go
+index 0853b4ee80..28686dc914 100644
+--- a/packages/envoy/internal/dispatch/delivery/window_snapshot.go
++++ b/packages/envoy/internal/dispatch/delivery/window_snapshot.go
+@@ -11,11 +11,11 @@ func everyProject(string, bool) bool { return true }
+ 
+ 	"github.com/jackc/pgx/v5"
+ 
++	"github.com/sjawhar/envoy/attributiontext"
+ 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+ 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+ 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+-	"github.com/sjawhar/envoy/internal/prtext"
+ )
+ 
+ func everyProject(string, bool) bool { return true }
+@@ -236,7 +236,7 @@ func dispatchClaimKeyOf(lines iter.Seq[string]) string {
+ func dispatchClaimKeyOf(lines iter.Seq[string]) string {
+ 	for line := range lines {
+ 		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
+-		if ok && len(key) <= 21 && prtext.IsKey(key) {
++		if ok && len(key) <= 21 && attributiontext.IsKey(key) {
+ 			return key
+ 		}
+ 	}
+diff --git a/packages/envoy/internal/lint/lockwaits/lockwaits.go b/packages/envoy/internal/lint/lockwaits/lockwaits.go
+index 9106fb29dd..e051be301f 100644
+--- a/packages/envoy/internal/lint/lockwaits/lockwaits.go
++++ b/packages/envoy/internal/lint/lockwaits/lockwaits.go
+@@ -322,7 +322,9 @@ type exemption struct {
+ 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
+ 	"internal/dispatch/delivery/pull_request_heads.go": {
+ 		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
+-		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
++		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
++		"keptHeadRead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
++		"readKeptHead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
+ 	"internal/dispatch/delivery/stored_attribution.go": {
+ 		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
+ 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
+diff --git a/tools/go.mod b/tools/go.mod
+index b7c685351c..f91a652d2b 100644
+--- a/tools/go.mod
++++ b/tools/go.mod
+@@ -8,6 +8,7 @@
+ 	github.com/sjawhar/envoy v0.0.0
+ 	github.com/spf13/cobra v1.10.2
+ 	golang.org/x/mod v0.44.0
++	google.golang.org/protobuf v1.36.12
+ 	gopkg.in/yaml.v3 v3.0.1
+ 	mvdan.cc/sh/v3 v3.14.1
+ )
+@@ -17,7 +18,6 @@
+ 	github.com/golang/protobuf v1.5.4 // indirect
+ 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+ 	github.com/spf13/pflag v1.0.10 // indirect
+-	google.golang.org/protobuf v1.36.12 // indirect
+ 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
+ )
+ 
+diff --git a/tools/go.sum b/tools/go.sum
+index b32ce7ba72..fd1ac2b79f 100644
+--- a/tools/go.sum
++++ b/tools/go.sum
+@@ -1,80 +1,18 @@
+-cloud.google.com/go v0.123.0 h1:2NAUJwPR47q+E35uaJeYoNhuNEM9kM8SjgRgdeOJUSE=
+-cloud.google.com/go/auth v0.24.4 h1:m49juFKXOaeRwmLgcrd3e4hrwqLDe1+4g8fH0EoznUU=
+-cloud.google.com/go/auth v0.24.4/go.mod h1:p4UXqfSXnMVUDutk9xePzI8lj8yyoJ3BLsKWv0NSvQk=
+-cloud.google.com/go/compute/metadata v0.10.0 h1:pyKMUQSwchgkIBBJGdILqQbs/BNJXqwSA7Ej6LAvvtY=
+-cloud.google.com/go/compute/metadata v0.10.0/go.mod h1:rGFHRrIif570kSibjFTMbt6/4/tzgJWFGI/HVol4GIk=
+-dario.cat/mergo v1.0.2 h1:85+piFYR1tMbRrLcDwR18y4UKJ3aH1Tbzi24VRW1TK8=
+-dario.cat/mergo v1.0.2/go.mod h1:E/hbnu0NxMFBjpMIE34DRGLWqDy0g5FuKDhCb31ngxA=
+-github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c h1:udKWzYgxTojEKWjV8V+WSxDXJ4NFATAsZjh8iIbsQIg=
+-github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
+-github.com/Microsoft/go-winio v0.6.2 h1:F2VQgta7ecxGYO8k3ZZz3RS8fVIXVxONVUPlNERoyfY=
+-github.com/Microsoft/go-winio v0.6.2/go.mod h1:yd8OoFMLzJbo9gZq8j5qaps8bJ9aShtEA8Ipt1oGCvU=
+-github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op h1:TfLnk/It42eZEgaWL/e+xBKBAhX9ru4mRn2+0Xeukmc=
+-github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op/go.mod h1:FQyySiasQQM8735Ddel3MRojmy4dA1IqCeyJ5jmPMbI=
+ github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594 h1:z+jA1YaSoRahLTMAoCs5z8mJye9li/5z5donq6q5xdg=
+ github.com/bazel-contrib/bazel-gazelle/v2 v2.0.0-3.0.20260903201314-ed9d0f2d1594/go.mod h1:B76PjnaM2KyUG8ypV/ePHHDmGbyUNZ2PCEdEQIJISQM=
+ github.com/bazelbuild/bazel-gazelle v0.54.0 h1:BtOU6xkQjZmXVcrxirX3SwUq0PCp9FGls8foOZj5Eu0=
+ github.com/bazelbuild/bazel-gazelle v0.54.0/go.mod h1:ncMNvFUTYi5NRQ7wVrOmxjKaR0+mvm02lhBt7UOXlVc=
+ github.com/bazelbuild/buildtools v0.0.0-20260211083412-859bfffeef82 h1:PmoVmwzAnGb0iCjulb7Mgsaqw2Wj36LQJ8VyYaFe/ak=
+ github.com/bazelbuild/buildtools v0.0.0-20260211083412-859bfffeef82/go.mod h1:PLNUetjLa77TCCziPsz0EI8a6CUxgC+1jgmWv0H25tg=
+-github.com/cenkalti/backoff/v4 v4.3.0 h1:MyRJ/UdXutAwSAT+s3wNd7MfTIcy71VQueUuFK343L8=
+-github.com/cenkalti/backoff/v4 v4.3.0/go.mod h1:Y3VNntkOUPxTVeUxJ/G5vcM//AlwfmyYozVcomhLiZE=
+-github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
+-github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
+-github.com/containerd/errdefs v1.0.0 h1:tg5yIfIlQIrxYtu9ajqY42W3lpS19XqdxRQeEwYG8PI=
+-github.com/containerd/errdefs v1.0.0/go.mod h1:+YBYIdtsnF4Iw6nWZhJcqGSg/dwvV7tyJ/kCkyJ2k+M=
+-github.com/containerd/errdefs/pkg v0.3.0 h1:9IKJ06FvyNlexW690DXuQNx2KA2cUJXx151Xdx3ZPPE=
+-github.com/containerd/errdefs/pkg v0.3.0/go.mod h1:NJw6s9HwNuRhnjJhM7pylWwMyAkmCQvQ4GpJHEqRLVk=
+-github.com/containerd/log v0.1.0 h1:TCJt7ioM2cr/tfR8GPbGf9/VRAX8D2B4PjzCpfX540I=
+-github.com/containerd/log v0.1.0/go.mod h1:VRRf09a7mHDIRezVKTRCrOq78v577GXq3bSa3EhrzVo=
+-github.com/containerd/platforms v1.0.0-rc.2 h1:0SPgaNZPVWGEi4grZdV8VRYQn78y+nm6acgLGv/QzE4=
+-github.com/containerd/platforms v1.0.0-rc.2/go.mod h1:J71L7B+aiM5SdIEqmd9wp6THLVRzJGXfNuWCZCllLA4=
+-github.com/coreos/go-oidc/v3 v3.21.0 h1:wZo4Q9Pum8dYEj0eMUPrqR+kvuGkeUplbLpNCkBqoWM=
+-github.com/coreos/go-oidc/v3 v3.21.0/go.mod h1:DYCf24+ncYi+XkIH97GY1+dqoRlbaSI26KVTCI9SrY4=
+-github.com/cpuguy83/dockercfg v0.3.2 h1:DlJTyZGBDlXqUZ2Dk2Q3xHs/FtnooJJVaad2S9GKorA=
+-github.com/cpuguy83/dockercfg v0.3.2/go.mod h1:sugsbF4//dDlL/i+S+rtpIWp+5h0BHJHfjj5/jFyUJc=
+ github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
+-github.com/cybermonklabs/ygo v1.55.1-legion.28 h1:Lnj6eitSkfts8gIPHZtBU380BrCD1M+b4tVGp0L0d7s=
+-github.com/cybermonklabs/ygo v1.55.1-legion.28/go.mod h1:MQv4ObtKejASNAxlovlsK/qVeayLRx1W0HxVrqzQxT8=
+-github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
+-github.com/distribution/reference v0.6.0 h1:0IXCQ5g4/QMHHkarYzh5l+u8T3t73zM5QvfrDyIgxBk=
+-github.com/distribution/reference v0.6.0/go.mod h1:BbU0aIcezP1/5jX/8MP0YiH4SdvB5Y4f/wlDRiLyi3E=
+-github.com/docker/docker v28.5.2+incompatible h1:DBX0Y0zAjZbSrm1uzOkdr1onVghKaftjlSWt4AFexzM=
+-github.com/docker/docker v28.5.2+incompatible/go.mod h1:eEKB0N0r5NX/I1kEveEz05bcu8tLC/8azJZsviup8Sk=
+-github.com/docker/go-connections v0.6.0 h1:LlMG9azAe1TqfR7sO+NJttz1gy6KO7VJBh+pMmjSD94=
+-github.com/docker/go-connections v0.6.0/go.mod h1:AahvXYshr6JgfUJGdDCs2b5EZG/vmaMAntpSFH5BFKE=
+-github.com/docker/go-units v0.5.0 h1:69rxXcBk27SvSaaxTtLh/8llcHD8vYHT7WSdRZ/jvr4=
+-github.com/docker/go-units v0.5.0/go.mod h1:fgPhTUdO+D/Jk86RDLlptpiXQzgHJF7gydDDbaIK4Dk=
+-github.com/ebitengine/purego v0.10.2 h1:W809HbnvzAxgdm+aOvlSekrM16wGCdT/e76+9tS7gzE=
+-github.com/ebitengine/purego v0.10.2/go.mod h1:iIjxzd6CiRiOG0UyXP+V1+jWqUXVjPKLAI0mRfJZTmQ=
+-github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
+-github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
+-github.com/go-jose/go-jose/v4 v4.1.6 h1:sNRkftxFJxwsILiQukqp5z83QBSmntVwmgRY7AqBDO4=
+-github.com/go-jose/go-jose/v4 v4.1.6/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
+-github.com/go-logr/logr v1.4.4 h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=
+-github.com/go-logr/logr v1.4.4/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=
+-github.com/go-logr/stdr v1.2.2 h1:hSWxHoqTgW2S2qGc0LTAI563KZ5YKYRhT3MFKZMbjag=
+-github.com/go-logr/stdr v1.2.2/go.mod h1:mMo/vtBO5dYbehREoey6XUKy/eSumjCCveDpRre4VKE=
+-github.com/go-ole/go-ole v1.3.0 h1:Dt6ye7+vXGIKZ7Xtk4s6/xVdGDQynvom7xCFEdWr6uE=
+-github.com/go-ole/go-ole v1.3.0/go.mod h1:5LS6F96DhAwUc7C+1HLexzMXY1xGRSryjyPPKW6zv78=
+ github.com/go-quicktest/qt v1.102.0 h1:HSQxCeh5YZH3EL3W39ixjtyaEhcWSXQHtHnMBzSs474=
+ github.com/go-quicktest/qt v1.102.0/go.mod h1:p4lGIVX+8Wa6ZPNDvqcxq36XpUDLh42FLetFU7odllI=
+ github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
+ github.com/golang/protobuf v1.5.4/go.mod h1:lnTiLA8Wa4RWRcIUkrtSVa5nRhsEGBg48fD6rSs7xps=
+ github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
+ github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
+-github.com/google/go-tpm v0.9.8 h1:slArAR9Ft+1ybZu0lBwpSmpwhRXaa85hWtMinMyRAWo=
+-github.com/google/go-tpm v0.9.8/go.mod h1:h9jEsEECg7gtLis0upRBQU+GhYVH6jMjrFxI8u6bVUY=
+-github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+-github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+-github.com/googleapis/enterprise-certificate-proxy v0.3.25 h1:n/6K8rCcoQQjGZ+o5irYrdwAFZIclQMXq0yeJyK2FaI=
+-github.com/googleapis/enterprise-certificate-proxy v0.3.25/go.mod h1:hEjCmnoakQzv5ImLUp6alkY7XgLlNoAxwTXmhHHNIsI=
+-github.com/googleapis/gax-go/v2 v2.27.0 h1:qe2iQOUzxb3fd6x6ewpIEixPQhJ+0Ihc/RRZhKA/2g0=
+-github.com/googleapis/gax-go/v2 v2.27.0/go.mod h1:RofiqDw3ehcG4L0H1zO3D2Itpwd3/uS/7wdmbNDF1DE=
+ github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
+ github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
+-github.com/klauspost/compress v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0vNGw=
+-github.com/klauspost/compress v1.21.0/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+ github.com/kr/pretty v0.2.1/go.mod h1:ipq/a2n7PKx3OHsz4KJII5eveXtPO4qwEXGdVfWzfnI=
+ github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
+ github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
+@@ -82,106 +20,17 @@
+ github.com/kr/text v0.1.0/go.mod h1:4Jbv+DJW3UT/LiOwJeYQe1efqtUx/iVham/4vfdArNI=
+ github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=
+ github.com/kr/text v0.2.0/go.mod h1:eLer722TekiGuMkidMxC/pM04lWEeraHUUmBw8l2grE=
+-github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 h1:6E+4a0GO5zZEnZ81pIr0yLvtUWk2if982qA3F3QD6H4=
+-github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0/go.mod h1:zJYVVT2jmtg6P3p1VtQj7WsuWi/y4VnjVBn7F8KPB3I=
+-github.com/magiconair/properties v1.8.10 h1:s31yESBquKXCV9a/ScB3ESkOjUYYv+X0rg8SYxI99mE=
+-github.com/magiconair/properties v1.8.10/go.mod h1:Dhd985XPs7jluiymwWYZ0G4Z61jb3vdS329zhj2hYo0=
+-github.com/minio/highwayhash v1.0.4 h1:asJizugGgchQod2ja9NJlGOWq4s7KsAWr5XUc9Clgl4=
+-github.com/minio/highwayhash v1.0.4/go.mod h1:GGYsuwP/fPD6Y9hMiXuapVvlIUEhFhMTh0rxU3ik1LQ=
+-github.com/moby/docker-image-spec v1.3.1 h1:jMKff3w6PgbfSa69GfNg+zN/XLhfXJGnEx3Nl2EsFP0=
+-github.com/moby/docker-image-spec v1.3.1/go.mod h1:eKmb5VW8vQEh/BAr2yvVNvuiJuY6UIocYsFu/DxxRpo=
+-github.com/moby/go-archive v0.3.0 h1:nos4BtzzUIqB406BgQnWGMI4qib9BZ8XUHU+ucv/n1c=
+-github.com/moby/go-archive v0.3.0/go.mod h1:Npdv43fFqlhZW7Xo8fbm3ZMYFvAGNviUPqX21VERbcE=
+-github.com/moby/patternmatcher v0.6.1 h1:qlhtafmr6kgMIJjKJMDmMWq7WLkKIo23hsrpR3x084U=
+-github.com/moby/patternmatcher v0.6.1/go.mod h1:hDPoyOpDY7OrrMDLaYoY3hf52gNCR/YOUYxkhApJIxc=
+-github.com/moby/sys/sequential v0.7.0 h1:ASQNGNROJSuOO6LL6bPHbKvuZu6NU8P4ldPWk31zj/8=
+-github.com/moby/sys/sequential v0.7.0/go.mod h1:NfSTAp6V3fw4tmkD62PEcOKeZKquXT8VKCkf7aVR79o=
+-github.com/moby/sys/user v0.4.1 h1:RgjRlaDKi/Xmyrz4t8lyzXT6v2ooFeO/7xtchmhVWE0=
+-github.com/moby/sys/user v0.4.1/go.mod h1:E9QsW5WRe1kUAf7kW8hXKwu1uhsZEAdPLYHYSDudF4Y=
+-github.com/moby/sys/userns v0.1.0 h1:tVLXkFOxVu9A64/yh59slHVv9ahO9UIev4JZusOLG/g=
+-github.com/moby/sys/userns v0.1.0/go.mod h1:IHUYgu/kao6N8YZlp9Cf444ySSvCmDlmzUcYfDHOl28=
+-github.com/moby/term v0.5.2 h1:6qk3FJAFDs6i/q3W/pQ97SX192qKfZgGjCQqfCJkgzQ=
+-github.com/moby/term v0.5.2/go.mod h1:d3djjFCrjnB+fl8NJux+EJzu0msscUP+f8it8hPkFLc=
+-github.com/morikuni/aec v1.0.0 h1:nP9CBfwrvYnBRgY6qfDQkygYDmYwOilePFkwzv4dU8A=
+-github.com/morikuni/aec v1.0.0/go.mod h1:BbKIizmSmc5MMPqRYbxO4ZU0S0+P200+tUnFx7PXmsc=
+-github.com/nats-io/jwt/v2 v2.9.1 h1:LR8ZF+fcRyMva3mhD9hPbS2biOY00lltFwEWTKGB82E=
+-github.com/nats-io/jwt/v2 v2.9.1/go.mod h1:4vSurP5EQJuBLhMRyyn6BIrviDzS7NTdygvkW6Eqq9g=
+-github.com/nats-io/nats-server/v2 v2.15.4 h1:raDsEeQGONl5JugX7oBRZO2YyJdixI9cmbS6WmhU9Uo=
+-github.com/nats-io/nats-server/v2 v2.15.4/go.mod h1:DU/ml/nZzCnPqlHYBjgB/Zqj1SrrQN5MFS5YbYGzcKE=
+-github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f h1:UjYBAH9GdTBK5bzvWvAWarUuP1VuR9M1h9dxKX4Kl6o=
+-github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f/go.mod h1:y+DZoD1oBOYfZTU681eTUiUjI0vbqYGixNVFHcjHJ0k=
+-github.com/nats-io/nkeys v0.5.1 h1:vO/05EdcfkZ7NgeGSSn3PQbeBqb/qAAjPIhDbxMAGg0=
+-github.com/nats-io/nkeys v0.5.1/go.mod h1:uW11UJeGch9rq87bAJivzw0wB1ns6ZmaumlPpcJbFB8=
+-github.com/nats-io/nuid v1.0.1 h1:5iA8DT8V7q8WK2EScv2padNa/rTESc1KdnPw4TC2paw=
+-github.com/nats-io/nuid v1.0.1/go.mod h1:19wcPz3Ph3q0Jbyiqsd0kePYG7A95tJPxeL+1OSON2c=
+-github.com/opencontainers/go-digest v1.0.0 h1:apOUWs51W5PlhuyGyz9FCeeBIOUDA/6nW8Oi/yOhh5U=
+-github.com/opencontainers/go-digest v1.0.0/go.mod h1:0JzlMkj0TRzQZfJkVvzbP0HBR3IKzErnv2BNG4W4MAM=
+-github.com/opencontainers/image-spec v1.1.1 h1:y0fUlFfIZhPF1W537XOLg0/fcx6zcHCJwooC2xJA040=
+-github.com/opencontainers/image-spec v1.1.1/go.mod h1:qpqAh3Dmcf36wStyyWU+kCeDgrGnAve2nCC8+7h8Q0M=
+-github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
+-github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
+-github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
+-github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 h1:Jamvg5psRIccs7FGNTlIRMkT8wgtp5eCXdBlqhYGL6U=
+-github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
+-github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 h1:o4JXh1EVt9k/+g42oCprj/FisM4qX9L3sZB3upGN2ZU=
+-github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55/go.mod h1:OmDBASR4679mdNQnz2pUhc2G8CO2JrUAVFDRBDP/hJE=
+ github.com/rogpeppe/go-internal v1.16.0 h1:O9DK+vNMDVGLr2BeZqmpLeMjiMNkuXfcqntWbZV6S5g=
+ github.com/rogpeppe/go-internal v1.16.0/go.mod h1:DrUVZyrJU+txYW5/1kwtXQSMFio52ZOxX7yM1VHvnxs=
+ github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
+-github.com/shirou/gopsutil/v4 v4.26.2 h1:X8i6sicvUFih4BmYIGT1m2wwgw2VG9YgrDTi7cIRGUI=
+-github.com/shirou/gopsutil/v4 v4.26.2/go.mod h1:LZ6ewCSkBqUpvSOf+LsTGnRinC6iaNUNMGBtDkJBaLQ=
+-github.com/sirupsen/logrus v1.9.4 h1:TsZE7l11zFCLZnZ+teH4Umoq5BhEIfIzfRDZ1Uzql2w=
+-github.com/sirupsen/logrus v1.9.4/go.mod h1:ftWc9WdOfJ0a92nsE2jF5u5ZwH8Bv2zdeOC42RjbV2g=
+ github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=
+ github.com/spf13/cobra v1.10.2/go.mod h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiTUUS4=
+ github.com/spf13/pflag v1.0.9/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=
+ github.com/spf13/pflag v1.0.10 h1:4EBh2KAYBwaONj6b2Ye1GiHfwjqyROoF4RwYO+vPwFk=
+ github.com/spf13/pflag v1.0.10/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=
+-github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
+-github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
+-github.com/testcontainers/testcontainers-go v0.41.0 h1:mfpsD0D36YgkxGj2LrIyxuwQ9i2wCKAD+ESsYM1wais=
+-github.com/testcontainers/testcontainers-go v0.41.0/go.mod h1:pdFrEIfaPl24zmBjerWTTYaY0M6UHsqA1YSvsoU40MI=
+-github.com/testcontainers/testcontainers-go/modules/nats v0.41.0 h1:ONiEuMwUgOLL3DiIHDgS4NvjwsSND4zkAhFlxkXWdb0=
+-github.com/testcontainers/testcontainers-go/modules/nats v0.41.0/go.mod h1:XSx4gGxmUaj3EHx3+ySOjge3ZCfOeV6yq/SrNhoYmso=
+-github.com/tklauser/go-sysconf v0.3.16 h1:frioLaCQSsF5Cy1jgRBrzr6t502KIIwQ0MArYICU0nA=
+-github.com/tklauser/go-sysconf v0.3.16/go.mod h1:/qNL9xxDhc7tx3HSRsLWNnuzbVfh3e7gh/BmM179nYI=
+-github.com/tklauser/numcpus v0.11.0 h1:nSTwhKH5e1dMNsCdVBukSZrURJRoHbSEQjdEbY+9RXw=
+-github.com/tklauser/numcpus v0.11.0/go.mod h1:z+LwcLq54uWZTX0u/bGobaV34u6V7KNlTZejzM6/3MQ=
+-github.com/yuin/goldmark v1.8.6 h1:d0VcaP1sx9GkFVkoW+KtggpGi2KZ965i14b0+bDQST4=
+-github.com/yuin/goldmark v1.8.6/go.mod h1:ip/1k0VRfGynBgxOz0yCqHrbZXhcjxyuS66Brc7iBKg=
+-github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo0=
+-github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
+-go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
+-go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
+-go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 h1:LxwW/9ctSCv+QkE/cLR7M91ZIkXNMqJtEMi1vCw9U8s=
+-go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0/go.mod h1:tOsftB4SslBwwErVEPaenU2RpThXWPIU8DoJHEC4dyw=
+-go.opentelemetry.io/otel v1.47.0 h1:j7ALJ/zgkS7Z6aeJW09p8VC9804bC+PpeTfCD4XPnOM=
+-go.opentelemetry.io/otel v1.47.0/go.mod h1:8wS9O2qfXrYrzp6hIF/HOYJJf/wIhFPhR2xLuP+iXQU=
+-go.opentelemetry.io/otel/log v1.47.0 h1:cOTS1CcLbSQeZKanGJ+0JpF/+t4PELi3O3bbl2lqCcI=
+-go.opentelemetry.io/otel/log v1.47.0/go.mod h1:9byitSQ5pLC6PpqwGXjqdMKya6ZTswHRZh2vvXT33nw=
+-go.opentelemetry.io/otel/metric v1.47.0 h1:4PptaldXx3Eat1XjMZ68pPJEs5wrhlemctZE9a3UdWY=
+-go.opentelemetry.io/otel/metric v1.47.0/go.mod h1:ADGSXxRrXM6bjbvLo535EstVFlPpPYZm4LBKixjDHwU=
+-go.opentelemetry.io/otel/trace v1.47.0 h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=
+-go.opentelemetry.io/otel/trace v1.47.0/go.mod h1:jNaSLa2PZEYFG6fRjJABAu+bw4FS08uDmPg28lTghu0=
+ go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
+-go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
+-go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+-golang.org/x/crypto v0.61.0 h1:+NM0C+V6ik1W6g+IfnOCluS/oMe9xRcsUPWL5QRmLqU=
+-golang.org/x/crypto v0.61.0/go.mod h1:TGXmdml0XUWQoOrnHpTCpkjJrNiVRC+uPNmK7V7E5Zs=
+ golang.org/x/mod v0.44.0 h1:hg0fDBZ88WVX4qybWUskhnZCKlW/QT+FsC6RL0a8DhQ=
+ golang.org/x/mod v0.44.0/go.mod h1:xvLutBHi5/CniiRvjdOQFmiqkA+6W75eqB/YrRpUnVo=
+-golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
+-golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=
+-golang.org/x/oauth2 v0.38.0 h1:uW7XQbcu1eoiQS7uMJvLOjPMl04bTbmY1VeRPxvbspI=
+-golang.org/x/oauth2 v0.38.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/58=
+-golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
+-golang.org/x/sync v0.25.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
+-golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+-golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+-golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
+-golang.org/x/text v0.45.0/go.mod h1:HyjXI45nxFL2/k49Jgo8aVuS9htpab6JRFtRaNntmaU=
+-golang.org/x/time v0.16.0 h1:vMb6ptszcQMkcwiRTAuNNU50gom6++Q/6gY2hDM6VDE=
+-golang.org/x/time v0.16.0/go.mod h1:rVKOqvZeKvrDKTQiAHJ7wmwP0RzleSphoEA9RcdLA0s=
+ golang.org/x/tools v0.54.0 h1:tT+OZzQ57B3lzu8qJEP7Wuw9EENlPGHJp/r5wQk2JYY=
+ golang.org/x/tools v0.54.0/go.mod h1:yM00D0osYal/XCryfZXls84vNTsvWhi1iUF433evBo8=
+ google.golang.org/protobuf v1.36.12 h1:pJOKDDOyeXErUroCihFAd5LQuwXBSpVnKGrj5o/fwxc=

@@ -1,0 +1,26 @@
+{
+  "basis": "BUILD source order and Test declarations; verify against actual wrapper shard-tests.txt",
+  "declared_count": 1463,
+  "selected": {
+    "210": [
+      {
+        "case": "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations",
+        "file": "packages/envoy/internal/catchup/collect_live_test.go"
+      },
+      {
+        "case": "TestAGapItemPastTheLinksEndCoversNoUnsentCopy",
+        "file": "packages/envoy/internal/catchup/predecessor_ranges_live_test.go"
+      }
+    ],
+    "380": [
+      {
+        "case": "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt",
+        "file": "packages/envoy/internal/catchup/contexts_live_test.go"
+      },
+      {
+        "case": "TestEveryReaderAnswersTheResolutionCase24hUnknownUnreachedConfirmation",
+        "file": "packages/envoy/internal/catchup/readers_live_test.go"
+      }
+    ]
+  }
+}

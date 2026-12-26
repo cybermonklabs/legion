@@ -1,0 +1,478 @@
+--- a/bazel/go/wrapper.sh
++++ b/bazel/go/wrapper.sh
+@@ -74,8 +74,13 @@
+   exit 2
+ fi
+ inner=$1
+ shift
++schedule_file=${TEST_UNDECLARED_OUTPUTS_DIR:?}/schedule-wrapper.jsonl
++schedule_event() {
++  printf '{"event":"%s","unix_ns":%s,"pid":%s,"target":"%s","status":%s}\n' "$1" "$(date +%s%N)" "$$" "${TEST_TARGET:-}" "${2:-0}" >> "$schedule_file" || :
++}
++schedule_event wrapper_enter
+ 
+ find_run_filter() {
+   count=${LEGION_GO_TARGET_ARG_COUNT:-0}
+   [ "$#" -gt "$count" ] || return 0
+@@ -189,9 +194,13 @@
+       export LEGION_GO_CASE_RECORD="$record"
+       exec "$native" "$inner" "$@"
+     )
+   else
+-    LEGION_GO_CASE_RECORD=$record GO_TEST_WRAP=1 "$inner" "$@"
++    schedule_event inner_invoke
++    schedule_status=0
++    LEGION_GO_CASE_RECORD=$record GO_TEST_WRAP=1 "$inner" "$@" || schedule_status=$?
++    schedule_event inner_wait_return "$schedule_status"
++    return "$schedule_status"
+   fi
+ }
+ 
+ check_case_records() {
+@@ -210,9 +219,12 @@
+   if [ -n "$shard_filter" ]; then
+     check_case_records
+     exit $?
+   fi
+-  exec "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
++  schedule_status=0
++  "$checker" --runner go --target "$target" --caps "$caps" --records "$record" || schedule_status=$?
++  schedule_event wrapper_return "$schedule_status"
++  exit "$schedule_status"
+ fi
+ 
+ # POSIX pipelines return the logger's status. Read the test's status first so
+ # neither a logging error nor the checker can mask a test failure.
+--- a/bazel/sh/deadline.sh
++++ b/bazel/sh/deadline.sh
+@@ -18,8 +18,13 @@
+ LEGION_DEADLINE_END=$(($(date +%s) + budget))
+ export LEGION_DEADLINE_END
+ export LEGION_DEADLINE_BUDGET=$((seconds > lead ? seconds - lead : 1))
+ 
++case ${TEST_TARGET:-} in
++  *//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_210|*//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_380)
++    schedule_file=${TEST_UNDECLARED_OUTPUTS_DIR:?}/schedule-public.jsonl
++    printf '{"event":"public_begin","unix_ns":%s,"pid":%s,"target":"%s","seconds":%s}\n' "$(date +%s%N)" "$$" "$TEST_TARGET" "$seconds" >> "$schedule_file" ;;
++esac
+ start=$SECONDS
+ timeout --signal=TERM --kill-after=30s "$seconds" "$@" <&0 &
+ pid=$!
+ for signal in TERM INT HUP; do
+@@ -36,5 +41,8 @@
+ 
+ if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ $((SECONDS - start)) -ge "$seconds" ]; then
+   echo "deadline.sh: $1 ran past its deadline of $seconds s (setup and cleanup included): it was sent TERM at $seconds s, and KILL 30 s later if it still ran" >&2
+ fi
++if [[ -n ${schedule_file:-} ]]; then
++  printf '{"event":"public_end","unix_ns":%s,"pid":%s,"target":"%s","status":%s}\n' "$(date +%s%N)" "$$" "$TEST_TARGET" "$status" >> "$schedule_file" || :
++fi
+ exit "$status"
+--- a/packages/envoy/internal/catchup/collect_live_test.go
++++ b/packages/envoy/internal/catchup/collect_live_test.go
+@@ -1223,12 +1223,53 @@
+ 	collectionDeleted(t, r, collectionTopic(t, c.ctx, topic), "72h")
+ }
+ 
+ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testing.T) {
++	scheduleCase(t)
+ 	const (
+ 		secondSession      = "ses_collect_second"
+ 		contextsPerSession = 4
+ 	)
++	var timingMu sync.Mutex
++	phase := "startup"
++	began, phaseBegan := time.Now(), time.Now()
++	var changed, finished int
++	stages := make(map[string]time.Duration)
++	counts := make(map[string]int)
++	completed := make(map[string]int)
++	record := func(name string, start time.Time) {
++		timingMu.Lock()
++		stages[name] += time.Since(start)
++		counts[name]++
++		timingMu.Unlock()
++	}
++	report := func(event string) {
++		timingMu.Lock()
++		defer timingMu.Unlock()
++		scheduleEvent(map[string]any{"event": event, "case": t.Name(), "phase": phase, "phase_elapsed_ns": time.Since(phaseBegan).Nanoseconds(), "elapsed_ns_workload": time.Since(began).Nanoseconds(), "changed": changed, "finished": finished, "stages_ns": stages, "counts": counts, "completed": completed})
++	}
++	setPhase := func(name string) {
++		report("collection_phase_end")
++		timingMu.Lock()
++		phase, phaseBegan = name, time.Now()
++		timingMu.Unlock()
++		report("collection_phase_begin")
++	}
++	diagnosticStop, diagnosticStopped := make(chan struct{}), make(chan struct{})
++	go func() {
++		defer close(diagnosticStopped)
++		tick := time.NewTicker(5 * time.Second)
++		defer tick.Stop()
++		for {
++			select {
++			case <-diagnosticStop:
++				return
++			case <-tick.C:
++				report("collection_progress")
++			}
++		}
++	}()
++	defer func() { close(diagnosticStop); <-diagnosticStopped; report("collection_body_return") }()
+ 	r := newRig(t, rigConfig{sessions: []string{secondSession}, storeRoom: 112 << 20})
+ 	clock := &collectionClock{}
+ 	a := r.start("a", 0, replicaConfig{now: clock.now})
+ 	clients := make([]*contextClient, 0, 8)
+@@ -1238,8 +1279,9 @@
+ 			c.registered()
+ 			clients = append(clients, c)
+ 		}
+ 	}
++	setPhase("workers")
+ 	var workers sync.WaitGroup
+ 	for sessionClients := range slices.Chunk(clients, contextsPerSession) {
+ 		var registrations sync.Mutex
+ 		for _, c := range sessionClients {
+@@ -1251,45 +1293,64 @@
+ 					t.Error(err)
+ 					return
+ 				}
+ 				for n := range 125 {
++					started := time.Now()
+ 					cycleTopic := fmt.Sprintf("notifications.test.collect.cycle.%d", n)
+ 					c.followed(cycleTopic)
++					record("follow", started)
++					started = time.Now()
+ 					c.unfollowed(cycleTopic)
++					record("unfollow", started)
++					started = time.Now()
+ 					topic := fmt.Sprintf("notifications.test.collect.registration.%d", n)
+ 					digest, _ := native.TopicDigest(topic)
+ 					change := newChangeID()
+ 					collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{
+ 						{Kind: native.ContextPartTopicText, Bytes: []byte(topic)},
+ 						{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]},
+ 					}})
++					record("staging", started)
+ 					manifest := native.ContextManifest{Change: change, Kind: native.ContextChangeRegistration, Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}}, Parts: 1}
+ 					raw := func() []byte {
++						waiting := time.Now()
+ 						registrations.Lock()
++						record("registration_lock", waiting)
++						started = time.Now()
+ 						defer registrations.Unlock()
+ 						raw := collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
+ 						for range unavailableRetries {
+ 							if refusal, err := native.DecodeContextRefusal(raw); err != nil || refusal.Refused != native.ContextRefusalUnavailable {
+ 								break
+ 							}
+ 							raw = collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
+ 						}
++						record("manifest", started)
+ 						return raw
+ 					}()
++					timingMu.Lock()
++					changed++
++					timingMu.Unlock()
+ 					if result, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](raw); err != nil || result.Commit.Change != change {
+ 						t.Errorf("staged registration %s = %q, %v", change, raw, err)
+ 						return
+ 					}
++					timingMu.Lock()
++					finished++
++					completed[c.sid+"."+c.ctx]++
++					timingMu.Unlock()
+ 				}
+ 			}()
+ 		}
+ 	}
+ 	workers.Wait()
+ 	if t.Failed() {
+ 		return
+ 	}
++	setPhase("collection")
+ 	clock.advance(73 * time.Hour)
+ 	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{MarkerTTL: "1s"}))
++	setPhase("expected_set")
+ 	wanted := map[string]bool{}
+ 	for _, c := range clients {
+ 		h := r.writer.Head(c.sid, c.ctx)
+ 		if h.Value == nil {
+@@ -1309,9 +1370,11 @@
+ 		wanted["$KV."+native.ContextRecordsBucket+"."+follower] = true
+ 		wanted[fenceSubject(t, c.sid)] = true
+ 		wanted[slotSubject(t, c.sid)] = true
+ 	}
++	setPhase("expiry_assertions")
+ 	bucketHoldsOnly(t, r, time.Second, wanted)
++	setPhase("assertions_done")
+ }
+ 
+ // bucketHoldsOnly waits until the deletion markers' time to live ttl and a margin have passed since
+ // now, and fails t unless the bucket's stream then holds one message, a value, on each subject of
+--- a/packages/envoy/internal/catchup/contexts_live_test.go
++++ b/packages/envoy/internal/catchup/contexts_live_test.go
+@@ -2461,9 +2461,15 @@
+ // is stored within CatchupContextHeadMaxBytes and touches beta alone, as its change does, and the
+ // head after the last cycle equals the head after the first in every field but its sequences and
+ // change ids.
+ func TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt(t *testing.T) {
++	scheduleCase(t)
+ 	const cycles = 1000
++	began := time.Now()
++	var changes, reads time.Duration
++	var completed int
++	report := func(event string) { scheduleEvent(map[string]any{"event": event, "case": t.Name(), "elapsed_ns_workload": time.Since(began).Nanoseconds(), "changes_ns": changes.Nanoseconds(), "reads_ns": reads.Nanoseconds(), "completed_changes": completed}) }
++	defer report("head_body_return")
+ 	r := newRig(t, rigConfig{storeRoom: 56 << 20})
+ 	r.start("a", 0, replicaConfig{})
+ 	c := r.contextOf(1, rigSession, 0)
+ 	c.registered(alphaTopic)
+@@ -2475,15 +2481,18 @@
+ 	// an oversized head answers unavailable.
+ 	committedHead := func(what string, touched listenerwire.CatchupHeadTouch, send func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal)) listenerwire.CatchupContextHead {
+ 		t.Helper()
+ 		change := newChangeID()
++		started := time.Now()
+ 		result, refusal := send(change)
+ 		for range unavailableRetries {
+ 			if refusal == nil || refusal.Refused != native.ContextRefusalUnavailable {
+ 				break
+ 			}
+ 			result, refusal = send(change)
+ 		}
++		changes += time.Since(started)
++		started = time.Now()
+ 		msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, key)
+ 		if err != nil {
+ 			t.Fatalf("read the head key after %s: %v", what, err)
+ 		}
+@@ -2497,8 +2506,11 @@
+ 		}
+ 		if want := []listenerwire.CatchupHeadTouch{touched}; !slices.Equal(head.Change.Topics, want) {
+ 			t.Fatalf("after %s the head touches %+v, want %+v", what, head.Change.Topics, want)
+ 		}
++		reads += time.Since(started)
++		completed++
++		if completed%200 == 0 { report("head_progress") }
+ 		return head
+ 	}
+ 	digest, err := native.TopicDigest(betaTopic)
+ 	if err != nil {
+--- a/packages/envoy/internal/catchup/first_deploy_live_test.go
++++ b/packages/envoy/internal/catchup/first_deploy_live_test.go
+@@ -12,11 +12,14 @@
+ 	"net/http"
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
++	"runtime"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
++	"sync"
++	"syscall"
+ 	"testing"
+ 	"time"
+ 
+ 	natsgo "github.com/nats-io/nats.go"
+@@ -34,9 +37,14 @@
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ 	"github.com/sjawhar/envoy/natsgrant"
+ )
+ 
+-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
++func TestMain(m *testing.M) {
++	finish := scheduleBinary()
++	code := cmdtest.Main(m)
++	finish(code)
++	os.Exit(code)
++}
+ 
+ var firstDeployHealth = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+ 
+ type firstDeployRow struct {
+@@ -802,4 +810,158 @@
+ 	d.start(false)
+ 	d.servesAtOnce()
+ 	d.both(0)
+ }
++
++var scheduleOutput struct {
++	sync.Mutex
++	file *os.File
++	began time.Time
++}
++
++func scheduleEvent(event map[string]any) {
++	now := time.Now()
++	event["unix_ns"] = now.UnixNano()
++	event["pid"] = os.Getpid()
++	event["ppid"] = os.Getppid()
++	event["gomaxprocs"] = runtime.GOMAXPROCS(0)
++	var usage syscall.Rusage
++	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err == nil {
++		event["rusage"] = usage
++	} else {
++		event["rusage_error"] = err.Error()
++	}
++	scheduleOutput.Lock()
++	defer scheduleOutput.Unlock()
++	if scheduleOutput.file == nil {
++		return
++	}
++	event["elapsed_ns"] = now.Sub(scheduleOutput.began).Nanoseconds()
++	raw, err := json.Marshal(event)
++	if err == nil {
++		_, err = scheduleOutput.file.Write(append(raw, '\n'))
++	}
++	if err != nil {
++		fmt.Fprintf(os.Stderr, "schedule diagnostic write: %v\n", err)
++	}
++}
++
++func scheduleRead(path string) string {
++	raw, err := os.ReadFile(path)
++	if err != nil {
++		return "ERROR: " + err.Error()
++	}
++	return string(raw)
++}
++
++func scheduleCPUPaths() []string {
++	member := ""
++	for line := range strings.SplitSeq(scheduleRead("/proc/self/cgroup"), "\n") {
++		if strings.HasPrefix(line, "0::") {
++			member = strings.TrimPrefix(line, "0::")
++		}
++	}
++	var paths []string
++	for line := range strings.SplitSeq(scheduleRead("/proc/self/mountinfo"), "\n") {
++		left, right, ok := strings.Cut(line, " - ")
++		if !ok || !strings.HasPrefix(right, "cgroup2 ") || member == "" {
++			continue
++		}
++		fields := strings.Fields(left)
++		if len(fields) < 5 || strings.Contains(fields[3]+fields[4], "\\") {
++			continue
++		}
++		root, mount := fields[3], fields[4]
++		relative, err := filepath.Rel(root, member)
++		if err != nil || relative == ".." || strings.HasPrefix(relative, "../") {
++			continue
++		}
++		for path := filepath.Join(mount, relative); ; path = filepath.Dir(path) {
++			paths = append(paths, path)
++			if path == mount {
++				break
++			}
++		}
++	}
++	return paths
++}
++
++func scheduleSample(paths []string, event string) {
++	ancestors := make(map[string]map[string]string, len(paths))
++	for _, path := range paths {
++		values := make(map[string]string)
++		for _, name := range []string{"cpu.max", "cpu.max.burst", "cpu.stat", "cpu.pressure", "cpuset.cpus.effective", "cgroup.events"} {
++			values[name] = scheduleRead(filepath.Join(path, name))
++		}
++		ancestors[path] = values
++	}
++	scheduleEvent(map[string]any{
++		"event": event,
++		"proc_stat": scheduleRead("/proc/self/stat"),
++		"proc_status": scheduleRead("/proc/self/status"),
++		"ancestors": ancestors,
++	})
++}
++
++func scheduleBinary() func(int) {
++	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
++	file, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("schedule-go-%d.jsonl", os.Getpid())), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
++	if err != nil {
++		fmt.Fprintf(os.Stderr, "schedule diagnostic open: %v\n", err)
++		return func(int) {}
++	}
++	scheduleOutput.file, scheduleOutput.began = file, time.Now()
++	scheduleEvent(map[string]any{
++		"event": "testmain_enter",
++		"args": os.Args,
++		"test_target": os.Getenv("TEST_TARGET"),
++		"go_test_wrap": os.Getenv("GO_TEST_WRAP"),
++		"test_timeout": os.Getenv("TEST_TIMEOUT"),
++		"outer_end": os.Getenv("LEGION_DEADLINE_END"),
++		"proc_cgroup": scheduleRead("/proc/self/cgroup"),
++		"mountinfo": scheduleRead("/proc/self/mountinfo"),
++	})
++	paths := scheduleCPUPaths()
++	scheduleSample(paths, "cpu_first")
++	stop, stopped := make(chan struct{}), make(chan struct{})
++	go func() {
++		defer close(stopped)
++		ticker := time.NewTicker(time.Second)
++		defer ticker.Stop()
++		for {
++			select {
++			case <-stop:
++				return
++			case <-ticker.C:
++				scheduleSample(paths, "cpu_sample")
++			}
++		}
++	}()
++	return func(code int) {
++		close(stop)
++		<-stopped
++		scheduleSample(paths, "cpu_last")
++		scheduleEvent(map[string]any{"event": "testmain_return", "status": code})
++		scheduleOutput.Lock()
++		if err := scheduleOutput.file.Close(); err != nil {
++			fmt.Fprintf(os.Stderr, "schedule diagnostic close: %v\n", err)
++		}
++		scheduleOutput.file = nil
++		scheduleOutput.Unlock()
++	}
++}
++
++func scheduleCase(t *testing.T) {
++	now := time.Now()
++	deadline, bounded := t.Deadline()
++	usable, usableBounded := testwait.GiveUpAt(t)
++	scheduleEvent(map[string]any{
++		"event": "case_entry",
++		"case": t.Name(),
++		"deadline_ns": deadline.UnixNano(),
++		"bounded": bounded,
++		"usable_deadline_ns": usable.UnixNano(),
++		"usable_bounded": usableBounded,
++		"usable_remaining_ns": usable.Sub(now).Nanoseconds(),
++		"margin_ns": testwait.Margin().Nanoseconds(),
++	})
++}
+--- a/packages/envoy/internal/catchup/predecessor_ranges_live_test.go
++++ b/packages/envoy/internal/catchup/predecessor_ranges_live_test.go
+@@ -310,8 +310,9 @@
+ // later. A gap item in the place of the last copy past the end raises sent_through over the other: both
+ // are in a range, so the refusal of the unsent one is copy_not_found, wherever the end is, until a read
+ // sends it.
+ func TestAGapItemPastTheLinksEndCoversNoUnsentCopy(t *testing.T) {
++	scheduleCase(t)
+ 	c := newUnsentCase(t, "ses_ranges_end", catchup.Hooks{EvidenceStatus: agedOut})
+ 	missing, tell := c.goneCopy()
+ 	first := c.copyOf(closingListed)
+ 	unsent := c.copyOf(closingListed)
+--- a/packages/envoy/internal/catchup/readers_live_test.go
++++ b/packages/envoy/internal/catchup/readers_live_test.go
+@@ -462,8 +462,9 @@
+ 	everyReaderAnswers(t, "24h unknown excluded confirmation")
+ }
+ 
+ func TestEveryReaderAnswersTheResolutionCase24hUnknownUnreachedConfirmation(t *testing.T) {
++	scheduleCase(t)
+ 	everyReaderAnswers(t, "24h unknown unreached confirmation")
+ }
+ 
+ func TestEveryReaderAnswersTheResolutionCase24hUnknownExpiredAbove33(t *testing.T) {
