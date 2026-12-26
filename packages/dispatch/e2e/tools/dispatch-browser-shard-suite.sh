@@ -264,6 +264,7 @@ workers=${DISPATCH_E2E_CPU_BUDGET:-}
 }
 
 if [ "$stack" = real ]; then
+export DISPATCH_E2E_FULL_SHARD=1
 
 export DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:$s3"
 export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
