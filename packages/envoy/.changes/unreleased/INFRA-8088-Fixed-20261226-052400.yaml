@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch checks whether one stored pull request held both commits of a carried result
+  through the canonical heads reader in one PostgreSQL statement. Current and former
+  heads share one snapshot, preserving linked and parent repository history without a
+  second entry point for the same read.
+time: 2026-12-26T05:24:00Z
+custom:
+  Issue: INFRA-8088
