@@ -45,7 +45,8 @@ var RequiredCombos = []string{
 	"absent-read-now-answered",
 }
 
-// RequiredReasons are the reasons a decision can give, each of which must occur.
+// RequiredReasons are the reasons a decision can give, each of which a comparison of the whole
+// bound must have answered at least once.
 var RequiredReasons = []reuse.Reason{
 	reuse.ReasonReused,
 	reuse.ReasonNoRecord,
@@ -61,38 +62,51 @@ var RequiredReasons = []reuse.Reason{
 // ErrIncomplete says the cases that were made cannot settle whether the decision is right.
 var ErrIncomplete = errors.New("incomplete")
 
-// Counts is how many cases there were of each class, combination and reason. Each is read from the
+// Counts is how many cases there were of each class and combination. Each is read from the
 // request the shipped decision receives, never from a label.
 type Counts struct {
 	Cases   int
 	Classes map[string]int
 	Combos  map[string]int
-	Reasons map[reuse.Reason]int
-	Fault   error
+
+	found map[string]bool
 }
 
 // NewCounts returns the counts of no case.
 func NewCounts() *Counts {
-	return &Counts{Classes: map[string]int{}, Combos: map[string]int{}, Reasons: map[reuse.Reason]int{}}
+	return &Counts{
+		Classes: map[string]int{},
+		Combos:  map[string]int{},
+		found:   map[string]bool{},
+	}
 }
 
 // Count adds the class and the combinations of one request.
 func (c *Counts) Count(w *Walker, req reuse.Request) {
 	c.Cases++
-	c.Classes[w.class(req)]++
-	for combo := range w.combos(req) {
+	class := w.Class(req)
+	c.Classes[class]++
+	clear(c.found)
+	w.combos(req, class, c.found)
+	for combo := range c.found {
 		c.Combos[combo]++
 	}
 }
 
-// Decided adds the reason one decision gave. Counts that never saw a decision reach no reason,
-// and Check names every one of them.
-func (c *Counts) Decided(decision reuse.Decision) {
-	c.Reasons[decision.Reason]++
+// CheckReasons fails with ErrIncomplete, naming each reason a comparison of the whole bound never
+// answered. A comparison decides every request, so the reasons are counted there and not here.
+func CheckReasons(reasons map[reuse.Reason]int) error {
+	var gaps []error
+	for _, reason := range RequiredReasons {
+		if reasons[reason] == 0 {
+			gaps = append(gaps, fmt.Errorf("%w: reason %q never occurred", ErrIncomplete, reason))
+		}
+	}
+	return errors.Join(gaps...)
 }
 
-// Check fails with ErrIncomplete, naming every gap, when the counts miss a floor or a combination,
-// or when a reason of a decision never occurred.
+// Check fails with ErrIncomplete, naming every gap, when the counts miss the floor of cases, the
+// floor of a class, or a combination.
 func (c *Counts) Check() error {
 	var gaps []error
 	if c.Cases < CaseFloor {
@@ -108,15 +122,12 @@ func (c *Counts) Check() error {
 			gaps = append(gaps, fmt.Errorf("%w: combination %q never occurred", ErrIncomplete, combo))
 		}
 	}
-	for _, reason := range RequiredReasons {
-		if c.Reasons[reason] == 0 {
-			gaps = append(gaps, fmt.Errorf("%w: reason %q never occurred", ErrIncomplete, reason))
-		}
-	}
 	return errors.Join(gaps...)
 }
 
-func (w *Walker) class(req reuse.Request) string {
+// Class is the class of case a request makes, read from the request alone and from no decision
+// the shipped code gave it.
+func (w *Walker) Class(req reuse.Request) string {
 	if !w.readable(req) {
 		return "unreadable"
 	}
@@ -138,14 +149,13 @@ func (w *Walker) class(req reuse.Request) string {
 	}
 }
 
-func (w *Walker) combos(req reuse.Request) map[string]bool {
-	found := map[string]bool{}
+func (w *Walker) combos(req reuse.Request, class string, found map[string]bool) {
 	if !w.readable(req) {
-		return found
+		return
 	}
 	presented := w.presented(req)
 	chosen := winner(req, presented)
-	found["no-record"] = w.class(req) == "no-record"
+	found["no-record"] = class == "no-record"
 	if rec, foreign := w.foreignWouldWin(req); foreign {
 		switch {
 		case rec.Unit.Kind != req.Unit.Kind:
@@ -202,7 +212,6 @@ func (w *Walker) combos(req reuse.Request) map[string]bool {
 			delete(found, combo)
 		}
 	}
-	return found
 }
 
 func (w *Walker) foreignWouldWin(req reuse.Request) (reuse.Record, bool) {

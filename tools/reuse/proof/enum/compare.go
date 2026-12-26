@@ -19,9 +19,11 @@ type Outcome struct {
 // ErrDisagree says the shipped decision and the proved rule gave a case different outcomes.
 var ErrDisagree = errors.New("the shipped decision and the proved rule disagree")
 
-// Comparison is what a comparison of the whole bound saw.
+// Comparison is what a comparison of the whole bound saw. Reasons is how many requests each
+// reason answered, counted from the decisions the comparison already made.
 type Comparison struct {
 	Requests int
+	Reasons  map[reuse.Reason]int
 	Proved   map[string]Outcome
 }
 
@@ -35,6 +37,7 @@ type sighting struct {
 // from an earlier comparison; the lines it does not hold go to prove in one batch, once each.
 func (w *Walker) Compare(known map[string]Outcome, prove func(lines []string) ([]Outcome, error)) (Comparison, error) {
 	unproved := map[sighting]string{}
+	reasons := map[reuse.Reason]int{}
 	var fault error
 	requests, err := w.Walk(func(req reuse.Request) bool {
 		line := w.Line(req)
@@ -53,6 +56,7 @@ func (w *Walker) Compare(known map[string]Outcome, prove func(lines []string) ([
 			fault = fmt.Errorf("%w\n%s", err, describe())
 			return false
 		}
+		reasons[decision.Reason]++
 		outcome := outcomeOf(decision)
 		if proved, ok := known[line]; ok {
 			if outcome != proved {
@@ -65,7 +69,7 @@ func (w *Walker) Compare(known map[string]Outcome, prove func(lines []string) ([
 		}
 		return true
 	})
-	seen := Comparison{Requests: requests}
+	seen := Comparison{Requests: requests, Reasons: reasons}
 	if err := errors.Join(err, fault); err != nil {
 		return seen, err
 	}

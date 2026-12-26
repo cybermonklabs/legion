@@ -39,5 +39,11 @@ func TestExhaustiveShippedMatchesProvedRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("after %d of %d requests: %v", seen.Requests, enum.Product, err)
 	}
+	if err := enum.CheckReasons(seen.Reasons); err != nil {
+		t.Error(err)
+	}
+	for _, reason := range enum.RequiredReasons {
+		t.Logf("reason %-44s %d", reason, seen.Reasons[reason])
+	}
 	t.Logf("%d requests, %d distinct oracle lines, 0 disagreements", seen.Requests, len(seen.Proved))
 }

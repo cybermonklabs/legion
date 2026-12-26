@@ -28,6 +28,8 @@ go_test(
     size = "small",  # keep
     srcs = ["mutate_test.go"],
     data = [
+        "CONTROLS.md",
+        "EQUIVALENT.md",
         "//tools/reuse:all_files",
         "//tools/reuse/proof/enum:all_files",
     ],  # keep

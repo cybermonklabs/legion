@@ -13,24 +13,24 @@ import (
 )
 
 type degraded struct {
-	change func(reuse.Request, reuse.Decision) (reuse.Request, bool)
+	change func(*enum.Walker, reuse.Request) (reuse.Request, bool)
 	names  string
 }
 
 var walksThatLoseAPart = map[string]degraded{
-	"no case": {func(req reuse.Request, _ reuse.Decision) (reuse.Request, bool) {
+	"no case": {change: func(_ *enum.Walker, req reuse.Request) (reuse.Request, bool) {
 		return req, false
-	}, "0 cases, under the floor of"},
-	"only refused cases":   {onlyRefused, `class "reused"`},
-	"only one record each": {onlyLastRecord, `"several-records"`},
-	"no foreign record":    {onlyOwnUnit, `"foreign-name-would-win"`},
-	"no absent read":       {noAbsentRead, `"absent-answer"`},
-	"no record of another unit": {func(req reuse.Request, _ reuse.Decision) (reuse.Request, bool) {
+	}, names: "0 cases, under the floor of"},
+	"only refused cases":   {change: onlyRefused, names: `class "reused"`},
+	"only one record each": {change: onlyLastRecord, names: `"several-records"`},
+	"no foreign record":    {change: onlyOwnUnit, names: `"foreign-name-would-win"`},
+	"no absent read":       {change: noAbsentRead, names: `"absent-answer"`},
+	"no record of another unit": {change: func(_ *enum.Walker, req reuse.Request) (reuse.Request, bool) {
 		return req, len(req.Records.Records()) > 0
-	}, `class "no-record"`},
-	"no pipeline or analysis": {func(req reuse.Request, _ reuse.Decision) (reuse.Request, bool) {
+	}, names: `class "no-record"`},
+	"no pipeline or analysis": {change: func(_ *enum.Walker, req reuse.Request) (reuse.Request, bool) {
 		return req, req.Unit.Kind != reuse.UnitPipelineStage && req.Unit.Kind != reuse.UnitAnalysisStep
-	}, `"kind-pipeline-stage"`},
+	}, names: `"kind-pipeline-stage"`},
 }
 
 // TestExhaustiveCountsMeetTheCheck counts the classes, combinations and reasons of the whole
@@ -48,9 +48,6 @@ func TestExhaustiveCountsMeetTheCheck(t *testing.T) {
 		for _, combo := range enum.RequiredCombos {
 			t.Logf("combination %-39s %d", combo, whole.Combos[combo])
 		}
-		for _, reason := range enum.RequiredReasons {
-			t.Logf("reason %-44s %d", reason, whole.Reasons[reason])
-		}
 		if err := whole.Check(); err != nil {
 			t.Error(err)
 		}
@@ -66,44 +63,34 @@ func TestExhaustiveCountsMeetTheCheck(t *testing.T) {
 	}
 }
 
-func countsOf(t *testing.T, change func(reuse.Request, reuse.Decision) (reuse.Request, bool)) *enum.Counts {
+func countsOf(t *testing.T, change func(*enum.Walker, reuse.Request) (reuse.Request, bool)) *enum.Counts {
 	t.Helper()
 	walker, err := enum.New()
 	if err != nil {
 		t.Fatalf("the records of the bound: %v", err)
 	}
 	counts := enum.NewCounts()
-	var fault error
 	if _, err := walker.Walk(func(req reuse.Request) bool {
-		decision, err := walker.Decide(req)
-		if err != nil {
-			fault = fmt.Errorf("%w\n%s", err, walker.Describe(req))
-			return false
-		}
 		if change == nil {
 			counts.Count(walker, req)
-			counts.Decided(decision)
 			return true
 		}
-		if changed, sent := change(req, decision); sent {
+		if changed, sent := change(walker, req); sent {
 			counts.Count(walker, changed)
 		}
 		return true
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if fault != nil {
-		t.Fatal(fault)
-	}
 	return counts
 }
 
-func onlyRefused(req reuse.Request, decision reuse.Decision) (reuse.Request, bool) {
+func onlyRefused(w *enum.Walker, req reuse.Request) (reuse.Request, bool) {
 	_, plain := req.Answers.(reuse.AnswerMap)
-	return req, plain && !decision.Reuse
+	return req, plain && w.Class(req) != "reused"
 }
 
-func onlyLastRecord(req reuse.Request, _ reuse.Decision) (reuse.Request, bool) {
+func onlyLastRecord(_ *enum.Walker, req reuse.Request) (reuse.Request, bool) {
 	if records := req.Records.Records(); len(records) > 1 {
 		req.Records = reuse.RecordSetOf(records[len(records)-1])
 	}
@@ -111,14 +98,14 @@ func onlyLastRecord(req reuse.Request, _ reuse.Decision) (reuse.Request, bool) {
 	return req, plain
 }
 
-func onlyOwnUnit(req reuse.Request, _ reuse.Decision) (reuse.Request, bool) {
+func onlyOwnUnit(_ *enum.Walker, req reuse.Request) (reuse.Request, bool) {
 	_, plain := req.Answers.(reuse.AnswerMap)
 	return req, plain && !slices.ContainsFunc(req.Records.Records(), func(rec reuse.Record) bool {
 		return rec.Unit.Kind != req.Unit.Kind || !slices.Equal(rec.Unit.Name, req.Unit.Name)
 	})
 }
 
-func noAbsentRead(req reuse.Request, _ reuse.Decision) (reuse.Request, bool) {
+func noAbsentRead(_ *enum.Walker, req reuse.Request) (reuse.Request, bool) {
 	_, plain := req.Answers.(reuse.AnswerMap)
 	return req, plain && !slices.ContainsFunc(req.Records.Records(), func(rec reuse.Record) bool {
 		return slices.ContainsFunc(rec.Reads, func(read reuse.Read) bool { return read.Answer.Absent })
