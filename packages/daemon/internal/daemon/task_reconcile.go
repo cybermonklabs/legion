@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
@@ -173,6 +174,10 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	}
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
+	}
+	if !snapshot.PositionalPlan() {
+		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
+		snapshot.Admission.BlockedBy = nil
 	}
 	var resumed bool
 	if snapshot.Project == q.work.dispatchProject {
@@ -807,6 +812,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 	}
+	if !snapshot.PositionalPlan() {
+		fact.Blockers = nil
+	}
 	records := q.work.records
 	var changed []string
 	write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -1253,7 +1261,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	}
 	managed := snapshot.Labeled || snapshot.Parent != nil
 	waitingForAdmission := !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)
-	admittedWithBlockers := local.admitted && snapshot.Open && len(snapshot.Admission.BlockedBy) != 0
+	admittedWithBlockers := local.admitted && snapshot.Open && !snapshot.Admission.Eligible
 	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
 		w.wakeIssueReconcile(snapshot.Issue)
 	}

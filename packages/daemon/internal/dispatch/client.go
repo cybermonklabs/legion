@@ -368,23 +368,30 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	return answered, nil
 }
 
-// CheckIssueAdmission checks or advances an issue once under the saved reservation key.
+// CheckIssueAdmission checks an active issue or advances a todo issue under the saved reservation key.
 func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
 	status := ""
+	requestKey := ""
 	if moveToActive {
 		status = "in_progress"
+		requestKey = "legion:admission:" + reservation
 	}
 	var response struct {
 		issueResponse
 		AdmissionChecked bool `json:"admission_checked"`
 	}
-	err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), "legion:admission:"+reservation, struct {
+	err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), requestKey, struct {
 		ExpectedSequence int64  `json:"expected_sequence"`
 		CheckAdmission   bool   `json:"check_admission"`
 		Status           string `json:"status,omitempty"`
 		Actor            actor  `json:"actor"`
 	}{revision, true, status, c.actor(key)}, &response)
-	if VerdictOf(err) == Refused {
+	var refusal *Error
+	if !moveToActive && (Missing(err) || errors.As(err, &refusal) && refusal.Code == "ISSUE_CHANGED") {
+		return 0, nil
+	}
+	if moveToActive && VerdictOf(err) == Refused &&
+		errors.As(err, &refusal) && refusal.Code != IdempotencyKeyReused {
 		return 0, nil
 	}
 	if err != nil {

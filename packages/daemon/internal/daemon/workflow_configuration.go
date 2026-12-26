@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -74,17 +75,19 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 			return check()
 		}
 		var revision int64
+		var cleanupErr error
 		err := intake.WriteOwnStatus(ctx, w.pool, w.records, intake.OwnWrite{
 			Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
 				Operation: "legion:admission:" + r.ID},
 			RetakesSameWrite: true,
-			Send: func(_ record.OwnWriteAsker, recorded bool) (bool, error) {
+			Send: func(_ record.OwnWriteAsker, _ bool) (bool, error) {
 				var err error
 				revision, err = check()
-				return recorded && revision == 0 && err == nil, err
+				return revision == 0 && err == nil, err
 			},
+			DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
 		})
-		return revision, err
+		return revision, errors.Join(err, cleanupErr)
 	})
 	return nil
 }

@@ -123,6 +123,17 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	if err != nil {
 		return err
 	}
+	ctx = blockers.WithNativeAdmission(ctx, w.admission.UsesTypedAdmission)
+	for i := range candidates {
+		if w.admission.UsesTypedAdmission(ctx, candidates[i].Key) {
+			candidates[i].Blockers = nil
+		}
+	}
+	for i := range retained {
+		if w.admission.UsesTypedAdmission(ctx, retained[i].Key) {
+			retained[i].Blockers = nil
+		}
+	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
 			return err

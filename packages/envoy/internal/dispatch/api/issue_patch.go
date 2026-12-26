@@ -95,6 +95,10 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if written.admissionReply != nil {
+		WriteJSON(w, http.StatusOK, written.admissionReply)
+		return
+	}
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &written.issue)
 	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange,
 		AdmissionChecked: call.fields.CheckAdmission}, written.advice))
@@ -104,6 +108,20 @@ type issuePatchAnswer struct {
 	model.Issue
 	NeedsChange      *issueNeedsChange `json:"needs_change,omitempty"`
 	AdmissionChecked bool              `json:"admission_checked,omitempty"`
+}
+
+type issueAdmissionRecovery struct {
+	Reply    string  `json:"admission_reply"`
+	EventIDs []int64 `json:"event_ids"`
+}
+
+func (s *server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, point issueAdmissionRecovery, _ []byte) {
+	reply, _, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, http.StatusOK, []byte(point.Reply))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, recipientJSON{body: reply, recipients: s.writeRecipients(r.Context(), point.EventIDs)})
 }
 
 type issueWriteCall struct {
@@ -170,6 +188,7 @@ type issueWriteResult struct {
 	moved           *statusChangeMove
 	needsChange     *issueNeedsChange
 	reopenedAbove   reopenedIssues
+	admissionReply  json.RawMessage
 }
 
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
@@ -1078,7 +1097,34 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+	goingCommit := s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)
+	var admissionReply json.RawMessage
+	if _, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim); keyed && input.CheckAdmission && statusChanged {
+		priorCommit := goingCommit
+		goingCommit = func(ctx context.Context, tx pgx.Tx) error {
+			if priorCommit != nil {
+				if err := priorCommit(ctx, tx); err != nil {
+					return err
+				}
+			}
+			issue := after
+			issue.LastSeq = appendedIssueLastSeq(key, appended)
+			projectWrittenIssue(ctx, tx, &issue)
+			reply, err := json.Marshal(withAdvice(issuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
+			if err != nil {
+				return fmt.Errorf("encode the checked admission reply: %w", err)
+			}
+			admissionReply = reply
+			point := issueAdmissionRecovery{Reply: string(reply)}
+			for _, event := range appended {
+				if event.ID != 0 && !slices.Contains(point.EventIDs, event.ID) {
+					point.EventIDs = append(point.EventIDs, event.ID)
+				}
+			}
+			return bindRequestKeyRecovery(ctx, tx, point)
+		}
+	}
+	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)
@@ -1101,7 +1147,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	return issueWriteResult{
 		issue: after, advice: advice, previousLastSeq: before.LastSeq, wrote: true, appended: appended,
 		namedEvents: namedEvents, closed: closing, withdrawn: withdrawn, moved: moved, needsChange: needsChange,
-		reopenedAbove: movedAbove,
+		reopenedAbove: movedAbove, admissionReply: admissionReply,
 	}, nil
 }
 

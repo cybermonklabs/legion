@@ -83,6 +83,7 @@ func (s *server) keyedReplays() map[string]keyedRoute {
 		http.MethodPost + " /api/v1/issues/{key}/comments":         {replay: replayRecovered(s, s.replayComment)},
 		http.MethodPost + " /api/v1/artifacts/{id}/comments":       {replay: replayRecovered(s, s.replayComment)},
 		http.MethodPost + " /api/v1/agents/{session_id}/artifacts": {replay: upload},
+		http.MethodPatch + " /api/v1/issues/{key}":                 {replay: replayKeptOrRecovered(s, s.replayIssueAdmission)},
 		issueUploadRoute: {replay: upload},
 		http.MethodPost + " /api/v1/projects/{key}/artifacts": {replay: upload},
 		statusChangeRoute: s.statusChangeKeyedRoute(),
@@ -1324,7 +1325,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery | issueAdmissionRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((

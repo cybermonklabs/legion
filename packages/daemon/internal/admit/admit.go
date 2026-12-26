@@ -180,9 +180,10 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 				a.log.Warn("could not read task wait ownership for admission", "issue", key, "error", waitErr)
 			}
 		}
-		// Dispatch requires a role on every task of a task-form plan.
-		positional := snapshot.Plan != nil && len(snapshot.Plan.Tasks) != 0 &&
-			!slices.ContainsFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.Role != "" })
+		positional := snapshot.PositionalPlan()
+		if !positional {
+			snapshot.Admission.BlockedBy = nil
+		}
 		readings[key] = taskAdmissionRead{facts: snapshot.Admission, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, err: err,
 			ownsStandingWait: ownsWait, waitKnown: waitKnown,
@@ -195,6 +196,16 @@ func knownTaskAdmission(ctx context.Context, issue record.Issue) (taskAdmissionR
 	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
 	read, found := readings[issue.Key]
 	return read, found && (read.err != nil || read.revision >= issue.LastDispatchSeq)
+}
+
+// UsesTypedAdmission keeps the local blocker copy only for a positively identified older wire.
+func (a *Admission) UsesTypedAdmission(ctx context.Context, issue string) bool {
+	if a.taskAdmission == nil {
+		return false
+	}
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	read, known := readings[issue]
+	return !known || !dispatch.NoRouteAtV2(read.err) && (read.err != nil || !read.positionalPlan)
 }
 
 func (a *Admission) usesLegacyChildWaits(ctx context.Context, issue record.Issue) bool {
