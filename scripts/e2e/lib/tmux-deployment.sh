@@ -340,7 +340,7 @@ pane_watcher() {
 }
 unchecked_launches() {
   local inc
-  for inc in $(jq -R -r 'fromjson? | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log"); do
+  for inc in $(jq -R -r 'fromjson? | objects | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log"); do
     grep -qF "$inc " "$evidence/pane-endpoints-checked.txt" || printf '%s\n' "$inc"
   done
 }

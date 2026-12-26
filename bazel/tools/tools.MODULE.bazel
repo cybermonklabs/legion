@@ -37,6 +37,7 @@ ci_tools_archive(
     build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
     ci_tools = "//:.github/ci-tools.yaml",
     output = "apalache-dist-{version}",
+    read_only_executable = "apalache-dist-{version}/apalache/lib/apalache.jar",
     row = "apalache",
 )
 
@@ -45,6 +46,7 @@ ci_tools_archive(
     build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
     ci_tools = "//:.github/ci-tools.yaml",
     output = "apalache-dist-{version}",
+    read_only_executable = "apalache-dist-{version}/apalache/lib/apalache.jar",
     row = "apalache",
 )
 

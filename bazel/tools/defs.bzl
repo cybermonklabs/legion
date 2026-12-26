@@ -29,7 +29,8 @@ bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh d
   from, LEGION_TEST_OMP for Oh My Pi, and LEGION_TEST_OMP_ROW for the row of the release it holds);
 - dirs: variables set to the absolute path of the directory of a label's file (PGBIN, QUINT_HOME);
 - data: more runfiles the tool reads;
-- env: fixed variables with-tools.sh acts on (source_tree's LEGION_SOURCE_TREE).
+- env: fixed variables with-tools.sh acts on (source_tree's LEGION_SOURCE_TREE);
+- requires: tools a target must name beside this one, which tool_attributes enforces.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
@@ -37,7 +38,10 @@ reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/modu
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
 GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner.
+comes from the runner. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
+(bazel/go/stdlib_cache.bzl), which go reads in place through seedcache, a GOCACHEPROG
+(bazel/go/internal/seedcache), so a test that compiles a temporary module reuses the standard
+library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
 """
 
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
@@ -89,6 +93,10 @@ TOOLS = {
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
+    "dispatch_script_shells": struct(files = {
+        "DISPATCH_TEST_BASH": "@dispatch_script_shells//:bash",
+        "DISPATCH_TEST_BUSYBOX": "@dispatch_script_shells//:root/usr/bin/busybox",
+    }),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
     "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
@@ -109,7 +117,19 @@ TOOLS = {
     ),
     "go_stdlib": struct(
         path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache"},
+        files = {
+            "LEGION_GO_SEEDCACHE": "//bazel/go/internal/seedcache",
+            "LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache",
+        },
+    ),
+    "go_stdlib_cgo": struct(
+        path = ["//bazel/tools:go"],
+        files = {
+            "LEGION_GO_SEEDCACHE": "//bazel/go/internal/seedcache",
+            "LEGION_GO_STDLIB": "//bazel/tools:go_cgo_stdlib_cache",
+            "LEGION_ZIG_CACHE": "//bazel/tools:go_cgo_stdlib_zig_cache",
+        },
+        requires = ["cc", "go"],
     ),
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
@@ -170,6 +190,10 @@ TOOLS = {
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
         data = ["//bazel/postgres:postgres"],
     ),
+    "postgresql16_server": struct(
+        dirs = {"PGBIN": "//bazel/postgres:bin_postgres16"},
+        data = ["//bazel/postgres:postgres16"],
+    ),
     "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
     "pyyaml": struct(
@@ -182,11 +206,16 @@ TOOLS = {
             "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
             "QUINT": "//bazel/tools:quint",
             "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
-            "QUINT_HOME": "//bazel/tools:model_quint_home",
             "QUINT_ROW": "//bazel/tools:quint_row",
         },
-        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
-        data = ["//bazel/tools:temurin_jre_files"],
+        dirs = {
+            "JAVA_HOME": "//bazel/tools:temurin_jre",
+            "QUINT_HOME": "//bazel/tools:model_quint_home_root",
+        },
+        data = [
+            "//bazel/tools:model_quint_home",
+            "//bazel/tools:temurin_jre_files",
+        ],
     ),
     "quint": struct(
         path = ["//bazel/tools:quint"],
@@ -253,10 +282,23 @@ def linux_tool(name, repository, target, arm64 = True, row = True, macos = False
             visibility = ["//visibility:public"],
         )
 
+def tools_refusal(tools):
+    """Why a target may not name these tools together, or "" where it may: a tool whose struct
+    lists requires is named only beside each of those tools."""
+    for name in tools:
+        for needed in getattr(TOOLS.get(name, struct()), "requires", []):
+            if needed not in tools:
+                return "tool %s needs %s beside it: name %s too" % (name, needed, needed)
+    return ""
+
 def tool_attributes(tools):
     """Returns the data and env with which with-tools.sh runs the named tools. Two named tools
     that set one variable (PGBIN, which postgresql and postgresql_server both set) are refused:
-    the later would silently win, and both bin/ directories would be on PATH."""
+    the later would silently win, and both bin/ directories would be on PATH. So is a tool named
+    without the tools its struct requires (tools_refusal)."""
+    refusal = tools_refusal(tools)
+    if refusal:
+        fail(refusal)
     data = []
     path = []
     files = {}
