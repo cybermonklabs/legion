@@ -204,7 +204,7 @@ func TestOpenDocsReadsBothFormsOfTheSocketLine(t *testing.T) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			var page openDocsLogListResponse
+			var page []map[string]any
 			for _, e := range entries {
 				at, err := time.Parse(time.RFC3339Nano, e.Timestamp)
 				if err != nil {
@@ -213,10 +213,16 @@ func TestOpenDocsReadsBothFormsOfTheSocketLine(t *testing.T) {
 					return
 				}
 				if match(loggingEntry{Timestamp: at, TextPayload: e.TextPayload, JSONPayload: e.JSONPayload}) {
-					page.Entries = append(page.Entries, e)
+					record := map[string]any{"timestamp": e.Timestamp, "resource": e.Resource}
+					if len(e.JSONPayload) > 0 {
+						record["jsonPayload"] = e.JSONPayload
+					} else {
+						record["textPayload"] = e.TextPayload
+					}
+					page = append(page, record)
 				}
 			}
-			_ = json.NewEncoder(w).Encode(page)
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": page})
 		}))
 		defer srv.Close()
 		client := &openDocsLoggingClient{API: srv.URL, KeepLines: true}

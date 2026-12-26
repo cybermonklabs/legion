@@ -88,8 +88,8 @@ The expressions below assume the input selects only replicas of one database.
 
 `envoy_dispatch_db_xid_next` is the transaction id assigned to the sampler's own read by `pg_current_xact_id()`.
 It advances with assignments across the whole Postgres cluster, including other databases and transactions still open, not just Dispatch's committed writes.
-Each process reads at startup and then every 60 s on the shared pool, in a read-only transaction bounded by 5 s.
-That read itself consumes a transaction id, so each continuously running process adds 60 ids an hour.
+Each process reads at startup and then again 60 s after each read finishes, on the shared pool, in a read-only transaction bounded by 5 s.
+Each successful read itself consumes a transaction id; include the sampler's assignments when interpreting the hourly difference.
 
 Take the maximum at each boundary before subtracting:
 
@@ -153,7 +153,8 @@ An unstamped `+Inf` observation means the start time was unavailable, not a meas
 
 [`envoy_dispatch_webhook_projection_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/projections.go) starts at the webhook's stream-store timestamp, read from the [intake message's metadata](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go), and ends at each projection write's commit.
 It includes time waiting in the stream and the intake's work before that commit, not time before the listener stored the webhook.
-One webhook can produce several samples; a write that changes nothing or rolls back contributes none.
+One webhook can produce several samples, and a write that rolls back contributes none.
+Whether a committed write that changes nothing contributes a sample depends on that write's own guard, so the sample count is not a count of changed projections.
 A missing stream timestamp also supplies no projection sample, rather than a zero-duration observation.
 The stream's clock and the Dispatch process's clock must agree.
 The projection timer and delivery correlator clamp negative durations to zero, so clock skew can hide or inflate latency.

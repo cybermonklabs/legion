@@ -18,7 +18,8 @@ body: |-
   Destination timings retain their transport acknowledgement even when application settlement
   is canceled; delayed registration preserves stamps received before the acknowledgement's
   deadline. CI completion timing retains its webhook origin through metadata-only repair.
-  Cloud Logging readers also select flat request JSON objects stored in `textPayload`.
+  Cloud Logging readers also select flat request JSON objects stored in `textPayload`;
+  production latency queries retain each family's routes within Logging's filter-size limit.
 time: 2026-12-18T17:23:59Z
 custom:
   Issue: pr7155

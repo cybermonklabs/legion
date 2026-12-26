@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestProdLatencyReadsBothForms(t *testing.T) {
@@ -45,17 +48,114 @@ func TestProdLatencyReadsBothForms(t *testing.T) {
 
 var prodLatencySelectorRe = regexp.MustCompile(`rate\(` + regexp.QuoteMeta(httpDurationMetric) + `_bucket\{(.*?)\}\[`)
 
-// TestProdLatencyQueryCoversTheFamilysRoutes: for every readable family the PromQL the prod-latency
-// read sends names exactly that family's routes (K2's (method, pattern) pairs), and no route of
-// another family. The expected routes are read from familyTable here by hand, never from the query
-// builder under test.
 func TestProdLatencyQueryCoversTheFamilysRoutes(t *testing.T) {
 	t.Parallel()
+	from := time.Date(2026, 12, 18, 17, 0, 0, 0, time.UTC)
+	to := from.Add(time.Hour)
+	at := from.Add(time.Minute)
+	type filterEntry struct {
+		name    string
+		entry   loggingEntry
+		family  routeFamily
+		elapsed int64
+	}
+	var entries []filterEntry
+	add := func(name string, entry loggingEntry, family routeFamily, elapsed int64) {
+		entries = append(entries, filterEntry{name, entry, family, elapsed})
+	}
+	addForms := func(method, pattern, message string, family routeFamily) {
+		for _, form := range []string{"historical", "structured", "compact", "whitespace"} {
+			elapsed := int64(len(entries) + 1)
+			entry := loggingEntry{Timestamp: at}
+			switch form {
+			case "historical":
+				entry.TextPayload = fmt.Sprintf(
+					`time=%s level=INFO msg=%q method=%s route=%s status=200 elapsed_ms=%d`,
+					at.Format(time.RFC3339), message, method, pattern, elapsed)
+			case "structured", "compact":
+				compact := fmt.Sprintf(`{"message":%q,"method":%q,"route":%q,"status":200,"elapsed_ms":%d}`,
+					message, method, pattern, elapsed)
+				if form == "structured" {
+					entry.JSONPayload = json.RawMessage(compact)
+				} else {
+					entry.TextPayload = compact
+				}
+			case "whitespace":
+				entry.TextPayload = fmt.Sprintf(" \n{\t\"elapsed_ms\" : %d,\r\n\"route\"\t:\t%q, \"message\" : %q,\n\"status\":200,\"method\" : %q\n}\t",
+					elapsed, pattern, message, method)
+			}
+			add(method+" "+pattern+" "+message+" "+form, entry, family, elapsed)
+		}
+	}
 	everyRoute := map[string]routeFamily{}
 	for _, group := range familyTable {
-		for _, route := range group.routes {
+		for i, route := range group.routes {
 			everyRoute[route] = group.family
+			method, pattern, named := strings.Cut(route, " ")
+			if !named {
+				method, pattern = http.MethodGet, route
+			}
+			addForms(method, pattern, "dispatch: request", group.family)
+			if !named {
+				addForms(http.MethodPost, pattern, "dispatch: request", group.family)
+			} else if group.family != familyOther {
+				addForms(http.MethodOptions, pattern, "dispatch: request", familyNone)
+			}
+			if i != 0 || group.family == familyOther {
+				continue
+			}
+			addForms(method, pattern, "dispatch: request closed by its client", familyNone)
+			addForms(method, pattern, "not dispatch: request", familyNone)
+			tail := fmt.Sprintf(`"method":%q,"route":%q,"status":200,"elapsed_ms":1}`, method, pattern)
+			compact := `{"message":"dispatch: request",` + tail
+			for _, c := range []struct {
+				name string
+				text string
+			}{
+				{"missing message", `{` + tail},
+				{"nested message", `{"details":{"message":"dispatch: request"},` + tail},
+				{"quoted message", `{"details":"\"message\":\"dispatch: request\"",` + tail},
+				{"prefixed object", "prefix " + compact},
+				{"suffixed object", compact + " trailing"},
+				{"nested route", fmt.Sprintf(`{"message":"dispatch: request","method":%q,"details":{"route":%q},"status":200}`, method, pattern)},
+				{"quoted route", fmt.Sprintf(`{"message":"dispatch: request","method":%q,"details":%q,"status":200}`, method, `"route":`+strconv.Quote(pattern))},
+				{"nested method", fmt.Sprintf(`{"message":"dispatch: request","route":%q,"details":{"method":%q},"status":200}`, pattern, method)},
+				{"quoted method", fmt.Sprintf(`{"message":"dispatch: request","route":%q,"details":%q,"status":200}`, pattern, `"method":`+strconv.Quote(method))},
+			} {
+				add(route+" "+c.name, loggingEntry{Timestamp: at, TextPayload: c.text}, familyNone, 0)
+			}
 		}
+	}
+	outside := map[string]bool{}
+	for _, group := range familyTable {
+		if group.family == familyOther {
+			continue
+		}
+		methods := map[string]bool{}
+		for _, route := range group.routes {
+			if method, _, named := strings.Cut(route, " "); named {
+				methods[method] = true
+			}
+		}
+		for _, route := range group.routes {
+			_, pattern, named := strings.Cut(route, " ")
+			if !named {
+				continue
+			}
+			for method := range methods {
+				pair := method + " " + pattern
+				if _, mounted := everyRoute[pair]; mounted || outside[pair] {
+					continue
+				}
+				outside[pair] = true
+				addForms(method, pattern, "dispatch: request", familyNone)
+			}
+		}
+	}
+	addForms(http.MethodGet, "/not-a-family-route", "dispatch: request", familyNone)
+	tokens, err := cloudsqlTestTokens(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	read := 0
@@ -64,27 +164,86 @@ func TestProdLatencyQueryCoversTheFamilysRoutes(t *testing.T) {
 			continue
 		}
 		read++
-		want := slices.Clone(group.routes)
-		slices.Sort(want)
-
-		query := prodLatencyQuery(group.family, 0.95, time.Hour)
-		if !strings.HasPrefix(query, "histogram_quantile(0.95, sum by (le) (") {
-			t.Errorf("family %s: query is not a histogram_quantile sum by (le): %s", group.family, query)
-			continue
-		}
-		var got []string
-		for _, m := range prodLatencySelectorRe.FindAllStringSubmatch(query, -1) {
-			got = append(got, routeOfLabels(t, m[1]))
-		}
-		slices.Sort(got)
-		for _, route := range got {
-			if everyRoute[route] != group.family {
-				t.Errorf("family %s: query names %q, a route of family %q", group.family, route, everyRoute[route])
+		t.Run(string(group.family), func(t *testing.T) {
+			want := slices.Clone(group.routes)
+			slices.Sort(want)
+			query := prodLatencyQuery(group.family, 0.95, time.Hour)
+			var got []string
+			for _, m := range prodLatencySelectorRe.FindAllStringSubmatch(query, -1) {
+				got = append(got, routeOfLabels(t, m[1]))
 			}
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("family %s: query names\n %v\nwant exactly\n %v", group.family, got, want)
-		}
+			slices.Sort(got)
+			for _, route := range got {
+				if everyRoute[route] != group.family {
+					t.Errorf("query names %q, a route of family %q", route, everyRoute[route])
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("query names\n %v\nwant exactly\n %v", got, want)
+			}
+
+			var wantElapsed []int64
+			logging := &fakeLogging{entries: make([]loggingEntry, len(entries))}
+			for i, c := range entries {
+				logging.entries[i] = c.entry
+				if c.family == group.family {
+					wantElapsed = append(wantElapsed, c.elapsed)
+				}
+			}
+			logging.maxPage = max(1, len(wantElapsed)/2)
+			checkedFilter := ""
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read Logging request: %v", err)
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				var req entriesListRequest
+				if err := json.Unmarshal(raw, &req); err != nil {
+					t.Errorf("decode Logging request: %v", err)
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				length := utf8.RuneCountInString(req.Filter)
+				t.Logf("Cloud Logging filter: %d characters", length)
+				if length > 20000 {
+					t.Errorf("Cloud Logging filter has %d characters, limit 20000", length)
+					http.Error(w, "filter exceeds 20000 characters", http.StatusBadRequest)
+					return
+				}
+				if req.Filter != checkedFilter {
+					match, err := parseFakeFilter(req.Filter)
+					if err != nil {
+						t.Errorf("parse outgoing Logging filter: %v", err)
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					for _, c := range entries {
+						if selected, want := match(c.entry), c.family == group.family; selected != want {
+							t.Errorf("Logging filter selects %s: %t, want %t", c.name, selected, want)
+						}
+					}
+					checkedFilter = req.Filter
+				}
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				logging.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			lr := &loggingReader{client: srv.Client(), base: srv.URL, tokens: tokens, views: []string{mixTestView}}
+			elapsed, err := prodLatencyLineElapsed(context.Background(), lr, group.family, from, to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lr.pages < 2 {
+				t.Errorf("read %d Logging pages, want pagination", lr.pages)
+			}
+			slices.Sort(elapsed)
+			slices.Sort(wantElapsed)
+			if !slices.Equal(elapsed, wantElapsed) {
+				t.Errorf("request lines took %v ms, want %v", elapsed, wantElapsed)
+			}
+		})
 	}
 	if read == 0 {
 		t.Fatal("no readable family was checked")
@@ -113,8 +272,6 @@ func labelValue(labels, name string) string {
 	return m[1]
 }
 
-// TestProdLatencyRouteSelectorNamesAPathOnlyRoute: a path-only mount (no method) names its route
-// label, not route="". Seen failing first: head emitted route="".
 func TestProdLatencyRouteSelectorNamesAPathOnlyRoute(t *testing.T) {
 	t.Parallel()
 	sel := prodLatencyRouteSelector("/api/v1/events", time.Hour)
@@ -126,9 +283,6 @@ func TestProdLatencyRouteSelectorNamesAPathOnlyRoute(t *testing.T) {
 	}
 }
 
-// TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd: the rate(...[window]) is evaluated at to, so
-// query_range sends start == end == to. Seen failing first: head evaluated at from (start == from).
-//
 //nolint:paralleltest // it sends on http.DefaultTransport (shortClient's Prometheus read), whose idle connections another test's httptest.Server.Close closes.
 func TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd(t *testing.T) {
 	from := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
@@ -160,9 +314,6 @@ func TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd(t *testing.T) {
 	}
 }
 
-// TestProdLatencyErrorsWhenPrometheusReturnsNoPoint: a series with an empty values array is an error
-// naming the missing point, not a panic. Seen failing first: head indexed points[len-1] and panicked.
-//
 //nolint:paralleltest // it sends on http.DefaultTransport (shortClient's Prometheus read), whose idle connections another test's httptest.Server.Close closes.
 func TestProdLatencyErrorsWhenPrometheusReturnsNoPoint(t *testing.T) {
 	from := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)

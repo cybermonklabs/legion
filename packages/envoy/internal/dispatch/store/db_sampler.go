@@ -22,9 +22,6 @@ const (
 	CIUnreadUndatedHeadsMetric = "envoy_dispatch_ci_unread_undated_heads"
 )
 
-// DBSampleInterval is how often each process's database sampler reads. Each read is assigned a
-// transaction id of the cluster's own, so every process adds 60 ids an hour to the hourly count of
-// DBXidNextMetric.
 const DBSampleInterval = time.Minute
 
 const (

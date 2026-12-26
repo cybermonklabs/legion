@@ -48,14 +48,21 @@ func prodLatencyQuery(family routeFamily, quantile float64, rateWindow time.Dura
 func promDuration(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Seconds())) }
 
 func prodLatencyRequestFilter(family routeFamily, from, to time.Time) string {
-	routes := routesOfFamily(family)
-	clauses := make([]string, len(routes))
-	for i, route := range routes {
+	var methods []string
+	routesByMethod := map[string][]string{}
+	for _, route := range routesOfFamily(family) {
 		method, pattern, hasMethod := strings.Cut(route, " ")
 		if !hasMethod {
 			method, pattern = "", method
 		}
-		clauses[i] = routeFilter(method, pattern)
+		if _, seen := routesByMethod[method]; !seen {
+			methods = append(methods, method)
+		}
+		routesByMethod[method] = append(routesByMethod[method], pattern)
+	}
+	clauses := make([]string, len(methods))
+	for i, method := range methods {
+		clauses[i] = routeFilter(method, routesByMethod[method]...)
 	}
 	return requestFilter + " (" + strings.Join(clauses, " OR ") + ") " + timeFilter(from, to)
 }

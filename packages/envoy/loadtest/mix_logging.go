@@ -41,27 +41,39 @@ func timeFilter(from, to time.Time) string {
 	return fmt.Sprintf(`timestamp>=%q timestamp<%q`, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 }
 
-func jsonTextFilter(field, value string) string {
+func jsonTextFilter(field string, values ...string) string {
 	const space = `[ \t\r\n]*`
 	const text = `"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"`
 	const scalar = `(?:` + text + `|true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`
 	const member = text + space + `:` + space + scalar
+	patterns := make([]string, len(values))
+	for i, value := range values {
+		patterns[i] = regexp.QuoteMeta(strconv.Quote(value))
+	}
 	pattern := `^` + space + `\{` + space + `(?:` + member + space + `,` + space + `)*` +
-		regexp.QuoteMeta(strconv.Quote(field)) + space + `:` + space + regexp.QuoteMeta(strconv.Quote(value)) +
+		regexp.QuoteMeta(strconv.Quote(field)) + space + `:` + space + `(?:` + strings.Join(patterns, "|") + `)` +
 		`(?:` + space + `,` + space + member + `)*` + space + `\}` + space + `$`
 	return "textPayload=~" + strconv.Quote(pattern)
 }
 
-func routeFilter(method, route string) string {
-	text := "route=" + route + " "
-	members := "jsonPayload.route=" + strconv.Quote(route)
-	encoded := jsonTextFilter("route", route)
-	if method != "" {
-		text = "method=" + method + " " + text
-		members = "jsonPayload.method=" + strconv.Quote(method) + " " + members
-		encoded = jsonTextFilter("method", method) + " " + encoded
+func routeFilter(method string, routes ...string) string {
+	paths := make([]string, len(routes))
+	members := make([]string, len(routes))
+	for i, route := range routes {
+		paths[i] = regexp.QuoteMeta(route)
+		members[i] = "jsonPayload.route=" + strconv.Quote(route)
 	}
-	return "(textPayload:" + strconv.Quote(text) + " OR (" + members + ") OR (" + encoded + "))"
+	text := "route=(?:" + strings.Join(paths, "|") + ") "
+	structured := "(" + strings.Join(members, " OR ") + ")"
+	encoded := jsonTextFilter("route", routes...)
+	if method != "" {
+		const space = `[ \t\r\n]*`
+		text = "method=" + regexp.QuoteMeta(method) + " " + text
+		structured = "jsonPayload.method=" + strconv.Quote(method) + " " + structured
+		encoded = "textPayload=~" + strconv.Quote(`(?:\{|,)`+space+`"method"`+space+`:`+space+
+			regexp.QuoteMeta(strconv.Quote(method))+space+`(?:,|\})`) + " " + encoded
+	}
+	return "(textPayload=~" + strconv.Quote("(?i)"+text) + " OR (" + structured + ") OR (" + encoded + "))"
 }
 
 type loggingReader struct {
