@@ -14,7 +14,32 @@ versions:
   - name: provisional-measure-2026-12-01
     provisional: true
     built_from: "2026-12-01 production measurement (measure-md)"
-    construction: peak-v5
+    construction:
+      projects: 4
+      role_outcomes:
+        value: {delivered: 0.7712075471698113, kept: 0.04630188679245283, refused: 0.18249056603773585}
+        assumed: "measure-md6.6 W24: (0.93*0.756+0.13*0.88)/1.06 delivered, (0.93*0.036+0.13*0.12)/1.06 kept; remaining ordinary refusals"
+      direct_per_s:
+        value: 0.4774973931178311
+        assumed: "measure-md1.9 W24 direct0.27+0.05/s transported by peak14.31/W24 9.59"
+      notifying_shares:
+        value: {workflow_run: 0.30, check_run: 0.28, pull_request: 0.13, push: 0.10, pull_request_review_comment: 0.08, pull_request_review: 0.06, issue_comment: 0.04, issues: 0.0011538461538461537, merge_group: 0.008846153846153846}
+        assumed: "measure-md7.5 W24 seven measured shares sum99%; residual1% follows corpus published issues3/26 and merge_group23/26"
+      nonnotifying_shares:
+        value: {check_run: 16772, check_suite: 1603}
+        assumed: "provisional corpus check_run completed/created8386 each and check_suite completed1553/requested50; workflow_run takes its publishing action partition when used without notification"
+      stores_family_factor: {value: 1.68, assumed: "provisional causal construction42/25 of baseline family targets when store rate doubles"}
+      stores_role_factor: {value: 1.16, assumed: "provisional causal construction29/25 role input when store rate doubles"}
+      recipients_family_factor: {value: 0.815, assumed: "provisional causal construction163/200 family factor when recipients double"}
+      recipients_role_factor: {value: 1.185, assumed: "provisional causal construction237/200 role input when recipients double"}
+      webhooks_fixed_factor: {value: 1.62, assumed: "provisional causal construction81/50 fixed notifying event factor when arrivals double"}
+      webhooks_family_factor: {value: 1.18, assumed: "provisional causal construction59/50 GitHub family factor when arrivals double"}
+      turnover_resume_factor: {value: 1.1, assumed: "provisional doubled-turnover construction11/10 of unchanged resume-family target; each end stores one resume"}
+      recipients_quiet_rate_per_s: {value: 0.020833333333333332, assumed: "provisional doubled-recipient construction25 quiet-rate stores per1200s, including20 real periodic reports"}
+      github_burst_minute: 2
+      listener_ready_seconds: [10, 35]
+      listener_sweep_seconds: [20, 200]
+      rate_phase_seconds: 15
     axes:
       live_sessions:
         value: 2169

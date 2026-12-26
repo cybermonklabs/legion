@@ -29,11 +29,14 @@ func fetchKind(durable string) string { return "fetches/" + durable }
 // ScheduleRunOptions supplies only the operations outside Sessions. A schedule
 // naming one of these operations without its executor fails rather than omits it.
 type ScheduleRunOptions struct {
-	Events      *EventContext
-	Webhook     func(context.Context, ProfileWebhook) error
-	QuestionMap func(context.Context) error
-	BindRole    func(context.Context, string, string) error
-	message     func(context.Context, ProfileMessage, resolvedPublication) error
+	Events           *EventContext
+	Webhook          func(context.Context, ProfileWebhook) error
+	QuestionMap      func(context.Context) error
+	BindRole         func(context.Context, string, string) error
+	message          func(context.Context, ProfileMessage, resolvedPublication) error
+	profileKeep      func(context.Context, int) error
+	profileConnected func(context.Context, peakRoleRequest) error
+	profileDrain     func(context.Context) error
 	// Fetch makes one fetch of a service durable.
 	Fetch func(ctx context.Context, durable int) error
 	// RoleHolder is the session that holds a role now; nil takes the schedule's own bindings.
@@ -258,6 +261,18 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 			return errors.New("physical schedule: unknown publication path")
 		}
 	}
+	effects := map[publicationCause][]axisLoad{}
+	if sched.resolved.profile != nil {
+		for i, publication := range sched.resolved.messages {
+			if publication.cause.kind == causeSelf || publication.cause.kind == causePeriodic {
+				continue
+			}
+			effects[publication.cause] = append(effects[publication.cause], messageLoad(sched.Messages[i], publication)...)
+		}
+	}
+	withEffects := func(axes []axisLoad, kind causeKind, index int) []axisLoad {
+		return append(axes, effects[publicationCause{kind: kind, index: index}]...)
+	}
 	var actions []loadAction
 	add := func(action loadAction) {
 		run, session := action.run, ""
@@ -285,20 +300,26 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 			return nil
 		}})
 	}
-	for _, churn := range sched.Churn {
+	for i, churn := range sched.Churn {
 		id := scheduleSessionID(churn.Session)
-		add(loadAction{at: churn.At, kind: actionChurn, turn: id, axes: []axisLoad{{"session_starts_and_ends_per_min", 1}}, run: func(ctx context.Context) error {
+		add(loadAction{at: churn.At, kind: actionChurn, turn: id, axes: withEffects([]axisLoad{{"session_starts_and_ends_per_min", 1}}, causeChurn, i), run: func(ctx context.Context) error {
 			return e.churn(ctx, id)
 		}})
 	}
 	for i, message := range sched.Messages {
 		publication := sched.resolved.messages[i]
-		add(loadAction{at: message.At, kind: actionMessage, axes: messageLoad(message, publication), run: func(ctx context.Context) error {
-			if opts.message != nil {
-				return opts.message(ctx, message, publication)
+		if publication.path != publicationObserved && publication.path != publicationWebhook {
+			turn := ""
+			if publication.path == publicationState || publication.path == publicationRate {
+				turn = fmt.Sprintf("profile-publication-%d", publication.path)
 			}
-			return sendMessage(ctx, i, message, publication)
-		}})
+			add(loadAction{at: message.At, kind: actionMessage, turn: turn, axes: withEffects(messageLoad(message, publication), causeMessage, i), run: func(ctx context.Context) error {
+				if opts.message != nil {
+					return opts.message(ctx, message, publication)
+				}
+				return sendMessage(ctx, i, message, publication)
+			}})
+		}
 		for _, group := range message.Recipients {
 			if group.Kind != RecipientServiceDurable {
 				continue
@@ -337,14 +358,42 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 			}
 		}
 	}
-	for _, webhook := range sched.Webhooks {
+	for i, webhook := range sched.Webhooks {
+		turn := ""
+		if recipe := webhook.recipe; recipe != nil {
+			if recipe.retryOf > 0 {
+				turn = fmt.Sprintf("profile-slack-%d", recipe.retryOf)
+			} else if recipe.retries > 0 {
+				turn = fmt.Sprintf("profile-slack-%d", recipe.serial)
+			}
+		}
 		axis := "webhook_deliveries_per_s/" + webhook.Route + "/" + webhook.Event
-		add(loadAction{at: webhook.At, kind: actionWebhook, axes: []axisLoad{{axis, 1}}, run: func(ctx context.Context) error {
+		add(loadAction{at: webhook.At, kind: actionWebhook, turn: turn, axes: withEffects([]axisLoad{{axis, 1}}, causeWebhook, i), run: func(ctx context.Context) error {
 			if opts.Webhook == nil {
 				return errors.New("schedule: no webhook executor")
 			}
 			return opts.Webhook(ctx, webhook)
 		}})
+	}
+	if profile := sched.resolved.profile; profile != nil {
+		for i, keep := range profile.keeps {
+			add(loadAction{at: keep.exchangeAt, kind: "keep_claim", turn: scheduleSessionID(keep.holder),
+				axes: withEffects(nil, causeKeepClaim, i), run: func(ctx context.Context) error {
+					if opts.profileKeep == nil {
+						return errors.New("schedule: no kept-role lifecycle executor")
+					}
+					return opts.profileKeep(ctx, i)
+				}})
+		}
+		for _, request := range profile.connected {
+			add(loadAction{at: request.at, kind: actionRoleSend, axes: []axisLoad{{"role_sends_per_s", 1}},
+				run: func(ctx context.Context) error {
+					if opts.profileConnected == nil {
+						return errors.New("schedule: no connected-only role executor")
+					}
+					return opts.profileConnected(ctx, request)
+				}})
+		}
 	}
 	for _, at := range sched.QuestionMaps {
 		add(loadAction{at: at, kind: actionQuestionMap, axes: []axisLoad{{"question_map_per_s", 1}}, run: func(ctx context.Context) error {
@@ -353,6 +402,38 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 			}
 			return opts.QuestionMap(ctx)
 		}})
+	}
+	if profile := sched.resolved.profile; profile != nil {
+		var completed []<-chan struct{}
+		for i := range actions {
+			switch actions[i].kind {
+			case actionMessage, actionRoleSend, actionWebhook, actionChurn, "keep_claim":
+				done := make(chan struct{})
+				run := actions[i].run
+				actions[i].run = func(ctx context.Context) error {
+					defer close(done)
+					return run(ctx)
+				}
+				completed = append(completed, done)
+			}
+		}
+		actions = append(actions, loadAction{at: profile.lastPublication, kind: "profile_settle",
+			run: func(ctx context.Context) error {
+				due, ok := ctx.Value(scheduledAtKey{}).(time.Time)
+				if !ok || opts.profileDrain == nil {
+					return errors.New("schedule: causal profile has no in-window service drain")
+				}
+				bounded, cancel := context.WithDeadline(ctx, due.Add(sched.Duration-profile.lastPublication))
+				defer cancel()
+				for _, done := range completed {
+					select {
+					case <-done:
+					case <-bounded.Done():
+						return fmt.Errorf("schedule: profile producer did not finish inside its measurement: %w", bounded.Err())
+					}
+				}
+				return opts.profileDrain(bounded)
+			}})
 	}
 	return actions
 }

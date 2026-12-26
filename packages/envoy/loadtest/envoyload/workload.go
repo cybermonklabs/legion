@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -113,6 +114,8 @@ type loadWorkload struct {
 	secret          string
 	apiToken        string
 	webhookSecret   string
+	profileWebhooks profileWebhookRuntime
+	profileState    *profileStateSource
 	auth            AuthClusterSpec
 	conn            *nats.Conn
 	js              jetstream.JetStream
@@ -3245,17 +3248,18 @@ func dropConcurrency(knobs map[string]any) (int, error) {
 
 type workloadSessions struct {
 	*ListenerSessions
-	work          *loadWorkload
-	mu            sync.Mutex
-	plugins       []sessionPlugin
-	specs         map[string]SessionSpec
-	roles         map[string]string
-	registrations int
-	step          stepSessions
-	stepName      string
-	stepPlanned   int
-	preparing     bool
-	dropStops     []StopTranscript
+	work              *loadWorkload
+	mu                sync.Mutex
+	plugins           []sessionPlugin
+	specs             map[string]SessionSpec
+	roles             map[string]string
+	registrations     int
+	step              stepSessions
+	stepName          string
+	stepPlanned       int
+	preparing         bool
+	dropStops         []StopTranscript
+	profileReleaseErr error
 }
 
 type stepSessions struct {
@@ -3772,35 +3776,54 @@ func (w *loadWorkload) dispatchBase() (string, error) {
 }
 
 func (w *loadWorkload) webhook(ctx context.Context, client *listenerclient.Client, hook ProfileWebhook) error {
+	if hook.recipe != nil && (hook.Route == "slack" || hook.recipe.retryOf != 0) {
+		return w.profileSlackWebhook(ctx, client, hook)
+	}
 	at := time.Now().UTC()
-	w.tracker.RecordWebhookDelivery(at, hook.Route, hook.Event)
 	seq := w.readID.Add(1)
 	id := fmt.Sprintf("load-%d", seq)
+	if hook.recipe != nil {
+		id = uuid.NewString()
+	}
 	raw, err := webhookPayload(hook, id, seq, at)
 	if err != nil {
 		return err
 	}
+	w.tracker.RecordWebhookDelivery(at, hook.Route, hook.Event)
+	_, _, err = w.postWebhook(ctx, client, hook, id, raw, at, 0)
+	return err
+}
+
+func (w *loadWorkload) postWebhook(ctx context.Context, client *listenerclient.Client, hook ProfileWebhook, id string, raw []byte, at time.Time, retry int) (int, time.Time, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.URL+"/webhook/"+hook.Route, bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return 0, time.Now().UTC(), err
 	}
 	req.Header = w.webhookHeader(hook, id, raw, at)
+	if retry > 0 {
+		req.Header.Set("X-Slack-Retry-Num", strconv.Itoa(retry))
+		req.Header.Set("X-Slack-Retry-Reason", "http_timeout")
+	}
 	response, err := w.opts.HTTP.Do(req)
 	if err != nil {
-		return err
+		return 0, time.Now().UTC(), err
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
+	answered := time.Now().UTC()
 	if err != nil {
-		return err
+		return response.StatusCode, answered, err
 	}
 	if response.StatusCode/100 != 2 {
-		return &listenerclient.Refusal{URL: req.URL.String(), Status: response.StatusCode, Body: body}
+		return response.StatusCode, answered, &listenerclient.Refusal{URL: req.URL.String(), Status: response.StatusCode, Body: body}
 	}
-	return nil
+	return response.StatusCode, answered, nil
 }
 
 func webhookPayload(hook ProfileWebhook, id string, seq uint64, at time.Time) ([]byte, error) {
+	if hook.recipe != nil {
+		return profileWebhookPayload(hook, id, at)
+	}
 	payload := map[string]any{
 		"action": "completed", "ref": "refs/heads/main", "after": strings.Repeat("a", 40),
 		"repository":   map[string]any{"name": "load", "full_name": "example/load", "owner": map[string]string{"login": "example"}},
@@ -4103,12 +4126,29 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := schedule.validatePhysical(); err != nil {
 		return err
 	}
+	if sessions := w.currentSessions(); sessions != nil {
+		sessions.mu.Lock()
+		releaseErr := sessions.profileReleaseErr
+		sessions.mu.Unlock()
+		if releaseErr != nil {
+			return fmt.Errorf("load workload: unresolved causal profile role release: %w", releaseErr)
+		}
+	}
+	defer func() {
+		w.profileWebhooks.mu.Lock()
+		clear(w.profileWebhooks.originals)
+		w.profileWebhooks.mu.Unlock()
+	}()
 	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
 	scope := answerScope{phase: phase.Name, step: index}
 	ctx = context.WithValue(ctx, answerScopeKey{}, scope)
 	w.progress.begin(phase.Name, index, len(schedule.Sessions))
 	defer w.reportProgress(ctx, w.opts.ProgressBound/progressReports)()
-	if err := w.reconcileServiceDurables(ctx, schedule.resolved.serviceFilters); err != nil {
+	needed := schedule.resolved.serviceFilters
+	if schedule.resolved.profile != nil {
+		needed = nil
+	}
+	if err := w.reconcileServiceDurables(ctx, needed); err != nil {
 		return err
 	}
 	if w.labels != nil {
@@ -4199,6 +4239,29 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	if err := sessions.beginStep(ctx, fmt.Sprintf("phase %s step %d", phase.Name, index), schedule); err != nil {
 		return err
+	}
+	profileRun, profileErr := w.prepareProfileRuntime(ctx, schedule)
+	if profileErr != nil {
+		return profileErr
+	}
+	if profileRun != nil {
+		defer func() {
+			cleanup := ctx
+			if last || stepErr != nil {
+				var cancel context.CancelFunc
+				cleanup, cancel = context.WithTimeout(context.WithoutCancel(ctx), w.opts.ReadyTimeout)
+				defer cancel()
+			}
+			if !last || stepErr != nil {
+				releaseErr := profileRun.releaseRoles(cleanup, sessions, schedule.physicalRoles(), "transition-role-release")
+				sessions.mu.Lock()
+				sessions.profileReleaseErr = errors.Join(sessions.profileReleaseErr, releaseErr)
+				sessions.mu.Unlock()
+				stepErr = errors.Join(stepErr, releaseErr)
+				return
+			}
+			stepErr = errors.Join(stepErr, profileRun.cleanupRoles(cleanup, sessions, schedule.resolved.profile.keeps))
+		}()
 	}
 	prepared := time.Now().UTC()
 	started, rampEnd, ended := prepared, prepared.Add(phase.Ramp), time.Time{}
@@ -4408,6 +4471,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency, RoleHolder: sessions.roleHolder, Kept: &kept}
 	options.ScheduleStarted = func(at time.Time) {
 		started, rampEnd = at, at.Add(phase.Ramp)
+		if profileRun != nil {
+			profileRun.start(at, phase.Ramp, schedule.Duration)
+		}
 		sessions.mu.Lock()
 		sessions.preparing = false
 		sessions.mu.Unlock()
@@ -4432,6 +4498,15 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		return nil, errors.New("load workload: no live listener")
 	}
 	options.BindRole = func(ctx context.Context, role, id string) error { return w.bindRole(ctx, sessions, role, id) }
+	if profileRun != nil {
+		options.profileKeep = func(ctx context.Context, i int) error {
+			return profileRun.claimKept(ctx, sessions, schedule.resolved.profile.keeps[i])
+		}
+		options.profileConnected = func(ctx context.Context, request peakRoleRequest) error {
+			return profileRun.roleRequest(ctx, sessions, scheduleSessionID(request.sender), scheduleRoleID(request.role),
+				fmt.Sprintf("connected-%d-%d", request.role, request.at), false, true)
+		}
+	}
 	options.Webhook = func(ctx context.Context, hook ProfileWebhook) error {
 		client, err := firstClient()
 		if err != nil {
@@ -4456,7 +4531,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			stepErr = errors.Join(stepErr, subscription.Unsubscribe())
 		}
 	}()
-	for _, recipient := range slices.Sorted(maps.Keys(schedule.resolved.serviceFilters)) {
+	for _, recipient := range slices.Sorted(maps.Keys(needed)) {
 		filters := schedule.resolved.serviceFilters[recipient]
 		name := serviceDurableName(recipient)
 		if _, found := w.serviceDurables[recipient]; !found {
@@ -4492,8 +4567,32 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		return nil
 	}
+	var profileReaders *profileServiceReaders
+	if profileRun != nil {
+		var err error
+		profileReaders, err = w.prepareProfileServices(ctx, schedule)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.opts.ReadyTimeout)
+			defer cancel()
+			stepErr = errors.Join(stepErr, profileReaders.Close(cleanup))
+		}()
+		options.Fetch = profileReaders.Fetch
+		options.profileDrain = profileReaders.Drain
+	}
 	options.message = func(ctx context.Context, message ProfileMessage, publication resolvedPublication) error {
 		switch publication.path {
+		case publicationState:
+			return profileRun.publishState(ctx, publication)
+		case publicationRate:
+			return profileRun.publishRate(ctx, publication)
+		case publicationDispatch:
+			return profileRun.publishEnvelope(ctx, publication)
+		case publicationKeep, publicationRefused:
+			return profileRun.roleRequest(ctx, sessions, publication.sender, publication.target, publication.identity,
+				publication.path == publicationKeep, false)
 		case publicationDirect:
 			if publication.sender != "" {
 				return eventContext.sending(ctx, func(ctx context.Context) error {
@@ -4526,6 +4625,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				})
 			}, sessions.roleHolder(publication.target))
 		case publicationTopic:
+			if profileRun != nil {
+				return profileRun.publishEnvelope(ctx, publication)
+			}
 			if publication.sender != "" {
 				return eventContext.sending(ctx, func(ctx context.Context) error {
 					return sessions.PublishTopic(ctx, publication.sender, publication.subject, "Load workload")

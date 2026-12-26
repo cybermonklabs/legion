@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/loadtest/envoyload/profiles.go b/packages/envoy/loadtest/envoyload/profiles.go
 --- a/packages/envoy/loadtest/envoyload/profiles.go
 +++ b/packages/envoy/loadtest/envoyload/profiles.go
-@@ -522,7 +522,7 @@
+@@ -691,7 +691,7 @@
  }
  
  func registrationInterval(liveSessions, registrationsPerSec float64) time.Duration {

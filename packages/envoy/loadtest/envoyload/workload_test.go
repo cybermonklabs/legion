@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -49,10 +50,11 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// TestMain runs the package's tests through cmdtest, which makes the directory the probe's and the
-// listener's binaries are built into (probeTestBinary, listenertest.Binary) and removes it once the
-// tests end.
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(cmdtest.Run(func() int {
+		return storetest.RunProcesses(1, 1, func(int) int { return testwait.Run(m) }, true)
+	}))
+}
 
 type workloadTestRig struct {
 	mu              sync.Mutex
@@ -3030,9 +3032,6 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 	}
 }
 
-// TestAStepThatDropsAHeldRoleIsRefused runs two steps whose second drops the role the first bound
-// and keeps its holder: only a stop hands a role back, so the run refuses the step rather than
-// measure it with the role still held.
 func TestAStepThatDropsAHeldRoleIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

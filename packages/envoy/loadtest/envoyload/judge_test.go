@@ -502,6 +502,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				"roles_held":                      c["roles_held"][""],
 				"role_sends_per_s":                c["role_sends_per_s"][""],
 				"webhook_deliveries_per_s":        webhooks,
+				"github_busiest_minute":           axes.WebhookDeliveriesPerS.GitHubBusiestMinute.Value,
 				"burst":                           c["burst"][""],
 				"question_map_per_s":              c["question_map_per_s"][""],
 			}
@@ -532,6 +533,16 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"no question-map requests", fails("profiles.question-map", "profiles.independent-offer"), func(m jobj) {
 				phaseOf(m, 1)["offered"].(jobj)["question_map_per_s"] = 0.0
 			}},
+			{"GitHub arrival minute absent", fails("profiles.independent-offer"), func(m jobj) {
+				delete(phaseOf(m, 0)["offered"].(jobj), "github_busiest_minute")
+			}},
+			{"GitHub arrival minute replaced by stored burst", fails("profiles.independent-offer"), func(m jobj) {
+				offered := phaseOf(m, 0)["offered"].(jobj)
+				offered["github_busiest_minute"] = offered["burst"]
+			}},
+			{"independent service mean missed", fails("profiles.independent-offer"), func(m jobj) {
+				phaseOf(m, 0)["offered"].(jobj)["recipients_per_message_by_kind"].(map[string]float64)[RecipientServiceDurable] = 3.5
+			}},
 		})
 		for _, tc := range []struct {
 			name   string
@@ -546,6 +557,16 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}},
 			{"topics on another axis", fails("profiles.stress-topics"), func(pf *ProfilesFile) {
 				pf.Rules.Stress["topics"] = StressRule{Axis: "live_sessions", Multiplier: 2}
+			}},
+			{"independent service target changed", fails("profiles.independent-offer"), func(pf *ProfilesFile) {
+				for i := range pf.Versions {
+					pf.Versions[i].Axes.RecipientsPerMessageByKind.ServiceMean.Value *= 2
+				}
+			}},
+			{"GitHub arrival minute target changed", fails("profiles.independent-offer"), func(pf *ProfilesFile) {
+				for i := range pf.Versions {
+					pf.Versions[i].Axes.WebhookDeliveriesPerS.GitHubBusiestMinute.Value *= 2
+				}
 			}},
 		} {
 			changed, err := CommittedProfiles()
@@ -2276,6 +2297,106 @@ func TestTheJudgeAcceptsOnlyRegisteredControlExits(t *testing.T) {
 			}
 			if end.Succeeded() {
 				t.Fatal("the control's execution was relabelled a success")
+			}
+		})
+	}
+}
+
+func TestProfileComparisonChecksEachComponentAtTwentyPercent(t *testing.T) {
+	t.Parallel()
+	profile := ProfileAxes{
+		RecipientsPerMessageByKind: RecipientsAxis{
+			Value: map[string][]RecipientBucket{
+				RecipientSession:        {{Recipients: 0, Share: 0.75}, {Recipients: 2, Share: 0.25}},
+				RecipientRole:           {{Recipients: 0, Share: 0.75}, {Recipients: 1, Share: 0.25}},
+				RecipientServiceDurable: {{Recipients: 2, Share: 1}},
+			},
+			ServiceMean: ScalarAxis{Value: 5},
+		},
+		WebhookDeliveriesPerS: WebhooksAxis{
+			Value:               map[string]map[string]float64{"github": {"push": 1, "check_run": 3}, "slack": {"event_callback": 2}},
+			GitHubBusiestMinute: ScalarAxis{Value: 100},
+		},
+	}
+	want := profileComponents(profile)
+	for _, row := range []struct {
+		name        string
+		axis        string
+		change      func(*OfferedMeasures)
+		differences int
+	}{
+		{"baseline", "webhook_deliveries_per_s", func(*OfferedMeasures) {}, 0},
+		{"service at lower bound", "recipients_per_message_by_kind", func(m *OfferedMeasures) { m.RecipientsPerMessageByKind[RecipientServiceDurable] = 4 }, 0},
+		{"service at upper bound", "recipients_per_message_by_kind", func(m *OfferedMeasures) { m.RecipientsPerMessageByKind[RecipientServiceDurable] = 6 }, 0},
+		{"service below lower bound", "recipients_per_message_by_kind", func(m *OfferedMeasures) { m.RecipientsPerMessageByKind[RecipientServiceDurable] = 3.99 }, 1},
+		{"service above upper bound", "recipients_per_message_by_kind", func(m *OfferedMeasures) { m.RecipientsPerMessageByKind[RecipientServiceDurable] = 6.01 }, 1},
+		{"physical service mean is not the target", "recipients_per_message_by_kind", func(m *OfferedMeasures) { m.RecipientsPerMessageByKind[RecipientServiceDurable] = 2 }, 1},
+		{"session histogram mean still checked", "recipients_per_message_by_kind", func(m *OfferedMeasures) { m.RecipientsPerMessageByKind[RecipientSession] = 0.75 }, 1},
+		{"role histogram mean still checked", "recipients_per_message_by_kind", func(m *OfferedMeasures) { m.RecipientsPerMessageByKind[RecipientRole] = 0.5 }, 1},
+		{"GitHub minute at lower bound", "webhook_deliveries_per_s", func(m *OfferedMeasures) { m.GitHubBusiestMinute = 80 }, 0},
+		{"GitHub minute at upper bound", "webhook_deliveries_per_s", func(m *OfferedMeasures) { m.GitHubBusiestMinute = 120 }, 0},
+		{"GitHub minute below lower bound", "webhook_deliveries_per_s", func(m *OfferedMeasures) { m.GitHubBusiestMinute = 79 }, 1},
+		{"GitHub minute above upper bound", "webhook_deliveries_per_s", func(m *OfferedMeasures) { m.GitHubBusiestMinute = 121 }, 1},
+		{"GitHub minute absent", "webhook_deliveries_per_s", func(m *OfferedMeasures) { m.GitHubBusiestMinute = 0 }, 1},
+		{"event rates cannot cancel", "webhook_deliveries_per_s", func(m *OfferedMeasures) {
+			m.WebhookDeliveriesPerS["github"]["push"] = 1.25
+			m.WebhookDeliveriesPerS["github"]["check_run"] = 2.75
+		}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			offered := OfferedMeasures{
+				RecipientsPerMessageByKind: map[string]float64{RecipientSession: 0.5, RecipientRole: 0.25, RecipientServiceDurable: 5},
+				WebhookDeliveriesPerS:      map[string]map[string]float64{"github": {"push": 1, "check_run": 3}, "slack": {"event_callback": 2}},
+				GitHubBusiestMinute:        100,
+			}
+			row.change(&offered)
+			if got := axisDiffers(offeredComponents(offered), want, row.axis, 1, 0.20); len(got) != row.differences {
+				t.Errorf("%s comparison = %v, want %d differences", row.axis, got, row.differences)
+			}
+		})
+	}
+}
+
+func TestLegacyProfileComparisonKeepsDeclaredTargets(t *testing.T) {
+	t.Parallel()
+	profile := ProfileAxes{
+		RecipientsPerMessageByKind: RecipientsAxis{
+			Value: map[string][]RecipientBucket{
+				RecipientSession:        {{Recipients: 0, Share: 0.75}, {Recipients: 2, Share: 0.25}},
+				RecipientRole:           {{Recipients: 0, Share: 0.75}, {Recipients: 1, Share: 0.25}},
+				RecipientServiceDurable: {{Recipients: 2, Share: 1}},
+			},
+		},
+		WebhookDeliveriesPerS: WebhooksAxis{Value: map[string]map[string]float64{"github": {"push": 1}}},
+	}
+	want := profileComponents(profile)
+	for _, row := range []struct {
+		name        string
+		axis        string
+		serviceMean float64
+		minute      float64
+		push        float64
+		slack       float64
+		differences int
+	}{
+		{"declared histogram and observed GitHub minute", "recipients_per_message_by_kind", 2, 10, 1, 0, 0},
+		{"declared service mean is still enforced", "recipients_per_message_by_kind", 3, 10, 1, 0, 1},
+		{"unrequested GitHub minute has no target", "webhook_deliveries_per_s", 2, 100, 1, 0, 0},
+		{"absent GitHub minute has no target", "webhook_deliveries_per_s", 2, 0, 1, 0, 0},
+		{"declared webhook rate is still enforced", "webhook_deliveries_per_s", 2, 10, 2, 0, 1},
+		{"undeclared webhook event is still refused", "webhook_deliveries_per_s", 2, 10, 1, 1, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			offered := OfferedMeasures{
+				RecipientsPerMessageByKind: map[string]float64{RecipientSession: 0.5, RecipientRole: 0.25, RecipientServiceDurable: row.serviceMean},
+				WebhookDeliveriesPerS:      map[string]map[string]float64{"github": {"push": row.push}},
+				GitHubBusiestMinute:        row.minute,
+			}
+			if row.slack > 0 {
+				offered.WebhookDeliveriesPerS["slack"] = map[string]float64{"event_callback": row.slack}
+			}
+			if got := axisDiffers(offeredComponents(offered), want, row.axis, 1, 0.20); len(got) != row.differences {
+				t.Errorf("%s comparison = %v, want %d differences", row.axis, got, row.differences)
 			}
 		})
 	}

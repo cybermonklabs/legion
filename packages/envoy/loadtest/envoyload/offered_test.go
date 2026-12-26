@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"slices"
 	"strings"
@@ -12,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Each of the eleven axes of the offered load comes from the tracker's own record over the steady
-// window [start, end), two minutes here, and from no metric of a program: a record just before the
-// window and one at its end count in none of them. The message stored on a team topic no session
-// follows, which no session ever received, still counts in its family's rate and in its minute's
-// burst: without it the first minute would hold 3, as the second does.
 func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -126,6 +122,7 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 		tracker.RecordWebhookDelivery(at(time.Duration(i)*20*time.Second), "github", "check_run")
 	}
 	tracker.RecordWebhookDelivery(at(time.Minute), "slack", "event_callback")
+	tracker.RecordWebhookDelivery(at(-time.Nanosecond), "github", "push")
 	tracker.RecordWebhookDelivery(end, "github", "push")
 	for i := range 24 {
 		tracker.RecordQuestionMap(at(time.Duration(i) * 5 * time.Second))
@@ -156,6 +153,7 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 		{"webhook_deliveries_per_s/github/push", 12.0 / 120},
 		{"webhook_deliveries_per_s/github/check_run", 6.0 / 120},
 		{"webhook_deliveries_per_s/slack/event_callback", 1.0 / 120},
+		{"webhook_deliveries_per_s/github_busiest_minute", 9},
 		{"burst", 4},
 		{"question_map_per_s", 24.0 / 120},
 	}
@@ -185,6 +183,12 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 		}
 	}
 
+	tracker.RecordWebhookDelivery(at(5*time.Second), "github", "issues")
+	afterArrival := tracker.MeasureSteadyWindow(start, end)
+	if afterArrival.GitHubBusiestMinute != 10 || afterArrival.Burst != 4 {
+		t.Errorf("after an extra GitHub arrival: busiest minute = %g, stored burst = %g, want 10 and 4", afterArrival.GitHubBusiestMinute, afterArrival.Burst)
+	}
+
 	if last := tracker.LastObservedSeq(); last != 9 {
 		t.Fatalf("LastObservedSeq() = %d, want 9", last)
 	}
@@ -204,6 +208,85 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 	}
 }
 
+func TestGitHubArrivalMinutesUseSteadyWindowBounds(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 1, 0, 0, 37, 0, time.UTC)
+	end := start.Add(90 * time.Second)
+	tracker := NewOfferedTracker()
+	for _, arrival := range []struct {
+		offset time.Duration
+		event  string
+	}{
+		{0, "push"},
+		{22 * time.Second, "check_run"},
+		{23 * time.Second, "workflow_run"},
+		{time.Minute - time.Nanosecond, "check_suite"},
+		{time.Minute, "issues"},
+		{90*time.Second - time.Nanosecond, "pull_request"},
+	} {
+		tracker.RecordWebhookDelivery(start.Add(arrival.offset), "github", arrival.event)
+	}
+	for range 6 {
+		tracker.RecordWebhookDelivery(start.Add(-time.Nanosecond), "github", "push")
+		tracker.RecordWebhookDelivery(end, "github", "push")
+		tracker.RecordWebhookDelivery(start, "slack", "event_callback")
+	}
+	if got := tracker.MeasureSteadyWindow(start, end).GitHubBusiestMinute; got != 4 {
+		t.Fatalf("GitHub arrivals in start-anchored minutes = %g, want 4", got)
+	}
+	if got := tracker.MeasureSteadyWindow(start.Add(time.Minute), end).GitHubBusiestMinute; got != 2 {
+		t.Errorf("GitHub arrivals in the partial final minute = %g, want 2", got)
+	}
+	for _, bounds := range [][2]time.Time{{start, start}, {end, start}, {end.Add(time.Nanosecond), end.Add(time.Minute)}} {
+		if got := tracker.MeasureSteadyWindow(bounds[0], bounds[1]).GitHubBusiestMinute; got != 0 {
+			t.Errorf("GitHub arrivals over [%s, %s) = %g, want 0", bounds[0], bounds[1], got)
+		}
+	}
+}
+
+func TestOfferedSchemaKeepsGitHubArrivalMinuteOptional(t *testing.T) {
+	t.Parallel()
+	schema := resultsSchema(t, "#/$defs/offered")
+	tracker := NewOfferedTracker()
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	tracker.RecordWebhookDelivery(start, "github", "push")
+	var offered map[string]any
+	if err := json.Unmarshal(runTestJSON(t, tracker.MeasureSteadyWindow(start, start.Add(time.Minute))), &offered); err != nil {
+		t.Fatal(err)
+	}
+	if got := offered["github_busiest_minute"]; got != float64(1) {
+		t.Fatalf("serialized GitHub arrival minute = %v, want 1", got)
+	}
+	for _, row := range []struct {
+		name  string
+		value any
+		omit  string
+		valid bool
+	}{
+		{name: "observed", value: 1.0, valid: true},
+		{name: "empty", value: 0.0, valid: true},
+		{name: "historical", omit: "github_busiest_minute", valid: true},
+		{name: "negative", value: -1.0},
+		{name: "fractional", value: 0.5},
+		{name: "string", value: "1"},
+		{name: "null"},
+		{name: "missing stored burst", value: 1.0, omit: "burst"},
+		{name: "missing keep-alives", value: 1.0, omit: "keep_alives_per_s"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			value := make(map[string]any, len(offered))
+			for key, field := range offered {
+				value[key] = field
+			}
+			value["github_busiest_minute"] = row.value
+			delete(value, row.omit)
+			if err := schema.Validate(value); (err == nil) != row.valid {
+				t.Errorf("offered schema validation = %v, want valid %t", err, row.valid)
+			}
+		})
+	}
+}
+
 func flattenOffered(m OfferedMeasures) map[string]float64 {
 	flat := make(map[string]float64)
 	flat["live_sessions"] = m.LiveSessions
@@ -215,6 +298,7 @@ func flattenOffered(m OfferedMeasures) map[string]float64 {
 	flat["role_sends_per_s"] = m.RoleSendsPerS
 	flat["burst"] = m.Burst
 	flat["question_map_per_s"] = m.QuestionMapPerS
+	flat["webhook_deliveries_per_s/github_busiest_minute"] = m.GitHubBusiestMinute
 	for family, v := range m.StoredPerSByFamily {
 		flat["stored_per_s_by_family/"+family] = v
 	}

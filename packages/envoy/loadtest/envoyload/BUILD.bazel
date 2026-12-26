@@ -37,9 +37,15 @@ go_library(
         "nats_config.go",
         "node.go",
         "offered.go",
+        "peak_profile.go",
         "physical_schedule.go",
         "postgres.go",
         "process_logs.go",
+        "profile_runtime.go",
+        "profile_services.go",
+        "profile_state_source.go",
+        "profile_webhook_runtime.go",
+        "profile_webhooks.go",
         "profiles.go",
         "progress.go",
         "reads.go",
@@ -72,6 +78,7 @@ go_library(
         "//packages/envoy/cmd/envoy-probe/probe",
         "//packages/envoy/consumernames",
         "//packages/envoy/eventline",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
@@ -84,6 +91,8 @@ go_library(
         "//packages/envoy/natsgrant",
         "//packages/envoy/programfile",
         "@com_github_google_pprof//profile",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//conf",
@@ -92,10 +101,11 @@ go_library(
     ],
 )
 
-# The tests run the listener and the probe, each as `go build` makes it with no flag or with the
-# observation tag alone. Bazel builds them once here; built with the host go in each part, they
-# took more than the parts' 60 s deadline.
+# keep
 _TEST_BINARIES = {
+    "envoy-dispatch": [
+        ([], "//packages/envoy/cmd/dispatch"),
+    ],
     "envoy-listener": [
         ([], "//packages/envoy/cmd/listener:listener_test_default"),
         (
@@ -149,6 +159,13 @@ go_test(
         "offered_test.go",
         "postgres_test.go",
         "process_logs_test.go",
+        "profile_runtime_test.go",
+        "profile_services_test.go",
+        "profile_state_source_test.go",
+        "profile_transition_test.go",
+        "profile_v5_test.go",
+        "profile_webhook_runtime_test.go",
+        "profile_webhooks_test.go",
         "profiles_test.go",
         "progress_test.go",
         "reads_node_test.go",
@@ -213,6 +230,7 @@ go_test(
             for command, binaries in _TEST_BINARIES.items()
         ]),
     },  # keep
+    services = ["postgres"],  # keep
     shared_inner = True,  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -233,7 +251,9 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testport",
@@ -266,6 +286,11 @@ go_test(
             anchored(cases),
         ],
         shared = True,
+        tags = [
+            "no-sandbox",
+            "no-test-services",
+            "requires-network",
+        ],  # keep
     )
     for index, cases in enumerate(GROUPS)
 ]
@@ -276,6 +301,7 @@ go_test(
 go_srcs(
     name = "commands_go_srcs",
     deps = [
+        "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/envoy-probe",
         "//packages/envoy/cmd/listener",
     ],

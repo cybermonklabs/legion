@@ -72,18 +72,21 @@ func TestEveryCommittedProfileVersionHoldsEveryAxis(t *testing.T) {
 		{"schema", "schema: 1", "schema: 2", "schema"},
 		{"empty version", "name: provisional-measure-2026-12-01", "name: ''", "version name"},
 		{"empty scalar", "value: 2169", "value: 0", "live_sessions"},
-		{"empty second basis", "source: \"measure-md 3.1 (now)\"", "source: source\n        assumed: ''", "live_sessions"},
-		{"missing recipient value", "recipients: 0, share: 0.85", "share: 0.85", "recipients_per_message_by_kind"},
-		{"unknown bucket field", "topics: 1, share: 0.20", "topics: 1, share: 0.20, extra: 1", "topics_per_session"},
-		{"negative rate", "value: 21.9", "value: -1", "registrations_per_s"},
+		{"empty second basis", "source: \"measure-md 3.1; session census 2026-12-01 about 03:59Z\"", "source: source\n        assumed: ''", "live_sessions"},
+		{"missing recipient value", "recipients: 0, share: 0.9253006604101495", "share: 0.9253006604101495", "recipients_per_message_by_kind"},
+		{"unknown bucket field", "topics: 1, share: 0.07422775472568004", "topics: 1, share: 0.07422775472568004, extra: 1", "topics_per_session"},
+		{"negative rate", "value: 21.25", "value: -1", "registrations_per_s"},
 		{"missing value", "value: 85", "value: null", "question_map_per_s"},
-		{"missing basis", "source: \"measure-md 3.1 (now)\"", "source: ''", "live_sessions"},
-		{"two bases", "source: \"measure-md 3.1 (now)\"", "source: source\n        assumed: assumption", "live_sessions"},
-		{"recipient shares", "recipients: 0, share: 0.85", "recipients: 0, share: 0.80", "recipients_per_message_by_kind"},
-		{"topic shares", "topics: 1, share: 0.20", "topics: 1, share: 0.10", "topics_per_session"},
-		{"empty families", "{github: 3.24, legion: 2.81, dispatch: 2.08, envoy_kept: 1.58, agent: 0.48, other: 4.12}", "{}", "stored_per_s_by_family"},
-		{"empty webhooks", "slack: {event_callback: 0.0042}", "slack: {}", "webhook_deliveries_per_s"},
+		{"missing basis", "source: \"measure-md 3.1; session census 2026-12-01 about 03:59Z\"", "source: ''", "live_sessions"},
+		{"two bases", "source: \"measure-md 3.1; session census 2026-12-01 about 03:59Z\"", "source: source\n        assumed: assumption", "live_sessions"},
+		{"recipient shares", "recipients: 0, share: 0.9253006604101495", "recipients: 0, share: 0.80", "recipients_per_message_by_kind"},
+		{"topic shares", "topics: 1, share: 0.07422775472568004", "topics: 1, share: 0.10", "topics_per_session"},
+		{"empty families", "{github: 3.238029197080292, legion: 3.1932638164754956, dispatch: 1.47, agent: 1.7705603336809175, envoy_kept: 0.21970848800834206, envoy_resume: 0.49739311783107404, envoy_github_rate: 0.0248696558915537, slack: 0.006267153284671533, other: 3.8899082377476537}", "{}", "stored_per_s_by_family"},
+		{"empty webhooks", "slack: {event_callback: 0.006267153284671533}", "slack: {}", "webhook_deliveries_per_s"},
 		{"unknown YAML field", "schema: 1", "schema: 1\nunknown: true", "unknown"},
+		{"missing role outcome", "delivered: 0.7712075471698113, ", "", "missing delivered"},
+		{"foreign project count", "projects: 4", "projects: 5", "four projects"},
+		{"missing turnover factor", "turnover_resume_factor: {value: 1.1,", "turnover_resume_factor: {value: 0,", "turnover_resume_factor"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -148,35 +151,41 @@ func TestEachAxisScalesAloneAndLeavesTheOthers(t *testing.T) {
 	pf := committedTestProfiles(t)
 	resolved := resolveTestProfile(t, pf, "1", nil)
 	base := offeredTestStatistics(buildTestProfileSchedule(t, resolved, 731).measurePlanned())
-	target := profileStatistics(&resolved.Axes)
-	for axis, statistics := range base {
-		for statistic, got := range statistics {
-			key := statistic
-			switch axis {
-			case "session_starts_and_ends_per_min":
-				key = "value"
-			case "recipients_per_message_by_kind":
-				key += "/mean"
+	planned := func(axis string, rate float64) float64 {
+		if axis == "webhook_deliveries_per_s" || axis == "stored_per_s_by_family" {
+			return math.Round(rate*1200) / 1200
+		}
+		return rate
+	}
+	check := func(t *testing.T, resolved ResolvedProfile, actual map[string]map[string]float64) {
+		t.Helper()
+		target := profileStatistics(&resolved.Axes)
+		values, shares := recipientShares(resolved.Axes.RecipientsPerMessageByKind.Value[RecipientServiceDurable])
+		target["recipients_per_message_by_kind"][RecipientServiceDurable+"/mean"] = profileDistributionStatistics(values, shares)["mean"]
+		for _, axis := range profileAxisNames {
+			for statistic, got := range actual[axis] {
+				key := statistic
+				switch axis {
+				case "session_starts_and_ends_per_min":
+					key = "value"
+				case "recipients_per_message_by_kind":
+					key += "/mean"
+				}
+				requireProfileRatio(t, axis+"/"+statistic, got, planned(axis, target[axis][key]), 0.01)
 			}
-			requireProfileRatio(t, axis+"/"+statistic, got, target[axis][key], 0.01)
 		}
 	}
+	check(t, resolved, base)
 	for _, changed := range profileAxisNames {
 		t.Run(changed, func(t *testing.T) {
 			t.Parallel()
 			resolved := resolveTestProfile(t, pf, "1", map[string]float64{changed: 2})
 			schedule := buildTestProfileSchedule(t, resolved, 731)
 			actual := offeredTestStatistics(schedule.measurePlanned())
+			check(t, resolved, actual)
 			for _, axis := range profileAxisNames {
-				factor := 1.0
-				if axis == changed {
-					factor = 2
-				}
 				if len(actual[axis]) != len(base[axis]) {
 					t.Errorf("%s has %d statistics, want %d", axis, len(actual[axis]), len(base[axis]))
-				}
-				for statistic, value := range base[axis] {
-					requireProfileRatio(t, axis+"/"+statistic, actual[axis][statistic], value*factor, 0.01)
 				}
 			}
 			if changed == "roles_held" && len(schedule.Roles) <= len(schedule.Sessions) {
@@ -295,11 +304,8 @@ func TestEachStressProfileChangesItsOwnAxisAlone(t *testing.T) {
 				}
 				offered := schedule.measurePlanned()
 				for _, kind := range profileRecipientKinds {
-					factor := rule.Multiplier
-					if kind == "role" {
-						factor = 1
-					}
-					requireProfileRatio(t, "offered/"+kind, offered.RecipientsPerMessageByKind[kind], base[rule.Axis][kind+"/mean"]*factor, 0.01)
+					values, shares := recipientShares(resolved.Axes.RecipientsPerMessageByKind.Value[kind])
+					requireProfileRatio(t, "offered/"+kind, offered.RecipientsPerMessageByKind[kind], profileDistributionStatistics(values, shares)["mean"], 0.01)
 				}
 			} else {
 				for i, bucket := range ten.Axes.TopicsPerSession.Value {
@@ -354,7 +360,7 @@ func TestTheCompareCommandNamesEachAxisPastTwentyPercent(t *testing.T) {
 	}
 	for i := range traffic.Quantities {
 		if traffic.Quantities[i].ID == "T10" {
-			traffic.Quantities[i].Value = 21.9
+			traffic.Quantities[i].Value = 21.25
 		}
 	}
 	comparisons, err = CompareProfileWithTraffic(pf, profileTestVersion, traffic)
@@ -391,7 +397,7 @@ func TestTheCompareCommandNamesEachAxisPastTwentyPercent(t *testing.T) {
 	}
 	for i := range traffic.Quantities {
 		if traffic.Quantities[i].ID == "T10" {
-			traffic.Quantities[i].Value = 21.9 * 1.2
+			traffic.Quantities[i].Value = 21.25 * 1.2
 		}
 	}
 	comparisons, err = CompareProfileWithTraffic(pf, profileTestVersion, traffic)
@@ -535,8 +541,8 @@ func TestRampedSchedulePreservesTheSteadyWindow(t *testing.T) {
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("steady rates from action offsets = %+v, want %+v", got, want)
 				}
-				if count := len(profileTestActionTimes(window)["webhook/slack/event_callback"]); count != 5 {
-					t.Errorf("steady rare Slack events = %d, want 5 over twenty minutes", count)
+				if count := len(profileTestActionTimes(window)["webhook/slack/event_callback"]); count != 8 {
+					t.Errorf("steady rare Slack events = %d, want 8 over twenty minutes", count)
 				}
 				minutes := make(map[time.Duration]int)
 				for _, action := range schedule.Messages {
@@ -692,7 +698,7 @@ func profileControlSource(t *testing.T, source []byte) []byte {
 	for _, declaration := range file.Decls {
 		if function, ok := declaration.(*ast.FuncDecl); ok {
 			switch function.Name.Name {
-			case "LoadProfiles", "CommittedProfiles", "UnmarshalYAML", "checkProfileBucketYAML", "RunProfilesCommand", "runProfilesCommand", "BuildSchedule", "buildRampedSchedule", "MeasureOffered":
+			case "LoadProfiles", "CommittedProfiles", "UnmarshalYAML", "checkProfileScalarYAML", "checkProfileBucketYAML", "RunProfilesCommand", "runProfilesCommand", "BuildSchedule", "buildRampedSchedule", "MeasureOffered":
 				continue
 			}
 		}
@@ -729,7 +735,8 @@ import (
     "strings"
     "time"
 )`
-	return []byte(strings.Replace(output.String(), "package envoyload", imports, 1))
+	return []byte(strings.Replace(output.String(), "package envoyload", imports, 1) +
+		fmt.Sprintf("\nconst RecipientServiceDurable = %q\n", RecipientServiceDurable))
 }
 
 func profileControlCommand(t *testing.T, dir string, environment []string, name string, args ...string) []byte {
@@ -957,4 +964,57 @@ func TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes(t *testin
 	if err := first.validatePhysical(); err == nil || !strings.Contains(err.Error(), "realizes session recipients") {
 		t.Fatalf("changed actual follows were accepted against planned recipients: %v", err)
 	}
+}
+
+func TestTrafficComparisonUsesDeclaredHistogramWhenOptionalTargetsAreAbsent(t *testing.T) {
+	t.Parallel()
+	profiles := committedTestProfiles(t)
+	axes := &profiles.Versions[0].Axes
+	axes.RecipientsPerMessageByKind.ServiceMean = ScalarAxis{}
+	axes.WebhookDeliveriesPerS.GitHubBusiestMinute = ScalarAxis{}
+	wantService := profileDistributionStatistics(recipientShares(axes.RecipientsPerMessageByKind.Value[RecipientServiceDurable]))["mean"]
+	raw, err := os.ReadFile("testdata/traffic-one-axis-25.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var traffic TrafficReading
+	if err := json.Unmarshal(raw, &traffic); err != nil {
+		t.Fatal(err)
+	}
+	traffic.Quantities = slices.DeleteFunc(traffic.Quantities, func(q TrafficQuantity) bool {
+		return q.ID == "T14" && q.Window == "busiest_minute"
+	})
+	serviceIndex := -1
+	for i := range traffic.Quantities {
+		q := &traffic.Quantities[i]
+		if q.ID == "T10" {
+			q.Value = axes.RegistrationsPerS.Value
+		}
+		if q.ID == "T3" && q.Kind == RecipientServiceDurable {
+			q.Value = wantService
+			serviceIndex = i
+		}
+	}
+	if serviceIndex < 0 {
+		t.Fatal("traffic fixture has no service-recipient measurement")
+	}
+	check := func(want []string) {
+		t.Helper()
+		comparisons, err := CompareProfileWithTraffic(profiles, profiles.Versions[0].Name, traffic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var flagged []string
+		for _, comparison := range comparisons {
+			if comparison.ExceedsTwentyPercent {
+				flagged = append(flagged, comparison.Axis)
+			}
+		}
+		if !slices.Equal(flagged, want) {
+			t.Fatalf("flagged axes = %v, want %v", flagged, want)
+		}
+	}
+	check(nil)
+	traffic.Quantities[serviceIndex].Value = wantService * 1.25
+	check([]string{"recipients_per_message_by_kind"})
 }

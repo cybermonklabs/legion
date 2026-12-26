@@ -273,8 +273,9 @@ func (t *OfferedTracker) RecordQuestionMap(at time.Time) {
 // minute, received by a session or not, and the recipients for each are the eligible ones the
 // harness computed. A rate is a count over the window's seconds (minutes for turnover), live
 // sessions and roles held are the means of their samples, topics per session is the mean of the
-// topics each registration named, and burst is the most messages stored in one minute of the
-// window counted from start. The sessions' own keep-alives count in KeepAlivesPerS alone.
+// topics each registration named. Burst and GitHubBusiestMinute count the busiest start-anchored
+// minute of stored messages and GitHub webhook arrivals separately. The sessions' own keep-alives
+// count in KeepAlivesPerS alone.
 func (t *OfferedTracker) MeasureSteadyWindow(start, end time.Time) OfferedMeasures {
 	m := OfferedMeasures{
 		StoredPerSByFamily:         make(map[string]float64),
@@ -342,6 +343,7 @@ func (t *OfferedTracker) MeasureSteadyWindow(start, end time.Time) OfferedMeasur
 	}
 
 	m.RoleSendsPerS = float64(countIn(t.roleSends, in)) / seconds
+	clear(minutes)
 	for _, w := range t.webhooks {
 		if !in(w.at) {
 			continue
@@ -350,6 +352,11 @@ func (t *OfferedTracker) MeasureSteadyWindow(start, end time.Time) OfferedMeasur
 			m.WebhookDeliveriesPerS[w.route] = make(map[string]float64)
 		}
 		m.WebhookDeliveriesPerS[w.route][w.event]++
+		if w.route == "github" {
+			minute := w.at.Sub(start) / time.Minute
+			minutes[minute]++
+			m.GitHubBusiestMinute = max(m.GitHubBusiestMinute, float64(minutes[minute]))
+		}
 	}
 	for _, events := range m.WebhookDeliveriesPerS {
 		for event := range events {

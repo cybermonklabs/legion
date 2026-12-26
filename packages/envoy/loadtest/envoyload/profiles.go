@@ -50,11 +50,91 @@ type StressRule struct {
 }
 
 type ProfileVersion struct {
-	Name        string      `yaml:"name" json:"name"`
-	Provisional bool        `yaml:"provisional" json:"provisional"`
-	BuiltFrom   string      `yaml:"built_from" json:"built_from"`
-	Axes        ProfileAxes `yaml:"axes" json:"axes"`
-	Construction string     `yaml:"construction,omitempty" json:"construction,omitempty"`
+	Name         string               `yaml:"name" json:"name"`
+	Provisional  bool                 `yaml:"provisional" json:"provisional"`
+	BuiltFrom    string               `yaml:"built_from" json:"built_from"`
+	Axes         ProfileAxes          `yaml:"axes" json:"axes"`
+	Construction *ProfileConstruction `yaml:"construction,omitempty" json:"construction,omitempty"`
+}
+
+type ProfileConstruction struct {
+	RoleOutcomes            MapAxis    `yaml:"role_outcomes" json:"role_outcomes"`
+	DirectPerS              ScalarAxis `yaml:"direct_per_s" json:"direct_per_s"`
+	NotifyingShares         MapAxis    `yaml:"notifying_shares" json:"notifying_shares"`
+	NonNotifyingShares      MapAxis    `yaml:"nonnotifying_shares" json:"nonnotifying_shares"`
+	Projects                int        `yaml:"projects" json:"projects"`
+	StoresFamilyFactor      ScalarAxis `yaml:"stores_family_factor" json:"stores_family_factor"`
+	StoresRoleFactor        ScalarAxis `yaml:"stores_role_factor" json:"stores_role_factor"`
+	RecipientsFamilyFactor  ScalarAxis `yaml:"recipients_family_factor" json:"recipients_family_factor"`
+	RecipientsRoleFactor    ScalarAxis `yaml:"recipients_role_factor" json:"recipients_role_factor"`
+	WebhooksFixedFactor     ScalarAxis `yaml:"webhooks_fixed_factor" json:"webhooks_fixed_factor"`
+	WebhooksFamilyFactor    ScalarAxis `yaml:"webhooks_family_factor" json:"webhooks_family_factor"`
+	TurnoverResumeFactor    ScalarAxis `yaml:"turnover_resume_factor" json:"turnover_resume_factor"`
+	RecipientsQuietRatePerS ScalarAxis `yaml:"recipients_quiet_rate_per_s" json:"recipients_quiet_rate_per_s"`
+	GitHubBurstMinute       int        `yaml:"github_burst_minute" json:"github_burst_minute"`
+	ListenerReadySeconds    []float64  `yaml:"listener_ready_seconds" json:"listener_ready_seconds"`
+	ListenerSweepSeconds    []float64  `yaml:"listener_sweep_seconds" json:"listener_sweep_seconds"`
+	RatePhaseSeconds        float64    `yaml:"rate_phase_seconds" json:"rate_phase_seconds"`
+}
+
+func (c *ProfileConstruction) clone() *ProfileConstruction {
+	if c == nil {
+		return nil
+	}
+	copy := *c
+	copy.RoleOutcomes.Value = maps.Clone(c.RoleOutcomes.Value)
+	copy.NotifyingShares.Value = maps.Clone(c.NotifyingShares.Value)
+	copy.NonNotifyingShares.Value = maps.Clone(c.NonNotifyingShares.Value)
+	copy.ListenerReadySeconds = slices.Clone(c.ListenerReadySeconds)
+	copy.ListenerSweepSeconds = slices.Clone(c.ListenerSweepSeconds)
+	return &copy
+}
+
+func (c *ProfileConstruction) validate() error {
+	var problems []error
+	for name, axis := range map[string]MapAxis{
+		"role_outcomes": c.RoleOutcomes, "notifying_shares": c.NotifyingShares, "nonnotifying_shares": c.NonNotifyingShares,
+	} {
+		if err := validateProfileMap(axis.Value); err != nil {
+			problems = append(problems, fmt.Errorf("%s: %w", name, err))
+		}
+		if (strings.TrimSpace(axis.Source) == "") == (strings.TrimSpace(axis.Assumed) == "") {
+			problems = append(problems, fmt.Errorf("%s: requires exactly one source or assumed basis", name))
+		}
+	}
+	for _, outcome := range []string{"delivered", "kept", "refused"} {
+		if !positiveProfileNumber(c.RoleOutcomes.Value[outcome]) {
+			problems = append(problems, fmt.Errorf("role_outcomes: missing %s", outcome))
+		}
+	}
+	for name, axis := range map[string]ScalarAxis{
+		"direct_per_s": c.DirectPerS, "stores_family_factor": c.StoresFamilyFactor,
+		"stores_role_factor": c.StoresRoleFactor, "recipients_family_factor": c.RecipientsFamilyFactor,
+		"recipients_role_factor": c.RecipientsRoleFactor, "webhooks_fixed_factor": c.WebhooksFixedFactor,
+		"webhooks_family_factor": c.WebhooksFamilyFactor, "turnover_resume_factor": c.TurnoverResumeFactor,
+		"recipients_quiet_rate_per_s": c.RecipientsQuietRatePerS,
+	} {
+		if !positiveProfileNumber(axis.Value) || (strings.TrimSpace(axis.Source) == "") == (strings.TrimSpace(axis.Assumed) == "") {
+			problems = append(problems, fmt.Errorf("%s: requires a positive value and exactly one source or assumed basis", name))
+		}
+	}
+	if c.Projects != 4 || c.GitHubBurstMinute < 0 || c.GitHubBurstMinute >= 20 {
+		problems = append(problems, errors.New("construction requires four projects and a GitHub burst minute in [0,20)"))
+	}
+	for name, phases := range map[string][]float64{"listener_ready_seconds": c.ListenerReadySeconds, "listener_sweep_seconds": c.ListenerSweepSeconds} {
+		if len(phases) == 0 {
+			problems = append(problems, fmt.Errorf("%s: requires declared provisional phases", name))
+		}
+		for _, phase := range phases {
+			if !positiveProfileNumber(phase) || phase >= 300 {
+				problems = append(problems, fmt.Errorf("%s: phases must be finite and inside (0,300)", name))
+			}
+		}
+	}
+	if !positiveProfileNumber(c.RatePhaseSeconds) || c.RatePhaseSeconds >= 60 {
+		problems = append(problems, errors.New("rate_phase_seconds: requires a phase inside (0,60)"))
+	}
+	return errors.Join(problems...)
 }
 
 type ProfileAxes struct {
@@ -72,9 +152,9 @@ type ProfileAxes struct {
 }
 
 type ScalarAxis struct {
-	Value   float64 `yaml:"value" json:"value"`
-	Source  string  `yaml:"source,omitempty" json:"source,omitempty"`
-	Assumed string  `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	Value         float64 `yaml:"value" json:"value"`
+	Source        string  `yaml:"source,omitempty" json:"source,omitempty"`
+	Assumed       string  `yaml:"assumed,omitempty" json:"assumed,omitempty"`
 	TwoMinutePerS float64 `yaml:"two_minute_per_s,omitempty" json:"two_minute_per_s,omitempty"`
 }
 
@@ -85,10 +165,10 @@ type MapAxis struct {
 }
 
 type RecipientsAxis struct {
-	Value   map[string][]RecipientBucket `yaml:"value" json:"value"`
-	Source  string                       `yaml:"source,omitempty" json:"source,omitempty"`
-	Assumed string                       `yaml:"assumed,omitempty" json:"assumed,omitempty"`
-	ServiceMean ScalarAxis `yaml:"service_mean" json:"service_mean"`
+	Value       map[string][]RecipientBucket `yaml:"value" json:"value"`
+	Source      string                       `yaml:"source,omitempty" json:"source,omitempty"`
+	Assumed     string                       `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	ServiceMean ScalarAxis                   `yaml:"service_mean" json:"service_mean"`
 }
 
 type TopicsAxis struct {
@@ -98,10 +178,10 @@ type TopicsAxis struct {
 }
 
 type WebhooksAxis struct {
-	Value   map[string]map[string]float64 `yaml:"value" json:"value"`
-	Source  string                        `yaml:"source,omitempty" json:"source,omitempty"`
-	Assumed string                        `yaml:"assumed,omitempty" json:"assumed,omitempty"`
-	GitHubBusiestMinute ScalarAxis `yaml:"github_busiest_minute" json:"github_busiest_minute"`
+	Value               map[string]map[string]float64 `yaml:"value" json:"value"`
+	Source              string                        `yaml:"source,omitempty" json:"source,omitempty"`
+	Assumed             string                        `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	GitHubBusiestMinute ScalarAxis                    `yaml:"github_busiest_minute" json:"github_busiest_minute"`
 }
 
 type RecipientBucket struct {
@@ -243,8 +323,11 @@ func (a *ProfileAxes) validate() error {
 	}
 	for name, scalar := range map[string]ScalarAxis{
 		"webhook_deliveries_per_s.github_busiest_minute": a.WebhookDeliveriesPerS.GitHubBusiestMinute,
-		"recipients_per_message_by_kind.service_mean": a.RecipientsPerMessageByKind.ServiceMean,
+		"recipients_per_message_by_kind.service_mean":    a.RecipientsPerMessageByKind.ServiceMean,
 	} {
+		if scalar.Value == 0 && scalar.Source == "" && scalar.Assumed == "" {
+			continue
+		}
 		if !positiveProfileNumber(scalar.Value) || (strings.TrimSpace(scalar.Source) == "") == (strings.TrimSpace(scalar.Assumed) == "") {
 			problems = append(problems, fmt.Errorf("%s: requires a positive value and exactly one source or assumed basis", name))
 		}
@@ -277,7 +360,8 @@ func (a *ProfileAxes) UnmarshalYAML(node *yaml.Node) error {
 			case "value":
 				value = field
 			case "github_busiest_minute", "service_mean":
-				if name != "webhook_deliveries_per_s" && name != "recipients_per_message_by_kind" {
+				if key == "github_busiest_minute" && name != "webhook_deliveries_per_s" ||
+					key == "service_mean" && name != "recipients_per_message_by_kind" {
 					return fmt.Errorf("%s: unknown field %q", name, key)
 				}
 				if err := checkProfileScalarYAML(name+"."+key, field); err != nil {
@@ -406,6 +490,11 @@ func LoadProfiles(data []byte) (*ProfilesFile, error) {
 		if err := v.Axes.validate(); err != nil {
 			problems = append(problems, fmt.Errorf("profiles version %q: %w", v.Name, err))
 		}
+		if v.Construction != nil {
+			if err := v.Construction.validate(); err != nil {
+				problems = append(problems, fmt.Errorf("profiles version %q construction: %w", v.Name, err))
+			}
+		}
 	}
 	if err := errors.Join(problems...); err != nil {
 		return nil, err
@@ -416,13 +505,15 @@ func LoadProfiles(data []byte) (*ProfilesFile, error) {
 func CommittedProfiles() (*ProfilesFile, error) { return LoadProfiles(committedProfilesYAML) }
 
 type ResolvedProfile struct {
-	Version     string      `json:"version"`
-	Scale       string      `json:"scale"`
-	Provisional bool        `json:"provisional"`
-	BuiltFrom   string      `json:"built_from"`
-	Axes        ProfileAxes `json:"axes"`
-	construction string
-	constructionAxes map[string]float64
+	Version            string      `json:"version"`
+	Scale              string      `json:"scale"`
+	Provisional        bool        `json:"provisional"`
+	BuiltFrom          string      `json:"built_from"`
+	Axes               ProfileAxes `json:"axes"`
+	construction       *ProfileConstruction
+	constructionAxes   map[string]float64
+	constructionScale  float64
+	constructionStress float64
 }
 
 // ResolveProfile copies every map and distribution before applying any multipliers.
@@ -457,8 +548,11 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 			return ResolvedProfile{}, fmt.Errorf("profiles: %s multiplier must be finite and positive", axis)
 		}
 	}
-	resolved := ResolvedProfile{Version: version.Name, Scale: scale, Provisional: version.Provisional, BuiltFrom: version.BuiltFrom, Axes: version.Axes, construction: version.Construction}
-	resolved.constructionAxes = maps.Clone(axisMultipliers)
+	resolved := ResolvedProfile{Version: version.Name, Scale: scale, Provisional: version.Provisional, BuiltFrom: version.BuiltFrom, Axes: version.Axes,
+		construction: version.Construction.clone(), constructionAxes: maps.Clone(axisMultipliers), constructionScale: multiplier, constructionStress: 1}
+	if isStress && stress.Axis == "recipients_per_message_by_kind" {
+		resolved.constructionStress = stress.Multiplier
+	}
 	a := &resolved.Axes
 	a.StoredPerSByFamily.Value = maps.Clone(a.StoredPerSByFamily.Value)
 	a.RecipientsPerMessageByKind.Value = make(map[string][]RecipientBucket, len(version.Axes.RecipientsPerMessageByKind.Value))
@@ -514,8 +608,16 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 				}
 				if kind == "role" && kindFactor != 1 {
 					var nonzero float64
-					for _, bucket := range buckets { if bucket.Recipients != 0 { nonzero += bucket.Share } }
-					for i := range buckets { if buckets[i].Recipients == 0 { buckets[i].Share = 1-nonzero } }
+					for _, bucket := range buckets {
+						if bucket.Recipients != 0 {
+							nonzero += bucket.Share
+						}
+					}
+					for i := range buckets {
+						if buckets[i].Recipients == 0 {
+							buckets[i].Share = 1 - nonzero
+						}
+					}
 				}
 			}
 		case []TopicBucket:
@@ -587,7 +689,14 @@ type ProfileRoleSend struct {
 type ProfileWebhook struct {
 	At           time.Duration
 	Route, Event string
-	recipe *peakWebhook
+	recipe       *peakWebhook
+}
+
+type peakWebhook struct {
+	action           string
+	notifying        bool
+	target, serial   int
+	retryOf, retries int
 }
 
 func registrationInterval(liveSessions, registrationsPerSec float64) time.Duration {
@@ -636,7 +745,7 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 }
 
 func buildRampedSchedule(resolved ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
-	if resolved.construction == "peak-v5" {
+	if resolved.construction != nil {
 		return buildPeakPhysicalSchedule(resolved, seed, ramp, steady)
 	}
 	schedule, err := planRampedSchedule(resolved, seed, ramp, steady)
@@ -858,7 +967,7 @@ type OfferedMeasures struct {
 	RolesHeld                  float64                       `json:"roles_held"`
 	RoleSendsPerS              float64                       `json:"role_sends_per_s"`
 	WebhookDeliveriesPerS      map[string]map[string]float64 `json:"webhook_deliveries_per_s"`
-	GitHubBusiestMinute float64 `json:"github_busiest_minute"`
+	GitHubBusiestMinute        float64                       `json:"github_busiest_minute,omitempty"`
 	Burst                      float64                       `json:"burst"`
 	QuestionMapPerS            float64                       `json:"question_map_per_s"`
 	KeepAlivesPerS             float64                       `json:"keep_alives_per_s"`
@@ -938,7 +1047,7 @@ func (s Schedule) measurePlanned() OfferedMeasures {
 			}
 			m.WebhookDeliveriesPerS[webhook.Route][webhook.Event]++
 			if webhook.Route == "github" {
-				minute := webhook.At/time.Minute
+				minute := webhook.At / time.Minute
 				githubMinutes[minute]++
 				m.GitHubBusiestMinute = max(m.GitHubBusiestMinute, float64(githubMinutes[minute]))
 			}
@@ -1038,11 +1147,11 @@ func profileStatistics(a *ProfileAxes) map[string]map[string]float64 {
 			}
 		}
 		stats[field.name] = values
-		if field.name == "webhook_deliveries_per_s" {
-			values["github/busiest_minute"] = a.WebhookDeliveriesPerS.GitHubBusiestMinute.Value
+		if minute := a.WebhookDeliveriesPerS.GitHubBusiestMinute.Value; field.name == "webhook_deliveries_per_s" && minute > 0 {
+			values["github/busiest_minute"] = minute
 		}
-		if field.name == "recipients_per_message_by_kind" {
-			values[RecipientServiceDurable+"/mean"] = a.RecipientsPerMessageByKind.ServiceMean.Value
+		if mean := a.RecipientsPerMessageByKind.ServiceMean.Value; field.name == "recipients_per_message_by_kind" && mean > 0 {
+			values[RecipientServiceDurable+"/mean"] = mean
 		}
 	}
 	return stats

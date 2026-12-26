@@ -24,6 +24,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The load harness measures isolated programs and a NATS cluster of its own, independently of the counters it checks.
   An executable workload resolves publications, caller identities, session follows and synthetic-reader filters together, because an expected recipient must not create another physical store.
   Observed stream identities, accepted registrations and consumer lifetimes remain the evidence for offered load; planned populations never overwrite those observations.
+  Grounded profile targets remain independent of the physical construction and its observed counts; synthetic replicas reproduce missing reader roles without multiplying real programs.
+  One synthetic daemon serves the whole run with contiguous state sequences, because Dispatch spaces its whole reads one minute apart; each phase's terminal event proves admission before that phase's measurement ends.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 

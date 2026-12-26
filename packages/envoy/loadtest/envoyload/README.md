@@ -583,8 +583,8 @@ Sessions carry across the steps and phases of a run.
 A step starts the sessions its schedule adds and stops the ones it drops, at most `drop_concurrency` at a time ("Knobs"), and every drop's stop ends before its window begins, so no window counts one among its session ends.
 Each phase's record gives how its step came by its sessions under `sessions`: `carried` from the step before, `started` before its schedule's clock, `dropped`, and `drops_started_at` and `drops_ended_at`.
 The same seed gives the same carried population, since each step's sessions are its schedule's and its listener assignment depends on no population.
-A step that drops a held role and keeps its holder is refused, since only a stop hands a role back.
-A step that drops a session that holds a role is refused too, since the workload's record of the roles does not follow a stop's hand-back.
+Generic schedules refuse a step that drops a still-held role or its holder.
+Causal profiles release their own claims between completed measurement windows, confirm vacancy, then prepare the next population ("The axes and their measures").
 The run's end closes every session's connection and stops none: it hands back no role and deletes no session, since the cluster ends with the Job.
 Each session's own registration is a keep-alive, sent only after 1.5 of its schedule's intervals with no registration, so a session its schedule registers on time sends none and the schedule's registrations alone make `registrations_per_s`.
 That holds while 1.5 intervals are at most the listener's live window less one plugin heartbeat, 300 − 90 = 210 seconds, both read from `internal/contracts` (`SessionLiveWindow`, which the listener's `ENVOY_SESSION_LIVE_WINDOW` default is, and `SessionHeartbeat`, generated from the plugin's `SESSION_HEARTBEAT_MS`).
@@ -1033,13 +1033,19 @@ versions:
       live_sessions: {value: <n>, source: <section of the reading>}
       session_starts_and_ends_per_min: {value: <n>, assumed: <basis>}
       stored_per_s_by_family: {value: {<family>: <n>}, source: <section>}
-      recipients_per_message_by_kind: {value: {<kind>: [{recipients: <n>, share: <fraction>}]}, source: <section>}
+      recipients_per_message_by_kind:
+        value: {<kind>: [{recipients: <n>, share: <fraction>}]}
+        service_mean: {value: <independent service-recipient mean>, source: <section>}
+        assumed: <basis for the physical distributions>
       registrations_per_s: {value: <n>, source: <section>}
       topics_per_session: {value: [{topics: <n>, share: <fraction>}], source: <section>}
       roles_held: {value: <n>, source: <section>}
       role_sends_per_s: {value: <n>, source: <section>}
-      webhook_deliveries_per_s: {value: {<route>: {<event>: <n>}}, source: <section>}
-      burst: {value: <n>, source: <section>}
+      webhook_deliveries_per_s:
+        value: {<route>: {<event>: <n>}}
+        github_busiest_minute: {value: <arrivals>, source: <section>}
+        source: <section>
+      burst: {value: <stored messages>, two_minute_per_s: <rate>, source: <section>}
       question_map_per_s: {value: 85, source: <section>}
 ```
 
@@ -1050,6 +1056,19 @@ Each stress profile starts from the ten-times profile.
 `topics` multiplies topic counts by its `multiplier`.
 `envoy-profiles show -scale` names them `10`, `fanout` and `topics`, beside `1`.
 
+The provisional baseline uses 14.31 stores/s, 30.62 GitHub arrivals/s and 21.25 registrations/s from the measured peak hour.
+Its transported W24 quantities and causal allocation factors retain their `assumed` labels; they are not new measurements.
+The `construction` block holds the four modeled projects, role outcomes, direct-send rate, notifying and non-notifying event partitions, independent-axis allocation factors and periodic-source timing assumptions.
+The physical service-recipient histogram comes from full-subject filter matches.
+Its comparison target remains the independent sourced `service_mean`, 1525/338, rather than the mean achieved by that construction.
+An older profile without `service_mean` compares against its declared histogram mean.
+
+The GitHub busiest-minute input is 3,461 arrivals, independent of the 1,798-store burst and 29.96 stores/s two-minute burst.
+The doubled-webhook phase uses 6,922 GitHub arrivals in its busiest minute; other independently doubled phases retain 3,461.
+Standard ten-times and both derived stress profiles use 34,610.
+The observed result is `phases[].offered.github_busiest_minute`, counted from actual GitHub request starts in minute buckets anchored at the steady window's start.
+It is a component of the webhook axis, not a twelfth axis or a count of stored notifications.
+
 ### The axes and their measures
 
 The run measures each axis from the harness's own record over a phase's steady window, from the ramp's end to the end of its schedule, never from a program's metric, and writes it under `phases[].offered` of `results.json` by the axis's name.
@@ -1059,12 +1078,12 @@ The run measures each axis from the harness's own record over a phase's steady w
 | `live_sessions` | sessions | the mean of the 10-second counts of registered simulated sessions |
 | `session_starts_and_ends_per_min` | starts a minute, and ends a minute alike | `starts` and `ends`: session starts and session ends a minute |
 | `stored_per_s_by_family` | messages a second by subject family | the harness's own ordered consumer on the stream, each subject given its family by `eventline.SubjectFamily` of the build under test; it sees each stored message, delivered or not |
-| `recipients_per_message_by_kind` | a distribution by recipient kind | each kind's eligible-recipient total divided by every in-window store, including stores with no recipient of that kind |
+| `recipients_per_message_by_kind` | distributions by recipient kind and an optional independent `service_mean` | each kind's eligible-recipient total divided by every in-window store, including stores with no recipient of that kind |
 | `registrations_per_s` | registrations a second | registrations a second |
 | `topics_per_session` | a distribution | the mean of the topics each registration names |
 | `roles_held` | roles | the mean of the 10-second counts of roles the simulated sessions hold |
 | `role_sends_per_s` | role sends a second | role sends a second |
-| `webhook_deliveries_per_s` | deliveries a second by route and event | deliveries a second by route and event |
+| `webhook_deliveries_per_s` | deliveries a second by route and event, plus an optional `github_busiest_minute` | actual request starts by route/event and the largest steady-window GitHub minute |
 | `burst` | stored messages in the busiest minute | the stored messages of the busiest minute |
 | `question_map_per_s` | requests a second | question-map requests a second |
 
@@ -1077,6 +1096,22 @@ Each followed-topic publication stores one identity that every matching session 
 Direct and role API sends are separate actions; a recipient list never creates another publication.
 The executable construction names each subject, caller, initial follow list, registration replacement and synthetic service filter before load starts.
 An unresolved construction, or one whose actual topic matches cannot produce its planned recipients, is refused before execution.
+
+The causal construction distinguishes API actions from the stores they produce.
+Kept-role sends include the shared wake, kept copy, forward and cursor effects; session ends include resume effects.
+Periodic listener and Dispatch publications remain observed effects, not synthetic duplicates.
+A refused role's exception follows the core NATS role lane and is not a notification-stream store; its publication still consumes resources.
+The observer records the actual stream configuration and every stored subject, including any unexpected family.
+State residuals use a complete admitted `PROFILE1` message with coherent sequence and source identity.
+One synthetic daemon serves the whole run, configured once and advanced by contiguous sequences across phases, because Dispatch spaces whole reads one minute apart and a setting write resets the starting cursor without resetting that interval.
+Each phase's terminal state must reach Dispatch's admitted event cursor inside that phase's measured window; an acknowledged publication alone proves no admitted state.
+Each publication waits for its stream acknowledgement before the next source commit.
+Final-minute publications leave an in-window drain reserve; admission or delivery that misses it fails rather than moving effects beyond the window.
+
+The independently doubled-webhook construction assumes that eight of its 15 Slack callback attempts are retries of seven original callbacks.
+A retry preserves the original body, nonempty event identity and subject, is signed again at its send time, and follows the original within the stream's actual duplicate window.
+Every retry still performs HTTP, normalization and publish work, even when JetStream deduplicates its store.
+The retry allocation is provisional, not a measured production retry fraction.
 
 Session recipients include a sender whose own consumer follows the stored subject.
 Role and legacy fan-out echo refusals remain skipped outcomes, not client receipts.
@@ -1091,9 +1126,17 @@ Each lifetime's `eligible` count and per-reason `excluded` counts partition the 
 The raw consumer reads retain the minute-specific filters and positions; the summary's filter union is not an eligibility test.
 The field is optional when reading older results.
 Synthetic service durables use explicit full-subject filters and read and acknowledge their own delivered messages.
-An unchanged durable keeps its cursor across steps.
-A filter change retires that lifetime and creates a new consumer starting with new messages; surplus durables are retired before the next step.
+A causal phase binds each real service role to its observed consumer and creates distinct filtered replicas only for missing reader roles.
+It records creation, delivered positions and retirement; before the next phase, it retires only the replicas it owns.
+Generic schedules keep an unchanged durable's cursor across steps, retire a lifetime when its filters change and start its replacement with new messages.
 Carried sessions remove dropped follows and register their replacement list under one registration turn, so the recipient ledger does not substitute an intended topic list for an accepted one.
+
+Between causal measurement windows, the driver freezes the completed phase's comparison before releasing its initial and fresh role claims.
+Each release uses the actual holder's client instance, retains the listener's removal and refusal outcomes, and confirms vacancy from the system's role state.
+An unresolved release stops the run before the next population is prepared.
+Shared sessions carry into the next phase, whose normal setup registers its concrete follows and claims its own roles.
+Generic schedules retain their held-role-drop refusal.
+The final successful phase keeps its live sessions and initial claims for the final observer hooks and workload cut.
 
 Each axis scales alone: the resolver keeps every axis independent of the others.
 A multiplier of 2 on a distribution axis doubles each value, so its mean doubles and its shape stays.
@@ -1124,13 +1167,13 @@ For each axis it takes the entry this table names, and names each axis whose val
 | `live_sessions` | T5, peak-hour maximum |
 | `session_starts_and_ends_per_min` | T6, peak hour |
 | `stored_per_s_by_family` | T1, peak hour, by family |
-| `recipients_per_message_by_kind` | T3, the distribution |
+| `recipients_per_message_by_kind` | T3 distributions, or a sourced scalar mean by kind; `service_mean` is independent of the physical histogram |
 | `registrations_per_s` | T10, peak hour |
 | `topics_per_session` | T7, the distribution |
 | `roles_held` | T8, peak-hour maximum |
 | `role_sends_per_s` | T9, peak hour |
-| `webhook_deliveries_per_s` | T14, peak hour, by route and event |
-| `burst` | T1 and T14, busiest minute |
+| `webhook_deliveries_per_s` | T14 peak-hour rates by route/event, and GitHub arrivals in the busiest minute when declared |
+| `burst` | T1 or T14 busiest-minute entries whose unit is `stored_messages` |
 | `question_map_per_s` | T21, peak hour |
 
 ## Results
@@ -1463,6 +1506,12 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 | `request_answer` | at step end, in bounded batches, including failed and out-of-window requests and native publishes | `request_id`, `scheduled_at` (absent for a request no schedule made), `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status`, `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`, and `transport` (`http`, `nats_jetstream` or `nats_core`; absent from rows captured before it, which are `http`). An HTTP row's `status` is an HTTP status as a string, or `transport_error`. A native publish is `publish` with its `subject`, null targets and `status` `pub_ack` (JetStream, with `stream_seq`), `flushed` (core) or `publish_error`; no bodies, payloads or authorization headers |
 | `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |
 | `webhook_delivery` | after a corpus replay, one line for each delivery it sent | `index`, `route`, `event`, `delivery_id`, `status` (`null` for a delivery with no HTTP answer), `answer_ms`, `outcome` (`accepted`, `refused` or `transport_error`), `foreign_secret`, `request_id`, `phase`, `step`, `window`, `started_at`, `answered_at` and `request_kind` (`webhook`) |
+| `profile_state_bootstrap` | after Dispatch admits the run's initial whole state, before the first causal phase's measurement | the source URL, state/run identities, admitted sequence and generation, owed-read state, and persisted read id and timestamps |
+| `profile_state_admission` | once the phase's terminal synthetic state is admitted inside measurement | the same admission witness, `measured_until` and the remaining `margin_ms` |
+| `profile_kept_completion` | after the kept role's forward, cursor and done receipt complete inside their window | role, holder, event identity, kept/forward/cursor sequences, cursor state, actual receipt, observation time and deadline |
+| `profile_service_readers` | at causal reader preparation, drain and close | `action` and each reader's role/replica, real-or-synthetic identity, consumer name, creation/filter/read evidence, raw consumer info and retirement time |
+| `profile_webhook_attempt` | after each causal Slack original or retry, including failure | serial and original linkage, retry number, event id, subject, original body digest/size, scheduled/send/answer times, HTTP status, original answer/store, actual duplicate window and its read time, phase/step and any error |
+| `profile_role_release` | after each causal role release, including failure, outside the frozen phase comparison | action, phase/step, role and holder, listener and client-instance identities, request and response, removal/refusal outcomes, before/after role-state reads, vacancy confirmation, completion and any error |
 | `load_error` | at step end, one line for each call of a load action that failed while the step went on ("The load and the events") | `event` (`null` where none explains it), `action`, `session_id` (of a registration or a churn), `status`, `error`, `scheduled_at`, `started_at` and `ended_at` |
 | `event` | at each step's end, including failure, one line for each of its events, faults and drives, and after the run-end stop | the `EventRecord` that `events.<name>[]`, `faults.<name>[]` or `drives.<name>[]` holds; the value carries no name |
 | `step` | at each step's end | the step's `StepRecord`, as `steps[]` holds it ("Step reads") |

@@ -30,7 +30,7 @@ func messageLoad(message ProfileMessage, publication resolvedPublication) []axis
 			load = append(load, recipientLoad(group.Kind, len(group.IDs))...)
 		}
 	}
-	if publication.path == publicationRole {
+	if publication.path == publicationRole || publication.path == publicationKeep || publication.path == publicationRefused {
 		load = append(load, axisLoad{"role_sends_per_s", 1})
 	}
 	return load

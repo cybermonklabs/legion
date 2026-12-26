@@ -3668,6 +3668,8 @@ func deref(s *string) string {
 	return *s
 }
 
+const githubBusiestMinuteComponent = "github/busiest_minute"
+
 func profileComponents(a ProfileAxes) map[string]map[string]float64 {
 	out := map[string]map[string]float64{
 		"live_sessions":                   {"": a.LiveSessions.Value},
@@ -3684,9 +3686,15 @@ func profileComponents(a ProfileAxes) map[string]map[string]float64 {
 	}
 	maps.Copy(out["stored_per_s_by_family"], a.StoredPerSByFamily.Value)
 	for kind, buckets := range a.RecipientsPerMessageByKind.Value {
+		if kind == RecipientServiceDurable && a.RecipientsPerMessageByKind.ServiceMean.Value > 0 {
+			continue
+		}
 		for _, b := range buckets {
 			out["recipients_per_message_by_kind"][kind] += b.Recipients * b.Share
 		}
+	}
+	if mean := a.RecipientsPerMessageByKind.ServiceMean.Value; mean > 0 {
+		out["recipients_per_message_by_kind"][RecipientServiceDurable] = mean
 	}
 	for _, b := range a.TopicsPerSession.Value {
 		out["topics_per_session"][""] += b.Topics * b.Share
@@ -3695,6 +3703,9 @@ func profileComponents(a ProfileAxes) map[string]map[string]float64 {
 		for event, rate := range events {
 			out["webhook_deliveries_per_s"][route+" "+event] = rate
 		}
+	}
+	if minute := a.WebhookDeliveriesPerS.GitHubBusiestMinute.Value; minute > 0 {
+		out["webhook_deliveries_per_s"][githubBusiestMinuteComponent] = minute
 	}
 	return out
 }
@@ -3709,7 +3720,7 @@ func offeredComponents(m OfferedMeasures) map[string]map[string]float64 {
 		"topics_per_session":              {"": m.TopicsPerSession},
 		"roles_held":                      {"": m.RolesHeld},
 		"role_sends_per_s":                {"": m.RoleSendsPerS},
-		"webhook_deliveries_per_s":        {},
+		"webhook_deliveries_per_s":        {githubBusiestMinuteComponent: m.GitHubBusiestMinute},
 		"burst":                           {"": m.Burst},
 		"question_map_per_s":              {"": m.QuestionMapPerS},
 	}
@@ -3736,7 +3747,11 @@ func axisDiffers(a, b map[string]map[string]float64, axis string, scale, toleran
 	slices.Sort(keys)
 	var out []string
 	for _, k := range keys {
-		if want := b[axis][k] * scale; relDiff(a[axis][k], want) > tolerance {
+		target, declared := b[axis][k]
+		if axis == "webhook_deliveries_per_s" && k == githubBusiestMinuteComponent && !declared {
+			continue
+		}
+		if want := target * scale; relDiff(a[axis][k], want) > tolerance {
 			out = append(out, fmt.Sprintf("%s[%s] %.4g, not %.4g", axis, k, a[axis][k], want))
 		}
 	}

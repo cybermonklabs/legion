@@ -1429,6 +1429,7 @@
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/rates_by_name" }
         },
+        "github_busiest_minute": { "$ref": "#/$defs/count" },
         "burst": { "$ref": "#/$defs/count" },
         "question_map_per_s": { "type": "number" },
         "keep_alives_per_s": { "type": "number", "minimum": 0 }

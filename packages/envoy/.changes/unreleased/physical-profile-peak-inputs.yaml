@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Rebased the provisional load profile on the measured peak-hour store,
+  GitHub-arrival and registration rates, retaining source windows and explicit
+  assumptions for transported quantities and causal allocations.
+  The executable schedule keeps real API and webhook actions apart from their
+  resulting stores, models kept-role completion and admitted state updates,
+  and binds filtered service-reader replicas to observed consumer lifetimes.
+  The independent service-recipient mean remains the comparison target rather
+  than the mean achieved by the constructed histogram.
+  GitHub arrivals in the busiest minute are measured separately from the
+  stored-message burst and retain the componentwise 20% comparison.
+  Extra Slack callbacks in the doubled-webhook construction reuse valid
+  originals as signed retries instead of relying on malformed event bodies.
+  Causal phases release their own role claims after freezing the comparison,
+  confirm vacancy, and carry shared sessions into the next phase without
+  changing generic held-role refusals or the final observer's population.
+time: 2026-12-26T01:40:00Z
