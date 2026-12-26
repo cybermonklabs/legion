@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "markcheck",
+    srcs = [
+        "firingat.go",
+        "judgerule.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/markcheck",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/alertrules",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "markcheck_test",
+    srcs = [
+        "firingat_test.go",
+        "judgerule_test.go",
+    ],
+    embed = [":markcheck"],
+    deps = ["//packages/envoy/alertrules"],
+)
