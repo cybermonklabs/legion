@@ -45,8 +45,9 @@ On a disposable Darwin runner the wrapper reads the real system Git configuratio
 An absent binding is allowed; unexpected values and failed reads or writes fail preparation.
 This removes the helper binding, not Keychain contents or every possible Keychain capability.
 The wrapper disables and boots out only `gui/<current UID>/com.openssh.ssh-agent` and requires both commands to succeed.
-It requires a nonempty inherited `SSH_AUTH_SOCK`, retains its original value privately and proves that endpoint has no file or symlink.
-It also requires `/usr/bin/ssh-add -l` with the original binding to exit 2 and `launchctl print` not to report a loaded service.
+It requires a nonempty inherited `SSH_AUTH_SOCK` and retains its original value privately.
+Before clearing the binding, it requires `/usr/bin/ssh-add -l` with that binding to exit 2 and `launchctl print` not to report a loaded service.
+The socket pathname can remain after the service closes its endpoint; the wrapper neither waits for its disappearance nor treats its presence alone as a live agent.
 Exit 1 means the agent answered without identities, not that it was removed.
 The wrapper neither parses `launchctl print` output nor deletes sockets, kills processes or boots out domains.
 Only after that proof does it unset the stale socket variable.

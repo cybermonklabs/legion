@@ -33,10 +33,6 @@ export -n original_ssh_auth_sock service_target
 
 check_original_endpoint() {
   local status=0 failed=0
-  if [ -e "$original_ssh_auth_sock" ] || [ -L "$original_ssh_auth_sock" ]; then
-    echo '::error::verify-aws-provider.sh: original SSH agent endpoint still exists' >&2
-    failed=1
-  fi
   SSH_AUTH_SOCK="$original_ssh_auth_sock" /usr/bin/ssh-add -l >/dev/null 2>&1 || status=$?
   if [ "$status" = 2 ]; then
     echo 'original SSH agent contact probe: exit 2 (unreachable)'

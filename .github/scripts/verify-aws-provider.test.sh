@@ -120,15 +120,6 @@ case $1 in
   *) exit 64 ;;
 esac
 ''',
-            "ssh-add": '''[ "$#" = 1 ] && [ "$1" = -l ] || exit 64
-[ "${SSH_AUTH_SOCK-}" = "$FIXTURE_ROOT/endpoint" ] || exit 64
-printf 'ssh-probe\\n' >> "$FIXTURE_ROOT/events"
-if [ -f "$FIXTURE_ROOT/contact-status" ]; then
-  status=$(cat "$FIXTURE_ROOT/contact-status")
-  exit "$status"
-fi
-exit 2
-''',
             "git": '''case "$*" in
   'config --system --get-all credential.helper')
     printf 'system-read\\n' >> "$FIXTURE_ROOT/events"
@@ -148,6 +139,20 @@ exec "$FIXTURE_GIT" "$@"
             path = binary / name
             path.write_text(f"#!{bash}\nset -euo pipefail\n" + body)
             path.chmod(0o755)
+        ssh_add = binary / "ssh-add"
+        ssh_add.write_text(f"#!{sys.executable}\n" + '''import os
+from pathlib import Path
+import sys
+
+root = Path(os.environ["FIXTURE_ROOT"])
+if sys.argv[1:] != ["-l"] or os.environ.get("SSH_AUTH_SOCK") != str(root / "endpoint"):
+    sys.exit(64)
+with (root / "events").open("a") as events:
+    events.write("ssh-probe\\n")
+status = root / "contact-status"
+sys.exit(int(status.read_text()) if status.is_file() else 2)
+''')
+        ssh_add.chmod(0o755)
         provider.write_text(f'''#!{bash}
 set -euo pipefail
 [ "$#" = 7 ] && [ "$1" = verify ] && [ "$2" = --work-dir ] &&
@@ -216,8 +221,9 @@ exit {verify_status}
     for status in (0, 1, 77):
         run(f"darwin-contact-exit-{status}-refuses", expected=1, provider=False,
             controls=(("contact-status", str(status)),))
-    run("darwin-existing-original-endpoint-refuses", expected=1, provider=False,
+    root, _, _, _ = run("darwin-stale-original-path-is-not-a-live-agent",
         controls=(("keep-endpoint", ""),))
+    require(os.path.lexists(root / "endpoint"), "preparation removed the stale pathname")
     run("darwin-loaded-service-refuses", expected=1, provider=False, controls=(("service-loaded", ""),))
     run("precheck-read-failure-blocks-provider", expected=1, provider=False, controls=(("guard-read-fail", ""),))
     run("precheck-key-blocks-provider", expected=1, provider=False,
@@ -239,14 +245,15 @@ exit {verify_status}
             require(check.returncode == 0 and check.stdout.strip() == "credential-value-marker",
                     "final configuration was cleaned")
     for mutation, marker in (("touch \"$FIXTURE_ROOT/endpoint\"", "file"),
-                             ("ln -s missing \"$FIXTURE_ROOT/endpoint\"", "symlink"),
-                             ("printf '1\\n' > \"$FIXTURE_ROOT/contact-status\"", "live-agent"),
+                             ("ln -s missing \"$FIXTURE_ROOT/endpoint\"", "symlink")):
+        root, _, _, _ = run(f"final-stale-original-{marker}-is-not-cleaned", mutation=mutation)
+        require(os.path.lexists(root / "endpoint"), "final original pathname was cleaned")
+    for mutation, marker in (("printf '0\\n' > \"$FIXTURE_ROOT/contact-status\"", "agent-with-identities"),
+                             ("printf '1\\n' > \"$FIXTURE_ROOT/contact-status\"", "agent-without-identities"),
                              ("touch \"$FIXTURE_ROOT/service-loaded\"", "loaded-service")):
-        root, _, _, _ = run(f"final-original-{marker}-refuses-without-cleanup", expected=1, mutation=mutation)
-        if marker in ("file", "symlink"):
-            require(os.path.lexists(root / "endpoint"), "final original endpoint was cleaned")
+        run(f"final-original-{marker}-refuses-without-cleanup", expected=1, mutation=mutation)
     run("final-failure-overrides-verification-exit", expected=1, verify_status=23,
-        mutation='touch "$FIXTURE_ROOT/endpoint"')
+        mutation='touch "$FIXTURE_ROOT/service-loaded"')
     run("linux-clean-no-os-mutations", platform="Linux", helper=None)
     run("linux-system-helper-not-removed", platform="Linux", expected=1, provider=False)
     run("linux-empty-ssh-env-not-unset", platform="Linux", helper=None, expected=1, provider=False,

@@ -125,7 +125,7 @@ Each package below belongs to one part or is shared by several; its line names t
   It refuses credential-bearing Git configuration, unexpected SSH entries, failed reads and any set Git, SSH, deploy-key or OIDC credential variable without printing their values.
   The AWS provider's native verify job instead ends in one fixed-purpose wrapper that owns preparation, verification and both complete credential checks in the same process environment.
   On disposable Darwin runners it removes only the stock system `osxkeychain` helper binding and disables and boots out only the current UID's `gui` SSH agent service.
-  Before unsetting the inherited socket variable, it requires the original endpoint to be absent, `ssh-add -l` with that binding to exit 2, and the service not to be loaded.
+  Before unsetting the inherited socket variable, it requires `ssh-add -l` with the original binding to exit 2 and the service not to be loaded; a stale filesystem socket name alone is not a live endpoint.
   Linux performs no OS preparation mutations.
   The final checks make no repairs and retain the verifier's failure when the credential checks pass.
   A native marker-provider fixture proves the prepared-runner path with actual HOME, Git and OS tools; it proves neither untouched-runner cleanliness nor provider schema correctness.

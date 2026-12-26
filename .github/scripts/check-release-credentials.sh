@@ -356,7 +356,9 @@ def provider_execution(step: Mapping, job: Mapping, workflow: Mapping) -> bool:
     elif shell != "bash":
         return False
     for scope in (workflow, job, step):
-        env = scope.get("env", {})
+        if "env" not in scope:
+            continue
+        env = scope["env"]
         if not isinstance(env, Mapping) or any(name not in PROVIDER_DATA_ENV for name in env):
             return False
     return True
