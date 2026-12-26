@@ -31,7 +31,7 @@ func taskTextHarness(t *testing.T, answer *taskTextAnswer) *harness {
 	h := newBareHarness(t)
 	h.deps.TaskText = answer.answer
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -133,20 +133,6 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 				h.t.Fatalf("the relaunching claim holds %+v, want t-pr-b's task taken back from its turn", p)
 			}
 		}, func(h *harness) { h.relaunched() }},
-		{"the controller's resume of the claim it suspended at its launch's ready", func(h *harness) {
-			h.launch()
-			h.must(removedTaskResume())
-		}, func(h *harness) {
-			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the controller suspended it", By: SuspendedByController}); !errors.Is(err, ErrSuspendHeld) {
-				h.t.Fatalf("the controller's suspension of the launching claim = %v, want it held for the agent's ready", err)
-			}
-			h.connect()
-			h.register()
-			h.ready()
-			h.wantState(StateSuspended)
-			h.must(RequestResume{Claim: testToken, By: SuspendedByController})
-			h.relaunched()
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
@@ -154,21 +140,21 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 				return d.Phase == phase.Implementing && d.Generation == 7 && (d.Entry == 0 || d.Entry >= 2), nil
 			}
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
 			tc.hold(h)
 			sent := len(h.prompts())
-			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "task t-pr-b of LEGION-209 was stopped by its owner", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-				t.Fatalf("the stop's suspension of the launching claim = %v, want it held for the agent's ready", err)
-			}
+			h.must(RequestEnd{Claim: testToken, Reason: "task t-pr-b of LEGION-209 was stopped by its owner"})
+			h.wantState(StateQueued)
 
 			start := replacingStart()
-			if err := h.m.StartedBy(h.ctx, start.Row, &start, nil); err != nil {
+			if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
 				t.Fatalf("the replacing start's record against the claim: %v", err)
 			}
 			refused := h.handle(start)
+			h.must(RequestSpawn{Claim: testToken})
 			tc.bringUpOf(h)
 
 			prompts := h.prompts()[sent:]
@@ -191,7 +177,7 @@ func TestAReplacingPlanTaskStartIsDurableBeforeAFastReady(t *testing.T) {
 	h.must(removedTaskResume())
 	start := replacingStart()
 
-	if err := h.m.StartedBy(h.ctx, start.Row, &start, nil); err != nil {
+	if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
 		t.Fatalf("record the replacing start: %v", err)
 	}
 	if stored := h.store.load(testToken); stored.Pending == nil || stored.Pending.ID != start.ID ||
@@ -254,7 +240,7 @@ func TestAReplacingPlanTaskStartWaitsForAnOutstandingPrompt(t *testing.T) {
 		t.Fatal("the held task has no outstanding prompt")
 	}
 	start := replacingStart()
-	if err := h.m.StartedBy(h.ctx, start.Row, &start, nil); err != nil {
+	if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
 		t.Fatalf("record the replacing start: %v", err)
 	}
 	if p := h.pending(); p.ID != held.ID || len(h.outstanding()) != 1 {
@@ -324,7 +310,7 @@ func TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender(t *testing.T) {
 				return "rendered from " + string(d.News), d.News, nil
 			}
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
