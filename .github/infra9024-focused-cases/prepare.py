@@ -32,7 +32,7 @@ def main():
     f.require(any(path.startswith('packages/envoy/internal/catchup/') and path.endswith('.go') for path in changed), 'source manifest has no catchup observation repair')
     dependencies = ['MODULE.bazel', 'MODULE.bazel.lock', 'go.work', 'go.work.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'patches']
     f.require(not git(args.repo, 'diff', '--name-only', f.BASELINE, args.source_sha, '--', *dependencies), 'dependency changes are outside this focused execution authorization')
-    names = f.required_cases(args.required_cases.read_text().splitlines())
+    names = f.required_cases(args.required_cases.read_text().splitlines(), f.thousand_cycle(dict(branch=args.branch)))
     control_rows = []
     if args.controls_inventory is not None:
         rows = f.load(args.controls_inventory)

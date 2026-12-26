@@ -2,7 +2,7 @@ name: INFRA-9024 filtered observation diagnostics
 
 on:
   push:
-    branches: [scratch/infra-9024-focused-observation-plan232]
+    branches: [scratch/infra-9024-thousand-cycle-plan250]
 
 permissions:
   contents: read

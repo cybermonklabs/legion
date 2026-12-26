@@ -1,6 +1,6 @@
 {
   "baseline_sha": "cabfb900dbff5584d2337073909d245d33dd319d",
-  "branch": "refs/heads/scratch/infra-9024-focused-observation-plan232",
+  "branch": "refs/heads/scratch/infra-9024-thousand-cycle-plan250",
   "changed_paths": [
     "packages/envoy/.changes/unreleased/native-go-library-Added-20261212-053808.yaml",
     "packages/envoy/internal/catchup/collect_live_test.go",
@@ -37,8 +37,8 @@
   },
   "orchestration_files": {
     ".github/infra9024-focused-cases/controls.py": "2f4f5e7c0e8dc7b7b8373f3b408acbca885c48f608621eb88ec28c42fb2803a7",
-    ".github/infra9024-focused-cases/focused.py": "9e02327f8e59643e42c2e60de0c71cd7891a3add144af8a7ac08377d55a936e4",
-    ".github/infra9024-focused-cases/prepare.py": "96036640431c546b30f8363f6eed4af495c1913149a87a233d6e8811db0d836d",
+    ".github/infra9024-focused-cases/focused.py": "1a3eec8614a961ae72ff3c5197c5eac85549570737fe5d464a4b0307063c3ed8",
+    ".github/infra9024-focused-cases/prepare.py": "690c93cbe07780aa49a2a6d1d4acff13160f095983cf411b8076a47cf6782449",
     ".github/infra9024-focused-cases/run.sh": "66503d2e0fea23cf4ad7abaca05b36d1c86b38fdb868bc49212c4d3b9e21d0b7",
     ".github/infra9024-focused-cases/source-controls/all-replicas-both-recorders.patch": "8e04fb8a5bb1d9d9ac158687d5d5d7f9507f354ef2ed4a2e59333f396c9b217f",
     ".github/infra9024-focused-cases/source-controls/all-replicas-first-only.patch": "3162ab61b74d865bd1efead4549594202e947c67b4df0cdf216bbb7e9ff2b38f",
@@ -54,205 +54,14 @@
     ".github/infra9024-focused-cases/source-controls/lost-ack-forbidden-overwritten-proxy.patch": "a2c5885c04bd4c125f7824deae3a20af343b0f605f278de4278baf054738d2c4",
     ".github/infra9024-selected-tail-proof/evidence.py": "5767928f6169ac904328168cc6747b57d53537d9682ae9ecef986e89b5832228",
     ".github/infra9024-selected-tail-proof/proof.py": "a2a2f9d71cbea663dd3003b1733eb3df3c2f2c1a688dd0e8ee763fa8f638b265",
-    ".github/workflows/infra9024-focused-cases.yaml": "f22ed23841d3f97dbbac69d9a56184f5c304f25b041fc8c38f65cf4af3aaa07c"
+    ".github/workflows/infra9024-focused-cases.yaml": "57f3d342ff3b18802b0632ce35e091192a4d031cc479d37451aedf455e35912d"
   },
   "required_cases": [
-    "TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync",
-    "TestAChallengeCarriesTheGenerationKeysStoredTimeAsGenerationSeen",
-    "TestAChangeAgainstAHeadWithNoRegistrationInForceStoresNothing",
-    "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
-    "TestAFencedStoreWhoseHeadReadMissesOnceReadsItAgainAndStores",
-    "TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown",
-    "TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt",
-    "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
-    "TestAFoundChangeOverAHeadWithNoRegistrationAnswersTheResolversClass",
-    "TestAHeadDeleteLandsOverWritesOfOtherKeysMadeAfterItsReads",
-    "TestAPartRequestWritesTheCreationRecordAndItsManifestTakesTheChallenge",
-    "TestASessionsOwnRetirementOverAnUnresolvedRegistrationIsRefusedUnknown",
-    "TestAStep2NeitherConfirmsNorLandsOnAnEarlierEpochsRecord",
-    "TestATailCheckAnswersUnknownAndCollectsNothingAfterEachRetirementOf25g",
-    "TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnknown",
-    "TestATailCheckOverAnUnconfirmedUnknownHeadWritesNoConfirmation",
-    "TestAnAcknowledgementWhoseAtIsAfterStep2sReadReplacesNothing",
-    "TestAnEvidenceStatusBelowItsLandingAnchorIsUnavailable",
-    "TestAnEvidenceStatusUnderAnotherIdentityOrSourceEpochIsUnavailable",
-    "TestAnExpectedChangeOverAnUnknownOrRetiredContextAnswersItsChallenge",
-    "TestCollectionAFollowPreparedBeforeItsRecordRetriesOnTheNewHead",
-    "TestCollectionARegistrationPreparedBeforeItsCreationMarkerExpiredRetriesInParts",
-    "TestCollectionARegistrationPreparedBeforeItsCreationMarkerExpiredRetriesOnTheNewHead",
-    "TestCollectionARegistrationPreparedBeforeItsCreationMarkerExpiredRetriesUnderASecondCollector",
-    "TestCollectionARegistrationPreparedBeforeItsRecordRetriesOnTheNewHead",
-    "TestEveryReaderAnswersTheResolutionCase12FourthWay",
-    "TestEveryReaderAnswersTheResolutionCase24a",
-    "TestEveryReaderAnswersTheResolutionCase24b",
-    "TestEveryReaderAnswersTheResolutionCase24cFirstRun",
-    "TestEveryReaderAnswersTheResolutionCase24cSecondRun",
-    "TestEveryReaderAnswersTheResolutionCase24d",
-    "TestEveryReaderAnswersTheResolutionCase24dSecondRun",
-    "TestEveryReaderAnswersTheResolutionCase24dWitnessAfterExpiry",
-    "TestEveryReaderAnswersTheResolutionCase24e1",
-    "TestEveryReaderAnswersTheResolutionCase24e2Rt33",
-    "TestEveryReaderAnswersTheResolutionCase24e2Rt36",
-    "TestEveryReaderAnswersTheResolutionCase24hBeforeTheRelandedRecord",
-    "TestEveryReaderAnswersTheResolutionCase24hBeforeTheRelandedRecordUnconfirmed",
-    "TestEveryReaderAnswersTheResolutionCase24hCorruptRecord",
-    "TestEveryReaderAnswersTheResolutionCase24hFailedHistoryRead",
-    "TestEveryReaderAnswersTheResolutionCase24hMissingIdentity",
-    "TestEveryReaderAnswersTheResolutionCase24hPartialHeadSubjectRead",
-    "TestEveryReaderAnswersTheResolutionCase24hRestoreAcrossTheReads",
-    "TestEveryReaderAnswersTheResolutionCase24hUnknownArchiveOfAnEarlierIdentity",
-    "TestEveryReaderAnswersTheResolutionCase24hUnknownExcludedConfirmation",
-    "TestEveryReaderAnswersTheResolutionCase24hUnknownExpiredAbove33",
-    "TestEveryReaderAnswersTheResolutionCase24hUnknownUnreachedConfirmation",
-    "TestEveryReaderAnswersTheResolutionCase24hWitnessAndBirthPairDiffer",
-    "TestEveryReaderAnswersTheResolutionCase24hWitnessOfAnotherIdentity",
-    "TestEveryReaderAnswersTheResolutionCase25iLostHeadWithAFailedHistoryRead",
-    "TestEveryReaderAnswersTheResolutionCase28FirstSequenceAboveBPlus1",
-    "TestEveryReaderAnswersTheResolutionCase28FourthWay",
-    "TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost",
-    "TestNoReaderConfirmsOrWritesAWitnessOnARetiredOrLostHead",
-    "TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCase24h",
-    "TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCase25h",
-    "TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e",
-    "TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25fTo25n",
-    "TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow"
+    "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations"
   ],
-  "required_cases_sha256": "71c78924e6f50a2a9540fa62f49a17fdcd5d697aeeb884b91006fe43187f11ee",
+  "required_cases_sha256": "b01653156dac9610c9705c73f3f90bb56891f56cb859bb2dc39d836282825c92",
   "schema": 1,
-  "source_controls": [
-    {
-      "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
-      "diagnostic": "recorder control planted an overwritten forbidden publication; the part request published on $KV.envoy_context_records.fixture_forbidden",
-      "expected": "FAIL",
-      "name": "lost-ack-forbidden-overwritten-proxy",
-      "patch": "source-controls/lost-ack-forbidden-overwritten-proxy.patch",
-      "patch_sha256": "a2c5885c04bd4c125f7824deae3a20af343b0f605f278de4278baf054738d2c4",
-      "source_paths": [
-        "packages/envoy/internal/catchup/collect_live_test.go"
-      ],
-      "status": "NOT RUN"
-    },
-    {
-      "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
-      "diagnostic": "recorder control planted one refused duplicate text publication; the part request published the text 2 times and its follower index key 1 times",
-      "expected": "FAIL",
-      "name": "lost-ack-duplicate-text-proxy",
-      "patch": "source-controls/lost-ack-duplicate-text-proxy.patch",
-      "patch_sha256": "b75950a5a977da5fff088852e42b1bc3a96eaebf3c74f2b38a9dc2e07bca6c77",
-      "source_paths": [
-        "packages/envoy/internal/catchup/collect_live_test.go"
-      ],
-      "status": "NOT RUN"
-    },
-    {
-      "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
-      "diagnostic": "recorder control planted one refused duplicate index publication; the part request published the text 1 times and its follower index key 2 times",
-      "expected": "FAIL",
-      "name": "lost-ack-duplicate-index-proxy",
-      "patch": "source-controls/lost-ack-duplicate-index-proxy.patch",
-      "patch_sha256": "0f2793224c3b1d4be52056a6c553a5c6330e7494b4c8ec9a9b1df1ec36d336a9",
-      "source_paths": [
-        "packages/envoy/internal/catchup/collect_live_test.go"
-      ],
-      "status": "NOT RUN"
-    },
-    {
-      "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
-      "diagnostic": "recorder control planted an overwritten forbidden publication; the part request published on $KV.envoy_context_records.fixture_forbidden",
-      "expected": "FAIL",
-      "name": "lost-ack-forbidden-overwritten-pinned",
-      "patch": "source-controls/lost-ack-forbidden-overwritten-pinned.patch",
-      "patch_sha256": "82248e7c8a7a95020578075447153a3eb385288255c3937042f8a2fec1ad1e80",
-      "source_paths": [
-        "packages/envoy/internal/catchup/collect_live_test.go"
-      ],
-      "status": "NOT RUN"
-    },
-    {
-      "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
-      "diagnostic": "recorder control planted one refused duplicate text publication; the part request published the text 2 times and its follower index key 1 times",
-      "expected": "FAIL",
-      "name": "lost-ack-duplicate-text-pinned",
-      "patch": "source-controls/lost-ack-duplicate-text-pinned.patch",
-      "patch_sha256": "e31fc244ca6c3a3899d962c4ce78ac07dc175a30d65d65ad932dc23c78eb2181",
-      "source_paths": [
-        "packages/envoy/internal/catchup/collect_live_test.go"
-      ],
-      "status": "NOT RUN"
-    },
-    {
-      "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
-      "diagnostic": "recorder control planted one refused duplicate index publication; the part request published the text 1 times and its follower index key 2 times",
-      "expected": "FAIL",
-      "name": "lost-ack-duplicate-index-pinned",
-      "patch": "source-controls/lost-ack-duplicate-index-pinned.patch",
-      "patch_sha256": "ce6321d129c6dba52083211994aa38f7a3fd2d6a8cb966bda8ed9dc9d0f21a98",
-      "source_paths": [
-        "packages/envoy/internal/catchup/collect_live_test.go"
-      ],
-      "status": "NOT RUN"
-    },
-    {
-      "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
-      "diagnostic": "exactly 6 after the snapshot, exactly 0 on the untouched subject, repeat observations unchanged",
-      "expected": "PASS",
-      "name": "all-replicas-both-recorders",
-      "patch": "source-controls/all-replicas-both-recorders.patch",
-      "patch_sha256": "8e04fb8a5bb1d9d9ac158687d5d5d7f9507f354ef2ed4a2e59333f396c9b217f",
-      "source_paths": [
-        "packages/envoy/internal/catchup/contexts_live_test.go"
-      ],
-      "status": "NOT RUN"
-    },
-    {
-      "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
-      "diagnostic": "the all-replica recorder control counted a value other than 6; an earlier unchanged exact fence assertion may also fail",
-      "expected": "FAIL",
-      "name": "all-replicas-first-only",
-      "patch": "source-controls/all-replicas-first-only.patch",
-      "patch_sha256": "3162ab61b74d865bd1efead4549594202e947c67b4df0cdf216bbb7e9ff2b38f",
-      "source_paths": [
-        "packages/envoy/internal/catchup/contexts_live_test.go"
-      ],
-      "status": "NOT RUN"
-    },
-    {
-      "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
-      "diagnostic": "the all-replica recorder control counted a value other than 6; an earlier unchanged exact fence assertion may also fail",
-      "expected": "FAIL",
-      "name": "all-replicas-original-members-only",
-      "patch": "source-controls/all-replicas-original-members-only.patch",
-      "patch_sha256": "0e2c4e5957b29d34cafe1f24ec064e99c05584ee3f8c91b8e52fa7c9d24cb368",
-      "source_paths": [
-        "packages/envoy/internal/catchup/contexts_live_test.go"
-      ],
-      "status": "NOT RUN"
-    },
-    {
-      "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
-      "diagnostic": "the all-replica recorder control counted a value other than 6; an earlier unchanged exact fence assertion may also fail",
-      "expected": "FAIL",
-      "name": "all-replicas-reconnecting-only",
-      "patch": "source-controls/all-replicas-reconnecting-only.patch",
-      "patch_sha256": "deb5c2ddc12b2d6dfda149cc3846c6b36a286c439154d1d2f8f2b4ed5f5b10fb",
-      "source_paths": [
-        "packages/envoy/internal/catchup/contexts_live_test.go"
-      ],
-      "status": "NOT RUN"
-    },
-    {
-      "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
-      "diagnostic": "the all-replica recorder control counted a value other than 6; an earlier unchanged exact fence assertion may also fail",
-      "expected": "FAIL",
-      "name": "all-replicas-pinned-only",
-      "patch": "source-controls/all-replicas-pinned-only.patch",
-      "patch_sha256": "c5df9b29caf2c75629d36e1212313499dcfdbcd4ba992a5f7911014aa768d726",
-      "source_paths": [
-        "packages/envoy/internal/catchup/contexts_live_test.go"
-      ],
-      "status": "NOT RUN"
-    }
-  ],
+  "source_controls": [],
   "source_inputs": {
     ".bazelrc": "2ec9ff11259d6e0357e9f28933f0cab16f540d5ad3310cea6e1c88e9ce19f5cc",
     ".bazelversion": "f289547e955e7456d817b8d973282d0d213940deb8b2d847764e9724c9afbc37",

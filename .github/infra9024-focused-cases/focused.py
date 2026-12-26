@@ -16,6 +16,7 @@ HOME = Path(__file__).resolve().parent
 SHARED = HOME.parent / 'infra9024-selected-tail-proof'
 BASE = '//packages/envoy/internal/catchup:catchup_natslive_sharded_test'
 FORBIDDEN = 'TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations'
+THOUSAND_CYCLE = dict(branch='refs/heads/scratch/infra-9024-thousand-cycle-plan250', source_sha='cb5e0861b795506a31e378b391198d509aedfef8')
 BASELINE = 'cabfb900dbff5584d2337073909d245d33dd319d'
 REPOSITORY_URL = 'https://github.com/cybermonklabs/legion'
 WORKFLOW = '.github/workflows/infra9024-focused-cases.yaml'
@@ -48,13 +49,22 @@ def read_rows(path):
     return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
 
 
+def thousand_cycle(held):
+    return held.get('branch') == THOUSAND_CYCLE['branch']
 
 
-def required_cases(names):
+def required_cases(names, diagnostic=False):
     require(names and len(names) == len(set(names)), 'required cases are empty or repeated')
     require(all(re.fullmatch(r'Test[A-Za-z0-9_]+', name) for name in names), 'required cases must be exact top-level Test names')
-    require(FORBIDDEN not in names, 'unresolved thousand-cycle case must not execute')
+    if diagnostic:
+        require(names == [FORBIDDEN], 'the thousand-cycle diagnostic runs only its one case')
+    else:
+        require(FORBIDDEN not in names, 'unresolved thousand-cycle case must not execute')
     return names
+
+
+def bound_cases(held):
+    return required_cases(held['required_cases'], thousand_cycle(held))
 
 
 def import_file(name, path):
@@ -101,7 +111,7 @@ def invocation(proof, identifier, name=None):
     if name is None:
         require(identifier == 'inventory', 'unknown nonbehavior invocation')
         return argv + [proof.INVENTORY]
-    required_cases([name])
+    required_cases([name], thousand_cycle(proof.binding()))
     return argv + [proof.state()['labels'][name], f'--test_arg=-test.run=^{name}$', '--test_arg=-test.count=1']
 
 
@@ -116,7 +126,7 @@ def collect(proof, identifier):
 
 
 def case_name(proof, identifier):
-    names = required_cases(proof.binding()['required_cases'])
+    names = bound_cases(proof.binding())
     require(re.fullmatch(r'case-[0-9]{3,}', identifier) is not None, 'unknown case command identifier')
     index = int(identifier.split('-')[1])
     require(index < len(names) and identifier == f'case-{index:03d}', 'unknown case ordinal')
@@ -239,7 +249,7 @@ def inventory(proof, evidence):
             and all(names == held['source_names'][index - 1::held['shards']] for index, names in deal.items()),
             'compiled inventory and current source declaration deal differ')
     labels = {name: held['public'][str(index)] for index, names in deal.items() for name in names}
-    names = required_cases(proof.binding()['required_cases'])
+    names = bound_cases(proof.binding())
     require(set(names) <= set(labels) and set(names) <= set(held['tagged_names']), 'a required case is missing or not natslive')
     held.update(labels=labels, deal={held['public'][str(index)]: names for index, names in deal.items()})
     save(proof.OUT / 'state.json', held)
@@ -249,9 +259,10 @@ def inventory(proof, evidence):
 
 def bind(proof):
     held = load(HOME / 'binding.json')
-    names = required_cases((HOME / 'required-cases.txt').read_text().splitlines())
+    names = required_cases((HOME / 'required-cases.txt').read_text().splitlines(), thousand_cycle(held))
     require(held['schema'] == 1 and held['required_cases'] == names and sha(HOME / 'required-cases.txt') == held['required_cases_sha256'], 'bound required-case file differs')
     require(re.fullmatch('[a-f0-9]{40}', held['source_sha']) and held['source_sha'] != BASELINE, 'changed source SHA is required')
+    require(not thousand_cycle(held) or held['source_sha'] == THOUSAND_CYCLE['source_sha'], 'the thousand-cycle diagnostic is bound to another source')
     event, orchestration = load(os.environ['GITHUB_EVENT_PATH']), os.environ['GITHUB_SHA']
     require(os.environ['GITHUB_EVENT_NAME'] == 'push' and os.environ['GITHUB_REF'] == held['branch']
             and event['ref'] == held['branch'] and event['after'] == orchestration, 'only the bound scratch push may execute')
@@ -324,7 +335,7 @@ def finish(proof, evidence):
     before = Path(os.environ['RUNNER_TEMP']) / 'oom-kills-before'
     if before.is_file():
         proof.command(['bash', '.github/scripts/ci-oom-kills.sh', str(before)], 'oom-kills', check=False)
-    names = required_cases(proof.binding()['required_cases'])
+    names = bound_cases(proof.binding())
     for index, name in enumerate(names):
         result['outcomes'][name] = judge(proof, evidence, f'case-{index:03d}', name)
     selected = proof.binding().get('control')
