@@ -10,7 +10,11 @@ test("the browser decodes and plays a synthetic waveform @webkit", async ({
   browserName,
   page,
 }) => {
-  if (browserName === "webkit") {
+  const marker = process.env.DISPATCH_E2E_BAZEL_BROWSER;
+  if (browserName === "webkit" && process.env.TEST_SRCDIR !== undefined && marker !== "1") {
+    throw new Error("the Bazel WebKit inventory marker is missing");
+  }
+  if (browserName === "webkit" && marker === "1") {
     const root = process.env.PLAYWRIGHT_BROWSERS_PATH;
     if (root === undefined || root === "") throw new Error("the WebKit runfiles root is missing");
     const plugins = await readdir(join(root, "runtime/usr/lib/x86_64-linux-gnu/gstreamer-1.0"));
