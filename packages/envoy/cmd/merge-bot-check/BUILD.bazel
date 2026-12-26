@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "merge-bot-check_lib",
@@ -60,6 +60,8 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+_CI_WORKFLOW_CASES = ["TestRequiredSetAcceptsTheRepositorysCIWorkflow"]
+
 go_test(
     name = "merge-bot-check_test",
     size = "small",
@@ -96,11 +98,25 @@ go_test(
         "verdict_time_test.go",
         "writer_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    args = [
+        "-test.skip",
+        anchored(_CI_WORKFLOW_CASES),
+    ],  # keep
+    data = glob([
+        "testdata/github-stack/*.json",
+        "testdata/private-names/*.json",
+        "testdata/required-set/*.json",
+        "testdata/staging/*.json",
+        "testdata/verdict-time/*.json",
+        "testdata/writer/*.json",
+    ]) + [
         "job-minutes.sh",
-        "//:.github/workflows/ci.yaml",
-    ],
+        "testdata/goal/week.json",
+        "testdata/whole-tree/gazelle.log.gz",
+        "testdata/whole-tree/textcheck.log.gz",
+    ],  # keep
     embed = [":merge-bot-check_lib"],
+    package_test_files = False,  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/clock",
@@ -111,6 +127,21 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/testexec",
     ],
+)
+
+# keep
+go_test_part(
+    name = "merge-bot-check_ci_workflow_test",
+    of = "merge-bot-check_test",
+    args = [
+        "-test.run",
+        anchored(_CI_WORKFLOW_CASES),
+    ],
+    data = [
+        "testdata/required-set/cutover-base.json",
+        "//:.github/workflows/ci.yaml",
+    ],
+    package_test_files = False,
 )
 
 # keep
