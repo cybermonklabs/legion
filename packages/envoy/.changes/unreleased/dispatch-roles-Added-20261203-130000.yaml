@@ -4,10 +4,10 @@ body: |-
   and `worker`, or `all`, the default, which runs all three. `api`
   serves every HTTP route but the document socket, and the live socket; `rooms` serves the
   document socket (`/ws/doc/{room}`) and its schema admission; `worker` runs fleet background
-  loops. The keyword fill (`search-text-versions-fill`) stays on `api` until it moves to `worker`,
-  and the BM25 counts fill runs on `api` too, on a lease caller of its own under the search items
-  fill's lease name once that fill's record reads done, logging each read that finds it not done,
-  since both pause on the answers reads their process serves.
+  loops. The keyword fill (`search-text-versions-fill`) runs on `worker` with its work and renewal
+  callers. The BM25 counts fill runs after the search items fill, on the same reservation and
+  `search-items-fill` lease. Both fills pause between batches on the database's count of other
+  client backends in a transaction, not on their process's answers reads.
   Every role runs room sync and serves `/healthz`, `/livez` and `/metrics`. A process reserves only
   the lease callers and opens only the pools of its roles. An unknown role stops the boot
   and names the word it refused. Each pool size is a
@@ -24,12 +24,13 @@ body: |-
   the outbox and its relay of delivery intents, with or without NATS, on the relay's pool of 4
   connections, which a process opens only where its roles include `worker`; the GitHub
   GraphQL lanes open where their reads run, the bulk lane on `worker` and the targeted lane on
-  `api` and `worker`; the health retirement allowance counts in every process. With
-  the delivery resume's lease and the BM25 counts fill's caller counted, `store.LeasePoolSize` is
-  48, two more than before, and a process running `all` at the default pool sizes opens up to 140
-  connections to Postgres (`store.ConnectionsPerProcess`), two more; envoy-infra's
-  `dispatchConnectionsPerPod` is 140 to match. A CI test lane needs 1,151
-  connections, under CI's ceiling of 1,255, and the worker image's test Postgres allows 1,143. Each pass of the maintenance sweep and of the delivery resume
+  `api` and `worker`; the health retirement allowance counts in every process.
+  `store.LeasePoolSize` is 51, all reserved by `worker`; `api` and `rooms` have no lease callers.
+  A process running `all` at the default pool sizes opens up to 143 connections to Postgres
+  (`store.ConnectionsPerProcess`); envoy-infra's `dispatchConnectionsPerPod` is 143 to match.
+  A full-size CI test lane needs 1,175 connections, under CI's ceiling of 1,255. The worker image's
+  test Postgres allows 1,167, with the test harness sharing that smaller budget across its processes.
+  Each pass of the maintenance sweep and of the delivery resume
   starts no statement, round or send after one interval, and each delete of the four sweeps
   removes at most 1,000 rows. Once another process has taken the lease of the merge window
   reconcile or of the check states settler from a process that lost it, the old holder writes

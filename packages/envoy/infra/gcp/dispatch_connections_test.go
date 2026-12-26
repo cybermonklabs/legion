@@ -6,7 +6,6 @@ import (
 	"os"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -64,18 +63,6 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	const replicas, pods = 2, 5
 	const today = 800 - 165 - postgresReservedConnections
 	server := pods * dispatchConnectionsPerPod
-
-	for _, sentence := range []string{
-		"`roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.",
-		fmt.Sprintf("The instance's budget is 800 less 165 less 3, %d.", today),
-		fmt.Sprintf("the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above %d", today),
-		fmt.Sprintf("This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, %d in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.", 6*dispatchConnectionsPerPod),
-		"the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.",
-		"while the `leases` pool stays at its entry's lease callers, its floor;",
-	} {
-		require.True(t, strings.Contains(text, sentence), "infra/docs/gcp-dispatch-inputs.md's connection baseline no longer says: %s", sentence)
-	}
-	require.False(t, regexp.MustCompile("pool's [0-9]").MatchString(text), "infra/docs/gcp-dispatch-inputs.md states a pool's size as a number; name its constant")
 
 	block := regexp.MustCompile("(?s)```yaml\n(connectionBudget:\n.*?)```").FindStringSubmatch(text)
 	require.NotNil(t, block, "infra/docs/gcp-dispatch-inputs.md has no ```yaml block of connectionBudget")

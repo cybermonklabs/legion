@@ -1358,7 +1358,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	c.signal(t, syscall.SIGSTOP)
 	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
 	waitFrozen(t, c, 5*time.Second)
-	rig.cancelStagedWaiters(seed)
+	rig.cancelStagedWaiters(seed, takeoverWorkerC)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
 	}
@@ -1800,7 +1800,7 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	return tx
 }
 
-func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
+func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx, tag string) {
 	r.t.Helper()
 	ctx := testwait.Context(r.t)
 	var blocker int32
@@ -1808,7 +1808,7 @@ func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
 		r.t.Fatalf("read the staged transaction's backend PID: %v", err)
 	}
 	var quietSince time.Time
-	testwait.Until(r.t, "no statement of C that the staged transaction blocks or that still runs",
+	testwait.Until(r.t, "no statement of "+tag+" that the staged transaction blocks or that still runs",
 		func() ([]string, bool) {
 			var pending []string
 			if err := r.database.Pool.QueryRow(ctx, `
@@ -1823,8 +1823,8 @@ func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
 				                              else 'still running' end, query))
 				from activity
 				where $2 = any(blockers) or (state = 'active' and cardinality(blockers) = 0)
-			`, takeoverWorkerC, blocker).Scan(&pending); err != nil {
-				r.t.Fatalf("read C's statements before committing the staged work: %v", err)
+			`, tag, blocker).Scan(&pending); err != nil {
+				r.t.Fatalf("read %s's statements before releasing the staged work: %v", tag, err)
 			}
 			if len(pending) > 0 {
 				quietSince = time.Time{}
@@ -4520,7 +4520,7 @@ func requireNoRoleFill(t *testing.T, database *store.Store, p *dispatchProcess, 
 		t.Fatalf("%s reserved fill callers: %v", tag, fields)
 	}
 	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
-	if slices.Contains(started, "keyword fill") || slices.Contains(started, "BM25 counts fill") {
+	if slices.Contains(started, "keyword fill") || slices.Contains(started, "search items fill") {
 		t.Fatalf("%s started a fill: %v", tag, started)
 	}
 	var connections int
@@ -4536,38 +4536,59 @@ func requireNoRoleFill(t *testing.T, database *store.Store, p *dispatchProcess, 
 //nolint:paralleltest // the no-worker observation and subprocesses use the case's wall-clock bound.
 func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
-	database := storetest.Open(t)
-	ids := seedWorkerFills(t, database)
 	options := dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{
 		"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "", "DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8",
 	}}
-	for _, word := range []string{"api,rooms", "rooms"} {
-		tag := "fill-before-" + word
-		p := startTaggedRole(t, database, tag, word, options)
-		p.waitHealthy(t)
-		requireNoRoleFill(t, database, p, tag)
-		testwait.Span(t, 2*time.Second, "The subprocess has no completion barrier for an incorrectly started fill. Its first pass runs at startup; observing more than the one-second pause sampler permits that pass to write.")
-		if progress := readWorkerFillProgress(t, database); progress != (workerFillProgress{}) {
-			t.Fatalf("%s wrote fill progress without worker: %+v", word, progress)
+	t.Run("worker alone", func(t *testing.T) {
+		database := storetest.Open(t)
+		ids := seedWorkerFills(t, database)
+		worker := startTaggedRole(t, database, "fill-worker-alone", "worker", options)
+		worker.waitHealthy(t)
+		fields := roleLogFields(t, worker, roleBootLog)
+		if fields["roles"] != "worker" || fields["lease_callers"] != strconv.Itoa(store.LeaseCallersFor(workerRole)) {
+			t.Errorf("worker's boot inventory is %v; want worker with %d lease callers", fields, store.LeaseCallersFor(workerRole))
 		}
-		stopRepairBoot(t, p)
-	}
-	worker := startTaggedRole(t, database, "fill-worker-alone", "worker", options)
-	worker.waitHealthy(t)
-	fields := roleLogFields(t, worker, roleBootLog)
-	if fields["lease_callers"] != strconv.Itoa(store.LeaseCallersFor(workerRole)) ||
-		!slices.Contains(leaseCallersOf(workerRole), "search text versions fill") ||
-		!slices.Contains(leaseCallersOf(workerRole), "search text versions fill hold renewal") ||
-		slices.Contains(leaseCallersOf(workerRole), "BM25 counts fill") {
-		t.Fatalf("worker's caller inventory is %v; boot: %v", leaseCallersOf(workerRole), fields)
-	}
-	requireWorkerFillsDone(t, database, ids[len(ids)-1])
-	textversionstest.AwaitRowsUntil(t, database, ids, nil)
+		started := strings.Split(roleLogFields(t, worker, roleJobsLog)["jobs"], ", ")
+		if !slices.Contains(started, "keyword fill") || !slices.Contains(started, "search items fill") ||
+			slices.Contains(started, "BM25 counts fill") {
+			t.Errorf("worker started %v; want keyword fill and search items fill, with no separate BM25 counts fill", started)
+		}
+		var progress workerFillProgress
+		if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
+			progress = readWorkerFillProgress(t, database)
+			return progress.keyword >= ids[len(ids)-1] && progress.id != "" && progress.done && progress.counted
+		}) {
+			if progress.keyword < ids[len(ids)-1] {
+				t.Errorf("worker alone left the keyword cursor at %d, want at least %d", progress.keyword, ids[len(ids)-1])
+			}
+			if progress.id == "" || !progress.done || !progress.counted {
+				t.Errorf("worker alone left BM25 progress at (%q, %q), done=%t, counted=%t; want the owed counts and a completed fill",
+					progress.kind, progress.id, progress.done, progress.counted)
+			}
+			return
+		}
+		textversionstest.AwaitRowsUntil(t, database, ids, nil)
+		for _, word := range []string{"api,rooms", "rooms"} {
+			tag := "fill-beside-" + word
+			p := startTaggedRole(t, database, tag, word, options)
+			p.waitHealthy(t)
+			requireNoRoleFill(t, database, p, tag)
+		}
+	})
 	for _, word := range []string{"api,rooms", "rooms"} {
-		tag := "fill-beside-" + word
-		p := startTaggedRole(t, database, tag, word, options)
-		p.waitHealthy(t)
-		requireNoRoleFill(t, database, p, tag)
+		t.Run(word+" without worker", func(t *testing.T) {
+			database := storetest.Open(t)
+			seedWorkerFills(t, database)
+			tag := "fill-before-" + word
+			p := startTaggedRole(t, database, tag, word, options)
+			p.waitHealthy(t)
+			requireNoRoleFill(t, database, p, tag)
+			testwait.Span(t, 2*time.Second, "The subprocess has no completion barrier for an incorrectly started fill. Its first pass runs at startup; observing more than the one-second pause sampler permits that pass to write.")
+			if progress := readWorkerFillProgress(t, database); progress != (workerFillProgress{}) {
+				t.Fatalf("%s wrote fill progress without worker: %+v", word, progress)
+			}
+			stopRepairBoot(t, p)
+		})
 	}
 }
 
@@ -4708,6 +4729,7 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 	if err := testwait.Receive(t, "the held answers read to answer", answer); err != nil {
 		t.Fatal(err)
 	}
+	p.awaitLog(t, `msg="dispatch: request"`, "/api/v1/agents/fill-slow-answers/answers")
 	for _, line := range p.logLines(`msg="dispatch: request"`, "/api/v1/agents/fill-slow-answers/answers") {
 		for _, field := range strings.Fields(line) {
 			if value, ok := strings.CutPrefix(field, "elapsed_ms="); ok {
@@ -4721,115 +4743,136 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 	t.Fatalf("no answers access line exceeded %s:\n%s", sessionanswers.SlowRead, p.Output.String())
 }
 
+// TestAWorkerTakesEachFillOfAKilledWorker accepts DISPATCH_FILL_SUCCESSOR_BINARY
+// so its negative control can supply a successor that skips BM25.
+//
 //nolint:paralleltest // the SIGKILL takeover is held to keywordFillTakeOverWithin.
 func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
-	for _, name := range []string{"keyword", "BM25 counts"} {
-		t.Run(name, func(t *testing.T) {
-			database := storetest.Open(t)
-			options := keywordFillFailoverOptions()
-			options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
-			options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
-			successor := options
-			successor.Binary = os.Getenv("DISPATCH_FILL_SUCCESSOR_BINARY")
-			if name == "keyword" {
-				textversionstest.SeedIssue(t, database)
-				ids := writeKeywordFillComments(t, database, 4000)
-				writes := recordKeywordFillWrites(t, database)
-				step := keywordFillStepper(t, database)
-				c := startTaggedRole(t, database, "fill-take-c", "worker", options)
-				c.waitHealthy(t)
-				first := keywordFillHolder(t, c, keywordFillTakeOverWithin)
-				left := step.through(t, ids[0])
-				if left >= ids[len(ids)-1] {
-					t.Fatal("C has no keyword work left at SIGKILL")
-				}
-				d := startTaggedRole(t, database, "fill-take-d", "worker", successor)
-				d.waitHealthy(t)
-				killed := c.signal(t, syscall.SIGKILL)
-				c.WaitExit(t, "SIGKILL")
-				second := keywordFillHolder(t, d, keywordFillTakeOverWithin-time.Since(killed))
-				step.release(t)
-				textversionstest.AwaitRowsUntil(t, database, ids, nil)
-				requireKeywordFillWritersInTurn(t, writes(), first, second)
-				if cursor := textversionstest.Cursor(t, database); cursor <= left {
-					t.Fatalf("D left the keyword cursor at %d, not beyond C's %d", cursor, left)
-				}
-				stopRepairBoot(t, d)
-				return
-			}
-			seedWorkerFills(t, database)
-			if _, err := database.Pool.Exec(t.Context(), `
+	options := keywordFillFailoverOptions()
+	options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
+	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
+	successor := options
+	successor.Binary = os.Getenv("DISPATCH_FILL_SUCCESSOR_BINARY")
+	t.Run("keyword", func(t *testing.T) {
+		database := storetest.Open(t)
+		textversionstest.SeedIssue(t, database)
+		ids := writeKeywordFillComments(t, database, 4000)
+		writes := recordKeywordFillWrites(t, database)
+		step := keywordFillStepper(t, database)
+		c := startTaggedRole(t, database, "fill-take-c", "worker", options)
+		c.waitHealthy(t)
+		first := keywordFillHolder(t, c, keywordFillTakeOverWithin)
+		left := step.through(t, ids[0])
+		if left >= ids[len(ids)-1] {
+			t.Fatal("C has no keyword work left at SIGKILL")
+		}
+		d := startTaggedRole(t, database, "fill-take-d", "worker", successor)
+		d.waitHealthy(t)
+		killed := c.signal(t, syscall.SIGKILL)
+		c.WaitExit(t, "SIGKILL")
+		kept := keywordRowsThrough(t, database, left)
+		second := keywordFillHolder(t, d, keywordFillTakeOverWithin-time.Since(killed))
+		step.release(t)
+		textversionstest.AwaitRowsUntil(t, database, ids, nil)
+		requireKeywordFillContinuedFrom(t, database, writes(), first, second, left, kept)
+		if cursor := textversionstest.Cursor(t, database); cursor <= left {
+			t.Fatalf("D left the keyword cursor at %d, not beyond C's %d", cursor, left)
+		}
+		stopRepairBoot(t, d)
+	})
+	t.Run("BM25 counts", func(t *testing.T) {
+		database := storetest.Open(t)
+		seedWorkerFills(t, database)
+		if _, err := database.Pool.Exec(t.Context(), `
 				delete from search_items where kind = 'comment' and id = $1`, bm25OwedItem); err != nil {
-				t.Fatal(err)
-			}
-			for _, id := range []string{"bm25-take-01", "bm25-take-02"} {
-				if _, err := database.Pool.Exec(t.Context(), `insert into search_items
+			t.Fatal(err)
+		}
+		for _, id := range []string{"bm25-take-01", "bm25-take-02"} {
+			if _, err := database.Pool.Exec(t.Context(), `insert into search_items
 					(kind, id, written_at, node_kind, node_id, text, search)
 					values ('comment', $1, now(), 'comment', $1, repeat('orchard ', 600), ''::tsvector)`, id); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err := database.Pool.Exec(t.Context(), `delete from search_items_bm25_terms where kind = 'comment' and id like 'bm25-take-%'`); err != nil {
 				t.Fatal(err)
 			}
-			gate, err := database.Pool.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = gate.Rollback(context.Background()) }()
-			var blocker int32
-			if err := gate.QueryRow(t.Context(), `select pg_backend_pid() from search_items where kind = 'comment' and id = 'bm25-take-02' for update`).Scan(&blocker); err != nil {
-				t.Fatal(err)
-			}
-			c := startTaggedRole(t, database, "fill-take-c", "worker", options)
-			c.waitHealthy(t)
-			testwait.Until(t, "C's committed BM25 batch and its next batch blocked on the second item", func() (string, bool) {
-				var id string
-				var done, counted, waiting bool
-				if err := database.Pool.QueryRow(t.Context(), `select f.id, f.done,
+		}
+		if _, err := database.Pool.Exec(t.Context(), `
+			delete from search_items_bm25_terms where kind = 'comment' and id like 'bm25-take-%';
+			update search_items_bm25_terms_fill set force = true`); err != nil {
+			t.Fatal(err)
+		}
+		gate, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = gate.Rollback(context.Background()) }()
+		var blocker int32
+		if err := gate.QueryRow(t.Context(), `select pg_backend_pid() from search_items where kind = 'comment' and id = 'bm25-take-02' for update`).Scan(&blocker); err != nil {
+			t.Fatal(err)
+		}
+		c := startTaggedRole(t, database, "fill-take-c", "worker", options)
+		c.waitHealthy(t)
+		testwait.Until(t, "C's committed BM25 batch and its next batch blocked on the second item", func() (string, bool) {
+			var id string
+			var done, counted, waiting bool
+			if err := database.Pool.QueryRow(t.Context(), `select f.id, f.done,
 					exists (select from search_items_bm25_terms where kind = 'comment' and id = 'bm25-take-01'),
 					exists (select from pg_stat_activity where datname = current_database()
 						and application_name = 'fill-take-c' and $1 = any(pg_blocking_pids(pid)))
 					from search_items_bm25_terms_fill f`, blocker).Scan(&id, &done, &counted, &waiting); err != nil {
-					t.Fatal(err)
-				}
-				return fmt.Sprintf("id=%s done=%t counted=%t waiting=%t", id, done, counted, waiting),
-					id == "bm25-take-01" && !done && counted && waiting
-			})
-			if done, err := database.SearchItemsFillDone(t.Context()); err != nil || !done {
-				t.Fatalf("search-items must be done before the BM25 takeover: %t, %v", done, err)
-			}
-			lease := workerTakeover{name: "search-items-fill"}
-			rig := workerTakeoverRig{t: t, database: database}
-			if !rig.fillHeld(lease, "fill-take-c") {
-				t.Fatal("C holds no search-items-fill lease while its BM25 batch is outstanding")
-			}
-			d := startTaggedRole(t, database, "fill-take-d", "worker", successor)
-			d.waitHealthy(t)
-			killed := c.signal(t, syscall.SIGKILL)
-			c.WaitExit(t, "SIGKILL")
-			testwait.WithinPolling(t, keywordFillTakeOverWithin-time.Since(killed), 10*time.Millisecond, "D to take the BM25 phase's search-items-fill lease", func() bool {
-				if !rig.fillHeld(lease, "fill-take-d") {
-					return false
-				}
-				return rig.sqlBool(`select exists (select from pg_stat_activity
-					where datname = current_database() and application_name = 'fill-take-d'
-						and $1 = any(pg_blocking_pids(pid)))`, blocker)
-			})
-			if err := gate.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			testwait.Until(t, "D to advance BM25 beyond C's cursor to done", func() (workerFillProgress, bool) {
-				progress := readWorkerFillProgress(t, database)
-				past := progress.kind > "comment" || progress.kind == "comment" && progress.id > "bm25-take-01"
-				return progress, progress.done && past
-			})
-			var counted bool
-			if err := database.Pool.QueryRow(t.Context(), `select exists (select from search_items_bm25_terms where kind = 'comment' and id = 'bm25-take-02')`).Scan(&counted); err != nil || !counted {
-				t.Fatalf("D did not count the item C left: %t, %v", counted, err)
-			}
-			stopRepairBoot(t, d)
+			return fmt.Sprintf("id=%s done=%t counted=%t waiting=%t", id, done, counted, waiting),
+				id == "bm25-take-01" && !done && counted && waiting
 		})
-	}
+		var kept string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select xmin::text from search_items_bm25_terms
+			where kind = 'comment' and id = 'bm25-take-01'`).Scan(&kept); err != nil {
+			t.Fatalf("read C's committed BM25 count row: %v", err)
+		}
+		if done, err := database.SearchItemsFillDone(t.Context()); err != nil || !done {
+			t.Fatalf("search-items must be done before the BM25 takeover: %t, %v", done, err)
+		}
+		lease := workerTakeover{name: "search-items-fill"}
+		rig := workerTakeoverRig{t: t, database: database}
+		if !rig.fillHeld(lease, "fill-take-c") {
+			t.Fatal("C holds no search-items-fill lease while its BM25 batch is outstanding")
+		}
+		d := startTaggedRole(t, database, "fill-take-d", "worker", successor)
+		d.waitHealthy(t)
+		killed := c.signal(t, syscall.SIGKILL)
+		c.WaitExit(t, "SIGKILL")
+		rig.cancelStagedWaiters(gate, "fill-take-c")
+		testwait.WithinPolling(t, keywordFillTakeOverWithin-time.Since(killed), 10*time.Millisecond, "D to take the BM25 phase's search-items-fill lease", func() bool {
+			if !rig.fillHeld(lease, "fill-take-d") {
+				return false
+			}
+			return rig.sqlBool(`select exists (select from pg_stat_activity
+					where datname = current_database() and application_name = 'fill-take-d'
+						and $1 = any(pg_blocking_pids(pid)))`, blocker)
+		})
+		if err := gate.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "D to advance BM25 beyond C's cursor to done", func() (workerFillProgress, bool) {
+			progress := readWorkerFillProgress(t, database)
+			past := progress.kind > "comment" || progress.kind == "comment" && progress.id > "bm25-take-01"
+			return progress, progress.done && past
+		})
+		var counted bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select from search_items_bm25_terms where kind = 'comment' and id = 'bm25-take-02')`).Scan(&counted); err != nil || !counted {
+			t.Fatalf("D did not count the item C left: %t, %v", counted, err)
+		}
+		var writer string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select xmin::text from search_items_bm25_terms
+			where kind = 'comment' and id = 'bm25-take-01'`).Scan(&writer); err != nil {
+			t.Fatalf("read the BM25 count row before C's checkpoint: %v", err)
+		}
+		if writer != kept {
+			t.Errorf("D rewrote the BM25 count row at C's checkpoint: transaction %s became %s; want continuation after (comment, bm25-take-01)",
+				kept, writer)
+		}
+		stopRepairBoot(t, d)
+	})
 }

@@ -7411,22 +7411,7 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 		return cursor, cursor == last
 	})
 
-	recorded := writes()
-	requireKeywordFillWritersInTurn(t, recorded, firstHolder, secondHolder)
-	for i, write := range recorded {
-		if write.holder != secondHolder {
-			continue
-		}
-		if i == 0 || recorded[i-1].eventID != left || write.eventID <= left {
-			t.Errorf("the new process's first batch moved the cursor to %d after %v; want a batch past the cursor %d the killed process left",
-				write.eventID, recorded[max(i-1, 0)], left)
-		}
-		break
-	}
-	if got := keywordRowsThrough(t, database, left); got != kept {
-		t.Errorf("the rows of the events through the cursor %d were %s when the first process was killed and are %s now: the new process wrote them again",
-			left, kept, got)
-	}
+	requireKeywordFillContinuedFrom(t, database, writes(), firstHolder, secondHolder, left, kept)
 	textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(ids...))
 }
 
@@ -7551,6 +7536,35 @@ func requireKeywordFillWritersInTurn(t *testing.T, recorded []keywordFillWrite, 
 	}
 	if turn != second {
 		t.Fatalf("the cursor row was never written by %s, which took the hold: %+v", second, recorded)
+	}
+}
+
+func requireKeywordFillContinuedFrom(t *testing.T, database *store.Store, recorded []keywordFillWrite, first, second string, left int64, kept string) {
+	t.Helper()
+	requireKeywordFillWritersInTurn(t, recorded, first, second)
+	previous, advanced := left, false
+	for i, write := range recorded {
+		if write.holder != second {
+			continue
+		}
+		if write.eventID < previous {
+			t.Errorf("the new process moved the keyword cursor back from %d to %d: %+v", previous, write.eventID, recorded)
+		}
+		if !advanced && write.eventID != left {
+			if i == 0 || recorded[i-1].eventID != left || write.eventID <= left {
+				t.Errorf("the new process's first batch moved the cursor to %d after %v; want a batch past the cursor %d the killed process left",
+					write.eventID, recorded[max(i-1, 0)], left)
+			}
+			advanced = write.eventID > left
+		}
+		previous = write.eventID
+	}
+	if !advanced {
+		t.Errorf("the new process never advanced the keyword cursor beyond %d: %+v", left, recorded)
+	}
+	if got := keywordRowsThrough(t, database, left); got != kept {
+		t.Errorf("the rows of the events through the cursor %d were %s when the first process was killed and are %s now: the new process wrote them again",
+			left, kept, got)
 	}
 }
 

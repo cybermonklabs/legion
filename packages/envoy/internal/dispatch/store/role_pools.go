@@ -107,18 +107,10 @@ func (r PoolRow) FloorFor(set roles.Set) int {
 }
 
 func LeaseCallersFor(set roles.Set) int {
-	var count int
-	for _, callers := range [...]struct {
-		roles roles.Set
-		count int
-	}{
-		{roles.Set(roles.Worker), 51},
-	} {
-		if set&callers.roles != 0 {
-			count += callers.count
-		}
+	if set.Has(roles.Worker) {
+		return LeasePoolSize
 	}
-	return count
+	return 0
 }
 
 type PoolSizes struct {

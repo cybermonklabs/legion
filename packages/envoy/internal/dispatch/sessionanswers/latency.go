@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// SlowRead and SlowWithin are the threshold of Latency.Slow and Pause: a read that takes longer
+// SlowRead and SlowWithin are the threshold of Latency.Slow: a read that takes longer
 // than SlowRead (800 ms) marks the answers routes slow for SlowWithin (10 s) after it ends.
 const (
 	SlowRead   = 800 * time.Millisecond

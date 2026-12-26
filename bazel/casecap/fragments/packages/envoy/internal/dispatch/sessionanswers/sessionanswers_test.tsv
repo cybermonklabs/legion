@@ -1,6 +1,5 @@
 ["TestAChangeForAnotherSessionIsNotTouched"]	300
 ["TestACursorParsesBackToItsPosition"]	300
-["TestAPauseItsContextEndsReturnsTheContextsError"]	300
 ["TestAQueuedDeliveryIsListedAsASentOneIs"]	300
 ["TestAnAfterReadCarriesACommentPublishedAfterTheCursor"]	300
 ["TestAnAfterReadCarriesACommentTheSessionsMentionReplyBroughtIn"]	300

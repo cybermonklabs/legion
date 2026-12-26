@@ -45,6 +45,11 @@ The three share one module, which pins their dependency versions, and one image;
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 
+- The keyword and BM25 count fills run only in `worker`, so API traffic is not needed to advance their durable checkpoints.
+  BM25 follows confirmed completion of the search-items fill in the same goroutine, on its existing reservation and lease.
+  Both fills pause between batches on the database's count of other client backends in a transaction, with independent one-second sampling state.
+  Application assembly supplies each pause function; the BM25 runner and the store do not depend on the keyword fill's package or on API-response latency.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
