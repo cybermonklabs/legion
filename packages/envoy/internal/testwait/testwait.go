@@ -52,10 +52,11 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 
 func UntilBeforeAnswer[T, A any](t testing.TB, fact, call string, answered <-chan A, read func() (T, bool)) T {
 	t.Helper()
+	end, bounded := GiveUpAt(t)
 	early := false
 	value := Until(t, fact, func() (T, bool) {
 		value, holds := read()
-		if !holds && len(answered) > 0 {
+		if !holds && len(answered) > 0 && (!bounded || time.Now().Before(end)) {
 			value, holds = read()
 			early = !holds
 		}
@@ -227,6 +228,11 @@ func Context(t testing.TB) context.Context {
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+func PastGiveUp(ctx context.Context) bool {
+	deadline, bounded := ctx.Deadline()
+	return bounded && !time.Now().Before(deadline)
 }
 
 func Span(t testing.TB, d time.Duration, why string) {

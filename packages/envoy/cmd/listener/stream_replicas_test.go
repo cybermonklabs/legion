@@ -32,7 +32,7 @@ func listenerSettings(t *testing.T, urls []string, values map[string]string) con
 
 func startListenerStream(t *testing.T, cfg config.Service) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream(cfg.NATSURLs, listenerStreamOptions(cfg)...)
+	client, err := bus.ConnectOwningStream(cfg.NATSURLs, append(listenerStreamOptions(cfg), startGuardAtGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("start the listener's stream with %d replicas and byte limit %d: %v", cfg.NATSReplicas, cfg.StreamMaxBytes, err)
 	}

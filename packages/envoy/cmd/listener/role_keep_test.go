@@ -52,25 +52,42 @@ func readKeptRoleCopy(t *testing.T, client *bus.Client, role string) (contracts.
 
 func readKeptRoleCopyWithin(ctx context.Context, t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool) {
 	t.Helper()
-	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
-	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return contracts.Envelope{}, time.Time{}, false
-	}
+	item, at, ok, err := readKeptRoleCopyOrError(ctx, t, client, role)
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
+	}
+	return item, at, ok
+}
+
+func readKeptRoleCopyOrError(ctx context.Context, t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool, error) {
+	t.Helper()
+	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if errors.Is(err, natsgo.ErrMsgNotFound) {
+		return contracts.Envelope{}, time.Time{}, false, nil
+	}
+	if err != nil {
+		return contracts.Envelope{}, time.Time{}, false, err
 	}
 	var item contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &item); err != nil {
 		t.Fatalf("decode the kept copy of role %s: %v", role, err)
 	}
-	return item, stored.Time, true
+	return item, stored.Time, true, nil
 }
 
 func waitForKeptRoleMessage(t *testing.T, client *bus.Client, role, eventID string) contracts.Envelope {
 	t.Helper()
 	ctx := testwait.Context(t)
+	var last contracts.Envelope
 	return testwait.Until(t, fmt.Sprintf("role %s's kept lane to hold event %s", role, eventID), func() (contracts.Envelope, bool) {
-		item, _, ok := readKeptRoleCopyWithin(ctx, t, client, role)
+		item, _, ok, err := readKeptRoleCopyOrError(ctx, t, client, role)
+		if err != nil {
+			if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
+				return last, false
+			}
+			t.Fatalf("read role %s's kept lane: %v", role, err)
+		}
+		last = item
 		return item, ok && item.EventID == eventID
 	})
 }
@@ -468,9 +485,12 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 			err  error
 		}
 		done := make(chan keepResult, 1)
+		giveUp := testwait.Context(t)
 		go func() {
-			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, publish, bus.Keep{})
-			done <- keepResult{kept: kept, err: err}
+			kept, err := storeKeptRoleCopy(giveUp, cfg, role, item, publish, bus.Keep{})
+			if deadline, bounded := giveUp.Deadline(); err == nil || !bounded || time.Now().Before(deadline) {
+				done <- keepResult{kept: kept, err: err}
+			}
 		}()
 		for refusal := 1; refusal <= 2; refusal++ {
 			testwait.Receive(t, fmt.Sprintf("refusal %d of the keep's publish as in process", refusal), refused)
@@ -520,12 +540,15 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		cfg.clock = clk
 		window := 4*inProcessPause - inProcessPause/2
 		end := clk.Now().Add(window)
-		ctx, cancel := clk.WithTimeout(testwait.Context(t), window)
+		giveUp := testwait.Context(t)
+		ctx, cancel := clk.WithTimeout(giveUp, window)
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
 			_, err := storeKeptRoleCopy(ctx, cfg, role, item, publish, bus.Keep{})
-			done <- err
+			if deadline, bounded := giveUp.Deadline(); err == nil || !bounded || time.Now().Before(deadline) {
+				done <- err
+			}
 		}()
 		for {
 			n := testwait.Receive(t, "a refusal of the keep's publish as in process", refused)
@@ -852,11 +875,16 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 				}
 			}
 			ctx := testwait.Context(t)
+			var last *natsgo.ConsumerInfo
 			info := testwait.Until(t, "the durable to have nothing pending and nothing unacknowledged once the copy is kept", func() (*natsgo.ConsumerInfo, bool) {
 				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
 				if err != nil {
+					if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
+						return last, false
+					}
 					t.Fatalf("read the durable: %v", err)
 				}
+				last = info
 				return info, info.NumPending == 0 && info.NumAckPending == 0
 			})
 			select {
@@ -1196,6 +1224,7 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 	if err != nil {
 		t.Fatalf("open the registry that writes the claim: %v", err)
 	}
+	t.Cleanup(writer.StopWatch)
 	if _, _, err := writer.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for a session the store does not hold: %v", role, err)
 	}

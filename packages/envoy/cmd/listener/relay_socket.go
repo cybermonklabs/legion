@@ -84,11 +84,15 @@ type relaySockets struct {
 	relaySocketCheckEvery     time.Duration
 	closeGrace                time.Duration
 	writeWait                 time.Duration
+	flushWait                 time.Duration
 	maxSockets                int
 	pendingMsgs, pendingBytes int
 	budget, callerBudget      int64
 	buffered                  atomic.Int64
 	now                       func() time.Time
+	clock                     clock.Clock
+	checkContext              func() (context.Context, context.CancelFunc)
+	writeControl              func(conn *websocket.Conn, messageType int, data []byte, deadline time.Time) error
 	newExpiryTimer            func(time.Duration) clock.Timer
 
 	mu      sync.Mutex
@@ -111,12 +115,16 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
 		relaySocketCheckEvery: relaySocketCheckInterval(),
 		closeGrace:            relaySocketCloseGrace,
 		writeWait:             relaySocketWriteWait,
+		flushWait:             relaySocketFlushWait,
 		maxSockets:            relaySocketMaxPerListener,
 		pendingMsgs:           relaySocketPendingMsgs,
 		pendingBytes:          relaySocketPendingBytes,
 		budget:                relaySocketReplicaPendingBytes,
 		callerBudget:          relaySocketCallerPendingBytes,
 		now:                   time.Now,
+		clock:                 clock.Real(),
+		checkContext:          relaySocketCheckContext,
+		writeControl:          (*websocket.Conn).WriteControl,
 		newExpiryTimer:        clock.Real().NewTimer,
 		open:                  map[string]map[*relaySocket]struct{}{},
 		callers:               map[string]*relayCaller{},
@@ -380,7 +388,7 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 		socket.endNATS("bound a subscription's pending frames", err)
 		return
 	}
-	if err := conn.FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := conn.FlushTimeout(socket.sockets.flushWait); err != nil {
 		_ = sub.Unsubscribe()
 		socket.endNATS("flush a subscribe", err)
 		return
@@ -407,7 +415,7 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 		return
 	}
 	_ = sub.Unsubscribe()
-	if err := socket.sockets.client.Connection().FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := socket.sockets.client.Connection().FlushTimeout(socket.sockets.flushWait); err != nil {
 		socket.endNATS("flush an unsubscribe", err)
 	}
 }
@@ -424,7 +432,7 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 		socket.endNATS("publish a receipt", err)
 		return
 	}
-	if err := conn.FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := conn.FlushTimeout(socket.sockets.flushWait); err != nil {
 		socket.endNATS("flush a receipt", err)
 	}
 }
@@ -645,7 +653,7 @@ func (socket *relaySocket) end(code int, reason string) {
 		socket.sockets.logger.Info("listener: relay socket closed",
 			slog.String("session_id", socket.session), slog.Int("code", code), slog.String("reason", reason))
 		deadline := time.Now().Add(socket.sockets.closeGrace)
-		if err := socket.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), deadline); err != nil {
+		if err := socket.sockets.writeControl(socket.conn, websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), deadline); err != nil {
 			_ = socket.conn.Close()
 			return
 		}
@@ -654,8 +662,8 @@ func (socket *relaySocket) end(code int, reason string) {
 }
 
 func (socket *relaySocket) watch() {
-	ticker := time.NewTicker(socket.sockets.relaySocketCheckEvery)
-	defer ticker.Stop()
+	ticks := clock.NewTicker(socket.sockets.clock, socket.sockets.relaySocketCheckEvery, false)
+	defer ticks.Stop()
 	var expiry <-chan time.Time
 	if !socket.expires.IsZero() {
 		timer := socket.sockets.newExpiryTimer(socket.expires.Sub(socket.sockets.now()))
@@ -663,10 +671,13 @@ func (socket *relaySocket) watch() {
 		expiry = timer.C()
 	}
 	for {
+		ticked := false
 		select {
 		case <-socket.done:
 			return
-		case <-ticker.C:
+		case <-ticks.C():
+			ticks.Took()
+			ticked = true
 		case <-expiry:
 			expiry = nil
 		}
@@ -679,6 +690,9 @@ func (socket *relaySocket) watch() {
 			return
 		}
 		socket.ping()
+		if ticked {
+			ticks.Next()
+		}
 	}
 }
 
@@ -688,7 +702,7 @@ func (socket *relaySocket) ping() {
 	}
 	go func() {
 		defer socket.pinging.Store(false)
-		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
+		if err := socket.sockets.writeControl(socket.conn, websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
 			socket.end(0, "")
 		}
 	}()
@@ -706,7 +720,7 @@ func (socket *relaySocket) subscribed() bool {
 }
 
 func (socket *relaySocket) verdict() (int, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
+	ctx, cancel := socket.sockets.checkContext()
 	defer cancel()
 	verifier := socket.sockets.brokers.verifier.Load()
 	caller, until, err := verifier.LiveUntil(ctx, socket.check)
@@ -746,6 +760,10 @@ func (socket *relaySocket) verdict() (int, string) {
 	socket.sockets.logger.Warn("listener: the relay socket's token no longer admits it; it is closed",
 		slog.String("session_id", socket.session), slog.String("why", why))
 	return relaySocketCloseRefused, relaySocketReasonRefused
+}
+
+func relaySocketCheckContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), relaySocketCheckWait)
 }
 
 func sameRelayCaller(answer, admitted ciphertoken.Caller) bool {

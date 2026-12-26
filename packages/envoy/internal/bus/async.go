@@ -139,6 +139,7 @@ type window struct {
 	requestSubscribed     atomic.Pointer[func()]
 	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
 	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
+	sizeCheckAnswered     atomic.Pointer[func()]
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
@@ -176,13 +177,24 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
-	if err := w.client.checkSend(msg); err != nil {
+	if err := w.checkSend(msg); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
 		return nil, err
 	}
 	return w.sendJetStream(msg)
+}
+
+func (w *window) checkSend(msg *nats.Msg) error {
+	tooLarge := w.client.checkSend(msg)
+	if answered := w.sizeCheckAnswered.Load(); answered != nil {
+		(*answered)()
+	}
+	if err := w.expired(); err != nil {
+		return err
+	}
+	return tooLarge
 }
 
 func (w *window) pin(wait time.Duration) error {
@@ -372,7 +384,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(opts.MsgID)}
-	if err := w.client.checkSend(msg); err != nil {
+	if err := w.checkSend(msg); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
