@@ -400,6 +400,25 @@ The deployment constraints and address-limit caveat below remain outside those c
 A third holder is refused with status 409 and, where the caller may see it, the holder's session ID, with the `holder_epoch` of that holder's claim where the claim carries one.
 `POST /v1/roles/set` refuses `if_holder_session_id`, so the separate route lets a client identify an older listener that cannot enforce the condition.
 
+## Recovering a session whose registration key is lost
+
+A registration that presents a key the known-session record does not hold is refused `403 changing the registration principal requires its current key, its current proof, or a token of the person it names`.
+A session restored on another machine of the person whose own principal recorded the key registers again with no proof, and needs none of this.
+
+A record whose key a `named:` principal recorded is the case that needs an operator.
+That principal is what a project entry's token writes, and a machine configured to act for a project and a person writes the same string, so the listener cannot tell the two apart and keeps the key against both.
+The person's own token is therefore refused, and a session restored from a build that stored no proof has none to present.
+
+The recovery is one command, run by an operator whose NATS user reaches the hub's `envoy_known_sessions` bucket:
+
+```sh
+nats kv del envoy_known_sessions <session-id>
+```
+
+The session's next registration then records its new key and returns a fresh proof, and rebuilds the record's topics and scope from that registration.
+Delete the record; never write one by hand, since nothing verifies that a written copy is the session's last registration.
+Between the delete and that registration the name is held by nothing, so any principal that registers first takes it: run the command while the session is up, and check the audit line `listener re-keyed a session's registration` names the principal you expect.
+
 ## Private projects on a shared listener
 
 Every listener that is not an edge listener holds a request made with a broker token to the private projects that token names (`cmd/listener/private_projects.go`).

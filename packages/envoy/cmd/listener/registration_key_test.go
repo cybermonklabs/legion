@@ -746,8 +746,13 @@ func TestAKeyAMachinesEntryRecordedIsKeptFromThePersonItNames(t *testing.T) {
 			person := ciphertokentest.NewCaller(t)
 			claiming := continuityRegistration{rig.handler, person, "acting-person",
 				boxClaims(row.claimant, "holder-box", person), ""}
-			if got := registerForContinuity(t, rig, claiming, http.StatusForbidden); got != "" {
-				t.Error("a refused registration received a registration proof")
+			refusal := httptest.NewRecorder()
+			rig.broker.Says(claiming.token, claiming.claims)
+			body := `{"session_id":"` + registrationKeySession + `","topics":["` + registrationKeyTopic + `"],"delivery":{"consumer":true,"epoch":"continuity"}}`
+			rig.handler.ServeHTTP(refusal, brokerTokenRequest(t, person, http.MethodPost, "/v1/interests/subscribe", claiming.token, body))
+			requireStatus(t, refusal, http.StatusForbidden, "the person's token over a machine's key")
+			if !strings.Contains(refusal.Body.String(), "nats kv del envoy_known_sessions") {
+				t.Errorf("the refusal does not name the operator's recovery command: %s", strings.TrimSpace(refusal.Body.String()))
 			}
 			requireLeaderKey(t, rig, rig.caller.JKT(), held, "the person's token replaced a key a machine's entry recorded")
 			if audits := rekeyAudits(t, rig); len(audits) != 0 {
@@ -760,6 +765,21 @@ func TestAKeyAMachinesEntryRecordedIsKeptFromThePersonItNames(t *testing.T) {
 				t.Fatal("the same token presenting the holder's current proof got no fresh registration proof")
 			}
 			requireLeaderKey(t, rig, person.JKT(), fresh, "the proof did not move the key")
+			kv, err := rig.deps.client.JS().KeyValue(bus.KnownSessionBucket)
+			if err != nil {
+				t.Fatalf("open the known-session bucket: %v", err)
+			}
+			if err := kv.Delete(registrationKeySession); err != nil {
+				t.Fatalf("the operator's recovery command could not clear the record: %v", err)
+			}
+			recovered := ciphertokentest.NewCaller(t)
+			restored := continuityRegistration{rig.handler, recovered, "restored-host",
+				boxClaims(row.claimant, "restored-host", recovered), ""}
+			proof := registerForContinuity(t, rig, restored, http.StatusOK)
+			if proof == "" {
+				t.Fatal("after the operator cleared the record the restored registration got no proof")
+			}
+			requireLeaderKey(t, rig, recovered.JKT(), proof, "the recovered registration did not record its own key")
 		})
 	}
 }
