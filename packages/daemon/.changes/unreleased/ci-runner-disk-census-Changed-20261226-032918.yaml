@@ -1,0 +1,5 @@
+kind: Changed
+body: CI records low disk blocks and inodes without interrupting builds. The after-build report lists available directory sizes and inode counts.
+time: 2026-12-26T03:29:18Z
+custom:
+    Issue: ci-runner-disk-census
