@@ -2,6 +2,7 @@ package kmssign
 
 import (
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -182,31 +183,47 @@ func (c *Client) timeout() time.Duration {
 	return DefaultTimeout
 }
 
+// PublicKey is the public key of the Cloud KMS key version, so a caller can publish it where a
+// verifier that cannot reach the broker reads it.
+func (c *Client) PublicKey(ctx context.Context, version string) (crypto.PublicKey, error) {
+	_, key, err := c.publicKey(ctx, version)
+	return key, err
+}
+
 func (c *Client) Fingerprint(ctx context.Context, version string) (string, error) {
+	der, _, err := c.publicKey(ctx, version)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(der)
+	return "SHA256:" + base64.StdEncoding.EncodeToString(sum[:]), nil
+}
+
+func (c *Client) publicKey(ctx context.Context, version string) ([]byte, crypto.PublicKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 	client, err := c.keyManagement(ctx)
 	if err != nil {
-		return "", fmt.Errorf("%w: make the Cloud KMS client to read %s: %w", ErrPublicKey, version, err)
+		return nil, nil, fmt.Errorf("%w: make the Cloud KMS client to read %s: %w", ErrPublicKey, version, err)
 	}
 	answer, err := client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: version})
 	switch {
 	case err != nil:
-		return "", fmt.Errorf("%w: get the public key of %s failed: %s", ErrPublicKey, version, codeOf(err))
+		return nil, nil, fmt.Errorf("%w: get the public key of %s failed: %s", ErrPublicKey, version, codeOf(err))
 	case answer.GetName() != version:
-		return "", fmt.Errorf("%w: get the public key of %s: Cloud KMS answered %q, not the key version asked for", ErrPublicKey, version, answer.GetName())
+		return nil, nil, fmt.Errorf("%w: get the public key of %s: Cloud KMS answered %q, not the key version asked for", ErrPublicKey, version, answer.GetName())
 	case answer.GetPemCrc32C() == nil || answer.GetPemCrc32C().GetValue() != crc32c([]byte(answer.GetPem())):
-		return "", fmt.Errorf("%w: get the public key of %s: the PEM does not match its CRC32C, so it changed on the way", ErrPublicKey, version)
+		return nil, nil, fmt.Errorf("%w: get the public key of %s: the PEM does not match its CRC32C, so it changed on the way", ErrPublicKey, version)
 	}
 	block, _ := pem.Decode([]byte(answer.GetPem()))
 	if block == nil || block.Type != "PUBLIC KEY" {
-		return "", fmt.Errorf("%w: get the public key of %s: the answer holds no PEM public key", ErrPublicKey, version)
+		return nil, nil, fmt.Errorf("%w: get the public key of %s: the answer holds no PEM public key", ErrPublicKey, version)
 	}
-	if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
-		return "", fmt.Errorf("%w: get the public key of %s: the answer holds no PEM public key: %w", ErrPublicKey, version, err)
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: get the public key of %s: the answer holds no PEM public key: %w", ErrPublicKey, version, err)
 	}
-	sum := sha256.Sum256(block.Bytes)
-	return "SHA256:" + base64.StdEncoding.EncodeToString(sum[:]), nil
+	return block.Bytes, key, nil
 }
 
 type signer struct {
