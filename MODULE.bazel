@@ -183,6 +183,7 @@ use_repo(
     "com_github_blang_semver",
     "com_github_coder_acp_go_sdk",
     "com_github_coreos_go_oidc_v3",
+    "com_github_distribution_reference",
     "com_github_docker_docker",
     "com_github_docker_go_connections",
     "com_github_go_jose_go_jose_v4",

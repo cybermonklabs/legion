@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/distribution/reference"
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -233,16 +234,33 @@ var (
 	githubAppClientIdRe = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14})$`)
 	identifierRe        = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	peerKeyRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	officialPostgresRe  = regexp.MustCompile(`^(?:(?:(?:docker\.io|index\.docker\.io|registry-1\.docker\.io|registry\.hub\.docker\.com)/)?(?:library/)?|public\.ecr\.aws/docker/library/)postgres:([0-9]+)`)
+	leadingMajorRe      = regexp.MustCompile(`^[0-9]+`)
 )
 
 func officialPostgresBelow17(image string) bool {
-	tag := officialPostgresRe.FindStringSubmatch(image)
-	if tag == nil {
+	ref, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
 		return false
 	}
-	major, _ := strconv.Atoi(tag[1])
-	return major < 17
+	tagged, ok := ref.(reference.Tagged)
+	if !ok {
+		return false
+	}
+	path := reference.Path(ref)
+	switch strings.TrimSuffix(strings.ToLower(reference.Domain(ref)), ":443") {
+	case "docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com":
+		if path != "postgres" && path != "library/postgres" {
+			return false
+		}
+	case "public.ecr.aws":
+		if path != "docker/library/postgres" {
+			return false
+		}
+	default:
+		return false
+	}
+	major, err := strconv.Atoi(leadingMajorRe.FindString(tagged.Tag()))
+	return err == nil && major < 17
 }
 
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {

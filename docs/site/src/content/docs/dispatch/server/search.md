@@ -48,6 +48,8 @@ Each test is written as a null test of its value (`searchPlanNeutral`), which th
 The issue arm also tests, over the issues it reads by key above its limit, each issue's own project, so no answer rests on a vector's label alone.
 A search naming several projects binds only those of them the caller may read (`projectArgument`), so it reads none of the rows of the others; one naming none the caller may read binds them as named, and every arm answers nothing.
 A search at a past time reads the caller's access as it stands today, never the access tables at the cut.
+Each answering transaction resolves the caller's grants again and reads number-derived issue keys through that same transaction before assigning named-key ranks.
+A keyword fallback or hedge resolves those keys in its own transaction, so it uses no row-derived key order from the earlier gate read or another attempt.
 The `bm25` indexes a search of the present scores its keyword candidates on (Keyword search of the present, below) hold the items of projects the caller may not read too, so such a project, though none of its items is answered or counted, can move the order of the items the caller reads and which of them the lists keep.
 A row of no project, a comment or an ask on an agent conversation's file, passes by its owner's rule (`access.OwnedRowClause`, the rule `access.ItemOwnerClause` states, over the owner the arm has joined: `searchOwnedReadable`): to the conversation's own session whatever project is private, and to the readers the session and content rules admit (`access.PartyClause`).
 A search at a past time reads that rule over the document as the cut gives it, and the rule's own reads, of the session's ties and projects, as they stand today.
@@ -444,7 +446,7 @@ A database that ranks with the built-in text search moves to BM25 by itself once
 3. Wait for `dispatch: keyword search ranks with BM25`.
    Until every search index is built, a search answers from the built-in read and carries `degraded: indexes_building`.
    For a query with a positive lexeme, missing BM25 indexes leave no eligible keyword candidate out.
-   A query with conditions but no positive lexeme, such as `the -ferry`, uses the newest-item list only within a project scope; that list is unavailable while `search_items_kind_written_at` is missing or invalid.
+   A query with conditions but no positive lexeme, such as `the -ferry`, uses the newest-item list; that list is unavailable while `search_items_kind_written_at` is missing or invalid.
 
 The move rests on a record that a boot with the built-in ranking writes in the table `search_builtin_ranking`.
 A database that has only ranked with BM25 holds no such record, so there a search reads around a missing index, as above, and the ranking stays BM25.

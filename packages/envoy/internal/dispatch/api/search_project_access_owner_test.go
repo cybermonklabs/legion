@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,10 +52,6 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 	})
 	cut := databaseCut(t, database)
 	versions := store.TextVersions{Cut: cut.Time()}
-	statement, err := asof.Bind(searchAsOfQuery(versions, false, 0), cut)
-	if err != nil {
-		t.Fatalf("bind the historical search statement: %v", err)
-	}
 	readers := []struct {
 		name  string
 		actor model.Actor
@@ -76,11 +73,86 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 				t.Fatalf("resolve %s: %v", reader.name, err)
 			}
 		}
-		parameters := searchParameters{text: "zebraquill OR spare", author: "alice", limit: searchMaxLimit, who: reader.actor, viewer: viewer}
-		answer := readStatementAnswer(t, ctx, database, statement, searchQueryArguments(ctx, parameters), nil)
-		for _, item := range []string{"comment/" + comment, "ask/" + ask} {
-			if found := slices.Contains(answer.items, item); found != reader.want {
-				t.Errorf("%s reads %s at the cut: %t, want %t (items %v)", reader.name, item, found, reader.want, answer.items)
+		for _, form := range []struct {
+			name, author string
+			ranksFirst   bool
+		}{{"author-filtered", "alice", false}, {"unfiltered", "", true}} {
+			statement, err := asof.Bind(searchAsOfQuery(versions, form.ranksFirst, 0), cut)
+			if err != nil {
+				t.Fatalf("bind the %s historical search statement: %v", form.name, err)
+			}
+			parameters := searchParameters{text: "zebraquill OR spare", author: form.author, limit: searchMaxLimit, who: reader.actor, viewer: viewer}
+			answer := readStatementAnswer(t, ctx, database, statement, searchQueryArguments(ctx, parameters), nil)
+			for _, item := range []string{"comment/" + comment, "ask/" + ask} {
+				if found := slices.Contains(answer.items, item); found != reader.want {
+					t.Errorf("%s: %s reads %s at the cut: %t, want %t (items %v)", form.name, reader.name, item, found, reader.want, answer.items)
+				}
+			}
+		}
+	}
+
+	const tailHidden = contracts.SearchKindDepth + 30
+	rows, err := database.Pool.Query(ctx, `
+		with reserved as (
+			update artifacts set last_seq = greatest(last_seq, 2) + $1::int where session_id = $2
+			returning id, last_seq - $1::int as before
+		), written as (
+			insert into asks (id, artifact_id, author, question)
+			select ('00000000-0000-4000-a000-' || lpad(n::text, 12, '0'))::uuid,
+			       a.id, '{"kind":"user","id":"alice"}', repeat('tailaskowner ', 20 + n)
+			from reserved a cross join generate_series(1, $1::int) n
+			returning *
+		), written_events as (
+			insert into events (artifact_id, seq, type, actor, payload, notify)
+			select a.artifact_id, r.before + (row_number() over (order by a.id))::int,
+			       'ask.opened', a.author, to_jsonb(a), false
+			from written a join reserved r on r.id = a.artifact_id
+			returning id, seq, created_at, payload
+		), written_versions as (
+			insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
+			select 'ask', a.id::text, 'HOME', e.id, e.seq, e.created_at, a.question, 'event', to_tsvector('english', a.question)
+			from written a join written_events e on e.payload->>'id' = a.id::text
+			returning id
+		)
+		select 'ask/' || id from written_versions order by id desc`, tailHidden, conversationSession)
+	if err != nil {
+		t.Fatalf("seed the conversation's asks past the historical bound: %v", err)
+	}
+	tailRows, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the conversation's historical ask identities: %v", err)
+	}
+	if len(tailRows) != tailHidden {
+		t.Fatalf("seeded %d historical asks, want %d", len(tailRows), tailHidden)
+	}
+	cut = databaseCut(t, database)
+	versions = store.TextVersions{Cut: cut.Time()}
+	for _, reader := range readers {
+		viewer := everyProjectViewer
+		if reader.name != "server" {
+			viewer, err = access.Resolve(ctx, database.Pool, reader.actor)
+			if err != nil {
+				t.Fatalf("resolve %s for the historical ask tail: %v", reader.name, err)
+			}
+		}
+		for _, form := range []struct {
+			name, author string
+			ranksFirst   bool
+		}{{"author-filtered", "alice", false}, {"unfiltered", "", true}} {
+			statement, err := asof.Bind(searchAsOfQuery(versions, form.ranksFirst, 0), cut)
+			if err != nil {
+				t.Fatalf("bind the %s historical ask tail statement: %v", form.name, err)
+			}
+			parameters := searchParameters{text: "tailaskowner", author: form.author, limit: searchMaxLimit, who: reader.actor, viewer: viewer}
+			answer := readStatementAnswer(t, ctx, database, statement, searchQueryArguments(ctx, parameters), nil)
+			var wantRows []string
+			var total, reachable int64
+			if reader.want {
+				wantRows, total, reachable = tailRows[:searchMaxLimit], tailHidden, contracts.SearchKindDepth
+			}
+			if answer.total != total || answer.reachable != reachable || !slices.Equal(answer.items, wantRows) {
+				t.Errorf("%s: %s reads historical ask tail total=%d reachable=%d items=%v, want total=%d reachable=%d items=%v",
+					form.name, reader.name, answer.total, answer.reachable, answer.items, total, reachable, wantRows)
 			}
 		}
 	}

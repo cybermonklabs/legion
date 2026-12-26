@@ -186,16 +186,55 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{})
 	process.waitHealthy(t)
 	process.stopped(t)
+	const pending int64 = 20261225134546
+	conn := connectForTest(t, databaseURL)
+	requirePending := func(after string) {
+		t.Helper()
+		var tablePresent, recorded bool
+		if err := conn.QueryRow(ctx, `select to_regclass('public.search_builtin_ranking') is not null,
+			exists (select from public.schema_migrations where version = $1)`, pending).Scan(&tablePresent, &recorded); err != nil {
+			t.Fatalf("read the schema and migration record after %s: %v", after, err)
+		}
+		if tablePresent || recorded {
+			t.Errorf("after %s, public.search_builtin_ranking exists: %t; schema_migrations records %d: %t; want both absent",
+				after, tablePresent, pending, recorded)
+		}
+	}
+	leavePending := func(when string) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `drop table public.search_builtin_ranking`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `delete from public.schema_migrations where version = $1`, pending)
+			return err
+		}); err != nil {
+			t.Fatalf("leave migration %d pending %s: %v", pending, when, err)
+		}
+		requirePending(when)
+	}
+
 	env := migrateEnv(t, databaseURL)
+	leavePending("before the loaded migrate control")
 	releaseResult(t, env, 0, "", "migrate")
+	var recorded bool
+	if err := conn.QueryRow(ctx, `select exists (select from public.schema_migrations where version = $1 and name = $2)`,
+		pending, "20261225134546_search_builtin_ranking.up.sql").Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("the loaded migrate control recorded migration %d: %t, %v; want it applied", pending, recorded, err)
+	}
+	var columns []string
+	if err := conn.QueryRow(ctx, `select array_agg(column_name || ' ' || data_type order by ordinal_position)
+		from information_schema.columns where table_schema = 'public' and table_name = 'search_builtin_ranking'`).Scan(&columns); err != nil ||
+		!slices.Equal(columns, []string{"singleton boolean", "since timestamp with time zone"}) {
+		t.Fatalf("the loaded migrate control created public.search_builtin_ranking with columns %q: %v; want singleton boolean and since timestamp with time zone", columns, err)
+	}
+	if err := conn.Close(ctx); err != nil {
+		t.Fatalf("close the loaded server's connection: %v", err)
+	}
 	server.stop(t)
 	server.start(t, "")
 
-	conn, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("connect to the database of the restarted server: %v", err)
-	}
-	defer conn.Close(ctx)
+	conn = connectForTest(t, databaseURL)
 	var version string
 	if err := conn.QueryRow(ctx, `select extversion from pg_extension where extname = 'pg_textsearch'`).Scan(&version); err != nil {
 		t.Fatalf("read the extension the database holds: %v", err)
@@ -211,21 +250,26 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	stepOn["DISPATCH_MIGRATE_STEP"] = "on"
 	startDispatchProcessWith(t, databaseURL, dispatchOptions{WebDist: stepOn["DISPATCH_WEB_DIST"], Env: stepOn}).requireRefusedBoot(t, refusal)
 
-	var pending int64
-	if err := conn.QueryRow(ctx, `delete from schema_migrations where version = (select max(version) from schema_migrations) returning version`).Scan(&pending); err != nil {
-		t.Fatalf("leave one migration pending: %v", err)
-	}
-	requirePending := func(after string) {
-		t.Helper()
-		var recorded bool
-		if err := conn.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, pending).Scan(&recorded); err != nil || recorded {
-			t.Errorf("after %s, schema_migrations records %d: %t, %v; want it left pending", after, pending, recorded, err)
-		}
-	}
-	startDispatchProcessWith(t, databaseURL, dispatchOptions{}).requireRefusedBoot(t, refusal)
+	leavePending("before the refused boot")
+	refused := startDispatchProcessWith(t, databaseURL, dispatchOptions{})
+	refused.WaitExit(t, "its refused boot")
+	bootCode, bootOutput := refused.Cmd.ProcessState.ExitCode(), refused.Output.String()
 	requirePending("the refused boot")
-	releaseResult(t, env, 1, refusal, "migrate")
+	if bootCode != 1 {
+		t.Errorf("the boot exited %d, want 1:\n%s", bootCode, bootOutput)
+	}
+	if !strings.Contains(bootOutput, refusal) {
+		t.Errorf("the boot did not print the refusal %q:\n%s", refusal, bootOutput)
+	}
+
+	migrateCode, out, errOut := runReleaseCommand(t, env, "migrate")
 	requirePending("the refused migrate run")
+	if migrateCode != 1 {
+		t.Errorf("migrate exited %d, want 1:\n%s%s", migrateCode, out, errOut)
+	}
+	if !strings.Contains(out+errOut, refusal) {
+		t.Errorf("migrate did not print the refusal %q:\n%s%s", refusal, out, errOut)
+	}
 }
 
 func TestAFreshDatabaseOnAnUnloadedServerTakesTheBuiltinPathAndSaysSo(t *testing.T) {

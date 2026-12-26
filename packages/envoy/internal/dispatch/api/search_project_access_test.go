@@ -557,6 +557,34 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 			})
 		}
 	}
+	t.Run("a numeric text match with no numbered issue", func(t *testing.T) {
+		comment := createThreadComment(t, handler, "ZULU-1", map[string]any{"body": "Manifest 47291 arrived."}, "alice")
+		awaitBackgroundWrites(t, served)
+		drainSearchItems(t, t.Context(), database)
+		for _, route := range []string{"/api/v1/search", "/api/v2/search-results"} {
+			target := route + "?q=47291&keywords_only=true"
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s", target, response.Code, response.Body.String())
+			}
+			var results []displaymodel.SearchResult
+			var total, reachable int
+			if route == "/api/v2/search-results" {
+				page := decodeBody[searchResultsV2](t, response)
+				results, total, reachable = page.Items, page.Total, page.Reachable
+			} else {
+				page := decodeBody[displaymodel.SearchResponse](t, response)
+				results, total, reachable = page.Results, page.Total, page.Reachable
+			}
+			if len(results) != 1 || total != 1 || reachable != 1 {
+				t.Fatalf("%s: results=%+v total=%d reachable=%d; want only comment %s, total=1, reachable=1",
+					target, results, total, reachable, comment.ID)
+			}
+			if result := results[0]; result.Kind != "comment" || result.ID != comment.ID || result.Owner.Key != "ZULU-1" {
+				t.Errorf("%s: result=%+v; want actual comment %s on ZULU-1, not a named issue", target, result, comment.ID)
+			}
+		}
+	})
 }
 
 // TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the

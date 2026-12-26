@@ -1631,11 +1631,8 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	step := trace.start(searchStepKeys)
-	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope(), parameters.viewer)
-	step.endWith(ctx, err)
-	if err != nil {
-		return displaymodel.SearchResponse{}, err
-	}
+	keys, _ := searchKeyForms(parameters.text)
+	step.end(searchOutcomeOK)
 	parameters.ownKeys = keys
 	if len(keys) == 0 {
 		parameters.ownKeys = searchKeysIn(parameters.queryReading().words)
@@ -1951,6 +1948,12 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	if parameters.ownKeys, err = searchOwnIssueKeys(ctx, tx, parameters.text, parameters.numberScope(), parameters.viewer); err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	if len(parameters.ownKeys) == 0 {
+		parameters.ownKeys = searchKeysIn(parameters.queryReading().words)
+	}
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
 	broadened := false
@@ -2014,6 +2017,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	if parameters.ownKeys, err = searchOwnIssueKeys(ctx, tx, parameters.text, parameters.numberScope(), parameters.viewer); err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	if len(parameters.ownKeys) == 0 {
+		parameters.ownKeys = searchKeysIn(parameters.queryReading().words)
 	}
 	var statement, shape string
 	if parameters.versions != nil {

@@ -485,6 +485,9 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 			}
 			stop()
 			asOfSyntheticFinish(t, database, "128MB", 0)
+			if retiredGraphStands(t, database) {
+				t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
+			}
 			recordCutScenario(t, database, written)
 			return nil
 		}}
