@@ -2046,11 +2046,17 @@ one it came from.
 
 Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
-paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
-session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
+paired with the enrolling pod's (below), a Dispatch sign-in of the enrolling person
+(`consented:<login>:<credential>`, which the person's own principal takes), or a
+`BROKER_SESSION_HANDOVERS` entry hands it to the enrolling person (below). The enrollment is
+refused `SESSION_HELD`, naming the session and the holder's kind alone (another person, a person's
+Dispatch sign-in, a machine's own Google identity, a Kubernetes service account's pods, a GitHub
+Actions workflow, or the configuration), and writes nothing (`enroll.go`, `bindSessionName`). Its
+`broker: answer refused` line names the holder for the operator.
 A token exchange under that name is also refused, unless its entry fixes the name, an account
-pair or declared handover admits it, it proves the key the holder enrolled under the name, or it
-is a person's sign-in admitted under its machine account's name (below).
+pair or declared handover admits it, it proves the key the holder enrolled under the name, the
+trading person's own principal takes it from their own Dispatch sign-in, or it is a person's
+sign-in admitted under its machine account's name (below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 The refusal of a token exchange names the holder by its kind alone (the configuration, another
@@ -2128,13 +2134,15 @@ enrollment, or `broker: the token exchange took a session name from the account 
 own`, naming the session, `from` and `to`.
 
 `BROKER_SESSION_HANDOVERS` declares a narrower, one-way transfer of one retained name from an
-exact holder to a pod account's principal, through one registrar
+exact holder to a pod account's principal, through one registrar, or to a person, through none
 ([Operate](/legion/broker/operate/#what-to-run)).
-The exchange first proves the pod's existing registration and key, then matches the destination,
-registrar and exact holder read under the name's row lock.
+For a pod account, the exchange first proves the pod's existing registration and key, then matches
+the destination, registrar and exact holder read under the name's row lock. For a person, any claim
+by exactly that person, an enrollment or a token trade, matches the exact holder the same way.
 It takes no fixed or reserved name and changes the name claim alone, not grants, requests, logins
 or withheld names.
-The declaration gives no enrollment consent and does not widen the grant adoption rules above.
+The declaration gives an enrollment consent only when it names the enrolling person, and does not
+widen the grant adoption rules above.
 A later pod of the same account trades normally after its own registration, and removing the
 declaration after a swap does not return the name.
 A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
