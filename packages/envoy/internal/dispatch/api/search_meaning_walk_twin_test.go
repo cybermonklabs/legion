@@ -289,7 +289,10 @@ func walkTwinBaseFilled(t testing.TB) storetest.Filled {
 			options := walkTwinServerOptions(t, database, nil)
 			options.searchItemsWorkerRuns = false
 			handler, deps, served, stop := newStoppableTestServer(t, options)
-			defer stop()
+			defer func() {
+				stop()
+				served.readWorkers.Wait()
+			}()
 			writeWalkTwinBase(t, handler, database, deps, served)
 			t.Logf("wrote the walk-twin template in %v", time.Since(started).Round(time.Millisecond))
 			return nil
@@ -544,7 +547,10 @@ func walkTwinHiddenFilled(t testing.TB, base storetest.Filled) storetest.Filled 
 			database.TextVersionsReachMargin = asOfReachMargin
 			markMeaningVectorGraphsResident(t, database)
 			handler, deps, served, stop := newStoppableTestServer(t, walkTwinServerOptions(t, database, nil))
-			defer stop()
+			defer func() {
+				stop()
+				served.readWorkers.Wait()
+			}()
 			served.meaningGraphTuning = walkTwinTuning
 			seedMember(t, database, deps, walkTwinCarol, "restricted", "HOME")
 			hidden := writeWalkTwinHiddenRows(t, handler, database, deps, served)
@@ -737,15 +743,29 @@ func walkTwinRelatedFilled(t testing.TB, labelled, hidden bool) storetest.Filled
 	requireEagerUser(t, walkTwinRelatedUsers)
 	readable := walkTwinBaseFilled(t)
 	base := storetest.Filled{
-		Key: fmt.Sprintf("exact related arms with three readable kinds, embeddings labelled %t", labelled),
+		Key:  fmt.Sprintf("exact related arms with three readable kinds, embeddings labelled %t", labelled),
 		From: &readable,
 		Fill: func(_ context.Context, database *store.Store) error {
+			options := walkTwinServerOptions(t, database, nil)
+			options.meaningVectors = nil
+			handler, deps, served, stop := newStoppableTestServer(t, options)
+			defer func() {
+				stop()
+				served.readWorkers.Wait()
+			}()
+			issue := createSearchIssue(t, handler, "HOME", "Meridian inline issue witness", "")
+			askHost := createSearchIssue(t, handler, "HOME", "Meridian inline question owner", "")
+			ask := createSearchAsk(t, handler, askHost, "Is the meridian inline gauge steady?", "Yes", "No")
+			messageHost := createSearchIssue(t, handler, "HOME", "Meridian inline message owner", "")
+			message := createIssueMessage(t, handler, messageHost, map[string]any{"body": "Meridian inline log entry."}, "alice")
+			settleWalkTwin(t, served, deps, database)
+			// Related offers keep one item per owner, so the three kind witnesses need different owners.
 			seedExec(t, database, "a readable witness of each inline arm before the twin copy", `
 				update embeddings e set embedding = $1::vector
-				where (e.kind, e.id) in (
-					select distinct on (w.kind) w.kind, w.id from embeddings w
-					where w.project_key = 'HOME' and w.kind in ('issue', 'ask_part', 'message_block')
-					order by w.kind, w.id)`, embed.Literal(angledVector(0.98, 7)))
+				where (e.kind = 'issue' and e.id = $2)
+					or (e.kind = 'ask_part' and split_part(e.id, '#', 1) = 'ask/' || $3)
+					or (e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $4)`,
+				embed.Literal(angledVector(0.98, 7)), issue, ask, message.ID)
 			seedExec(t, database, "a readable answered ask in the separate cross-project leg", `
 				update embeddings e set embedding = $1::vector
 				where (e.kind, e.id) in (
@@ -782,13 +802,16 @@ func walkTwinRelatedFilled(t testing.TB, labelled, hidden bool) storetest.Filled
 		return base
 	}
 	return storetest.Filled{
-		Key: fmt.Sprintf("exact related arms beside hidden rows, embeddings labelled %t", labelled),
+		Key:  fmt.Sprintf("exact related arms beside hidden rows, embeddings labelled %t", labelled),
 		From: &base,
 		Fill: func(_ context.Context, database *store.Store) error {
 			options := walkTwinServerOptions(t, database, nil)
 			options.meaningVectors = nil
 			handler, deps, served, stop := newStoppableTestServer(t, options)
-			defer stop()
+			defer func() {
+				stop()
+				served.readWorkers.Wait()
+			}()
 			host := createSearchIssue(t, handler, "PRIV", "Concealed inline ledger", "")
 			for n := range walkTwinInlineHidden {
 				createSearchIssue(t, handler, "PRIV", fmt.Sprintf("Concealed inline ledger %d", n+1), "")
@@ -1181,35 +1204,53 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 
 //nolint:paralleltest // isolated inline controls write package-wide statements and searchMeaningScan.
 func TestHiddenVectorsChangeNoInlineRelatedMeaningResult(t *testing.T) {
+	type inlineCase struct {
+		labelled, armsOff bool
+		fixture, twin     *walkTwinWorld
+	}
+	var cases []inlineCase
+	var stops []func()
+	var restore func()
+	defer func() {
+		for _, stop := range slices.Backward(stops) {
+			stop()
+		}
+		if restore != nil {
+			restore()
+		}
+	}()
 	bound := sharedWaitBound(t)
 	for _, labelled := range []bool{true, false} {
 		for _, armsOff := range []bool{true, false} {
-			t.Run(fmt.Sprintf("labels filled %t, arms off %t", labelled, armsOff), func(t *testing.T) {
-				fixtureDB := storetest.OpenFilled(t, walkTwinRelatedFilled(t, labelled, true))
-				twinDB := storetest.OpenFilled(t, walkTwinRelatedFilled(t, labelled, false))
-				if !armsOff {
-					seedExec(t, fixtureDB, "the fixture's meaning vector fill not yet complete", `update public.meaning_vectors_fill set done = false`)
-					seedExec(t, twinDB, "the twin's meaning vector fill not yet complete", `update public.meaning_vectors_fill set done = false`)
-				}
-				fixture, stopFixture := walkTwinRelatedWorldOn(t, "fixture", fixtureDB, nil, armsOff)
-				defer stopFixture()
-				twin, stopTwin := walkTwinRelatedWorldOn(t, "twin", twinDB, nil, armsOff)
-				defer stopTwin()
-				fixture.served.withRelatedBound(bound)
-				twin.served.withRelatedBound(bound)
-				// Inline read workers can outlive their request, so globals must outlive server shutdown and worker drains.
-				installWalkTwinInlineControl(t)
-				got := fixture.relatedRead(t, fixture.production, true)
-				want := twin.relatedRead(t, twin.production, true)
-				what := fmt.Sprintf("the inline related arms, labels filled %t, arms off %t", labelled, armsOff)
-				if got.exact != want.exact {
-					t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
-				}
-				if !slices.Equal(got.others, want.others) {
-					t.Errorf("%s: the exact cross-project ask arm answered\n  %v\nwhere the twin answered\n  %v", what, got.others, want.others)
-				}
-			})
+			fixtureDB := storetest.OpenFilled(t, walkTwinRelatedFilled(t, labelled, true))
+			twinDB := storetest.OpenFilled(t, walkTwinRelatedFilled(t, labelled, false))
+			if !armsOff {
+				seedExec(t, fixtureDB, "the fixture's meaning vector fill not yet complete", `update public.meaning_vectors_fill set done = false`)
+				seedExec(t, twinDB, "the twin's meaning vector fill not yet complete", `update public.meaning_vectors_fill set done = false`)
+			}
+			fixture, stopFixture := walkTwinRelatedWorldOn(t, "fixture", fixtureDB, nil, armsOff)
+			stops = append(stops, stopFixture)
+			twin, stopTwin := walkTwinRelatedWorldOn(t, "twin", twinDB, nil, armsOff)
+			stops = append(stops, stopTwin)
+			fixture.served.withRelatedBound(bound)
+			twin.served.withRelatedBound(bound)
+			cases = append(cases, inlineCase{labelled, armsOff, fixture, twin})
 		}
+	}
+	// Inline read workers can outlive their request, so globals must outlive server shutdown and worker drains.
+	restore = installWalkTwinInlineControl(t)
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("labels filled %t, arms off %t", c.labelled, c.armsOff), func(t *testing.T) {
+			got := c.fixture.relatedRead(t, c.fixture.production, true)
+			want := c.twin.relatedRead(t, c.twin.production, true)
+			what := fmt.Sprintf("the inline related arms, labels filled %t, arms off %t", c.labelled, c.armsOff)
+			if got.exact != want.exact {
+				t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
+			}
+			if !slices.Equal(got.others, want.others) {
+				t.Errorf("%s: the exact cross-project ask arm answered\n  %v\nwhere the twin answered\n  %v", what, got.others, want.others)
+			}
+		})
 	}
 }
 
