@@ -626,8 +626,8 @@ func (c *Client) SessionsByID(ctx context.Context, ids []string) ([]Session, err
 			if _, ok := asked[row.SessionID]; !ok {
 				c.logger.Error("dispatch: the Envoy listener answered a session the sessions read did not ask for, so the answer is refused",
 					"route", route, "session", row.SessionID, "asked", len(group))
-				return nil, fmt.Errorf("%w: %s answered session %s, which the read did not ask for among its %d ids",
-					ErrUnavailable, route, row.SessionID, len(group))
+				return nil, fmt.Errorf("%w: %s answered a session the read did not ask for among its %d ids",
+					ErrUnavailable, route, len(group))
 			}
 			sessions = append(sessions, sessionOf(row, row.SessionID))
 		}
