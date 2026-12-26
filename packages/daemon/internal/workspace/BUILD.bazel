@@ -49,7 +49,6 @@ go_library(
         "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
-        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -71,6 +70,7 @@ go_test(
     name = "workspace_test",
     size = "medium",  # keep
     srcs = [
+        "bookmark_template_test.go",
         "bookmark_test.go",
         "cache_packs_test.go",
         "cache_packs_tls_timeout_test.go",
@@ -99,18 +99,22 @@ go_test(
         "realtools_test.go",
         "removals_links_test.go",
         "review_ancestry_test.go",
+        "review_format_test.go",
         "review_object_test.go",
         "review_prepare_test.go",
         "reviewclone_test.go",
         "sha256_bookmark_steps_test.go",
         "sha256_cache_sources_test.go",
         "sha256_repository_test.go",
+        "sha256_review_test.go",
+        "sha256_work_read_test.go",
         "sha256_workspace_steps_test.go",
         "sharedclone_test.go",
         "stalelock_test.go",
         "start_at_branch_lifecycle_test.go",
         "start_at_branch_test.go",
         "steps_test.go",
+        "stopafterexit_linux_test.go",
         "stopsignal_test.go",
         "storelock_test.go",
         "stream_test.go",
@@ -137,7 +141,10 @@ go_test(
     ],
     embed = [":workspace"],
     shards = 4,  # keep
-    tags = ["x86_64"],
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],  # keep
     tools = [
         "git",
         "jj",

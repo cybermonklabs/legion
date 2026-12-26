@@ -869,6 +869,31 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	return plan, nil
 }
 
+func (s *Postgres) PlanVersionsInUse(ctx context.Context, tx pgx.Tx, keys []string) (map[string]PlanVersion, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select i.key, i.generation, p.version, p.artifact_id, p.source
+		from issues i
+		cross join lateral (
+			select version, artifact_id, source from issue_plans
+			where issue = i.key and generation = i.generation order by version desc limit 1
+		) p
+		where i.key = any($1)`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the current plan versions: %w", err)
+	}
+	plans := make(map[string]PlanVersion, len(keys))
+	var version PlanVersion
+	if _, err := pgx.ForEachRow(rows, []any{&version.Issue, &version.Generation, &version.Version, &version.ArtifactID, &version.Source}, func() error {
+		plans[version.Issue] = version
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the current plan versions: %w", err)
+	}
+	return plans, nil
+}
+
 func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error) {
 	plans := make(map[string]*StoredPlan, len(issues))
 	if len(issues) == 0 {
