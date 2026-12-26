@@ -647,27 +647,38 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
   test("refuses a URL the runs cannot use before psql runs or the URL is written", () => {
     const password = fixtureSecret("pw");
     const passphrase = fixtureSecret("phrase");
-    for (const [category, url] of [
-      ["non-loopback host", `postgres://u:${password}@db.example:5432/postgres`],
-      ["userinfo host ambiguity", `postgres://localhost?x:${password}@evil.example:5432/postgres`],
+    const host = `${fixtureSecret("host")}.invalid`;
+    const address = "192.0.2.44";
+    const service = fixtureSecret("service");
+    const loopbackNames = /127\.0\.0\.1.*::1/;
+    for (const [category, url, reason] of [
+      ["non-loopback host", `postgres://u:${password}@${host}:5432/postgres`, loopbackNames],
+      ["userinfo host ambiguity", `postgres://localhost?x:${password}@${host}:5432/postgres`, loopbackNames],
+      ["host list", `postgres://127.0.0.1,${host}/postgres`, /\blist\b/],
+      ["explicit address", `postgres://127.0.0.1/postgres?hostaddr=${address}`, /\bhostaddr\b/],
+      ["service", `postgres://127.0.0.1/postgres?service=${service}`, /\bservice\b/],
       [
         "keyword connection string",
         `host=127.0.0.1 port=5432 user=u password=${password} dbname=postgres`,
+        /postgres:\/\//,
       ],
       [
         "raw sslpassword",
         `postgres://u:${password}@127.0.0.1:5432/postgres?sslmode=require&sslpassword=${passphrase}`,
+        /\bsslpassword\b/,
       ],
       [
         "encoded sslpassword",
         `postgresql://u:${password}@localhost:5432/postgres?%73slpassword=${passphrase}&sslmode=require`,
+        /\bsslpassword\b/,
       ],
-      ["malformed database path", `postgres://u@127.0.0.1:5432/post@${password}`],
+      ["malformed database path", `postgres://u@127.0.0.1:5432/post@${password}`, /pg-url\.sh/],
       [
         "unprintable decoded option",
         `postgres://u:${password}@localhost:5432/postgres?application_name=x%0A`,
+        /\bapplication_name\b/,
       ],
-    ]) {
+    ] as const) {
       const result = up(url);
       expect({
         category,
@@ -675,9 +686,10 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
         psqlRan: result.psqlRan,
         written: result.written,
       }).toEqual({ category, code: 1, psqlRan: false, written: [] });
-      expect(result.stderr).toContain("SKILL_SCENARIOS_POSTGRES_URL");
-      expect(result.stderr).not.toContain(password);
-      expect(result.stderr).not.toContain(passphrase);
+      expect(result.stderr).toMatch(reason);
+      for (const value of [password, passphrase, host, address, service]) {
+        expect(result.stderr).not.toContain(value);
+      }
     }
   });
 

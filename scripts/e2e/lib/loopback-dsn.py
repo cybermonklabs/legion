@@ -247,21 +247,16 @@ def main(argv):
     if argv[:1] in (["-h"], ["--help"]):
         print(__doc__, end="")
         return 0
-    options = argv[2:]
-    reject_sslpassword = options[:1] == ["--reject-sslpassword"]
-    if reject_sslpassword:
-        options = options[1:]
-    elif len(options) == 3 and options[2] == "--reject-sslpassword":
-        options = options[:2]
-        reject_sslpassword = True
+    flag = "--reject-sslpassword"
+    args = argv[:2] + [argument for argument in argv[2:] if argument != flag]
+    reject_sslpassword = len(args) != len(argv)
     database = None
-    if len(options) == 2 and options[0] == "--dbname" and options[1] not in ("", "--reject-sslpassword"):
-        database = options[1]
-        options = []
-    if len(argv) < 2 or options:
+    if len(args) == 4 and args[2] == "--dbname" and args[3]:
+        database, args = args[3], args[:2]
+    if len(args) != 2 or flag in args:
         print(USAGE, file=sys.stderr)
         return 2
-    name, what = argv[:2]
+    name, what = args
     dsn = os.environ.get(name)
     if dsn is None:
         print(f"{name} is not set", file=sys.stderr)
