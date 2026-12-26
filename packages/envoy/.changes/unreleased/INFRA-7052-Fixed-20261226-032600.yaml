@@ -7,6 +7,9 @@ body: |-
   unless cleanup proves that a newer claim revision belongs to another session.
   A write that was not sent or was explicitly refused keeps its known-nonwrite
   failure even if the post-refusal guard reread outlasts the caller's wait.
+  Primary payload, permission and other permanent refusals keep HTTP 413, 403
+  and 400 without retry advice; cleanup failures remain diagnostic and do not
+  choose the status or machine-readable code.
   Conditional and nonconditional claims preserve that failure instead of adopting
   another attempt's grant or reporting another holder. Recovery outside genuine
   compare-and-swap conflicts requires this attempt's own grant, preserving
@@ -16,8 +19,10 @@ body: |-
   replacement interest records with the same leader-provenance rules. An uncertain
   removal fences a current topic-present row even after a successful role reread
   finds no holder or another session: it rewrites the row unchanged at a newer
-  revision so a delayed removal against the old revision loses. That nonholder
-  read adds no absent topic and rewrites no row that already lacks it.
+  revision so a delayed removal against the old revision loses. If compensation
+  observes the topic absent, one bounded ownership recheck permits restoration
+  for a clean same-session holder; a continuing nonholder or unreadable recheck
+  adds no topic. This stays best-effort within the existing cleanup budget.
   Compensation preserves the current registration, unknown fields, chunked layout
   and unrelated topics within the existing cleanup deadline. The guarded handover
   fault fixture accepts an explicit refusal while its planted controls still

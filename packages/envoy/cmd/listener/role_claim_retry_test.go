@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -706,11 +708,15 @@ func TestARefusedRoleClaimKeepsItsHTTPNonwriteCodeWhileTheGuardRereadIsAbandoned
 	t.Parallel()
 	for _, fault := range []struct {
 		name, refusal string
+		cleanup       error
 	}{
-		{"10164", `{"error":{"code":400,"err_code":10164,"description":"wrong last sequence"}}`},
-		{"10071 above zero", `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 7"}}`},
-		{"10071 at zero", `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 0"}}`},
-		{"unanswered publish control", ""},
+		{"10164", `{"error":{"code":400,"err_code":10164,"description":"wrong last sequence"}}`, nil},
+		{"10071 above zero", `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 7"}}`, nil},
+		{"10071 at zero", `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 0"}}`, nil},
+		{"unanswered publish control", "", nil},
+		{"unanswered with cleanup payload refusal", "", bus.ErrTooLarge},
+		{"unanswered with cleanup publish denial", "", bus.ErrPublishDenied},
+		{"unanswered with cleanup nonwrite", "", &bus.GuardedWriteNotAppliedError{Cause: bus.ErrUnreadableSubject}},
 	} {
 		t.Run(fault.name, func(t *testing.T) {
 			t.Parallel()
@@ -750,8 +756,11 @@ func TestARefusedRoleClaimKeepsItsHTTPNonwriteCodeWhileTheGuardRereadIsAbandoned
 						subject: "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket,
 						entered: make(chan context.Context, 1), release: released, returned: make(chan struct{}),
 					}
+					var faults *roleClaimFailureSequence
 					if fault.refusal != "" {
 						holdRoleClaimGuardReread(t, rig.registry, held)
+					} else if fault.cleanup != nil {
+						faults = failRoleClaimSequence(t, rig.registry, role, nil, fault.cleanup)
 					}
 					fake.Set(time.Now().UTC())
 					outerEnd := fake.Now().Add(min(time.Minute, listenerSendRequestBudget))
@@ -810,6 +819,14 @@ func TestARefusedRoleClaimKeepsItsHTTPNonwriteCodeWhileTheGuardRereadIsAbandoned
 					if knownNonwrite := fault.refusal != ""; (answer.Code == listenerwire.CodeRoleClaimNotWritten) != knownNonwrite {
 						t.Errorf("the actual HTTP answer is %+v after refusal %q; known nonwrite=%t", answer, fault.refusal, knownNonwrite)
 					}
+					if faults != nil {
+						if faults.reads.Load() != 1 || faults.cleanupReads.Load() != 1 {
+							t.Errorf("the unanswered write reached %d primary guard reads and %d cleanup leader reads; want one of each", faults.reads.Load(), faults.cleanupReads.Load())
+						}
+						if !strings.Contains(answer.Error, fault.cleanup.Error()) {
+							t.Errorf("the HTTP diagnostic lost the joined cleanup failure %v: %+v", fault.cleanup, answer)
+						}
+					}
 					if !strings.HasPrefix(answer.Error, busUnansweredPrefix) {
 						t.Errorf("the HTTP failure lost its bus-unanswered classification: %+v", answer)
 					}
@@ -823,6 +840,122 @@ func TestARefusedRoleClaimKeepsItsHTTPNonwriteCodeWhileTheGuardRereadIsAbandoned
 						t.Errorf("the HTTP failure did not distinguish speculative unknown-write retention from known-nonwrite cleanup: %+v, %v", row, err)
 					}
 				})
+			}
+		})
+	}
+}
+
+type roleClaimFailureSequence struct {
+	bus.Requester
+	natsgo.KeyValue
+	leader              bus.KeyValue
+	subject, key        string
+	first, cleanup      error
+	reads, cleanupReads atomic.Int64
+}
+
+func (r *roleClaimFailureSequence) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	if subject == r.subject && r.reads.Add(1) == 1 && r.first != nil {
+		return nil, r.first
+	}
+	return r.Requester.RequestWithContext(ctx, subject, data)
+}
+
+func (r *roleClaimFailureSequence) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key == r.key && r.reads.Load() > 0 && r.cleanup != nil {
+		r.cleanupReads.Add(1)
+		return nil, r.cleanup
+	}
+	return r.leader.NewestFromLeader(ctx, key)
+}
+
+func failRoleClaimSequence(t *testing.T, registry *store.Registry, role string, first, cleanup error) *roleClaimFailureSequence {
+	t.Helper()
+	field := reflect.ValueOf(registry).Elem().FieldByName("subjectGuard")
+	guard := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
+	api := guard.Interface().(bus.JetStreamAPI)
+	faults := &roleClaimFailureSequence{
+		Requester: api.Requests, subject: "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket,
+		key: role, first: first, cleanup: cleanup,
+	}
+	api.Requests = faults
+	guard.Set(reflect.ValueOf(api))
+	swapRegistryRoleHandle(t, registry, func(base bus.KeyValue) bus.KeyValue {
+		faults.KeyValue, faults.leader = base.Legacy(), base
+		return bus.NewKeyValue(faults, base.WatchHandle(), base.Streams())
+	})
+	return faults
+}
+
+func TestARoleClaimAnswersItsPrimaryFailureWithoutTakingItsCleanupStatus(t *testing.T) {
+	t.Parallel()
+	_, equivalentCAS := bustest.LegacyNamed(0, jetstream.ErrKeyExists)
+	for _, tc := range []struct {
+		name             string
+		instanceBytes    int
+		first, cleanup   error
+		wantStatus       int
+		wantCleanupReads int64
+	}{
+		{"payload refused", 2 << 20, nil, nil, http.StatusRequestEntityTooLarge, 0},
+		{"payload refused and cleanup unavailable", 2 << 20, nil, errors.New("cleanup unavailable"), http.StatusRequestEntityTooLarge, 1},
+		{"guard unavailable and cleanup refused", 32, errors.New("guard unavailable"), bus.ErrTooLarge, http.StatusServiceUnavailable, 1},
+		{"publish denied and cleanup unavailable", 32, bus.ErrPublishDenied, errors.New("cleanup unavailable"), http.StatusForbidden, 1},
+		{"guard unavailable and cleanup denied", 32, errors.New("guard unavailable"), bus.ErrPublishDenied, http.StatusServiceUnavailable, 1},
+		{"ordinary refusal and cleanup denied", 32, errors.Join(errors.New("primary invalid request"), bus.ErrRefused), bus.ErrPublishDenied, http.StatusBadRequest, 1},
+		{"publish denial precedes payload refusal", 32, errors.Join(bus.ErrTooLarge, bus.ErrPublishDenied), errors.New("cleanup unavailable"), http.StatusForbidden, 1},
+		{"CAS conflict and cleanup refused", 32, bus.ErrSubjectExists, bus.ErrTooLarge, http.StatusServiceUnavailable, 2},
+		{"equivalent modern and legacy CAS conflict", 32, equivalentCAS, bus.ErrTooLarge, http.StatusServiceUnavailable, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const claimant, role = "ses_primary_refusal", "legion-primary-refusal"
+			rig := newRoleClaimRetryRig(t, testnats.URL(t), nil, claimant)
+			faults := failRoleClaimSequence(t, rig.registry, role, tc.first, tc.cleanup)
+			request := httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+				strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":%q}`,
+					claimant, role, strings.Repeat("c", tc.instanceBytes))))
+			answer := httptest.NewRecorder()
+			rig.set.ServeHTTP(answer, request)
+			if answer.Code != tc.wantStatus {
+				t.Errorf("claim status %d, want primary failure status %d: %.400s", answer.Code, tc.wantStatus, answer.Body.String())
+			}
+			if faults.reads.Load() == 0 || faults.cleanupReads.Load() != tc.wantCleanupReads {
+				t.Fatalf("the claim reached %d primary guard reads and %d cleanup leader reads; want a primary guard and %d cleanup failures", faults.reads.Load(), faults.cleanupReads.Load(), tc.wantCleanupReads)
+			}
+			var body listenerwire.APIError
+			if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if tc.first != nil && !strings.Contains(body.Error, tc.first.Error()) {
+				t.Errorf("the HTTP diagnostic lost the primary failure %v: %+v", tc.first, body)
+			}
+			if tc.cleanup != nil && !strings.Contains(body.Error, tc.cleanup.Error()) {
+				t.Errorf("the HTTP diagnostic lost the joined cleanup failure %v: %+v", tc.cleanup, body)
+			}
+			if tc.wantStatus != http.StatusServiceUnavailable && body.Code != "" {
+				t.Errorf("permanent refusal acquired a transient machine-readable code: %+v", body)
+			}
+			if tc.wantStatus == http.StatusRequestEntityTooLarge {
+				if answer.Header().Get("Retry-After") != "" || !strings.Contains(answer.Body.String(), "max payload") {
+					t.Errorf("permanent payload refusal became retryable or lost its bound: headers %v, body %.400s", answer.Header(), answer.Body.String())
+				}
+			} else if tc.wantStatus == http.StatusForbidden {
+				if answer.Header().Get("Retry-After") != "" || !strings.Contains(answer.Body.String(), listenerwire.PublishDeniedPrefix) {
+					t.Errorf("permanent publish denial became retryable: headers %v, body %.400s", answer.Header(), answer.Body.String())
+				}
+			} else if tc.wantStatus == http.StatusBadRequest {
+				if answer.Header().Get("Retry-After") != "" {
+					t.Errorf("permanent ordinary refusal became retryable: headers %v, body %+v", answer.Header(), body)
+				}
+			} else {
+				if answer.Header().Get("Retry-After") != "1" || body.Code != listenerwire.CodeRoleClaimNotWritten {
+					t.Errorf("cleanup refusal changed the primary unknown guard answer: headers %v, body %+v", answer.Header(), body)
+				}
+			}
+			standing, err := rig.outside.RoleClaimFromLeader(t.Context(), role)
+			if err != nil || standing.HolderSessionID != "" {
+				t.Errorf("a refused claim stored a holder: %+v, %v", standing, err)
 			}
 		})
 	}

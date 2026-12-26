@@ -1256,7 +1256,9 @@ An update admitted first remains a possible write if its answer is unknown when 
 Admission permits the KV update to start; it does not prove that the server received it.
 
 A failed claim retains evidence that it sent nothing or received an explicit refusal, even when its post-refusal guard reread outlasts the bounded wait.
-An abandoned attempt with that evidence answers `503` with `Retry-After: 1` and `role_claim_not_written`, with or without `if_claim_revision`.
+An abandoned attempt with non-permanent nonwrite evidence answers `503` with `Retry-After: 1` and `role_claim_not_written`, with or without `if_claim_revision`.
+Primary publish denial remains `403`, a primary payload refusal remains `413`, and another primary permanent refusal remains `400`, without retry advice.
+The store distinguishes the primary failure from recovery and cleanup failures where it joins their diagnostics; only the primary failure determines the status and machine-readable code.
 An ordinary guard, read or refusal failure cannot become success by adopting a distinct grant, even for the same session and process, or become a held-role `409` because cleanup found another holder.
 Outside genuine compare-and-swap conflict handling, recovery requires the stored claim to name this attempt's session, process and `grant_id`, so a write whose acknowledgement was lost can still succeed.
 Genuine conflicts keep their separate outright retry and conditional-revision rules.
@@ -1264,9 +1266,12 @@ An admitted but unresolved write keeps its role topic unless cleanup proves that
 
 After a role-topic removal whose outcome is unknown, cleanup fences a current interest row that still contains the topic even when a successful role reread finds no holder or another session.
 It rewrites that row unchanged, conditional on its read revision, so a delayed removal against the earlier revision loses.
-That nonholder read never adds an absent role topic and does not rewrite a row that already lacks it.
+If compensation then observes the topic absent after that clean nonholder read, it makes at most one counter-silent ownership recheck from the remaining cleanup budget, preserving usable send time for restoration.
+A clean same-session holder permits a restoration attempt; a continuing nonholder or unreadable recheck adds no membership.
+The earlier nonholder read alone adds no absent topic, and ordinary clean-removal cleanup needs no additional read.
 The fence preserves registration identity, directory, stopped state, update time, unrelated topics, unknown fields and the chunked layout.
 Compensation stays within the existing cleanup deadline and recreates no missing, malformed or server-copied registration.
+A crash, failed read or write, exhausted budget, or a winner that commits after the final qualified ownership read can still prevent restoration; the two buckets have no atomic rollback.
 
 A session holds a role exactly when the role's claim in `envoy_roles` names it, so a claim's
 rollback and its old holder's topic cleanup are best-effort tidying of interest topics within the
