@@ -1899,7 +1899,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
-	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, "", false, m.takingReadmission(spawn.Readmission))
 }
 
 func register(m *Machine, ctx context.Context, ev Event) error {
@@ -2073,7 +2073,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		oneAttemptLeft = r.OneAttemptLeft
 	}
 	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
-	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, newSession, func() {
+	asked, direct := ev.(RequestAskedRetry)
+	freshCodex := fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
+	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, newSession, freshCodex, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)

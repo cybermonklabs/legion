@@ -16,6 +16,8 @@ A fact passes through one pipeline:
 
 - Supervision (`internal/supervise`) starts, watches and stops the agents the record calls for, through a runtime (tmux or Agent Sandbox) and each agent's `legion worker-shim`, which dials the daemon's worker stream.
   The Codex bridge starts or resumes the claim's exact native thread over a private Unix socket, shared with Codex Envoy's queued delivery path.
+  The bridge reserves the native launch before starting Codex so an interrupted registration cannot create another parent thread on retry.
+  Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, and the gateway token. The parent role service and model provider read the credentials outside that shell sandbox.
   A Codex implementation turn ends independently of the phase, which advances only through the daemon's existing handoff route.
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.

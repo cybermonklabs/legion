@@ -147,8 +147,7 @@ func issueVolumeDirectories(t *testing.T, issue string, role claim.Role, backend
 func volumePathOptions(backend runtime.Backend) Options {
 	opts := goldenOptions()
 	if backend == runtime.BackendCodex {
-		keptVolumes(SandboxMicroVM)(&opts)
-		opts.Pod.Env = map[string]string{"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example"}
+		codexSandboxOptions(&opts)
 	}
 	return opts
 }

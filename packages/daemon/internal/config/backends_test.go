@@ -45,7 +45,7 @@ func TestCodexImplementerConfigOnBothRuntimes(t *testing.T) {
 			"LEGION_CODEX_TOKEN_FILE",
 		},
 		"kubernetes": {
-			kubernetesFile + "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true}}\n" +
+			brokeredCodexKubernetes + "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true}}\n" +
 				"    pod:\n      env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}\n",
 			"      volumes: [{name: gateway, projected: {sources: [{service_account_token: {audience: model.example, path: token}}]}}]\n" +
 				"      volume_mounts: [{volume: gateway, mount_path: /var/run/operator}]\n",
@@ -72,6 +72,54 @@ func TestCodexImplementerConfigOnBothRuntimes(t *testing.T) {
 				if _, err := LoadForValidation(writeConfigFile(t, invalid+fixture.projection+selected), noEnv); err == nil || !strings.Contains(err.Error(), "LEGION_CODEX_MODEL") {
 					t.Errorf("load with invalid Codex selector %q: %v", selector, err)
 				}
+			}
+		})
+	}
+}
+
+var brokeredCodexKubernetes = strings.Replace(kubernetesWith(dispatchTokenLine, brokerOn),
+	"envoy_token_file: /var/run/legion/ENVOY_TOKEN\n", "", 1) + exchangeAudienceBlock
+
+func TestKubernetesCodexRequiresItsOwnBrokerIdentity(t *testing.T) {
+	const selected = "worker_backends: {implementer: codex}\n"
+	const pod = `    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true}}
+    pod:
+      service_account: example-worker
+      env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}
+      volumes: [{name: gateway, projected: {sources: [{service_account_token: {audience: model.example, path: token}}]}}]
+      volume_mounts: [{volume: gateway, mount_path: /var/run/operator}]
+`
+	for _, tc := range []struct{ name, body, selection, want string }{
+		{"broker and projected identity", brokeredCodexKubernetes, selected, ""},
+		{"no exchange identity", strings.Replace(kubernetesWith(dispatchTokenLine, brokerOn)+exchangeAudienceBlock,
+			"      exchange_audience: legion-broker-exchange\n", "", 1), selected,
+			"dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience"},
+		{"false broker setting with shared bearer", kubernetesWith(dispatchTokenLine, dispatchTokenLine+"dispatch_token_broker: false\n")+exchangeAudienceBlock,
+			selected, "Kubernetes Codex requires dispatch_token_broker: true for its role's own Dispatch credential"},
+		{"gateway projection has no stable mount", brokeredCodexKubernetes, selected,
+			"rotating service account token projected"},
+		{"legacy Claude with shared bearer", kubernetesFile, "worker_backends: {implementer: claude}\n", ""},
+		{"legacy Oh My Pi with shared bearer", kubernetesFile, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			podYAML := pod
+			if tc.name == "gateway projection has no stable mount" {
+				podYAML = strings.ReplaceAll(podYAML, "path: token", "path: operator/token")
+				podYAML = strings.ReplaceAll(podYAML, "mount_path: /var/run/operator", "mount_path: /var/run")
+			}
+			cfg, err := LoadForValidation(writeConfigFile(t, tc.body+podYAML+tc.selection), noEnv)
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("LoadForValidation = %v, want a refusal naming %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.selection == selected && (!cfg.DispatchTokenBroker || !cfg.ListenerPresentsBrokerToken() ||
+				cfg.DispatchTokenFile != "" || cfg.Runtime.Kubernetes.AgentSecrets.ExchangeAudience != "legion-broker-exchange") {
+				t.Fatal("the validated configuration must use the projected role identity and no shared Dispatch or Envoy bearer")
 			}
 		})
 	}

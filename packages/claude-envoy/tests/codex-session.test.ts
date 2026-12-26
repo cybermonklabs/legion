@@ -21,7 +21,7 @@ import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
+import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
@@ -1006,6 +1006,37 @@ describe("codex queue", () => {
       ),
     ).rejects.toThrow("must name an absolute Unix socket")
   })
+})
+
+test.each([false, true])("a side question keeps its read-only profile (managed=%s)", async (managed) => {
+  const calls = join(directory, `side-calls-${managed}`)
+  const executable = join(directory, `side-codex-${managed}`)
+  writeFileSync(
+    executable,
+    `#!/bin/sh
+set -eu
+printf '%s\\n' "$*" > '${calls}'
+IFS= read -r initialize
+printf '%s\\n' '{"id":1,"result":{}}'
+IFS= read -r initialized
+IFS= read -r fork
+printf '%s\\n' "$fork" >> '${calls}'
+printf '%s\\n' '{"id":2,"result":{"thread":{"id":"side"}}}'
+IFS= read -r turn
+printf '%s\\n' '{"id":3,"result":{"turn":{"id":"answer"}}}' \\
+  '{"method":"item/completed","params":{"threadId":"side","item":{"type":"agentMessage","text":"fixture answer"}}}' \\
+  '{"method":"turn/completed","params":{"threadId":"side","turn":{"id":"answer","status":"completed"}}}'
+`,
+    { mode: 0o755 },
+  )
+  const env = managed ? { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" } : {}
+  expect(
+    await askSideQuestion({ env, executable, codexHome: directory }, "parent", "side question"),
+  ).toBe("fixture answer")
+  const [argv, fork] = readFileSync(calls, "utf8").split("\n")
+  expect(argv?.includes("--strict-config")).toBe(managed)
+  expect(argv?.includes('default_permissions="legion_side"')).toBe(managed)
+  expect(JSON.parse(fork ?? "").params.sandbox).toBe(managed ? undefined : "read-only")
 })
 
 describe("the Codex thread a tool call comes from", () => {

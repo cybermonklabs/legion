@@ -2462,6 +2462,8 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
 	switch {
+	case backend == runtime.BackendCodex && m.claim.SessionFile == "":
+		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
 	case m.claim.SessionFile == "" && claude:
 		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
@@ -2473,6 +2475,9 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	if backend == runtime.BackendCodex {
+		return loc, wayFile, spec.Repository, err
+	}
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
@@ -2535,6 +2540,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
+	if runtime.Of(spec.Backend) == runtime.BackendCodex {
+		spec.CodexFreshGeneration = m.claim.SessionRun.CodexFreshGeneration
+	}
 	spec.InPlaceOfResume = spec.InPlaceOfResume || m.lostCause == SessionLossResumeDirectoryUnknown
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
 	if spec.PhaseCommits.Known {
@@ -2920,7 +2928,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.AgentResumeGeneration = 0
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
-	c.SessionRun = SessionRun{}
+	c.SessionRun = SessionRun{CodexFreshGeneration: c.SessionRun.CodexFreshGeneration}
 }
 
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {

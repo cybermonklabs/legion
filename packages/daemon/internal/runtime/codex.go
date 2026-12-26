@@ -34,9 +34,11 @@ const (
 	CodexRoleEntry            = "legion/codex-role-server.js"
 )
 
+const CodexFreshGenerationVariable = "LEGION_CODEX_FRESH_GENERATION"
+
 var CodexRuntimeVariables = []string{
 	CodexThreadFileVariable, CodexResumeIDVariable, CodexResumeFileVariable, CodexPromptVariable,
-	CodexResumeMarkerVariable,
+	CodexResumeMarkerVariable, CodexFreshGenerationVariable,
 	CodexMarketplaceVariable, CodexPluginVariable, CodexBunVariable, CodexRoleEntryVariable, CodexBinaryVariable,
 	"LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY", "LEGION_CODEX_PANE_RECEIPT",
 }
@@ -76,6 +78,9 @@ var codexID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 func CodexHome(root string, spec SpawnSpec) (string, error) {
 	if !filepath.IsAbs(root) || spec.Generation == 0 {
 		return "", errors.New("Codex needs an absolute claim home root and a launch generation")
+	}
+	if spec.CodexFreshGeneration > spec.Generation {
+		return "", errors.New("the Codex claim's fresh session generation is newer than its launch generation")
 	}
 	if spec.ResumeSession != "" || spec.ResumeByAgent {
 		return "", errors.New("Codex resumes only from its recorded thread ID and transcript together")
@@ -144,6 +149,7 @@ func (i CodexInstall) Environment(home, prompt string, spec SpawnSpec) []string 
 		CodexResumeIDVariable + "=" + spec.ResumeSessionID,
 		CodexResumeFileVariable + "=" + spec.ResumeSessionFile,
 		CodexResumeMarkerVariable + "=" + original,
+		CodexFreshGenerationVariable + "=" + strconv.FormatUint(spec.CodexFreshGeneration, 10),
 		CodexPromptVariable + "=" + prompt,
 		CodexBinaryVariable + "=" + i.Binary,
 		CodexBunVariable + "=" + i.Bun,
@@ -198,6 +204,11 @@ export PATH="$market/bin:$PATH"
 LEGION_CODEX_MARKETPLACE="$market/.agents/plugins/marketplace.json"
 export LEGION_CODEX_MARKETPLACE
 printf '%s\n' "$2" > "$LEGION_CODEX_MARKETPLACE"
+LEGION_CODEX_SHELL_GATEWAY_PATH="$3"
+if [ "$3" = '` + CodexPodTokenFile + `' ]; then
+  LEGION_CODEX_SHELL_GATEWAY_PATH="${3%/*}"
+fi
+export LEGION_CODEX_SHELL_GATEWAY_PATH
 shift 3
 case "$1" in
   /*) [ -x "$1" ] || fail 'The Codex worker needs its executable Legion binary' ;;
@@ -209,32 +220,34 @@ exec "$@"
 `
 
 func (i CodexInstall) Argv(legion, base string, model CodexModel, prompt, tokenFile string, writableRoots ...string) []string {
-	quote := func(value string) string {
-		quoted, _ := json.Marshal(value)
-		return string(quoted)
+	var roots strings.Builder
+	for _, root := range writableRoots {
+		fmt.Fprintf(&roots, "%s = true\n", codexTOMLString(root))
 	}
-	roots, _ := json.Marshal(append([]string{}, writableRoots...))
 	effort := ""
 	if model.effort != "" {
-		effort = "model_reasoning_effort = " + quote(model.effort) + "\n"
+		effort = "model_reasoning_effort = " + codexTOMLString(model.effort) + "\n"
 	}
 	config := fmt.Sprintf(`model = %s
 %smodel_provider = "legion"
 model_instructions_file = %s
 approval_policy = "never"
-sandbox_mode = "workspace-write"
+default_permissions = "legion_shell"
 check_for_update_on_startup = false
 [features]
 code_mode = true
+use_legacy_landlock = false
 [features.multi_agent_v2]
 enabled = true
 wait_agent_enabled = true
 non_code_mode_only = false
-[sandbox_workspace_write]
-network_access = true
-writable_roots = %s
-[shell_environment_policy]
-exclude = ["LEGION_BOOT_TOKEN_FILE", "LEGION_CODEX_CLAIM_FILE"]
+[permissions.legion_worker]
+extends = ":workspace"
+[permissions.legion_worker.network]
+enabled = true
+[permissions.legion_worker.workspace_roots]
+%s[shell_environment_policy]
+exclude = ["LEGION_BOOT_TOKEN_FILE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_SHELL_GATEWAY_PATH"]
 [model_providers.legion]
 name = "Legion Responses gateway"
 base_url = %s
@@ -256,6 +269,77 @@ env_vars = [
   "PUBLIC_LEAK_CHECK", "LEGION_LEAK_CHECK_TAG", "LEGION_LEAK_CHECK_MANIFEST_SHA256", "LEGION_LEAK_CHECKER_MANIFEST_SHA256",
   "LEGION_LEAK_CHECKER_BYTECODE_SHA256", "LEGION_PRIVATE_NAME_RULES_FILE",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
-`, quote(model.id), effort, quote(prompt), roots, quote(base), quote(tokenFile), quote(i.Bun), quote(i.RoleEntry))
+`, codexTOMLString(model.id), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base), codexTOMLString(tokenFile), codexTOMLString(i.Bun), codexTOMLString(i.RoleEntry))
 	return []string{"/bin/sh", "-c", codexStartup, "legion-codex", config, codexMarketplace, tokenFile, legion, "codex-bridge", "--", i.Binary, "app-server"}
+}
+
+// CodexShellGatewayVariable identifies the gateway file or projection hidden from the worker shell.
+const CodexShellGatewayVariable = "LEGION_CODEX_SHELL_GATEWAY_PATH"
+
+// CodexShellPolicy stores the worker and side-question profiles before native startup.
+func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]string, error) {
+	if !filepath.IsAbs(home) {
+		return nil, errors.New("Codex shell protection requires an absolute Codex home")
+	}
+	paths := make(map[string]bool)
+	var masks []string
+	for _, path := range []string{privateDir, bootTokenFile, gatewayPath} {
+		if !filepath.IsAbs(path) {
+			return nil, errors.New("Codex shell protection requires absolute private directory, boot token and gateway paths")
+		}
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve a Codex shell protection path: %w", err)
+		}
+		if path == gatewayPath && filepath.Clean(path) != resolved {
+			suffix, underRun := strings.CutPrefix(filepath.Clean(path), "/var/run/")
+			if !underRun || resolved != filepath.Join("/run", suffix) {
+				return nil, errors.New("Codex shell protection requires a stable gateway path or the dedicated operator token projection")
+			}
+		}
+		for _, mask := range []string{filepath.Clean(path), resolved} {
+			if mask == "/" || strings.ContainsAny(mask, "*?[]{}\\") || strings.ContainsFunc(mask, unicode.IsControl) {
+				return nil, errors.New("Codex shell protection requires concrete private paths")
+			}
+			if !paths[mask] {
+				paths[mask] = true
+				masks = append(masks, codexTOMLString(mask)+` = "deny"`)
+			}
+		}
+	}
+	filesystem := "filesystem = {" + strings.Join(masks, ", ") + "}\n"
+	profiles := "\n[permissions.legion_shell]\nextends = \"legion_worker\"\n" + filesystem +
+		"\n[permissions.legion_side]\nextends = \":read-only\"\n" + filesystem
+	if err := storeCodexShellProfiles(home, profiles); err != nil {
+		return nil, fmt.Errorf("store Codex shell profiles: %w", err)
+	}
+	return []string{
+		"--config", `permissions.legion_shell={extends = "legion_worker", ` + strings.TrimSuffix(filesystem, "\n") + `}`,
+		"--config", `default_permissions="legion_shell"`,
+		"--config", `features.use_legacy_landlock=false`,
+		"--config", `approval_policy="never"`,
+	}, nil
+}
+
+func storeCodexShellProfiles(home, profiles string) error {
+	config := filepath.Join(home, "config.toml")
+	current, err := os.ReadFile(config)
+	if err != nil {
+		return err
+	}
+	next, err := os.CreateTemp(home, "config.*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(next.Name())
+	_, writeErr := next.Write(append(current, profiles...))
+	if err := errors.Join(writeErr, next.Close()); err != nil {
+		return err
+	}
+	return os.Rename(next.Name(), config)
+}
+
+func codexTOMLString(value string) string {
+	quoted, _ := json.Marshal(value)
+	return string(quoted)
 }

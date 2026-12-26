@@ -115,7 +115,9 @@ printf '%s\n' "$CODEX_HOME"
 		t.Fatalf("tmux fell back from a foreign provider selector: %v", err)
 	}
 	clone := filepath.Join(dir, "repos", "github.com", "example", "widgets")
-	wantRoots := `writable_roots = ["` + filepath.Join(clone, ".git") + `","` + filepath.Join(clone, ".jj") + `"]`
+	wantRoots := "[permissions.legion_worker.workspace_roots]\n" +
+		`"` + filepath.Join(clone, ".git") + "\" = true\n" +
+		`"` + filepath.Join(clone, ".jj") + `" = true`
 	if !strings.Contains(string(cfg), wantRoots) || strings.Contains(string(cfg), filepath.Join(dir, "workspaces")) {
 		t.Fatalf("native write roots must cover the exact repository metadata and no shared workspace parent")
 	}

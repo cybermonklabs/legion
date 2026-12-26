@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/codexbridge"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -65,6 +66,13 @@ func codexBridgeConfig(argv, env []string) (codexbridge.Config, error) {
 		ResumeThreadID:   shimwire.EnvValue(env, "LEGION_CODEX_RESUME_THREAD_ID"),
 		ResumeTranscript: shimwire.EnvValue(env, "LEGION_CODEX_RESUME_TRANSCRIPT"),
 		Marketplace:      shimwire.EnvValue(env, "LEGION_CODEX_MARKETPLACE"),
+	}
+	if gatewayPath := shimwire.EnvValue(env, runtime.CodexShellGatewayVariable); gatewayPath != "" {
+		home := shimwire.EnvValue(env, runtime.CodexHomeVariable)
+		bootToken := shimwire.EnvValue(env, "LEGION_BOOT_TOKEN_FILE")
+		cfg.ShellArgs = func(privateDir string) ([]string, error) {
+			return runtime.CodexShellPolicy(home, privateDir, bootToken, gatewayPath)
+		}
 	}
 	entry := shimwire.EnvValue(env, "LEGION_CODEX_ROLE_ENTRY")
 	if role := shimwire.EnvValue(env, "LEGION_ROLE"); role != "" {

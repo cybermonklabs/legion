@@ -154,6 +154,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// issue keeps; a launch whose own bound or caller ended is failed instead.
 	guest := live && poolGuestSpec(pod.Spec)
 	if guest {
+		if err := r.checkCodexPodIdentity(l, pod); err != nil {
+			return runtime.Locator{}, err
+		}
 		if err := r.completeAdoption(bounded, &l, s, pod); err != nil {
 			if bounded.Err() != nil {
 				return fail("complete its warm pod's adoption", err)
@@ -298,6 +301,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	if !replace {
+		if err := r.checkCodexPodIdentity(l, pod); err != nil {
+			return runtime.Locator{}, err
+		}
 		if err := r.reviewRoleAwaitsCommits(l, s, pod); err != nil {
 			return runtime.Locator{}, err
 		}

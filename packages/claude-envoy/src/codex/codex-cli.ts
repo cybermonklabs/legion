@@ -157,10 +157,15 @@ export function askSideQuestion(
   question: string,
   timeoutMs: number = SIDE_QUESTION_TIMEOUT_MS,
 ): Promise<string> {
+  const managed = command.env["LEGION_CODEX_QUEUE_REMOTE"] !== undefined
+  if (managed && !isCodexQueueRemote(command.env["LEGION_CODEX_QUEUE_REMOTE"])) {
+    return Promise.reject(new Error("LEGION_CODEX_QUEUE_REMOTE must name an absolute Unix socket"))
+  }
+  const permissions = managed ? ["--strict-config", "--config", 'default_permissions="legion_side"'] : []
   return new Promise((resolve, reject) => {
     const child = spawn(
       command.executable,
-      ["app-server", "--disable", "plugins", "--disable", "hooks"],
+      ["app-server", "--disable", "plugins", "--disable", "hooks", ...permissions],
       { env: childEnv(command), stdio: ["pipe", "pipe", "pipe"] },
     )
     let settled = false
@@ -256,7 +261,7 @@ export function askSideQuestion(
           approvalPolicy: "never",
           ephemeral: true,
           excludeTurns: true,
-          sandbox: "read-only",
+          ...(managed ? {} : { sandbox: "read-only" }),
           threadId,
         })
         const thread = fork["thread"] as Record<string, unknown> | undefined

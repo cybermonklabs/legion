@@ -3,6 +3,7 @@ package codexbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -266,6 +267,155 @@ func TestBridgeBindsRegistrationToNativeMarker(t *testing.T) {
 	var got map[string]string
 	if err := json.Unmarshal(bytes, &got); err != nil || got["threadId"] != rootThread || got["transcriptPath"] != r.transcript {
 		t.Fatalf("marker = %s, %v", bytes, err)
+	}
+}
+
+func TestBridgeFencesUnregisteredNativeLaunchAcrossGenerations(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		noRollout   bool
+		writeMarker bool
+	}{
+		{name: "after reservation before rollout", noRollout: true},
+		{name: "after rollout before marker"},
+		{name: "after marker before registration", writeMarker: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claimHome := t.TempDir()
+			nonce := filepath.Join(t.TempDir(), "native-launches")
+			beforeReservation := lostNativeLaunch(t, claimHome, "6", "0", nonce)
+			lost, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := Run(lost, beforeReservation, nil, io.Discard); !errors.Is(err, context.Canceled) {
+				t.Fatalf("the process lost before reservation returned %v", err)
+			}
+			if _, err := os.Stat(nonce); !os.IsNotExist(err) {
+				t.Fatalf("a canceled startup invoked the native launcher: %v", err)
+			}
+
+			first := lostNativeLaunch(t, claimHome, "7", "0", nonce)
+			if tc.noRollout {
+				first.Argv[2] = `printf '%s\n' "$1" >> "$2"`
+			}
+			if err := Run(t.Context(), first, nil, io.Discard); err == nil {
+				t.Fatal("the first native process exited without registering")
+			}
+			rollout := filepath.Join(claimHome, "7", lostNativeRollout)
+			body, err := os.ReadFile(rollout)
+			if tc.noRollout {
+				if !os.IsNotExist(err) {
+					t.Fatalf("the first launch wrote a rollout before it exited: %v", err)
+				}
+			} else if err != nil || len(body) == 0 {
+				t.Fatalf("the first process did not persist its rollout: %v", err)
+			}
+			if _, err := os.Stat(first.ThreadFile); !os.IsNotExist(err) {
+				t.Fatalf("expected the first launch to have no marker yet: %v", err)
+			}
+			if tc.writeMarker {
+				marker, err := json.Marshal(threadMarker{ThreadID: rootThread, TranscriptPath: rollout})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(first.ThreadFile, marker, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantNativeLaunches(t, nonce, "7\n")
+
+			implicit := lostNativeLaunch(t, claimHome, "8", "0", nonce)
+			err = Run(t.Context(), implicit, nil, io.Discard)
+			wantNativeLaunches(t, nonce, "7\n")
+			if err == nil {
+				t.Fatal("an implicit retry passed the prior launch")
+			}
+
+			fresh := lostNativeLaunch(t, claimHome, "9", "9", nonce)
+			if err := Run(t.Context(), fresh, nil, io.Discard); err == nil {
+				t.Fatal("the fresh fixture should exit after writing its rollout")
+			}
+			wantNativeLaunches(t, nonce, "7\n9\n")
+			if _, err := os.Stat(filepath.Join(claimHome, "9", lostNativeRollout)); err != nil {
+				t.Fatalf("the explicitly fresh launch did not use its own home: %v", err)
+			}
+			retryFresh := lostNativeLaunch(t, claimHome, "10", "9", nonce)
+			err = Run(t.Context(), retryFresh, nil, io.Discard)
+			wantNativeLaunches(t, nonce, "7\n9\n")
+			if err == nil {
+				t.Fatal("an implicit retry passed the explicitly fresh launch")
+			}
+		})
+	}
+}
+
+func TestBridgeRefusesLegacyUnregisteredRollout(t *testing.T) {
+	claimHome := t.TempDir()
+	rollout := filepath.Join(claimHome, "7", lostNativeRollout)
+	if err := os.MkdirAll(filepath.Dir(rollout), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rollout, []byte(lostNativeSessionMeta+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nonce := filepath.Join(t.TempDir(), "native-launches")
+	cfg := lostNativeLaunch(t, claimHome, "10", "0", nonce)
+	err := Run(t.Context(), cfg, nil, io.Discard)
+	if body, err := os.ReadFile(nonce); !os.IsNotExist(err) {
+		t.Fatalf("an implicit retry ran a native launcher beside a legacy rollout: %q, %v", body, err)
+	}
+	if err == nil {
+		t.Fatal("an implicit retry passed the legacy rollout")
+	}
+}
+
+func TestBridgeRetriesSameFreshScopeAfterExecFails(t *testing.T) {
+	claimHome := t.TempDir()
+	nonce := filepath.Join(t.TempDir(), "native-launches")
+	first := lostNativeLaunch(t, claimHome, "7", "7", nonce)
+	first.Argv[0] = filepath.Join(claimHome, "missing-codex")
+	if err := Run(t.Context(), first, nil, io.Discard); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("starting the missing executable returned %v, want a confirmed exec failure", err)
+	}
+	if _, err := os.Stat(nonce); !os.IsNotExist(err) {
+		t.Fatalf("the missing executable invoked the native launcher: %v", err)
+	}
+
+	next := lostNativeLaunch(t, claimHome, "8", "7", nonce)
+	err := Run(t.Context(), next, nil, io.Discard)
+	wantNativeLaunches(t, nonce, "8\n")
+	if err == nil {
+		t.Fatal("the fixture exited after startup without offering a socket")
+	}
+	if _, err := os.Stat(filepath.Join(claimHome, "8", lostNativeRollout)); err != nil {
+		t.Fatalf("the retry did not write its native rollout: %v", err)
+	}
+}
+
+const lostNativeRollout = "sessions/2026/12/26/rollout-2026-12-26T06-00-00-" + rootThread + ".jsonl"
+const lostNativeSessionMeta = `{"timestamp":"2026-12-26T06:00:00.000Z","type":"session_meta","payload":{"id":"` + rootThread + `","cli_version":"0.171.0","source":"vscode"}}`
+
+func lostNativeLaunch(t *testing.T, claimHome, generation, freshGeneration, nonce string) Config {
+	t.Helper()
+	home := filepath.Join(claimHome, generation)
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const native = `set -eu
+printf '%s\n' "$1" >> "$2"
+/bin/mkdir -p -- "$CODEX_HOME/sessions/2026/12/26"
+printf '%s\n' "$4" > "$CODEX_HOME/$3"`
+	return Config{
+		Argv:       []string{"/bin/sh", "-c", native, "codex-fixture", generation, nonce, lostNativeRollout, lostNativeSessionMeta},
+		Dir:        claimHome,
+		Env:        []string{"CODEX_HOME=" + home, "LEGION_CODEX_FRESH_GENERATION=" + freshGeneration},
+		ThreadFile: filepath.Join(home, "thread-"+generation+".json"),
+	}
+}
+
+func wantNativeLaunches(t *testing.T, nonce, want string) {
+	t.Helper()
+	if body, err := os.ReadFile(nonce); string(body) != want || err != nil {
+		t.Fatalf("native subprocess launches = %q, %v, want %q", body, err, want)
 	}
 }
 

@@ -321,16 +321,21 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		m.endLaunchFailureHold()
 		changed = true
 	}
-	if fresh && m.claim.Session != "" {
+	if fresh {
 		why, err := forgottenBy(by)
 		if err != nil {
 			return "", err
 		}
-		forgot = m.claim.Session
-		m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
-			"by", string(by), "session", forgot, "state", m.claim.State)
-		m.forgetSession(why)
-		changed = true
+		if m.claim.Session != "" {
+			forgot = m.claim.Session
+			m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
+				"by", string(by), "session", forgot, "state", m.claim.State)
+			m.forgetSession(why)
+			changed = true
+		}
+		if m.claim.authorizeFreshCodexLaunch() {
+			changed = true
+		}
 	}
 	if !changed {
 		return "", nil

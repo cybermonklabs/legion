@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,13 +14,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+func codexSandboxOptions(opts *Options) {
+	keptVolumes(SandboxMicroVM)(opts)
+	dispatchBroker(testTransitionToken)(opts)
+	opts.Pod.Env = map[string]string{"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example"}
+	opts.Pod.ServiceAccount = "example-worker"
+	opts.Pod.Volumes = append(opts.Pod.Volumes, corev1.Volume{Name: "model-gateway", VolumeSource: corev1.VolumeSource{
+		Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
+			ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: "models.example", Path: "token"},
+		}}},
+	}})
+	opts.Pod.VolumeMounts = append(opts.Pod.VolumeMounts, corev1.VolumeMount{
+		Name: "model-gateway", MountPath: "/var/run/operator", ReadOnly: true,
+	})
+}
+
 func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 	opts := testOptions()
-	opts.Pod.Env = map[string]string{
-		"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example",
-		"CODEX_HOME": "/standalone", "AGENT_SESSION_OMP_ID": "standalone",
-	}
-	keptVolumes(SandboxMicroVM)(&opts)
+	codexSandboxOptions(&opts)
+	opts.ListenerBroker = true
+	opts.Pod.Env["CODEX_HOME"] = "/standalone"
+	opts.Pod.Env["AGENT_SESSION_OMP_ID"] = "standalone"
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -29,11 +44,17 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := testSpec(t, token, claim.RoleImplementer, testTree)
+	delete(spec.Secrets, "ENVOY_TOKEN")
 	spec.Backend = "codex"
 	spec.Model = "openai/gpt-6.2-sol-daybreak:xhigh"
 	home := "/legion/scratch/state/implementer/codex/" + string(token) + "/1"
 	l := launchOf(t, r, spec)
 	start := launcherCommand(l, r)
+	wantNoDispatchToken(t, "a Codex launch", start)
+	if env := startEnv(start); env["AGENT_SECRETS_URL"] != keptBrokerURL || env["AGENT_SECRETS_KEY_DIR"] != "/var/run/legion/agent-secrets" ||
+		env["AGENT_SECRETS_MACHINE_IDENTITY"] != "kubernetes" || env["AGENT_SECRETS_MACHINE_TOKEN_FILE"] != "/var/run/legion/agent-secrets-exchange/token" {
+		t.Fatal("Codex launch omitted the role pod's broker enrollment or projected exchange token")
+	}
 	if !slices.ContainsFunc(start.Argv, func(arg string) bool {
 		return strings.Contains(arg, "model = \"gpt-6.2-sol-daybreak\"\nmodel_reasoning_effort = \"xhigh\"\n")
 	}) {
@@ -65,7 +86,10 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 	}) {
 		t.Fatal("Codex start carries Oh My Pi session writer inputs")
 	}
-	const roots = `writable_roots = ["/legion/repos/github.com/sjawhar/legion-smoke/.git","/legion/repos/github.com/sjawhar/legion-smoke/.jj","/legion/workspaces/sjawhar/legion-smoke"]`
+	const roots = `[permissions.legion_worker.workspace_roots]
+"/legion/repos/github.com/sjawhar/legion-smoke/.git" = true
+"/legion/repos/github.com/sjawhar/legion-smoke/.jj" = true
+"/legion/workspaces/sjawhar/legion-smoke" = true`
 	if !slices.ContainsFunc(start.Argv, func(arg string) bool { return strings.Contains(arg, roots) }) {
 		t.Fatal("native write roots do not cover the issue-local repository metadata and task workspaces")
 	}
@@ -111,9 +135,10 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 func TestCodexSandboxRefusesUnavailableLaunchPrerequisites(t *testing.T) {
 	for _, kept := range []bool{false, true} {
 		opts := testOptions()
-		opts.Pod.Env = map[string]string{"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example"}
-		if kept {
-			keptVolumes(SandboxMicroVM)(&opts)
+		codexSandboxOptions(&opts)
+		if !kept {
+			opts.Sandbox = SandboxConfig{}
+		} else {
 			delete(opts.Pod.Env, "LEGION_CODEX_BASE_URL")
 		}
 		r, err := configure(opts)
@@ -136,13 +161,105 @@ func TestCodexSandboxRefusesUnavailableLaunchPrerequisites(t *testing.T) {
 	}
 }
 
+func TestCodexSandboxRefusesANewLaunchWithoutTheBroker(t *testing.T) {
+	g := newRig(t, nil, withOptions(func(opts *Options) {
+		codexSandboxOptions(opts)
+		opts.DispatchURL, opts.Dispatch = "", DispatchCredential{}
+	}))
+	token, err := claim.NewToken(testProject, testTree, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := testSpec(t, token, claim.RoleImplementer, testTree)
+	spec.Backend = runtime.BackendCodex
+	g.launcher(token)
+	g.clearActions()
+	if _, err := g.r.Spawn(g.ctx, spec); err == nil || !strings.Contains(err.Error(), "Codex requires a brokered Dispatch credential backed by its role pod's projected exchange identity") {
+		t.Fatalf("Spawn = %v, want a broker identity refusal", err)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Fatalf("a launch without the broker wrote %+v", writes)
+	}
+}
+
+func TestCodexPhaseGrantWaitsForAKeptPodWithTheConfiguredIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		old        func(*Options)
+	}{
+		{"old enrollment without the exchange", "lacks the configured projected Codex broker identity", builtBeforeTheBroker},
+		{"different exchange audience", "lacks the configured projected Codex broker identity", func(o *Options) {
+			o.AgentSecrets.ExchangeAudience = "old-exchange-audience"
+		}},
+		{"different enrollment audience", "lacks the configured projected Codex broker identity", func(o *Options) {
+			o.AgentSecrets.Audience = "old-enrollment-audience"
+		}},
+		{"exchange volume exists but the live container does not mount it", "lacks the configured projected Codex broker identity", nil},
+		{"different ServiceAccount", "uses a different ServiceAccount for the Codex role's projected identity", func(o *Options) {
+			o.Pod.ServiceAccount = "old-worker"
+		}},
+		{"different model audience", "lacks the configured projected Codex model gateway token", func(o *Options) {
+			o.Pod.Volumes[0].Projected.Sources[0].ServiceAccountToken.Audience = "old-model-audience"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				codexSandboxOptions(o)
+				if tc.old != nil {
+					tc.old(o)
+				}
+			}))
+			loc := g.spawn(rootSpec(t))
+			if tc.old == nil {
+				g.update(g.pod(loc.Sandbox.Name), func(pod *corev1.Pod) {
+					for i := range pod.Spec.Containers {
+						container := &pod.Spec.Containers[i]
+						if container.Name == workerContainer {
+							container.VolumeMounts = slices.DeleteFunc(container.VolumeMounts, func(m corev1.VolumeMount) bool {
+								return m.Name == agentSecretsExchangeVolume
+							})
+						}
+					}
+				})
+			}
+			r := secondRuntime(t, g, codexSandboxOptions)()
+			token, err := claim.NewToken(testProject, testTree, claim.RoleImplementer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := testSpec(t, token, claim.RoleImplementer, testTree)
+			spec.Backend = runtime.BackendCodex
+			g.launcher(token)
+			g.clearActions()
+
+			_, err = r.Spawn(g.ctx, spec)
+			var waiting *runtime.AwaitingPodRound
+			if !errors.As(err, &waiting) || waiting.Pod.Sandbox == nil || waiting.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
+				waiting.Reason != "pod "+loc.Sandbox.Name+" "+tc.want+"; replace the pod before starting Codex" {
+				t.Fatalf("Spawn = %v, want a PodRound refusal for %s naming %q", err, loc.Sandbox.PodUID, tc.want)
+			}
+			if writes := g.writes(); len(writes) != 0 {
+				t.Fatalf("Codex's refused phase grant wrote %+v", writes)
+			}
+			if sent := g.sent(token); len(sent) != 0 {
+				t.Fatalf("Codex's refused phase grant sent frames to its launcher: %+v", sent)
+			}
+
+			if tc.name == "old enrollment without the exchange" {
+				if next := g.spawn(claudeWorkerSpec(t)); next.Sandbox.PodUID != loc.Sandbox.PodUID {
+					t.Fatal("the Claude role lost access to the kept pod")
+				}
+				if start := lastStart(t, g, workerToken); start.Files[dispatchTokenKey] != testTransitionToken {
+					t.Fatal("the Claude role lost access to its Dispatch transition credential")
+				}
+			}
+		})
+	}
+}
+
 func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testing.T) {
 	const newIssue = "LEGION-209"
-	codexOptions := func(opts *Options) {
-		keptVolumes(SandboxMicroVM)(opts)
-		opts.Pod.Env = map[string]string{"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example"}
-	}
-	g := newRig(t, nil, withOptions(codexOptions))
+	g := newRig(t, nil, withOptions(codexSandboxOptions))
 	token, err := claim.NewToken(testProject, testTree, claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +278,7 @@ func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testin
 		}
 		if !replaced {
 			secondRuntime(t, g, func(opts *Options) {
-				codexOptions(opts)
+				codexSandboxOptions(opts)
 				opts.Sandbox.Virtual = testVirtual()
 				opts.Sandbox.Virtual.Issues = []string{testTree, newIssue}
 			})()

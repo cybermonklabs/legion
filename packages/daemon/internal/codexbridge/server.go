@@ -37,6 +37,7 @@ type Config struct {
 	ResumeThreadID   string
 	ResumeTranscript string
 	Marketplace      string
+	ShellArgs        func(privateDir string) ([]string, error)
 	Register         func(context.Context, []string) error
 	Lifecycle        func(context.Context, []string) (io.WriteCloser, error)
 	Warn             func(string)
@@ -62,6 +63,13 @@ func Run(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	socket := filepath.Join(dir, "queue.sock")
 	remote := "unix://" + socket
 	args := append(slices.Clone(cfg.Argv[1:]), "--listen", remote)
+	if cfg.ShellArgs != nil {
+		shellArgs, err := cfg.ShellArgs(dir)
+		if err != nil {
+			return fmt.Errorf("protect the Codex worker shell: %w", err)
+		}
+		args = append(args, shellArgs...)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cfg.Argv[0], args...)
@@ -71,8 +79,11 @@ func Run(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	cmd.Dir = cfg.Dir
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 3 * time.Second
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start Codex app-server: %w", err)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := startNativeLaunch(cfg, cmd); err != nil {
+		return err
 	}
 	exited := make(chan struct{})
 	go func() {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -46,6 +47,9 @@ func (c Config) CheckCodex() error {
 		if !sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume {
 			return fmt.Errorf("worker_backends.implementer: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true")
 		}
+		if err := c.CheckKubernetesCodexIdentity(); err != nil {
+			return fmt.Errorf("worker_backends.implementer: %w", err)
+		}
 		if !codexGatewayProjection(block.Pod) {
 			return fmt.Errorf("worker_backends.implementer: Kubernetes Codex needs a rotating service account token projected at %s", runtime.CodexPodTokenFile)
 		}
@@ -66,9 +70,21 @@ func (c Config) CheckCodex() error {
 	return nil
 }
 
+// CheckKubernetesCodexIdentity checks the broker settings required by a Codex role pod.
+func (c Config) CheckKubernetesCodexIdentity() error {
+	if !c.DispatchTokenBroker {
+		return errors.New("Kubernetes Codex requires dispatch_token_broker: true for its role's own Dispatch credential")
+	}
+	k := c.Runtime.Kubernetes
+	if k == nil || k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "" {
+		return errors.New("Kubernetes Codex requires runtime.kubernetes.agent_secrets.exchange_audience for its role pod's projected broker identity")
+	}
+	return nil
+}
+
 func codexGatewayProjection(pod PodConfig) bool {
 	for _, mount := range pod.VolumeMounts {
-		if mount.SubPath != "" || mount.SubPathExpr != "" {
+		if mount.MountPath != filepath.Dir(runtime.CodexPodTokenFile) || mount.SubPath != "" || mount.SubPathExpr != "" {
 			continue
 		}
 		for _, volume := range pod.Volumes {
@@ -77,7 +93,7 @@ func codexGatewayProjection(pod PodConfig) bool {
 			}
 			for _, source := range volume.Projected.Sources {
 				if token := source.ServiceAccountToken; token != nil &&
-					filepath.Join(mount.MountPath, token.Path) == runtime.CodexPodTokenFile {
+					token.Path == filepath.Base(runtime.CodexPodTokenFile) {
 					return true
 				}
 			}

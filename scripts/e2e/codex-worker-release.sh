@@ -2,18 +2,21 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'usage: codex-worker-release.sh snapshot CONTEXT NAMESPACE ISSUE POD CLAIM NONCE IMAGE_DIGEST' \
+  printf '%s\n' 'usage: codex-worker-release.sh snapshot CONTEXT NAMESPACE ISSUE POD CLAIM NONCE IMAGE_DIGEST GENERATION EDIT_FILE' \
     '       codex-worker-release.sh {compare|compare-in-place|compare-fresh} BEFORE.json AFTER.json' >&2
   exit 2
 }
 
 snapshot() {
-  [[ $# == 7 ]] || usage
-  local context=$1 namespace=$2 issue=$3 pod=$4 claim=$5 nonce=$6 expected_image=$7
+  [[ $# == 9 ]] || usage
+  local context=$1 namespace=$2 issue=$3 pod=$4 claim=$5 nonce=$6 expected_image=$7 expected_generation=$8 edit=$9
   : "${LEGION_CHECK_CONFIG:?set the isolated daemon config path}"
   : "${LEGION_CHECK_OPERATOR_TOKEN_FILE:?set the isolated daemon operator token file}"
   [[ "$claim" =~ ^legion-[a-z0-9-]+$ && "$nonce" =~ ^[a-zA-Z0-9_-]{16,128}$ ]] || usage
+  [[ "$issue" =~ ^[A-Z][A-Z0-9]*-[1-9][0-9]*$ ]] || usage
   [[ "$expected_image" =~ ^sha256:[0-9a-f]{64}$ ]] || usage
+  [[ "$expected_generation" =~ ^[1-9][0-9]*$ ]] || usage
+  [[ "$edit" =~ ^/legion/workspaces/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/${issue,,}(\.[a-zA-Z0-9_.-]+)?/\.legion-codex-recovery$ ]] || usage
   local -a claims=(legion claims list --issue "$issue" --json --config "$LEGION_CHECK_CONFIG"
     --operator-token-file "$LEGION_CHECK_OPERATOR_TOKEN_FILE")
   local select_claim='def stamp: strings | sub("Z$"; "");
@@ -44,6 +47,10 @@ snapshot() {
   observed=$("${claims[@]}" | jq -ce --arg claim "$claim" --arg issue "$issue" --arg pod "$pod_uid" \
     --arg namespace "$namespace" "$select_claim")
   generation=$(jq -er '.generation | numbers | select(. > 0)' <<< "$observed")
+  if [[ "$generation" != "$expected_generation" ]]; then
+    printf 'The claim is at generation %s, expected %s\n' "$generation" "$expected_generation" >&2
+    exit 1
+  fi
   thread=$(jq -er '.session' <<< "$observed")
   rollout=$(jq -er '.sessionFile' <<< "$observed")
   ready=$(jq -er '.lastReady' <<< "$observed")
@@ -58,7 +65,7 @@ snapshot() {
       .metadata.labels["legion.dev/issue"] == $issue and .status.phase == "Bound") |
     .metadata.uid | strings | select(length > 0)')
   binding=$("${kube[@]}" exec "$pod" -c roles -- sh -ceu '
-    marker=$1 thread=$2 rollout=$3 nonce=$4 ready=$5
+    marker=$1 thread=$2 rollout=$3 nonce=$4 ready=$5 edit=$6
     [ "$(realpath -e "$marker")" = "$marker" ]
     [ "$(realpath -e "$rollout")" = "$rollout" ]
     jq -e --arg thread "$thread" --arg rollout "$rollout" \
@@ -84,8 +91,13 @@ snapshot() {
     [ "$("$codex/bin/codex" --version)" = "codex-cli $version" ]
     test -s /opt/legion/claude-envoy/legion/codex-role-server.js
     test -x /opt/legion/codex-envoy/bin/dispatch
-    jq -c --arg version "$version" ". + {version: \$version}" "$marker"
-  ' sh "$marker" "$thread" "$rollout" "$nonce" "$ready")
+    test "$(realpath -e "$edit")" = "$edit"
+    test -s "$edit" && test -f "$edit" || exit 1
+    checkout=${edit%/*}
+    test -n "$(git -C "$checkout" status --porcelain --untracked-files=all -- "${edit##*/}")"
+    digest=$(sha256sum -- "$edit")
+    jq -c --arg version "$version" --arg sha "${digest%% *}" ". + {version: \$version, editSHA256: \$sha}" "$marker"
+  ' sh "$marker" "$thread" "$rollout" "$nonce" "$ready" "$edit")
   local observed_container
   observed_container=$("${kube[@]}" get pod "$pod" -o json | jq -ce '
     .metadata.uid as $pod | .status.containerStatuses[] |
@@ -104,9 +116,11 @@ snapshot() {
   jq -en --arg context "$context" --arg namespace "$namespace" --arg issue "$issue" \
     --arg uid "$pod_uid" --arg runtime "$runtime" --arg disk "$disk_uid" --arg claim "$claim" --arg nonce "$nonce" \
     --arg image "$expected_image" \
+    --arg edit "$edit" \
     --argjson launch "$generation" --argjson binding "$binding" \
     '{context: $context, namespace: $namespace, issue: $issue, claim: $claim, pod: $uid, runtime: $runtime, image: $image,
-      retainedVolume: $disk, generation: $launch, nonce: $nonce, binding: $binding}'
+      retainedVolume: $disk, generation: $launch, nonce: $nonce, binding: ($binding | del(.editSHA256)),
+      edit: {path: $edit, sha256: $binding.editSHA256}}'
 }
 
 compare() {
@@ -127,6 +141,8 @@ compare() {
       (.image | require("running worker image digest")) and
       (.pod | require("pod UID")) and
       (.retainedVolume | require("retained volume UID")) and
+      (.edit.path | require("unfinished edit path")) and
+      (.edit.sha256 | strings | test("^[0-9a-f]{64}$")) and
       (.binding.threadId | require("native thread ID")) and
       (.binding.transcriptPath | require("native rollout")) and
       (.binding.version | require("Codex version"))
@@ -142,6 +158,7 @@ compare() {
     elif ($after.generation | type) != "number" or ($before.generation | type) != "number" or $after.generation <= $before.generation
       then error("the worker generation did not advance")
     elif $before.nonce == $after.nonce then error("the same turn nonce was used for both observations")
+    elif $before.edit != $after.edit then error("the unfinished edit changed")
     elif $before.binding.version != $after.binding.version then error("the pinned Codex version changed")
     elif $mode == "fresh" then
       if $before.binding.threadId == $after.binding.threadId or $before.binding.transcriptPath == $after.binding.transcriptPath

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -19,6 +21,116 @@ var threadIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[
 type threadMarker struct {
 	ThreadID       string `json:"threadId"`
 	TranscriptPath string `json:"transcriptPath"`
+}
+
+const freshGenerationEnv = "LEGION_CODEX_FRESH_GENERATION"
+
+func startNativeLaunch(cfg Config, cmd *exec.Cmd) error {
+	start := func() error {
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("start Codex app-server: %w", err)
+		}
+		return nil
+	}
+	if cfg.ResumeMarker != "" || cfg.ResumeThreadID != "" || cfg.ResumeTranscript != "" {
+		return start()
+	}
+	fresh := shimwire.EnvValue(cfg.Env, freshGenerationEnv)
+	if fresh == "" {
+		if shimwire.EnvValue(cfg.Env, "LEGION_ROLE") == "" {
+			return start()
+		}
+		fresh = "0"
+	}
+	home := shimwire.EnvValue(cfg.Env, "CODEX_HOME")
+	generation, err := strconv.ParseUint(filepath.Base(home), 10, 64)
+	if err != nil || generation == 0 || !filepath.IsAbs(home) || home != filepath.Clean(home) ||
+		filepath.Base(home) != strconv.FormatUint(generation, 10) ||
+		cfg.ThreadFile != filepath.Join(home, fmt.Sprintf("thread-%d.json", generation)) {
+		return errors.New("a managed Codex launch needs its generation's home and thread marker paths")
+	}
+	freshGeneration, err := strconv.ParseUint(fresh, 10, 64)
+	if err != nil || freshGeneration > generation || fresh != strconv.FormatUint(freshGeneration, 10) {
+		return errors.New("the Codex launch's fresh session generation is invalid")
+	}
+	root, err := os.OpenRoot(filepath.Dir(home))
+	if err != nil {
+		return fmt.Errorf("open the Codex claim home: %w", err)
+	}
+	defer root.Close()
+
+	name := ".launch-" + fresh
+	fence, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return errors.New("a Codex launch for this claim may already have opened a native thread without a recorded binding; request a fresh session to open another")
+	}
+	if err != nil {
+		return fmt.Errorf("reserve the Codex claim launch: %w", err)
+	}
+	defer fence.Close()
+	if err := fence.Sync(); err != nil {
+		return fmt.Errorf("sync the Codex claim launch reservation: %w", err)
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("open the Codex claim directory: %w", err)
+	}
+	defer dir.Close()
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("sync the Codex claim directory: %w", err)
+	}
+
+	if err := refuseUnrecordedLegacyLaunch(root, dir, freshGeneration, generation); err != nil {
+		return err
+	}
+	startErr := start()
+	if startErr != nil && cmd.Process == nil {
+		if err := releaseNativeLaunch(root, dir, fence, name); err != nil {
+			return errors.Join(startErr, fmt.Errorf("release the failed Codex launch reservation: %w", err))
+		}
+	}
+	return startErr
+}
+
+func releaseNativeLaunch(root *os.Root, dir, fence *os.File, name string) error {
+	owned, err := fence.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(owned, current) {
+		return errors.New("the Codex launch reservation changed before cleanup")
+	}
+	if err := root.Remove(name); err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
+func refuseUnrecordedLegacyLaunch(root *os.Root, dir *os.File, freshGeneration, generation uint64) error {
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return fmt.Errorf("read the Codex claim's legacy homes: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		prior, err := strconv.ParseUint(name, 10, 64)
+		if err != nil || prior == 0 || prior < freshGeneration || prior > generation || name != strconv.FormatUint(prior, 10) {
+			continue
+		}
+		for _, path := range []string{filepath.Join(name, "sessions"), filepath.Join(name, "thread-"+name+".json")} {
+			if _, err := root.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return fmt.Errorf("inspect the Codex claim's legacy launch: %w", err)
+			}
+			return errors.New("this Codex claim has a prior home with native session data but no recorded binding; request a fresh session to open another")
+		}
+	}
+	return nil
 }
 
 func (b *bridge) openThread(ctx context.Context, cfg Config) error {

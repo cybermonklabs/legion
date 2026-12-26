@@ -529,6 +529,8 @@ type SpawnSpec struct {
 	MergedHeads       []string
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
+
+	CodexFreshGeneration uint64
 }
 
 type PhaseCommits struct {

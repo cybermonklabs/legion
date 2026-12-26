@@ -59,7 +59,7 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 	return nil
 }
 
-func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
+func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string, freshCodex bool, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
 	leave := another || newSession != ""
 	if leave {
@@ -68,7 +68,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, admitted)
+		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, freshCodex, admitted)
 		return nil
 	}
 	if err := m.writeCarried(ctx); err != nil {
@@ -92,6 +92,9 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	if leave {
 		forgetStored(&c, abandoned)
+	}
+	if freshCodex {
+		c.authorizeFreshCodexLaunch()
 	}
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
@@ -122,6 +125,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if leave {
 		m.forget(abandoned)
 	}
+	m.claim.SessionRun.CodexFreshGeneration = c.SessionRun.CodexFreshGeneration
 	if start.Agent != "" {
 		m.claim.SessionAgent = start.Agent
 	}
@@ -139,7 +143,7 @@ func otherAgent(held, agent plan.AgentID) bool {
 	return agent != "" && held != "" && held != agent
 }
 
-func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, freshCodex bool, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
@@ -153,10 +157,10 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 		case err != nil:
 			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 				"state", found, "error", err)
-			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, freshCodex, admitted)
 			return nil
 		}
-		return m.revive(ctx, request, exempt, requested, nil, start, newSession, admitted)
+		return m.revive(ctx, request, exempt, requested, nil, start, newSession, freshCodex, admitted)
 	})
 }
 

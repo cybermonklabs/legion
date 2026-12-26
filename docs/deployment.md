@@ -1393,7 +1393,8 @@ Set `worker_backends.implementer: codex` for the role.
 Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
 The role's configured model takes precedence. `openai/gpt-6.2:xhigh` selects `gpt-6.2` with `xhigh` reasoning effort.
 The Codex launcher refuses a different provider prefix or unknown effort.
-The Kubernetes worker reads the projected gateway credential from `/var/run/operator/token`.
+The Kubernetes worker requires a dedicated projected gateway volume mounted at `/var/run/operator`, with its rotating credential at `token`.
+Enable `dispatch_token_broker: true` and configure the role pod's broker exchange identity. The Codex role launch checks that the running pod holds both projections.
 Its native provider reloads the token on refresh and after a gateway authentication refusal.
 
 On tmux, the daemon resolves the native CLI through `LEGION_CODEX_PATH` or `PATH`.
@@ -1404,6 +1405,7 @@ The daemon resolves the Codex Envoy package through `LEGION_CODEX_PLUGIN_DIR` an
 A replacement pane resumes the exact native thread recorded by the daemon.
 Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with [a kept volume](kubernetes/a-kept-volume-on-a-microvm-pod.md).
 If a recorded thread's rollout is unavailable, the Codex launch refuses to replace it with a new conversation.
+The launch also refuses an automatic retry if the previous process began starting a thread but Legion never recorded its identity.
 An explicit fresh-session operation gives it a new thread.
 
 ## No limit on a session's GitHub REST calls

@@ -1155,7 +1155,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
       owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \
     done; \
-    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/codex-envoy /opt/legion/codex /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     echo "plugin and gh extension files not root's alone: ${plugins:-none}"; test -z "$plugins"; \
     kubectl="$(command -v kubectl)"; test "$kubectl" = /opt/legion/bin/kubectl; \
     for path in /opt/legion/lib /opt/legion/lib/kubectl-incluster /opt/legion/bin/kubectl \
@@ -1215,10 +1215,6 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \
     rm /tmp/dispatch-help; \
-    codex_version="$(/opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
-    test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
-    DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
-      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null; \
     agent_secrets="$(command -v agent-secrets)"; test "$agent_secrets" = /opt/legion/bin/agent-secrets; \
     harness="$(command -v legion-harness)"; test "$harness" = /opt/legion/bin/legion-harness; \
     "$harness" run --help >/dev/null; \
@@ -1241,6 +1237,14 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
+RUN --network=none set -eu; \
+    test -z "$(find /opt/legion/codex-envoy /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    codex_version="$(/opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
+    test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
+    test -x /opt/legion/codex/bin/codex-code-mode-host; \
+    test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
+    DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
+      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null
 USER root
 RUN python3 - <<'PY'
 import os

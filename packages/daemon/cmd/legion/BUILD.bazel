@@ -2,7 +2,7 @@
 # gazelle:exclude prepush_fixture.go
 # gazelle:exclude legion_dependencies_test.go
 
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
 load(":harness_boundary.bzl", "harness_boundary_tests")
 
 go_library(
@@ -276,6 +276,18 @@ go_test(
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
     ],
+)
+
+go_tagged_test(
+    name = "codex_child_shell_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    deadline = 55,
+    services = [],
+    tag = "codex_child_sandbox",
+    tags = ["requires-userns", "x86_64"],
+    tools = ["codex"],
 )
 
 harness_boundary_tests()  # keep

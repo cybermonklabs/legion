@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -172,5 +173,40 @@ func TestCodexPaneRegistrationWaitsForTheCurrentClaimToAdoptTheThread(t *testing
 	}
 	if got := h.store.load(c.Token).SessionFile; got != transcript {
 		t.Fatalf("the claim adopted the wrong transcript %s", got)
+	}
+}
+
+type codexFreshLaunchSpecs struct{}
+
+func (codexFreshLaunchSpecs) SpawnSpec(context.Context, Claim) (runtime.SpawnSpec, error) {
+	return runtime.SpawnSpec{Backend: runtime.BackendCodex}, nil
+}
+
+func TestCodexOperatorFreshLaunchScopeSurvivesUnregisteredRetry(t *testing.T) {
+	h := newBareHarness(t)
+	h.deps.Specs = codexFreshLaunchSpecs{}
+	c := queuedClaim()
+	c.State, c.Generation = StateFailed, 7
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	if _, err := h.m.PrepareAskedRetry(h.ctx, AskedByOperator, true); err != nil {
+		t.Fatal(err)
+	}
+	h.restart()
+
+	h.must(RequestRetry{Claim: c.Token, FreshSession: true})
+	first := h.wantCalls("Spawn", 1)[0].Spec
+	h.observe(runtime.Gone)
+	next := h.wantCalls("Spawn", 2)[1].Spec
+	for _, spec := range []runtime.SpawnSpec{first, next} {
+		env := (runtime.CodexInstall{}).Environment("/claim/home", "/prompt", spec)
+		if !slices.Contains(env, "LEGION_CODEX_FRESH_GENERATION=8") {
+			t.Fatalf("Codex launch generation %d did not carry the authorized fresh generation 8", spec.Generation)
+		}
+	}
+	if next.Generation != 9 {
+		t.Fatalf("implicit retry generation = %d, want 9", next.Generation)
 	}
 }

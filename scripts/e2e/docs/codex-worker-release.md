@@ -6,20 +6,22 @@ Set `LEGION_CHECK_CONFIG` to that daemon's configuration and `LEGION_CHECK_OPERA
 Use the claim token reported for the isolated issue's implementer.
 Set `image_digest` from the candidate build's platform-specific digest before inspecting the pod.
 
-1. Deliver a prompt asking for an exact, random 16-character or longer nonce as the entire final response. Wait for the worker to finish the turn and take the first snapshot with that nonce.
-2. Use the controller's `replace_pod` action on the issue when it becomes eligible for replacement. Wait for the new worker to register. Deliver a second prompt with a different nonce and take the second snapshot after it completes.
-3. Compare the snapshots. For an in-place process restart, use `compare-in-place`. For an explicit fresh session, use `compare-fresh`.
+1. In the isolated worker's assigned checkout, have it create the uncommitted `.legion-codex-recovery` file with synthetic text and finish a turn with an exact random nonce of at least 16 characters. Record the current claim's generation and take the first snapshot.
+2. Use a controlled process interruption on this isolated claim and retry with the same session. For pod replacement, use the controller's `replace_pod` action only after the normal replacement gate permits it. Preserve the test edit and record the interruption or replacement result with the evidence.
+3. Wait for the new generation to register. Ask it to read the test file and finish a turn with a different nonce. Take the second snapshot using the new generation and the same edit path. Use `compare-in-place` for an in-place restart or `compare-fresh` for an explicit fresh session.
 
 ```bash
-scripts/e2e/codex-worker-release.sh snapshot "$context" "$namespace" "$issue" "$first_pod" "$claim" "$first_nonce" "$image_digest" > "$evidence/before.json"
-scripts/e2e/codex-worker-release.sh snapshot "$context" "$namespace" "$issue" "$new_pod" "$claim" "$second_nonce" "$image_digest" > "$evidence/after.json"
+scripts/e2e/codex-worker-release.sh snapshot "$context" "$namespace" "$issue" "$first_pod" "$claim" "$first_nonce" "$image_digest" "$first_generation" "$edit_file" > "$evidence/before.json"
+scripts/e2e/codex-worker-release.sh snapshot "$context" "$namespace" "$issue" "$new_pod" "$claim" "$second_nonce" "$image_digest" "$new_generation" "$edit_file" > "$evidence/after.json"
 scripts/e2e/codex-worker-release.sh compare "$evidence/before.json" "$evidence/after.json"
 ```
 
 Each snapshot checks the issue claim and pod identity with the daemon, verifies the candidate image digest, and reads the kept volume mounted at `/legion`.
 The rollout must match the daemon's recorded thread and contain the nonce as an assistant response.
+The snapshot also checks that the path is in this issue's checkout and that Git reports the test file as unfinished. It records a hash of the file.
 `compare` requires a different pod and later launch generation on the same volume, thread, rollout and CLI version.
 For the failing control, compare the first snapshot with itself and require the pod replacement refusal.
 Run another snapshot on the unchanged pod with a different valid digest and require the image check to fail.
+Try taking the second snapshot with `first_generation` and require a stale-generation refusal before any container read.
 
 Keep the snapshot files with the isolated run's evidence.
