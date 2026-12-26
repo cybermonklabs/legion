@@ -76,6 +76,8 @@ export const WorkflowRunReportReceiptSchema = z.object({
     .object({
       repository: z.string(),
       number: z.number().int().positive(),
+      repository_id: z.number().int().positive().optional(),
+      pull_id: z.number().int().positive().optional(),
       merge_commit: z.string().optional(),
     })
     .optional(),

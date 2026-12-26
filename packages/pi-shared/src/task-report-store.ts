@@ -1,11 +1,16 @@
 import { Database } from "bun:sqlite";
 import { closeSync, mkdirSync, openSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import type {
   WorkflowRunReportInput,
   WorkflowRunReportReceipt,
 } from "@legion/contracts/dispatch-api-v2";
-import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
+import {
+  type DispatchClient,
+  DispatchServiceError,
+  RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
+} from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
@@ -88,6 +93,7 @@ export class TaskReportStore {
   async send(
     pending: PendingReport,
     dispatch: DispatchClient,
+    freshDispatch: () => Promise<DispatchClient | undefined>,
     signal: AbortSignal | undefined
   ): Promise<WorkflowRunReportReceipt> {
     const [session, issue, run, launch, binding, afterReceipt] = reportIdentity.parse(
@@ -102,31 +108,48 @@ export class TaskReportStore {
     ) {
       throw new Error("The saved task report does not match its identity.");
     }
-    const receipt = await dispatch
-      .reportWorkflowRun(issue, run, submission, signal)
-      .catch((error: unknown) => {
-        if (
-          error instanceof DispatchServiceError &&
-          error.fromDispatch &&
-          error.status === 400 &&
-          (error.code === "RUN_REPORT_INPUT" ||
-            error.code === "DECISION_BLOCK_IN_BODY" ||
-            error.code === "CAP_EXCEEDED")
-        ) {
-          this.#clear(pending);
+    let retryDelay = 1_000;
+    for (;;) {
+      signal?.throwIfAborted();
+      let receipt: WorkflowRunReportReceipt;
+      try {
+        receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal);
+      } catch (error) {
+        if (error instanceof DispatchServiceError && error.fromDispatch) {
+          if (error.status === 503 && error.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE) {
+            await wait(retryDelay, undefined, { signal });
+            const refreshed = await freshDispatch();
+            if (refreshed === undefined) {
+              throw new Error(
+                "Dispatch is not configured for this session. The task report is saved for replay."
+              );
+            }
+            dispatch = refreshed;
+            retryDelay = Math.min(retryDelay * 2, 30_000);
+            continue;
+          }
+          if (
+            error.status === 400 &&
+            (error.code === "RUN_REPORT_INPUT" ||
+              error.code === "DECISION_BLOCK_IN_BODY" ||
+              error.code === "CAP_EXCEEDED")
+          ) {
+            this.#clear(pending);
+          }
         }
         throw error;
-      });
-    if (
-      receipt.issue !== issue ||
-      receipt.run !== run ||
-      receipt.launch !== launch ||
-      receipt.session !== session
-    ) {
-      throw new Error("Dispatch did not return a receipt for this task report.");
+      }
+      if (
+        receipt.issue !== issue ||
+        receipt.run !== run ||
+        receipt.launch !== launch ||
+        receipt.session !== session
+      ) {
+        throw new Error("Dispatch did not return a receipt for this task report.");
+      }
+      this.#clear(pending);
+      return receipt;
     }
-    this.#clear(pending);
-    return receipt;
   }
 
   #clear(pending: PendingReport): void {
@@ -152,15 +175,16 @@ export class TaskReportStore {
     if (pending.length === 0) return;
     const dispatch = await options.dispatch();
     if (dispatch === undefined) return;
-    for (const report of pending) {
-      if (options.signal?.aborted) return;
-      try {
-        await this.send(report, dispatch, options.signal);
-      } catch (error) {
-        if (!options.signal?.aborted) {
-          options.warn(`Could not replay a task report: ${messageFor(error)}`);
+    await Promise.all(
+      pending.map(async (report) => {
+        try {
+          await this.send(report, dispatch, options.dispatch, options.signal);
+        } catch (error) {
+          if (!options.signal?.aborted) {
+            options.warn(`Could not replay a task report: ${messageFor(error)}`);
+          }
         }
-      }
-    }
+      })
+    );
   }
 }

@@ -35,7 +35,8 @@ At a retro, follow `skill://legion-retro`. Record the plan rating and its reason
   Only a task that explicitly joins work combines the named unmerged input revisions.
 - **Publish your implementation.** Push your work to the task branch.
   Open or reuse the pull request when the task is planned to merge. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
-  Identify the pull request by repository and number in your task report, with its exact pushed head.
+  When you open or reuse the pull request, keep its numeric `base.repo.id` and `id` from GitHub's pull request response.
+  In your task report, give the exact pushed head and a `pull_request` object with `repository`, `number`, `repository_id` from `base.repo.id`, and `pull_id` from `id`.
 - **A stacked pull request across issues.** Stack only for code that your task needs from another open issue in the same repository.
   Follow the other issue's merge order and the plan's acceptance choice.
   Record the base branch and starting commit in the `Chain` line of the pull request body.

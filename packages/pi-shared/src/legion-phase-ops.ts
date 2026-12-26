@@ -135,6 +135,8 @@ const reportPullRequest = z.object({
     .strictObject({
       repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
       number: z.number().int().positive(),
+      repository_id: z.number().int().positive().optional(),
+      pull_id: z.number().int().positive().optional(),
       merge_commit: z.string().regex(COMMIT_ID_PATTERN).optional(),
     })
     .optional(),
@@ -763,7 +765,12 @@ async function completeTaskReport(
   const retro = role === "retro" && phase === "step";
   const body = JSON.parse(args.report ?? "{}");
   const pull = reportPullRequest.safeParse(body);
-  const pullRequest = pull.success ? pull.data.pull_request : undefined;
+  if (!pull.success) {
+    throw new Error(
+      "A result pull request requires a valid repository and number. Any supplied GitHub IDs must be positive integers."
+    );
+  }
+  const pullRequest = pull.data.pull_request;
   const hasMerge = body.pull_request?.merge_commit !== undefined;
   const merger = role === "merger" && phase === "step";
   if (
@@ -856,11 +863,14 @@ async function completeTaskReport(
       ...(pullRequest === undefined ? {} : { pull_request: pullRequest }),
     });
   }
-  const dispatch = await runtime.dispatch?.();
-  if (dispatch === undefined) {
-    throw new Error("Dispatch is not configured for this session. The task report is saved for replay.");
+  const freshDispatch = runtime.dispatch;
+  const dispatch = await freshDispatch?.();
+  if (dispatch === undefined || freshDispatch === undefined) {
+    throw new Error(
+      "Dispatch is not configured for this session. The task report is saved for replay."
+    );
   }
-  return store.send(pending, dispatch, runtime.restart?.signal);
+  return store.send(pending, dispatch, freshDispatch, runtime.restart?.signal);
 }
 
 async function completeHandoff(
