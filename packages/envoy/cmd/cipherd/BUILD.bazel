@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
@@ -164,6 +164,9 @@ _CIPHERD_BINARIES = [
     },
 ]
 
+# keep
+REVOKED_WEBSOCKET = ["TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds"]
+
 go_test(
     name = "cipherd_test",
     size = "small",  # keep
@@ -276,6 +279,10 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(REVOKED_WEBSOCKET),
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
@@ -460,6 +467,18 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "cipherd_revoked_websocket_test",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(REVOKED_WEBSOCKET),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    shared = True,
 )
 
 # keep
