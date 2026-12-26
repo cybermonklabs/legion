@@ -42,9 +42,7 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(earlier, []byte(issueRLSMigration)) {
-		t.Skipf("the previous build (%s) already carries %s; it is no build from before issue row security", shortCommit(build.commit), issueRLSMigration)
-	}
+	earlierHasRequestRole := bytes.Contains(earlier, []byte(issueRLSMigration))
 	currentExecutable := currentTwoBuildExecutable(t)
 	database := laneDatabase(t, "issue RLS proof from "+build.dir+" to "+currentExecutable.path, build.executable(), currentExecutable)
 	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentExecutable}
@@ -67,7 +65,7 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	if backends := migrateRead[int](t, builds.database, `select count(*) from pg_stat_activity where datname = current_database() and usename = $1`, owner); backends == 0 {
 		t.Fatal("the earlier server opened no connection as its non-superuser table owner")
 	}
-	if requestBackends := migrateRead[int](t, builds.database, `select count(*) from pg_stat_activity where datname = current_database() and (usename = $1 or (usename = $2 and query ilike '%dispatch_app%'))`, store.RequestRole, owner); requestBackends != 0 {
+	if requestBackends := migrateRead[int](t, builds.database, `select count(*) from pg_stat_activity where datname = current_database() and (usename = $1 or (usename = $2 and query ilike '%dispatch_app%'))`, store.RequestRole, owner); requestBackends != 0 && !earlierHasRequestRole {
 		t.Fatalf("the earlier server unexpectedly opened %d %s session(s)", requestBackends, store.RequestRole)
 	}
 	current := builds.startCurrent(t, env)

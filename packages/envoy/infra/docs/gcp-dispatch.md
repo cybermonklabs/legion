@@ -250,7 +250,7 @@ SELECT format('GRANT dispatch_app TO %I WITH SET TRUE, INHERIT FALSE', :'dispatc
 COMMIT;
 ```
 
-Before running that SQL on a server that already has either role, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: `OpenRequestPool` refuses any of those at startup.
+Before running that SQL on a server that already has either role, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: `OpenRequestPool` refuses any of those on `dispatch_app` at startup, and does not check `dispatch_row_limited`.
 
 That instance must also offer the extension `pg_textsearch` and load it in
 `shared_preload_libraries`. Dispatch's migrations create the extension, and on a server that does

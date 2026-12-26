@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch applies current issue visibility to parent-filtered lists, tree snapshots and saved create answers. Hidden dependency removals leave their links and visible issue revisions unchanged. Narrow owner operations preserve inherited values, admitted write prechecks and derived events using stored project ownership. Request-pool startup rejects inherited ownership, and the AWS administrator bootstrap provisions the request roles without giving the service role-creation privileges.
+  Dispatch applies current issue visibility to parent-filtered lists, tree snapshots and saved answers: a saved create of an issue the caller can no longer read answers 404, and a saved refusal in which Dispatch named one keeps its status and code and no longer names it. An import of a GitHub reference held by a hidden issue is refused under both its issue and its pull request address. Hidden dependency removals leave their links and visible issue revisions unchanged. Narrow owner operations preserve inherited values, admitted write prechecks and derived events using stored project ownership. Request-pool startup rejects inherited ownership, and the AWS administrator bootstrap provisions the request roles without giving the service role-creation privileges.
 time: 2026-12-26T19:19:00Z
 custom:
   Issue: INFRA-10018

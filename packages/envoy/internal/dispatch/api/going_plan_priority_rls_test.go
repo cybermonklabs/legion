@@ -11,7 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -199,6 +203,49 @@ func TestTokenStartedGoingReparentReviewChecksInheritedPriority(t *testing.T) {
 func TestTokenStartedGoingPriorityClearReviewChecksInheritedPriority(t *testing.T) {
 	t.Parallel()
 	testGoingPriorityReview(t, "clear")
+}
+
+func TestKeptGoingReviewRefusalHidesASourceMadePrivate(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	f := newGoingPriorityFixture(t, w, false)
+	token := mintPersonalToken(t, w.alice, "", "no-P0 priority planner", []string{model.ScopePerson})
+	path, _ := startGoingPriorityPlan(t, w, token, f.change(t, "clear"))
+	seedExec(t, w.db, "make the inherited source P0 after the proposal", `update issues set priority = 0 where key = $1`, f.source)
+	plan := w.readPlan(t, path)
+	before := w.issues(t)
+	send := func() *httptest.ResponseRecorder {
+		request := newDispatchRequest(t, http.MethodPut, path+"/plan-review", map[string]any{
+			"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": []commandTick{{Row: 0, Tick: true}},
+		}, "")
+		request.Header.Set(contracts.IdempotencyKeyHeader, "review-before-the-source-is-hidden")
+		response := httptest.NewRecorder()
+		w.alice.ServeHTTP(response, request)
+		return response
+	}
+	first := send()
+	requireRefused(t, first, http.StatusBadRequest, apicode.GoingPlanReviewInput.Name())
+	if !strings.Contains(first.Body.String(), "from "+f.source) || replayed(first) {
+		t.Fatalf("the first refusal does not name its readable source: %s", first.Body)
+	}
+	if again := send(); !replayed(again) || again.Body.String() != first.Body.String() {
+		t.Fatalf("the refusal changed for a reviewer who still reads its source: %d %s", again.Code, again.Body)
+	}
+	accessWrite(t, w.db, "take the source's project from the reviewer", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, w.server.deps.Events, "VAULT", access.PrincipalPerson, commandWitnessAlice, model.Actor{Kind: "user", ID: commandWitnessBob})
+		return err
+	})
+	requireCommandStatus(t, "read the source after losing its project", dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+f.source, nil, ""), http.StatusNotFound)
+	hidden := send()
+	requireRefused(t, hidden, http.StatusBadRequest, apicode.GoingPlanReviewInput.Name())
+	_, named := refusalOf(t, first)
+	if _, text := refusalOf(t, hidden); !replayed(hidden) || text != strings.Replace(named, "from "+f.source, "from an ancestor", 1) || strings.Contains(text, f.source) {
+		t.Errorf("the replay names a source its reviewer no longer reads: %s; first %s", hidden.Body, first.Body)
+	}
+	w.unchanged(t, before)
+	if kept := w.readPlan(t, path); kept.State != "waiting" || kept.Version != plan.Version {
+		t.Errorf("replaying the refusal changed the plan: %+v", kept)
+	}
 }
 
 func TestGoingPlanKeepsInheritedPriorityWithoutItsHiddenSource(t *testing.T) {

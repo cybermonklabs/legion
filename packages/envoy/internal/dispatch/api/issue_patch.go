@@ -1286,7 +1286,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 		var url, owner, project string
 		_, err = pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
 			if hides && !slices.Contains(viewer.Sees, project) {
-				owner = "an issue of another project"
+				owner = hiddenIssueHolder
 			}
 			owners[url] = owner
 			return nil

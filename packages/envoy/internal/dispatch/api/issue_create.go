@@ -127,12 +127,41 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	blockers := waits.targets
+	advances, err := normalizeIssueAdvances(input.Advances)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var assignee *string
+	if input.Unassigned {
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if assignee != nil {
+			writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
+			return
+		}
+	}
 	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
 	parentKey := ""
 	if input.Parent != nil {
 		parentKey = strings.TrimSpace(*input.Parent)
 	}
 
+	var externalRepo, externalNumber string
+	if input.External != "" {
+		if input.Project == "" {
+			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
+			return
+		}
+		externalRepo, externalNumber, err = externalRef(input.External)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	callerProject := caller.callerProject
 	if projectKeyPattern.MatchString(input.Project) {
 		viewer, carried := viewerFrom(r.Context())
@@ -166,40 +195,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	advances, err := normalizeIssueAdvances(input.Advances)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var assignee *string
-	if input.Unassigned {
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if assignee != nil {
-			writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
-			return
-		}
-	}
-	var externalRepo, externalNumber string
 	if input.External != "" {
-		if input.Project == "" {
-			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
-			return
-		}
-		externalRepo, externalNumber, err = externalRef(input.External)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
 		if err == nil {
 			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, input.External, actor)
 			return
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := refuseHiddenExternalImport(r.Context(), s.deps.Store.Pool, input.External, externalRepo, externalNumber, input.Project); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -599,15 +605,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
 			if errors.Is(err, pgx.ErrNoRows) {
-				mismatch, readErr := externalImportProjectMismatch(r.Context(), s.deps.Store.Pool,
-					externalURL(externalRepo, externalNumber), input.Project)
-				if readErr != nil {
-					s.writeHandlerError(w, r, readErr)
-					return
-				}
-				if mismatch {
-					s.writeHandlerError(w, r, externalImportMismatch(input.External, "an issue of another project", input.Project))
-					return
+				if refused := refuseHiddenExternalImport(r.Context(), s.deps.Store.Pool,
+					input.External, externalRepo, externalNumber, input.Project); refused != nil {
+					err = refused
 				}
 			}
 			if err != nil {
@@ -895,7 +895,7 @@ func (s *server) respondWithExistingExternalIssue(
 	if existingProject != project {
 		linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
 		if !projectSeen(r.Context())(existingProject) {
-			linked = "an issue of another project"
+			linked = hiddenIssueHolder
 		}
 		s.writeHandlerError(w, r, externalImportMismatch(external, linked, project))
 		return

@@ -223,10 +223,16 @@ ISSUE_SURFACE_GROUPS = {
         "TestIssueTreeContentSnapshotsRequireReadableRoots",
         "TestIssueTreeCursorStillRefusesChangedSnapshotViewer",
     ],
+    "api_issue_kept_refusals_test": [
+        "TestKeptChildStatusRefusalsHideIssuesMadePrivate",
+        "TestKeptGoingReviewRefusalHidesASourceMadePrivate",
+        "TestKeptIssueRefusalsHideTheNamesOfIssuesMadePrivate",
+    ],
     "api_issue_create_replay_test": [
         "TestIssueCreateReplayReauthorizesRetainedDuplicateCandidates",
         "TestIssueCreateReplayReauthorizesTheSavedIssueWithoutRepeatingTheWrite",
         "TestIssueCreateValidationPrecedesMalformedExternalReferences",
+        "TestProjectScopedIssueCreateJudgesItsBodyBeforeItsTargets",
     ],
     "api_issue_external_import_test": [
         "TestALinkInOtherCapitalsIsJudgedAlikeForAHiddenAndAVisibleHolder",

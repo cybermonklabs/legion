@@ -95,15 +95,23 @@ func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error
 	return keys, nil
 }
 
-func externalImportProjectMismatch(ctx context.Context, q store.Queryer, url, project string) (bool, error) {
-	var mismatch bool
-	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+func refuseHiddenExternalImport(ctx context.Context, q store.Queryer, external, repo, number, project string) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	var held bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select exists (
 			select 1 from issue_external_links l join issues i on i.key = l.issue_key
-			where l.url = $1 and i.project_key <> $2
-		)`, url, project).Scan(&mismatch)
-	})
-	return mismatch, err
+			where l.url = any($1) and i.project_key <> $2
+		)`, externalURLs(repo, number), project).Scan(&held)
+	}); err != nil {
+		return err
+	}
+	if held {
+		return externalImportMismatch(external, hiddenIssueHolder, project)
+	}
+	return nil
 }
 
 func validateExternalURL(raw string) error {

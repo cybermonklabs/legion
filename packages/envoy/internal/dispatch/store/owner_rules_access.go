@@ -6,9 +6,6 @@ const OwnerCreatesProject OwnerRule = "create a project before its viewer sees i
 // OwnerManagesProjectAccess permits authorized management without granting an administrator private content access.
 const OwnerManagesProjectAccess OwnerRule = "manage a project's access as its owner or administrator"
 
-// OwnerReadsSearchRecords judges search-record scope against hidden projects without disclosing their content.
-const OwnerReadsSearchRecords OwnerRule = "judge search records against every project"
-
 // OwnerAnswersProjectMembership answers membership for a verified broker account that cannot itself see the project.
 const OwnerAnswersProjectMembership OwnerRule = "answer a private project's membership for the broker"
 

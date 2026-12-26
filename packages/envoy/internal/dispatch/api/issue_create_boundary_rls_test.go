@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -273,12 +274,8 @@ func TestIssueCreateValidationPrecedesMalformedExternalReferences(t *testing.T) 
 				hidden := issueWriteRequest(t, mounted, "bob", http.MethodPost, path, body("PRIV-1"))
 				missing := issueWriteRequest(t, mounted, "bob", http.MethodPost, path, body("PRIV-999999"))
 				requireEquivalentIssueWrite(t, hidden, missing, "PRIV-1")
-				want := "PARENT_INPUT"
-				if target == "blocked_by" {
-					want = "BLOCKED_BY_INPUT"
-				}
-				if code, _ := refusalOf(t, hidden); hidden.Code != http.StatusBadRequest || code != want {
-					t.Fatalf("hidden target lost precedence: %d %s; want %s", hidden.Code, hidden.Body, want)
+				if code, _ := refusalOf(t, hidden); hidden.Code != http.StatusBadRequest || code != "INVALID_ISSUE" {
+					t.Fatalf("a hidden target preceded the body's own fault: %d %s; want INVALID_ISSUE", hidden.Code, hidden.Body)
 				}
 			}
 			for _, fields := range []map[string]any{
@@ -311,13 +308,42 @@ func TestIssueCreateValidationPrecedesMalformedExternalReferences(t *testing.T) 
 	}
 }
 
+func TestProjectScopedIssueCreateJudgesItsBodyBeforeItsTargets(t *testing.T) {
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	for _, version := range []string{"v1", "v2"} {
+		for _, row := range []struct {
+			name   string
+			fields map[string]any
+			status int
+			code   string
+		}{
+			{"malformed external", map[string]any{"external": "not an external ref"}, http.StatusBadRequest, "INVALID_ISSUE_REF"},
+			{"too many advances", map[string]any{"advances": make([]string, contracts.MaxIssueAdvances+1)}, http.StatusBadRequest, "ADVANCES_INPUT"},
+			{"unassigned beside an assignee", map[string]any{"unassigned": true, "assignee": brokerTestPerson}, http.StatusBadRequest, "INVALID_ISSUE"},
+			{"malformed external for a missing project", map[string]any{"external": "not an external ref", "project": "MISSING"}, http.StatusBadRequest, "INVALID_ISSUE_REF"},
+			{"missing parent alone", nil, http.StatusBadRequest, "PARENT_INPUT"},
+			{"missing project", map[string]any{"project": "MISSING"}, http.StatusNotFound, "NOT_FOUND"},
+		} {
+			t.Run(version+"/"+row.name, func(t *testing.T) {
+				body := map[string]any{"project": brokerTestProject, "title": "A proposed issue", "parent": brokerTestProject + "-999999"}
+				maps.Copy(body, row.fields)
+				response := rig.send(t, scopedToken, http.MethodPost, "/api/"+version+"/issues", body)
+				if code, _ := refusalOf(t, response); response.Code != row.status || code != row.code {
+					t.Fatalf("a project-scoped create answers %d %s; want %d %s", response.Code, response.Body, row.status, row.code)
+				}
+			})
+		}
+	}
+}
+
 type createCollisionRollbackKey struct{}
 
 type createCollisionRollback struct {
-	pending atomic.Pointer[pgx.Conn]
-	removed atomic.Bool
-	remove  func() error
-	err     error
+	pending       atomic.Pointer[pgx.Conn]
+	added         atomic.Bool
+	removed       atomic.Bool
+	add, remove   func() error
+	addErr, rmErr error
 }
 
 func (*createCollisionRollback) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -326,35 +352,55 @@ func (*createCollisionRollback) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 
 func (hook *createCollisionRollback) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	sql, _ := ctx.Value(createCollisionRollbackKey{}).(string)
+	if strings.Contains(sql, "select 1 from issue_external_links l join issues") && hook.added.CompareAndSwap(false, true) {
+		hook.addErr = hook.add()
+	}
 	if strings.Contains(sql, "insert into issue_external_links") {
 		if failure := store.ReadSQLState(data.Err).PgError(); failure != nil && failure.ConstraintName == "issue_external_links_url" {
 			hook.pending.Store(conn)
 		}
 	}
-	if sql == "rollback" && hook.pending.CompareAndSwap(conn, nil) {
-		hook.err = hook.remove()
+	if sql == "rollback" && hook.remove != nil && hook.pending.CompareAndSwap(conn, nil) {
+		hook.rmErr = hook.remove()
 		hook.removed.Store(true)
 	}
 }
 
 func TestExternalImportCollisionKeepsItsRedactedDecision(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
-		for _, collision := range []string{"hidden holder", "unrelated unique violation", "holder deleted after collision"} {
+		for _, collision := range []string{
+			"hidden holder", "hidden pull request holder", "hidden holder linked during the create",
+			"unrelated unique violation", "holder deleted after collision",
+		} {
 			t.Run(version+"/"+collision, func(t *testing.T) {
 				database := storetest.Open(t)
 				seedIssueWriteProjects(t, database)
 				seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", nil)
-				seedExec(t, database, "link the hidden external issue", `insert into issue_external_links(issue_key, url, kind)
-					values ('PRIV-1', 'https://github.com/example/collision/issues/1', 'github_issue')`)
-				hook := &createCollisionRollback{remove: func() error {
-					_, err := database.Pool.Exec(t.Context(), `delete from issue_external_links where issue_key = 'PRIV-1'`)
+				link := func(path string) error {
+					_, err := database.Pool.Exec(t.Context(), `insert into issue_external_links(issue_key, url, kind)
+						values ('PRIV-1', 'https://github.com/example/collision/' || $1::text, 'url')`, path)
 					return err
-				}}
-				options := testServerOptions{}
-				if collision == "holder deleted after collision" {
-					options.tracer = hook
 				}
-				if collision == "unrelated unique violation" {
+				hook := &createCollisionRollback{add: func() error { return link("issues/1") }}
+				options := testServerOptions{}
+				switch collision {
+				case "hidden holder":
+					if err := link("issues/1"); err != nil {
+						t.Fatal(err)
+					}
+				case "hidden pull request holder":
+					if err := link("pull/1"); err != nil {
+						t.Fatal(err)
+					}
+				case "hidden holder linked during the create":
+					options.tracer = hook
+				case "holder deleted after collision":
+					hook.remove = func() error {
+						_, err := database.Pool.Exec(t.Context(), `delete from issue_external_links where issue_key = 'PRIV-1'`)
+						return err
+					}
+					options.tracer = hook
+				case "unrelated unique violation":
 					seedExec(t, database, "install an unrelated uniqueness refusal", `create function refuse_import_link() returns trigger language plpgsql as $$
 						begin raise unique_violation using constraint = 'unrelated_unique', table = 'issue_external_links', schema = 'public'; end; $$`)
 					seedExec(t, database, "refuse the import before its link uniqueness check", `create trigger refuse_import_link before insert on issue_external_links
@@ -373,8 +419,11 @@ func TestExternalImportCollisionKeepsItsRedactedDecision(t *testing.T) {
 				response := issueWriteRequest(t, mounted, "bob", http.MethodPost, "/api/"+version+"/issues",
 					map[string]any{"project": "PUB", "external": "example/collision#1"})
 				code, text := refusalOf(t, response)
+				if options.tracer != nil && (!hook.added.Load() || hook.addErr != nil) {
+					t.Fatalf("the holder did not appear during the create: added=%t error=%v", hook.added.Load(), hook.addErr)
+				}
 				switch collision {
-				case "hidden holder":
+				case "hidden holder", "hidden pull request holder", "hidden holder linked during the create":
 					want := "example/collision#1 is already linked to an issue of another project, so it cannot be imported into project PUB"
 					if response.Code != http.StatusBadRequest || code != "EXTERNAL_PROJECT_MISMATCH" || text != want || strings.Contains(response.Body.String(), "PRIV") {
 						t.Fatalf("hidden holder collision: %d %s; want redacted 400 EXTERNAL_PROJECT_MISMATCH", response.Code, response.Body)
@@ -384,12 +433,30 @@ func TestExternalImportCollisionKeepsItsRedactedDecision(t *testing.T) {
 						t.Fatalf("unrelated uniqueness became an import mismatch: %d %s", response.Code, response.Body)
 					}
 				case "holder deleted after collision":
-					if !hook.removed.Load() || hook.err != nil || response.Code != http.StatusNotFound || code != "NOT_FOUND" {
-						t.Fatalf("deleted holder became an import mismatch (removed=%t error=%v): %d %s", hook.removed.Load(), hook.err, response.Code, response.Body)
+					if !hook.removed.Load() || hook.rmErr != nil || response.Code != http.StatusNotFound || code != "NOT_FOUND" {
+						t.Fatalf("deleted holder became an import mismatch (removed=%t error=%v): %d %s", hook.removed.Load(), hook.rmErr, response.Code, response.Body)
 					}
 				}
 				if after := readCreateBoundaryCounts(t, database); after != before {
 					t.Fatalf("refused import wrote rows: before=%+v after=%+v", before, after)
+				}
+				if collision != "hidden pull request holder" {
+					return
+				}
+				named := issueWriteRequest(t, mounted, "alice", http.MethodPost, "/api/"+version+"/issues",
+					map[string]any{"project": "PUB", "external": "example/collision#1"})
+				if code, text := refusalOf(t, named); named.Code != http.StatusBadRequest || code != "EXTERNAL_PROJECT_MISMATCH" ||
+					!strings.Contains(text, "PRIV-1 of project PRIV") {
+					t.Errorf("an authorized caller lost the pull request's holder: %d %s", named.Code, named.Body)
+				}
+				var projects [2]string
+				for index, project := range []string{"PRIV", "MISSING"} {
+					refused := issueWriteRequest(t, mounted, "bob", http.MethodPost, "/api/"+version+"/issues",
+						map[string]any{"project": project, "external": "example/collision#1"})
+					projects[index] = fmt.Sprintf("%d %s", refused.Code, strings.ReplaceAll(refused.Body.String(), project, "PROJECT"))
+				}
+				if projects[0] != projects[1] {
+					t.Errorf("the holder's project answers %s, a missing one %s", projects[0], projects[1])
 				}
 			})
 		}

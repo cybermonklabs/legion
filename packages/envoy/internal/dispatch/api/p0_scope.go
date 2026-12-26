@@ -182,15 +182,11 @@ func (move priorityMove) makesP0() bool {
 // It takes no lock. writeIssue reads it once, under the dependency lock that every write of a
 // priority or a parent takes and before any owner lock, so the priorities and the parents it reads
 // stand until the write commits, and a write that moves nothing under key locks no issue there;
-// refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
+// refuseP0BeforeSettlement reads it before a close settles the issue's documents, on the pool or in
+// a transaction of its own (readIssueWritePreflight).
 func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write) (priorityMove, error) {
 	if viewerHidesRows(ctx) {
 		project, private, err := issueProject(ctx, q, key)
-		if err == nil && project == "" {
-			if listed := admittedIssueWriteProject(ctx); listed != "" {
-				project, private, err = listedIssueProject(ctx, q, key, listed)
-			}
-		}
 		if err != nil || project == "" || !seesAnswerProject(ctx, "", project, private) {
 			return priorityMove{}, err
 		}
@@ -355,7 +351,7 @@ func patchP0Refusal(ctx context.Context, q store.Queryer, key string, write p0Wr
 		return err
 	}
 	if len(seen) == 0 {
-		from = "an ancestor"
+		from = hiddenAncestor
 	}
 	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, from))
 }
@@ -363,9 +359,10 @@ func patchP0Refusal(ctx context.Context, q store.Queryer, key string, write p0Wr
 // refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
 // close settles the issue's documents (settleIssueBeforeClose), which writes document versions and
 // asks. decidePatchP0 checks the issue's own priority and what it inherits. Where the
-// credential does not hold p0, it reads what the close does to what key passes down on the pool,
-// with no lock held (readPriorityMove): key's own priority, its parent and the priority it
-// resolves to, and, for a close after which key resolves through a parent, that parent's. It
+// credential does not hold p0, it reads what the close does to what key passes down before the
+// write's transaction, with no lock held (readIssueWritePreflight, readPriorityMove): key's own
+// priority, its parent and the priority it resolves to, and, for a close after which key resolves
+// through a parent, that parent's. It
 // answers the 403 itself where either rule refuses, so such a close settles nothing. The checks
 // under the owner lock decide each write this read lets through: a close whose priorities move
 // between the two reads can settle the documents and is then refused there. An issue that is not

@@ -174,7 +174,7 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 				return statusAuthorization{}, err
 			}
 			if len(seen) == 0 {
-				named = "an ancestor"
+				named = hiddenAncestor
 			}
 			return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: %s", step.key, step.statusBefore,
 				unprovenRoleHolderNotice(named, specWriterArchitectRole, session)))

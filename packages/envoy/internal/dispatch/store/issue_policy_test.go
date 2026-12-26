@@ -244,6 +244,41 @@ func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *t
 	if err := request.pool.QueryRow(ctx, `select count(*) from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'])`).Scan(&unsetCount); err != nil || unsetCount != 0 {
 		t.Fatalf("unset viewer returned %d derived rows: %v", unsetCount, err)
 	}
+	login, err := system.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer login.Rollback(ctx)
+	if _, err := login.Exec(ctx, `set local session authorization dispatch_app`); err != nil {
+		t.Fatal(err)
+	}
+	for _, sees := range []string{"", "PUB"} {
+		var role string
+		var requests bool
+		var keys, issues []string
+		var source *string
+		if err := login.QueryRow(ctx, `select set_config('dispatch.viewer_sees', $1, true), current_setting('role'), dispatch_request_role(),
+			(select coalesce(array_agg(key order by key), '{}') from issues)`, sees).Scan(new(string), &role, &requests, &issues); err != nil {
+			t.Fatal(err)
+		}
+		for _, cut := range []*string{nil, new("2026-12-25 11:00:00+00")} {
+			if err := login.QueryRow(ctx, `select coalesce(array_agg(issue_key order by issue_key), '{}'), max(priority_source)
+				from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'], $1::timestamptz)`, cut).Scan(&keys, &source); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{}
+			if sees != "" {
+				want = []string{"PUB-1"}
+			}
+			if role != "none" || !requests || source != nil || !slices.Equal(keys, want) || !slices.Equal(issues, want) {
+				t.Fatalf("a dispatch_app login seeing %q (role %s, request %t) read issues %v and inherited values of %v from %v, want %v",
+					sees, role, requests, issues, keys, source, want)
+			}
+		}
+	}
+	if err := login.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 	for _, subjects := range []string{"PRIV-1", "NONE-1"} {
 		var count int
 		if err := request.QueryRow(outsider, `select count(*) from dispatch_issue_inherited_values(array[$1::text])`, subjects).Scan(&count); err != nil || count != 0 {

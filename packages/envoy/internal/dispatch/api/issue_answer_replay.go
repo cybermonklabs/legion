@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
@@ -72,12 +74,110 @@ func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Reque
 	return true
 }
 
+const (
+	hiddenIssueHolder = "an issue of another project"
+	hiddenAncestor    = "an ancestor"
+)
+
+type keptIssueNames struct {
+	within, name *regexp.Regexp
+	hidden       string
+}
+
+func keptNamePattern(pattern string) *regexp.Regexp {
+	return regexp.MustCompile(strings.NewReplacer("KEY", text.IssueKeyShape, "PROJECT", `[A-Z][A-Z0-9]{1,9}`).Replace(pattern))
+}
+
+var (
+	keptIssueName   = keptNamePattern(`(KEY)`)
+	keptParentCycle = keptIssueNames{keptNamePattern(`^would create a cycle: (.*)$`), keptNamePattern(` → (KEY)`), ""}
+	keptP0Source    = keptIssueNames{keptNamePattern(` would take priority 0 from (KEY), and so would `), keptIssueName, hiddenAncestor}
+
+	keptIssueNamesByCode = map[string][]keptIssueNames{
+		apicode.ExternalProjectMismatch.Name(): {{
+			keptNamePattern(`^(?s:.*) is already linked to (KEY of project PROJECT), so it cannot be imported into project PROJECT$`),
+			keptNamePattern(`(KEY) of project PROJECT`), hiddenIssueHolder,
+		}},
+		apicode.ExternalLinkTaken.Name():    {{keptNamePattern(`^(?s:.*) is already linked from (KEY)$`), keptIssueName, hiddenIssueHolder}},
+		apicode.AmbiguousIssueRef.Name():    {{keptNamePattern(`^(?s:.*) is linked to multiple Dispatch issues: (.*)$`), keptIssueName, hiddenIssueHolder}},
+		apicode.ParentCycle.Name():          {keptParentCycle},
+		apicode.ParentCycle.V1Name():        {keptParentCycle},
+		apicode.OAuthScopeRequired.Name():   {keptP0Source},
+		apicode.GoingPlanReviewInput.Name(): {keptP0Source},
+		apicode.StatusWriteNotPermitted.Name(): {
+			{keptNamePattern(`^(KEY) stays `), keptIssueName, hiddenIssueHolder},
+			{keptNamePattern(` of (KEY\. The daemon must republish KEY)'s role holders `), keptIssueName, hiddenAncestor},
+		},
+	}
+)
+
 func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !viewerHidesRows(ctx) {
 		return body, false, nil
 	}
-	root, statusChange, conflict := keptIssueAnswerShapes(route.Shape, status)
+	projected, changed, err := projectKeptIssueMembers(ctx, q, route.Shape, status, body)
+	if err != nil || status < http.StatusBadRequest {
+		return projected, changed, err
+	}
+	reasoned, hidden, err := projectKeptReason(ctx, q, projected)
+	return reasoned, changed || hidden, err
+}
+
+func projectKeptReason(ctx context.Context, q store.Queryer, body []byte) ([]byte, bool, error) {
+	var refusal errorBody
+	if json.Unmarshal(body, &refusal) != nil {
+		return body, false, nil
+	}
+	type place struct {
+		start, end  int
+		key, hidden string
+	}
+	var places []place
+	var keys []string
+	for _, names := range keptIssueNamesByCode[refusal.Code] {
+		within := names.within.FindStringSubmatchIndex(refusal.Error)
+		if within == nil {
+			continue
+		}
+		start, end := within[2], within[3]
+		for _, at := range names.name.FindAllStringSubmatchIndex(refusal.Error[start:end], -1) {
+			key := refusal.Error[start+at[2] : start+at[3]]
+			places = append(places, place{start: start + at[0], end: start + at[1], key: key, hidden: names.hidden})
+			keys = append(keys, key)
+		}
+	}
+	if len(places) == 0 {
+		return body, false, nil
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: hide the unverified names of a kept refusal", "route", routeName(ctx), "error", err)
+	}
+	var reason strings.Builder
+	written := 0
+	for _, name := range places {
+		if err == nil && !hidden[name.key] {
+			continue
+		}
+		reason.WriteString(refusal.Error[written:name.start])
+		reason.WriteString(name.hidden)
+		written = name.end
+	}
+	start, end, found := topLevelMember(body, "error")
+	if written == 0 || !found {
+		return body, false, nil
+	}
+	reason.WriteString(refusal.Error[written:])
+	encoded, err := json.Marshal(reason.String())
+	if err != nil {
+		return nil, false, err
+	}
+	return slices.Concat(body[:start], encoded, body[end:]), true, nil
+}
+
+func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape routeShape, status int, body []byte) ([]byte, bool, error) {
+	root, statusChange, conflict := keptIssueAnswerShapes(shape, status)
 	if !root && !statusChange && !conflict {
 		return body, false, nil
 	}
