@@ -342,11 +342,11 @@ func TestEachConstantNamedSubtestHasAKeyOfWhatItRuns(t *testing.T) {
 		{"the closure of a subtest whose name holds a space", tests("spaced() != 18", "spaced() != 0"),
 			[]string{"TestNames", "TestNames/two_words"}},
 		{"the setup of a helper of the test's own package", tests("ready() != 15", "ready() != 0"), both},
-		{"the closure that helper registers", tests("here() != 14", "here() != 0"),
-			[]string{"TestHelperOne", "TestHelperOne/local", "TestHelperTwo", "TestHelperTwo/local"}},
+		// A scope that gives its test to a helper holds every name of it together: the helper can
+		// read how any subtest of that scope went, at a time the source does not say.
+		{"the closure that helper registers", tests("here() != 14", "here() != 0"), both},
 		{"the setup of a helper of another package", helper("Prepare() != 20", "Prepare() != 0"), both},
-		{"the closure that helper registers", helper("Shared() != 21", "Shared() != 0"),
-			[]string{"TestHelperOne", "TestHelperOne/shared", "TestHelperTwo", "TestHelperTwo/shared"}},
+		{"the closure that helper registers", helper("Shared() != 21", "Shared() != 0"), both},
 		{"the closure a helper that keeps the *testing.T registers", helper("box.t == nil", "box.t != nil"),
 			[]string{"TestEscape", "TestEscape/own"}},
 		{"the code of a helper the test hands its testing.TB to", helper("Checked() != 23", "Checked() != 0"),
@@ -795,5 +795,103 @@ func TestMethod(t *testing.T) {
 		{"the closure a method of a fixture registers",
 			func() { c.edit("subs/subs.go", `t.Fatal("query")`, `t.Fatal("asked")`) },
 			[]string{"TestMethod", "TestMethod/sub"}},
+	})
+}
+
+func TestTheCodeAfterASubtestCanReadHowItWent(t *testing.T) {
+	c := newCheckout(t, map[string]string{
+		"subs/subs.go": "package subs\n\nfunc ok() bool { return true }\n",
+		"subs/subs_test.go": `package subs
+
+import "testing"
+
+func gate(t *testing.T) {
+	if t.Failed() {
+		t.SkipNow()
+	}
+}
+
+type held struct{ t *testing.T }
+
+func hold(t *testing.T) *held { return &held{t: t} }
+
+func (h *held) gate() {
+	if h.t.Failed() {
+		h.t.SkipNow()
+	}
+}
+
+func TestHelperReads(t *testing.T) {
+	t.Run("a", func(t *testing.T) { t.Log("helper") })
+	gate(t)
+	t.Run("b", func(t *testing.T) {})
+}
+
+func TestClosureReads(t *testing.T) {
+	check := func() {
+		if t.Failed() {
+			t.SkipNow()
+		}
+	}
+	t.Run("a", func(t *testing.T) { t.Log("closure") })
+	check()
+	t.Run("b", func(t *testing.T) {})
+}
+
+func TestHeldReads(t *testing.T) {
+	h := hold(t)
+	t.Run("a", func(t *testing.T) { t.Log("held") })
+	h.gate()
+	t.Run("b", func(t *testing.T) {})
+}
+func TestVariableReads(t *testing.T) {
+	stop := func(t *testing.T) {
+		if t.Failed() {
+			t.SkipNow()
+		}
+	}
+	t.Run("a", func(t *testing.T) { t.Log("variable") })
+	stop(t)
+	t.Run("b", func(t *testing.T) {})
+}
+
+func TestInClosureReads(t *testing.T) {
+	stop := func() { gate(t) }
+	t.Run("a", func(t *testing.T) { t.Log("inclosure") })
+	stop()
+	t.Run("b", func(t *testing.T) {})
+}
+
+func TestApart(t *testing.T) {
+	t.Run("a", func(t *testing.T) { t.Log("apart") })
+	t.Run("b", func(t *testing.T) {})
+}
+`,
+	})
+	c.pkg = "./subs"
+	// Each edit turns the first subtest of a test from passing to failing. Where the code of the
+	// test can read that, by a helper it gave the test to, by a closure of its own or by a value
+	// holding the test, the second subtest runs or skips by it, so its key must move as well.
+	fails := func(word string) func() {
+		return func() { c.edit("subs/subs_test.go", `t.Log("`+word+`")`, `t.Error("`+word+`")`) }
+	}
+	c.steps([]string{"TestApart", "TestApart/a", "TestApart/b",
+		"TestClosureReads", "TestClosureReads/a", "TestClosureReads/b",
+		"TestHeldReads", "TestHeldReads/a", "TestHeldReads/b",
+		"TestHelperReads", "TestHelperReads/a", "TestHelperReads/b",
+		"TestInClosureReads", "TestInClosureReads/a", "TestInClosureReads/b",
+		"TestVariableReads", "TestVariableReads/a", "TestVariableReads/b"}, []step{
+		{"a subtest whose outcome a helper of its test reads", fails("helper"),
+			[]string{"TestHelperReads", "TestHelperReads/a", "TestHelperReads/b"}},
+		{"a subtest whose outcome a closure of its test reads", fails("closure"),
+			[]string{"TestClosureReads", "TestClosureReads/a", "TestClosureReads/b"}},
+		{"a subtest whose outcome a value holding the test reads", fails("held"),
+			[]string{"TestHeldReads", "TestHeldReads/a", "TestHeldReads/b"}},
+		{"a subtest whose outcome a function value of its test reads", fails("variable"),
+			[]string{"TestVariableReads", "TestVariableReads/a", "TestVariableReads/b"}},
+		{"a subtest whose outcome a helper called from a closure reads", fails("inclosure"),
+			[]string{"TestInClosureReads", "TestInClosureReads/a", "TestInClosureReads/b"}},
+		{"a subtest that no other code of its test can see", fails("apart"),
+			[]string{"TestApart", "TestApart/a"}},
 	})
 }

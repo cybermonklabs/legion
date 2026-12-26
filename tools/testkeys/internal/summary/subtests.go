@@ -63,14 +63,20 @@ func (a *analysis) scope(sc scope) ([]Item, bool) {
 		parent := stack[len(stack)-1]
 		sel, _ := parent.(*ast.SelectorExpr)
 		if sel != nil && sel.Sel.Name != "Run" {
-			// The scope reads its own test after it registered, as t.Failed does, so what the
-			// code of the scope does next turns on how that subtest went. A helper it handed the
-			// test to registers as well, so an item of any kind counts.
-			observed = observed || len(items) > 0
+			// The scope reads its own test, as t.Failed does, so what it does next can turn on how
+			// a subtest of it went. A read written before every registration still comes after one
+			// where a closure or a loop decides when it runs, and the source does not say when
+			// that is; a read whose value the code drops, such as t.Log, decides nothing.
+			observed = observed || len(items) > 0 ||
+				usedValue(stack) && (insideFuncLit(stack) || insideLoop(stack))
 			return true
 		}
 		if insideFuncLit(stack) {
-			escaping = true
+			if !a.handsOver(parent, t) {
+				escaping = true
+			} else {
+				observed = true
+			}
 			return true
 		}
 		if sel != nil {
@@ -93,11 +99,19 @@ func (a *analysis) scope(sc scope) ([]Item, bool) {
 		}
 		call, _ := parent.(*ast.CallExpr)
 		if callee := a.scopeCallee(call, t); callee != nil {
+			// Code outside the scope now holds the test. It can read how any subtest of the scope
+			// went, at a time the source does not say, so every registration of the scope joins
+			// the key of every other.
+			observed = true
 			items = append(items, Item{Call: declID(a.p.Info.Uses[callee])})
 			callees[callee] = true
 			return true
 		}
-		escaping = true
+		if !a.handsOver(parent, t) {
+			escaping = true
+		} else {
+			observed = true
+		}
 		return true
 	})
 	if observed {
@@ -178,17 +192,7 @@ func (a *analysis) scopeCallee(call *ast.CallExpr, t *ast.Ident) *ast.Ident {
 	if call == nil {
 		return nil
 	}
-	fun := ast.Unparen(call.Fun)
-	switch f := fun.(type) {
-	case *ast.IndexExpr:
-		fun = f.X
-	case *ast.IndexListExpr:
-		fun = f.X
-	}
-	callee, _ := fun.(*ast.Ident)
-	if sel, ok := fun.(*ast.SelectorExpr); ok {
-		callee = sel.Sel
-	}
+	callee := calleeIdent(call.Fun)
 	if callee == nil {
 		return nil
 	}
@@ -209,6 +213,52 @@ func (a *analysis) scopeCallee(call *ast.CallExpr, t *ast.Ident) *ast.Ident {
 		return nil
 	}
 	return callee
+}
+
+// calleeIdent is the name a call calls, through parentheses, type arguments and a selector.
+func calleeIdent(fun ast.Expr) *ast.Ident {
+	fun = ast.Unparen(fun)
+	switch f := fun.(type) {
+	case *ast.IndexExpr:
+		fun = ast.Unparen(f.X)
+	case *ast.IndexListExpr:
+		fun = ast.Unparen(f.X)
+	}
+	if sel, ok := fun.(*ast.SelectorExpr); ok {
+		return sel.Sel
+	}
+	id, _ := fun.(*ast.Ident)
+	return id
+}
+
+// handsOver reports whether the scope gives its test to code of the repository's own modules that
+// every key of the scope holds already: a function or a method it names, or a function value it
+// holds, at a parameter of the test's own type. The walk gives no name to what such code
+// registers, since it cannot say how often that code runs, but its source is in the scope's own
+// node or in a declaration that node mentions, so each name of the scope covers it.
+func (a *analysis) handsOver(parent ast.Node, t *ast.Ident) bool {
+	call, ok := parent.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	at := -1
+	for i, arg := range call.Args {
+		if arg == t {
+			at = i
+		}
+	}
+	sig, _ := a.p.Info.TypeOf(call.Fun).Underlying().(*types.Signature)
+	if at < 0 || sig == nil || at >= sig.Params().Len() || !isTestingParam(sig.Params().At(at).Type()) {
+		return false
+	}
+	switch obj := a.p.Info.Uses[calleeIdent(call.Fun)].(type) {
+	case *types.Func:
+		return obj.Pkg() != nil && a.p.Own(obj.Pkg().Path())
+	case *types.Var:
+		_, held := obj.Type().Underlying().(*types.Signature)
+		return held && obj.Pkg() != nil && a.p.Own(obj.Pkg().Path())
+	}
+	return false
 }
 
 // capturesLocal reports whether a registered closure uses a variable that the code around it

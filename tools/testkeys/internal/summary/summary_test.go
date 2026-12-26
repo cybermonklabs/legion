@@ -408,7 +408,7 @@ func NoScope(t *testing.T) { t.Log("plain") }
 		"p.TestSiblings#run#0": {"p.Value"},
 		"p.TestSiblings#run#1": {"p.Other"},
 		"p.TestUnnamed#self":   {"p.First", "p.runner"},
-		"p.TestHelpers#self":   nil,
+		"p.TestHelpers#self":   {"p.Local", "q.Elsewhere"},
 		"p.TestHelpers":        {"p.Local", "q.Elsewhere"},
 		"p.TestWrites#self":    {"p.TestWrites#run#0", "p.TestWrites#run#1"},
 	} {
