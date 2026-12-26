@@ -1,0 +1,86 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "sessionlog",
+    srcs = [
+        "append.go",
+        "log.go",
+        "pg.go",
+        "read.go",
+        "registry.go",
+        "wake.go",
+        "workspace.go",
+    ],
+    embedsrcs = glob(["migrations/*.up.sql"]),  # keep
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/access",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/platform/pg",
+        "//packages/envoy/pgdsn",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# keep
+CHECKPOINT_TEST = "TestLoadReadsTheNewestCheckpointAndTheTailOnly"
+
+go_test(
+    name = "sessionlog_test",
+    size = "small",  # keep
+    srcs = [
+        "actors_test.go",
+        "contract_test.go",
+        "log_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored([CHECKPOINT_TEST]),
+    ],  # keep
+    deadline = 60,  # keep
+    embed = [":sessionlog"],
+    services = ["postgres"],
+    shared_inner = True,  # keep
+    tags = ["x86_64"],  # keep
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/access",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/core/agentsession",
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "sessionlog_checkpoint_test",
+    size = "small",
+    of = "sessionlog_test",
+    args = [
+        "-test.run",
+        anchored([CHECKPOINT_TEST]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fence_without_epoch",
+    size = "small",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":sessionlog",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fence-without-epoch.patch",
+)

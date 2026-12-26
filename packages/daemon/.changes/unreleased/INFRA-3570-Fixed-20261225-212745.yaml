@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A claim's grant is minted for the claim its secret authenticated. The route read the claim again
+  after the secret check, so a relaunch landing between the two could mint a grant carrying the
+  capabilities of the generation that replaced the caller. A request whose claim begins another
+  generation between the secret check and the route's reading of that generation is now refused as
+  a stale generation and mints nothing; one whose claim begins another generation after that read
+  still answers a grant, for the claim that was authenticated, which the daemon refuses to redeem.
+time: 2026-12-25T21:27:45Z
+custom:
+    Issue: INFRA-3570
