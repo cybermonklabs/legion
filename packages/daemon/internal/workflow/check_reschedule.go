@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func (e *Engine) checkWakeRescheduled(ctx context.Context, tx pgx.Tx, fact intake.CheckWakeRescheduled) (intake.Result, error) {
@@ -22,6 +23,13 @@ func (e *Engine) checkWakeRescheduled(ctx context.Context, tx pgx.Tx, fact intak
 	}
 	if check == nil || check.Project != e.cfg.Project || !check.Open() || check.Last || check.LookOpen || check.Looks != fact.Looks {
 		return refuse("CHECK_NOT_WAITING", "the named production check is no longer waiting after the given number of completed looks. Read its current state before rescheduling.")
+	}
+	issue, _, err := e.checkIssue(ctx, tx, *check)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if record.VerificationParked(issue) {
+		return refuse("CHECK_WAKE_PARKED", "the issue's verification is parked. Its production check waits for verification to resume.")
 	}
 	if check.WakeAt != nil && fact.WakeAt.Equal(*check.WakeAt) {
 		return intake.Result{Unspent: true}, nil

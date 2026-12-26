@@ -34,7 +34,7 @@ type Config struct {
 	IssueLocks           *issuelock.Locks
 	Steps                []record.DesignStep
 	Linger               time.Duration
-	WorkerSilence        time.Duration
+	GoalCheckInterval    time.Duration
 	TaskPluginFloor      int
 	LaunchFailureLimit   int
 	ProductionCheckBound time.Duration
@@ -52,10 +52,13 @@ type Config struct {
 	FollowIssue          func(key string)
 	ReadMergeState       func(pr PullRequestKey)
 	ResolveReview        func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
+	HeadContains         func(ctx context.Context, repo, head string, inputs map[string]string) (bool, error)
+	OpenPullRequestOn    func(ctx context.Context, repo, branch string) (*record.PullRequest, error)
 	ReadBaseMergeStates  func(repo, base string, reads []BaseRead)
 	BasePushed           func(repo, branch, before, after string)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
+	BootRelaunches       func(token claim.Token) bool
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
 	Hooks                []Hook
 	Experiments          []config.Experiment
@@ -63,6 +66,7 @@ type Config struct {
 	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
 	SlotRule             record.SlotRule
 	ReadTotals           func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
+	FinalWriteStarted    func(record.LaunchKey) bool
 	WorkspaceDir         WorkspaceDir
 }
 
@@ -83,6 +87,10 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
 	}
+	if cfg.GoalCheckInterval <= 0 {
+		cfg.GoalCheckInterval = config.DefaultGoalCheckInterval
+	}
+	cfg.GoalCheckInterval = max(cfg.GoalCheckInterval, time.Microsecond)
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
 	}
@@ -179,11 +187,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
 	case intake.PullRequestChecks:
-		woken, err := e.wakeOnSettlement(ctx, tx, fact)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		return e.checks(ctx, tx, fact, woken)
+		return e.checks(ctx, tx, fact)
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
@@ -266,8 +270,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
-	case intake.CutoverMergerRepair:
-		return e.cutoverMergerRepair(ctx, tx, fact)
+	case intake.ProjectResumed:
+		return e.projectResumed(ctx, tx, fact)
 	case intake.OwnersAcceptanceRepair:
 		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.CheckReport:
@@ -292,8 +296,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitNews(ctx, tx, fact)
 	case intake.WaitDue:
 		return e.waitDue(ctx, tx, fact)
-	case intake.PodBackstopDue:
-		return e.podBackstopDue(ctx, tx, fact)
+	case intake.GoalCheckDue:
+		return e.goalCheckDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.OlderPluginTask:

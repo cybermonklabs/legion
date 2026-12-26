@@ -8,7 +8,7 @@ package api
 // The new time must respect failed-look backoff. Queued start-hold retries keep their schedule.
 // A check accepts one override every two hours. An exact repeat succeeds without renewing that cooldown.
 // Both routes answer 200 with wakeAt at database precision or 409 for a stale check, open look,
-// blocked or busy retry, active cooldown, or ineligible time.
+// parked verification, blocked or busy retry, active cooldown, or ineligible time.
 const checkRescheduleContract = 20261225213308
 
 func init() {

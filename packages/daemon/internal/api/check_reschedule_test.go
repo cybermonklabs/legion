@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
@@ -137,11 +138,24 @@ func TestRescheduleProductionCheck(t *testing.T) {
 				}
 			}
 			workerGrant, controllerGrant := tester.grant(t), h.controllerSession()
-			if withNamedWake {
-				request(operatorRoute, bearer, http.StatusOK)
-			} else {
+			route, header := operatorRoute, bearer
+			if !withNamedWake {
+				route, header = controllerRoute, nil
 				body["grantId"] = controllerGrant
-				request(controllerRoute, nil, http.StatusOK)
+			}
+			start := make(chan struct{})
+			responses := make(chan *httptest.ResponseRecorder, 2)
+			for range 2 {
+				go func() {
+					<-start
+					responses <- h.requestUnsettled(http.MethodPost, route, body, header)
+				}()
+			}
+			close(start)
+			for range 2 {
+				if res := <-responses; res.Code != http.StatusOK {
+					t.Errorf("concurrent POST %s = %d, want 200; body %s", route, res.Code, res.Body)
+				}
 			}
 			assertCheck(&want)
 			t.Log("only wakeAt changed in the production check record")
@@ -197,6 +211,12 @@ func TestRescheduleProductionCheck(t *testing.T) {
 				t.Fatal(err)
 			}
 			applyEntryFact(t, h, engine, "rescheduled-wake", intake.CheckWakeOf(key, queued))
+			applyEntryFact(t, h, engine, "rescheduled-wake-second-delivery", intake.CheckWakeOf(key, queued))
+			var starts int
+			if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox where issue=$1 and kind='supervise'
+				and payload->>'op'='start' and payload->>'checkLook'='22'`, key).Scan(&starts); err != nil || starts != 1 {
+				t.Fatalf("look 22 start rows after repeat delivery = %d, want exactly one: %v", starts, err)
+			}
 			if after := recordedCheck(t, h, key); after.Looks != 22 || !after.LookOpen || after.Last {
 				t.Fatalf("ordinary wake left check %+v, want ordinary look 22 open", after)
 			}
@@ -262,6 +282,47 @@ func TestRescheduleRefusesQueuedStartHoldRetry(t *testing.T) {
 	}
 	if after := recordedCheck(t, h, issue); after.WakeAt != nil || after.Looks != look || after.LookOpen {
 		t.Fatalf("reschedule left check %+v, want the same waiting look without a named wake", after)
+	}
+}
+
+func TestRescheduleRefusesParkedVerification(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	now := time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC)
+	opened := now.Add(-time.Hour)
+	h, _, _ := newWorkflowHarness(t, workflow.Config{
+		Project: testDispatchProject, Repositories: testRepositories, Clock: func() time.Time { return now },
+	})
+	h.recordIssue(record.Issue{Key: issue, Tree: issue, Project: testDispatchProject,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: issue,
+		Phase: phase.Verifying, Generation: 1, Status: "backlog", DispatchStatus: "backlog"})
+	records := record.NewStore()
+	commitSeed(t, h, issue, func(ctx context.Context, tx pgx.Tx) error {
+		standing, err := records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if standing == nil || !record.VerificationParked(*standing) {
+			t.Fatalf("fixture issue is not parked in verification: %+v", standing)
+		}
+		return records.PutProductionCheck(ctx, tx, record.ProductionCheck{
+			Issue: issue, Project: testDispatchProject, Tree: issue, Repo: "acme/widgets", Number: 42,
+			MergeSHA: "a1b2c3d4", Generation: 1, OpenedGeneration: 1, Role: claim.RoleTester,
+			OpenedAt: opened, BoundAt: now.Add(24 * time.Hour), Looks: 21,
+		})
+	})
+	looks := 21
+	response := h.request(http.MethodPost, OperatorCheckRescheduleRoute, OperatorCheckRescheduleRequest{
+		Issue: issue, OpenedAt: opened, Looks: &looks, WakeAt: now.Add(time.Hour),
+	}, bearer)
+	if response.Code != http.StatusConflict || !bytes.Contains(response.Body.Bytes(), []byte("CHECK_WAKE_PARKED")) {
+		t.Fatalf("reschedule of parked verification = %d %s, want 409 CHECK_WAKE_PARKED", response.Code, response.Body)
+	}
+	if check := recordedCheck(t, h, issue); check.WakeAt != nil || check.LookOpen || check.Looks != looks {
+		t.Fatalf("the parked check changed after rescheduling: %+v", check)
+	}
+	if wakes := outboxRows(t, h, issue)[string(record.OutboxKindCheckWake)]; wakes != 0 {
+		t.Fatalf("parked check queued %d wake rows", wakes)
 	}
 }
 
