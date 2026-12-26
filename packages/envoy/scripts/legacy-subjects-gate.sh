@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   [ -z "${1:-}" ] || echo "legacy-subjects-gate.sh: $1" >&2
-  echo "usage: legacy-subjects-gate.sh --context <kube-context> --record <file> [--since <earlier record>] [--listener <machine>=<url>]... [--insecure] [--bus-alias <nats-urls>]... [--token-file <path>] [--inbox-prefix <prefix>] [--deployment <owner/repo> --new-form-commit <commit> [--dotfiles <dir>]] [--hub-statefulset <name>] [--hub-server <name>]... [--publisher <identity>=<pin key>]... [--broker <namespace>/<deployment>]" >&2
+  echo "usage: legacy-subjects-gate.sh --context <kube-context> --record <file> [--since <earlier record>] [--listener <machine>=<url>]... [--insecure] [--bus-alias <nats-urls>]... [--token-file <path>] [--inbox-prefix <prefix>] [--deployment <owner/repo> --new-form-commit <commit> [--dotfiles <dir>]] [--hub-statefulset <name>] [--hub-server <name>]... [--listener-pins <pins>] [--publisher <identity>=<pin name>]... [--broker <namespace>/<deployment>]" >&2
   echo "  <kube-context> is the kubectl context of the cluster that runs the listeners and the hub bridge" >&2
   echo "  <file> is where this reading is written; it must not exist" >&2
   echo "  <earlier record> is the first reading's --record, taken at least 180 s before" >&2
@@ -15,9 +15,11 @@ usage() {
   echo "  at a second reading, for the five facts:" >&2
   echo "  <owner/repo> is the deployment repository daemon-release-gate.sh reads the pins of: --clients for (a1), --listeners for (a3)" >&2
   echo "  <commit> is the full commit from which every client writes only new-form names (a1, a2, a3)" >&2
-  echo "  --hub-statefulset names the hub's StatefulSet in envoy, and --hub-server a hub server outside it, each of which must answer the census (a2); the StatefulSet's auth.conf names the hub's users (a3)" >&2
-  echo "  <identity>=<pin key> maps a hub user that may publish a notification subject, by its auth.conf name or, behind an auth callout, <kind>/<machine id>, to the daemon-release-gate.sh --listeners pin it runs: envoy, envoy-cluster, dispatch or dispatch-server (a3)" >&2
+  echo "  --hub-statefulset names the hub's StatefulSet in LEGACY_SUBJECTS_NAMESPACE, and --hub-server a hub server outside it, each of which must answer the census (a2); the StatefulSet's auth.conf names the hub's users (a3)" >&2
+  echo "  <pins> is the JSON list of the deployment's listener pins that daemon-release-gate.sh --listeners --listener-pins reads (a3)" >&2
+  echo "  <identity>=<pin name> maps a hub user that may publish a notification subject, by its auth.conf name or, behind an auth callout, <kind>/<machine id>, to the name of the listener pin it runs in <pins> (a3)" >&2
   echo "  <namespace>/<deployment> is the auth service's Deployment, whose BROKER_NATS_SERVICES names the services a hub behind an auth callout admits (a3)" >&2
+  echo "  LEGACY_SUBJECTS_NAMESPACE (required) names the namespace of the listener Deployment, the hub's StatefulSet and the gate's Jobs; LEGACY_SUBJECTS_LISTENER_DEPLOYMENT (required) names the listener Deployment there, whose identity the NATS reads run as" >&2
   exit 2
 }
 
@@ -32,6 +34,7 @@ new_form_commit=""
 dotfiles=""
 hub_statefulset=""
 broker=""
+listener_pins=""
 outside=()
 aliases=()
 hub_servers=()
@@ -52,6 +55,7 @@ while [ "$#" -gt 0 ]; do
     --hub-statefulset) [ "$#" -ge 2 ] || usage "--hub-statefulset takes a value"; hub_statefulset=$2; shift 2 ;;
     --hub-server) [ "$#" -ge 2 ] || usage "--hub-server takes a value"; hub_servers+=("$2"); shift 2 ;;
     --publisher) [ "$#" -ge 2 ] || usage "--publisher takes a value"; publishers+=("$2"); shift 2 ;;
+    --listener-pins) [ "$#" -ge 2 ] || usage "--listener-pins takes a value"; listener_pins=$2; shift 2 ;;
     --broker) [ "$#" -ge 2 ] || usage "--broker takes a value"; broker=$2; shift 2 ;;
     *) usage "unknown argument $1" ;;
   esac
@@ -83,17 +87,27 @@ for server in ${hub_servers[@]+"${hub_servers[@]}"}; do
 done
 for entry in ${publishers[@]+"${publishers[@]}"}; do
   [[ $entry =~ ^[^=[:space:][:cntrl:]]+=[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] ||
-    usage "--publisher $entry is not <identity>=<pin key>: a hub user's name or <kind>/<machine id>, then a daemon-release-gate.sh --listeners pin key"
+    usage "--publisher $entry is not <identity>=<pin name>: a hub user's name or <kind>/<machine id>, then the name of a pin in --listener-pins"
 done
 [ -z "$broker" ] || [[ $broker =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] ||
   usage "--broker $broker is not <namespace>/<deployment>"
+job_namespace=${LEGACY_SUBJECTS_NAMESPACE-}
+listener_deployment=${LEGACY_SUBJECTS_LISTENER_DEPLOYMENT-}
+[ -n "$job_namespace" ] ||
+  usage "LEGACY_SUBJECTS_NAMESPACE is required: the namespace of the listener Deployment, the hub's StatefulSet and the gate's Jobs"
+[[ $job_namespace =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] && [ "${#job_namespace}" -le 63 ] ||
+  usage "LEGACY_SUBJECTS_NAMESPACE $job_namespace is not a Kubernetes namespace name"
+[ -n "$listener_deployment" ] ||
+  usage "LEGACY_SUBJECTS_LISTENER_DEPLOYMENT is required: the listener Deployment in LEGACY_SUBJECTS_NAMESPACE whose identity the NATS reads run as"
+[[ $listener_deployment =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] && [ "${#listener_deployment}" -le 253 ] ||
+  usage "LEGACY_SUBJECTS_LISTENER_DEPLOYMENT $listener_deployment is not a Kubernetes object name"
 for tool in kubectl jq curl base64 date; do
   command -v "$tool" >/dev/null 2>&1 || usage "$tool is required and is not on PATH"
 done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly here context record since insecure token_file inbox_prefix deployment new_form_commit dotfiles
-readonly hub_statefulset broker
+readonly hub_statefulset broker listener_pins
 readonly judge="$here/lib/legacy-subjects-gate-judge.jq"
 readonly job_script="$here/lib/legacy-subjects-gate-nats.sh"
 readonly census_script="$here/lib/legacy-subjects-gate-census.sh"
@@ -104,8 +118,7 @@ readonly cutover_inbox=_INBOX_legacy_cutover
 readonly release_gate="$here/daemon-release-gate.sh"
 readonly callout_publishers="$here/lib/legacy-subjects-gate-callout-publishers.json"
 readonly nats_box="mirror.gcr.io/natsio/nats-box:0.19.0@sha256:00f10dd4156f28ece84bb3a52cf356ef220ebaa0494310caa90dec184d9e2b89"
-readonly job_namespace=envoy
-readonly listener_deployment=envoy-listener
+readonly job_namespace listener_deployment
 readonly job_deadline=300
 readonly log_window=5m
 
@@ -121,6 +134,13 @@ if [ -n "$since" ]; then
   [ "$(jq -r .context <<<"$earlier")" = "$context" ] ||
     usage "--since $since read the cluster $(jq -r .context <<<"$earlier"), not $context"
   [ "$(jq -s length <<<"$earlier")" = 1 ] || usage "--since $since holds more than one JSON document"
+  for field in namespace listener_deployment; do
+    jq -e --arg field "$field" '(.[$field] | type) == "string"' <<<"$earlier" >/dev/null ||
+      usage "--since $since records no $field: it was read before the gate took its target from LEGACY_SUBJECTS_NAMESPACE and LEGACY_SUBJECTS_LISTENER_DEPLOYMENT; take a fresh first reading"
+  done
+  earlier_target="$(jq -r .namespace <<<"$earlier")/$(jq -r .listener_deployment <<<"$earlier")"
+  [ "$earlier_target" = "$job_namespace/$listener_deployment" ] ||
+    usage "--since $since read $earlier_target, not $job_namespace/$listener_deployment"
 fi
 
 work=$(mktemp -d)
@@ -337,12 +357,13 @@ if [ -n "$since" ]; then
   [ -n "$deployment" ] || a3_missing+=("--deployment <owner/repo>")
   [ -n "$new_form_commit" ] || a3_missing+=("--new-form-commit <commit>")
   [ -n "$hub_statefulset" ] || a3_missing+=("--hub-statefulset <name>")
+  [ -n "$listener_pins" ] || a3_missing+=("--listener-pins <pins>")
   a3_error=""
   a3_rc=null
   : >"$work/a3.out"
-  if [ -n "$deployment" ] && [ -n "$new_form_commit" ]; then
+  if [ -n "$deployment" ] && [ -n "$new_form_commit" ] && [ -n "$listener_pins" ]; then
     set +e
-    "$release_gate" --deployment "$deployment" --listeners "$new_form_commit" >"$work/a3.out" 2>"$work/a3.err"
+    "$release_gate" --deployment "$deployment" --listeners --listener-pins "$listener_pins" "$new_form_commit" >"$work/a3.out" 2>"$work/a3.err"
     a3_rc=$?
     set -e
     if [ "$a3_rc" = 2 ]; then
@@ -605,7 +626,8 @@ for name in ${jobs_made[@]+"${jobs_made[@]}"}; do
   jq --arg name "$name" '.record.unknown += ["the Job \($name) was not shown deleted"] | (.record.verdict, .verdict) |= (if . == "shut" then . else "unknown" end)' \
     "$work/judgement.json" >"$work/judgement.tmp" && mv "$work/judgement.tmp" "$work/judgement.json"
 done
-if ! (set -o noclobber && jq '.record' "$work/judgement.json" >"$record") 2>"$work/record.err"; then
+if ! (set -o noclobber && jq --arg namespace "$job_namespace" --arg listener_deployment "$listener_deployment" \
+  '.record + {namespace: $namespace, listener_deployment: $listener_deployment}' "$work/judgement.json" >"$record") 2>"$work/record.err"; then
   echo "UNKNOWN: the record $record could not be written, so this reading cannot be compared: $(first_line "$work/record.err")"
   echo "UNKNOWN"
   exit 3

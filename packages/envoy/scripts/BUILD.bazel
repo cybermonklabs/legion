@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
@@ -205,6 +205,31 @@ exports_files(
         "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
     ],
+)
+
+tool_harness_test(
+    name = "daemon_release_gate_listeners_test",
+    size = "small",
+    src = "daemon_release_gate_listeners_test.py",
+    data = [
+        "daemon-release-gate.sh",
+        "legacy-subjects-gate.sh",
+        "lib/daemon-release-gate-read-developer-box.sh",
+        "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-vm-hub.sh",
+    ] + glob(["lib/legacy-subjects-gate-*"]),
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
+
+tool_harness_test(
+    name = "legacy_subjects_operator_test",
+    size = "small",
+    src = "legacy_subjects_operator_test.py",
+    data = ["legacy-subjects-purge.sh"],
+    tools = ["jq"],
 )
 
 # keep

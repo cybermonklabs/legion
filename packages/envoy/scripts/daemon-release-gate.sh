@@ -3,8 +3,9 @@ set -euo pipefail
 
 usage() {
   [ -z "${1:-}" ] || echo "daemon-release-gate.sh: $1" >&2
-  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--listeners | --clients [--dotfiles <dir>]] <commit>" >&2
-  echo "  <owner/repo> is the deployment repository whose Pulumi stacks pin the readers' images" >&2
+  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--listeners --listener-pins <pins> | --clients [--dotfiles <dir>]] <commit>" >&2
+  echo "  <owner/repo> is the deployment repository whose files pin the readers' images" >&2
+  echo "  <pins> is the operator's JSON list of the deployment's listener pins, which --listeners reads: each pin's name, file and fully qualified setting, and the program that may declare a VM hub" >&2
   echo "  <commit> is the cybermonklabs/legion commit, 7 to 40 hex digits, every reader must run at or after" >&2
   echo "  <dir> is the developer box's dotfiles, whose client pins --clients reads (default ~/.dotfiles)" >&2
   exit 2
@@ -15,6 +16,8 @@ deployment=""
 dotfiles=${HOME:+${HOME}/.dotfiles}
 dotfiles_given=0
 listeners=0
+listener_pins=""
+listener_pins_given=0
 clients=0
 while [ "$#" -gt 1 ]; do
   case "$1" in
@@ -22,6 +25,8 @@ while [ "$#" -gt 1 ]; do
     --clients) clients=1; shift ;;
     --deployment) deployment=$2; shift 2 ;;
     --deployment=*) deployment=${1#--deployment=}; shift ;;
+    --listener-pins) listener_pins=$2; listener_pins_given=1; shift 2 ;;
+    --listener-pins=*) listener_pins=${1#--listener-pins=}; listener_pins_given=1; shift ;;
     --dotfiles) dotfiles=$2; dotfiles_given=1; shift 2 ;;
     --dotfiles=*) dotfiles=${1#--dotfiles=}; dotfiles_given=1; shift ;;
     *) break ;;
@@ -33,9 +38,11 @@ done
 [[ $deployment =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage "--deployment ${deployment} is not <owner>/<repo>"
 [ "$listeners$clients" != 11 ] || usage "--listeners and --clients read different readers; give one"
 [ "$dotfiles_given" = 0 ] || [ "$clients" = 1 ] || usage "--dotfiles is read only by --clients"
+[ "$listener_pins_given" = 0 ] || [ "$listeners" = 1 ] || usage "--listener-pins is read only by --listeners"
+[ "$listeners" = 0 ] || [ -n "$listener_pins" ] || usage "--listeners needs --listener-pins <pins>: the deployment's listener pins, which the gate does not guess"
 [ "$listeners" = 0 ] || mode=listeners
 [ "$clients" = 0 ] || mode=clients
-readonly commit=$1 deployment dotfiles mode
+readonly commit=$1 deployment dotfiles mode listener_pins
 readonly legion_source="https://github.com/cybermonklabs/legion"
 readonly image_reference='^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$'
 
@@ -322,7 +329,7 @@ last_line() { printable "$(tail -n 1 "$1")"; }
 fetch() {
   local answer encoding content=""
   fetch_error=""
-  if ! answer=$(gh api "repos/${deployment}/contents/$1" --jq '.encoding, .content' 2>"$work/err"); then
+  if ! answer=$(gh api "repos/${deployment}/contents/$1${deployment_head:+?ref=$deployment_head}" --jq '.encoding, .content' 2>"$work/err"); then
     fetch_error="cannot read ${deployment} $(printable "$1"): $(first_line "$work/err")"
     return 1
   fi
@@ -334,13 +341,6 @@ fetch() {
   fi
   if ! printf '%s' "$content" | base64 -d >"$2" 2>"$work/err"; then
     fetch_error="cannot decode ${deployment} $(printable "$1"): $(first_line "$work/err")"
-    return 1
-  fi
-}
-
-stack_file() {
-  if ! fetch "$1" "$work/stack.yaml"; then
-    printf 'UNKNOWN: %s\n' "$fetch_error"
     return 1
   fi
 }
@@ -745,41 +745,181 @@ compare_revision() {
   esac
 }
 
-stack_pin() {
-  local key=$1 stack=$2 setting=$3
-  pin=""
-  if ! project_of "$stack"; then
-    printf 'UNKNOWN: %s: %s\n' "$key" "$project_error"
-    unknown=$((unknown + 1))
+deployment_head=""
+
+read_listener_pins() {
+  gate_python "$work/listener-pins" "$listener_pins" "$deployment" <<'PY'
+import json
+import re
+import sys
+
+NAME = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?")
+SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+SETTING = re.compile(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+")
+
+
+def object_pairs(pairs):
+    found = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError(f"it holds the field {json.dumps(key)} twice")
+        found[key] = value
+    return found
+
+
+def reject_constant(value):
+    raise ValueError(f"it holds {value}, which is no JSON value")
+
+
+def fields(where, value, required, optional=()):
+    if not isinstance(value, dict):
+        sys.exit(f"{where} is not an object")
+    for field in value:
+        if field not in required and field not in optional:
+            sys.exit(f"{where} holds the field {json.dumps(field)}, which the gate does not read")
+    for field in required:
+        if field not in value:
+            sys.exit(f"{where} has no {field}")
+
+
+def repository_path(where, field, value, kind):
+    if not (isinstance(value, str) and all(SEGMENT.fullmatch(part) and part not in (".", "..") for part in value.split("/"))):
+        sys.exit(f"{where}'s {field} {json.dumps(value)} is no {kind} of the repository: segments of letters, digits, '.', '_' and '-', with no leading '/' and no '.' or '..' segment")
+    return value
+
+
+def pin(where, value):
+    fields(where, value, ("name", "path", "setting"))
+    name, setting = value["name"], value["setting"]
+    if not (isinstance(name, str) and NAME.fullmatch(name)):
+        sys.exit(f"{where}'s name {json.dumps(name)} is no pin name: lower-case letters, digits and inner hyphens")
+    path = repository_path(where, "path", value["path"], "file")
+    if not (isinstance(setting, str) and SETTING.fullmatch(setting)):
+        sys.exit(f"{where}'s setting {json.dumps(setting)} is no fully qualified setting (<namespace>:<key>)")
+    return [name, path, setting]
+
+
+manifest, deployment = sys.argv[1:3]
+try:
+    with open(manifest, "rb") as handle:
+        text = handle.read().decode("utf-8")
+except OSError as error:
+    sys.exit(f"it cannot be read: {error.strerror}")
+except UnicodeDecodeError:
+    sys.exit("it is not UTF-8 text")
+try:
+    document = json.loads(text, object_pairs_hook=object_pairs, parse_constant=reject_constant)
+except json.JSONDecodeError as error:
+    sys.exit(f"it is not JSON: {error}")
+except ValueError as error:
+    sys.exit(str(error))
+fields("it", document, ("repository", "listeners"), ("vmHub",))
+repository = document["repository"]
+if not (isinstance(repository, str) and repository.lower() == deployment.lower()):
+    sys.exit(f"its repository {json.dumps(repository)} is not the deployment {deployment}")
+listeners = document["listeners"]
+if not (isinstance(listeners, list) and listeners):
+    sys.exit("its listeners is no list of one pin or more, and a gate that reads no pin reads nothing")
+rows = []
+if "vmHub" in document:
+    hub = document["vmHub"]
+    fields("its vmHub", hub, ("program", "listener"))
+    program = repository_path("its vmHub", "program", hub["program"], "directory")
+    rows.append(["HUB", *pin("its vmHub's listener", hub["listener"]), program])
+for index, entry in enumerate(listeners, start=1):
+    rows.append(["LISTENER", *pin(f"its listener {index}", entry)])
+names = [row[1] for row in rows]
+for name in names:
+    if names.count(name) > 1:
+        sys.exit(f"it names the pin {name} more than once")
+for row in rows:
+    print("\t".join(row))
+PY
+}
+
+listener_head() {
+  local answer
+  head_error=""
+  if ! answer=$(gh api "repos/${deployment}/commits/HEAD" --jq .sha 2>"$work/err"); then
+    head_error="cannot read the head of ${deployment}: $(first_line "$work/err")"
     return 1
   fi
-  setting="${project}:${setting}"
-  if ! stack_file "$stack/Pulumi.prod.yaml"; then
+  if ! [[ $answer =~ ^[0-9a-f]{40}$ ]]; then
+    head_error="GitHub answered $(printable "$answer") for the head of ${deployment}, which is no commit id"
+    return 1
+  fi
+  deployment_head=$answer
+}
+
+listener_pin() {
+  local name=$1 path=$2 setting=$3
+  pin=""
+  if ! fetch "$path" "$work/stack.yaml"; then
+    printf 'UNKNOWN: %s: %s\n' "$name" "$fetch_error"
     unknown=$((unknown + 1))
     return 1
   fi
   if ! config_value "$work/python.out" "$setting"; then
-    printf 'UNKNOWN: %s: cannot read %s/Pulumi.prod.yaml: %s\n' "$key" "$stack" "$(first_line "$work/err")"
+    printf 'UNKNOWN: %s: cannot read %s at %s: %s\n' "$name" "$path" "$deployment_head" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
     return 1
   fi
   pin=$(<"$work/python.out")
   if [ -z "$pin" ]; then
-    printf 'UNKNOWN: %s: %s/Pulumi.prod.yaml sets no %s\n' "$key" "$stack" "$setting"
+    printf 'UNKNOWN: %s: %s at %s sets no %s\n' "$name" "$path" "$deployment_head" "$setting"
     unknown=$((unknown + 1))
     return 1
   fi
   if ! [[ $pin =~ $image_reference ]]; then
-    printf 'UNKNOWN: %s: %s/Pulumi.prod.yaml sets %s to %s, which is no image reference\n' "$key" "$stack" "$setting" "$(printable "$pin")"
+    printf 'UNKNOWN: %s: %s at %s sets %s to %s, which is no image reference\n' "$name" "$path" "$deployment_head" "$setting" "$(printable "$pin")"
     unknown=$((unknown + 1))
     return 1
   fi
 }
 
 listener() {
-  if stack_pin "$@"; then
+  if listener_pin "$@"; then
     judge "$1" "$pin"
   fi
+}
+
+vm_listener() {
+  local name=$1 path=$2 setting=$3 program=$4
+  if ! vm_hub "$name" "$program"; then
+    unknown=$((unknown + 1))
+  elif [ "$hub" = yes ]; then
+    printf 'VM HUB: %s at %s %s\n' "$hub_use" "$deployment_head" "$hub_how"
+    listener "$name" "$path" "$setting"
+  else
+    printf 'NO VM HUB: %s/ at %s declares no gcp:NatsHub\n' "$program" "$deployment_head"
+  fi
+}
+
+listener_census() {
+  local row kind name path setting program
+  local -a rows
+  if ! read_listener_pins; then
+    printf 'UNKNOWN: listener pins %s: %s\n' "$(printable "$listener_pins")" "$(first_line "$work/err")"
+    unknown=$((unknown + 1))
+    return
+  fi
+  mapfile -t rows <"$work/listener-pins"
+  if ! listener_head; then
+    for row in "${rows[@]}"; do
+      IFS=$'\t' read -r kind name _ <<<"$row"
+      printf 'UNKNOWN: %s: %s\n' "$name" "$head_error"
+      unknown=$((unknown + 1))
+    done
+    return
+  fi
+  for row in "${rows[@]}"; do
+    IFS=$'\t' read -r kind name path setting program <<<"$row"
+    if [ "$kind" = HUB ]; then
+      vm_listener "$name" "$path" "$setting" "$program"
+    else
+      listener "$name" "$path" "$setting"
+    fi
+  done
 }
 
 gate_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
@@ -794,17 +934,11 @@ source "${gate_lib}/daemon-release-gate-read-developer-box.sh"
 gate_reader_start || :
 
 if [ "$mode" = listeners ]; then
-  if ! vm_hub; then
-    unknown=$((unknown + 1))
-  elif [ "$hub" = yes ]; then
-    printf 'VM HUB: %s at %s %s\n' "$hub_use" "$hub_head" "$hub_how"
-    listener envoy envoy listenerImage
-  else
-    printf 'NO VM HUB: envoy/ at %s declares no gcp:NatsHub\n' "$hub_head"
+  listener_census
+  if [ "$compared" -eq 0 ] && [ "$unknown" -eq 0 ]; then
+    echo "UNKNOWN: the listener pins name no pin this gate read, so no pin was compared"
+    unknown=1
   fi
-  listener envoy-cluster envoy-cluster envoyImage
-  listener dispatch dispatch listenerImage
-  listener dispatch-server dispatch envoyImage
 else
   load_entries
   if [ "$entries_state" = failed ]; then
