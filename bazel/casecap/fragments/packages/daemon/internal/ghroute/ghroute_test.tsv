@@ -6,8 +6,6 @@
 ["TestEveryOptionGhsReferenceNamesARepositoryWithIsInTheTable"]	300
 ["TestGhGraphQLQueryRead"]	300
 ["TestGhReadGrammarNamesEachOptionAsItsHelpDoes"]	300
-["TestGhReadsAreProvenAgainstThePinnedCheck"]	300
-["TestGhReadsOnlyWhatTheSharedCheckReadsAsARead"]	300
 ["TestGhTargetOfFailsClosed"]	300
 ["TestGhTargetOfNamesTheOneRepositoryEverySelectorNames"]	300
 ["TestGhTargetOfReadsTheFilesTheCallWouldSend"]	300

@@ -1119,7 +1119,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	cfg.PrepushRepositories = file.PrepushRepositories
-	
+
 	if err := resolveConsumerNames(file, &cfg); err != nil {
 		return Config{}, err
 	}

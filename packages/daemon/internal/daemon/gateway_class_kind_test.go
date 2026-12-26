@@ -60,8 +60,8 @@ func writeGatewayClassKindConfig(t *testing.T, dir string, f gatewayClassKindFil
 		"dispatch_url": f.dispatchURL, "dispatch_token_broker": true,
 		"nats_urls": []string{f.natsURL}, "admission_cap": 12, "admission_p0_bound": 1,
 		"worker_wakes_per_minute": 0, "worker_boot_timeout_seconds": 900, "worker_boot_registration_deadline_intervals": 4,
-		"gates":      map[string]any{"design": []string{}},
-		"projects":   map[string]any{f.project: map[string]any{}},
+		"gates":    map[string]any{"design": []string{}},
+		"projects": map[string]any{f.project: map[string]any{}},
 		"github_apps": map[string]any{
 			"implement": map[string]string{"app_id": "1", "private_key_command": "echo placeholder-private-key"},
 			"review":    map[string]string{"app_id": "2", "private_key_command": "echo placeholder-private-key"},

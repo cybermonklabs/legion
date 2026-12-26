@@ -33,12 +33,12 @@ type launchers struct {
 	mu       sync.Mutex
 	sessions map[claim.Token]*launcherSession
 
-	beforeStart      func(ctx context.Context, token claim.Token)
-	keptStart        runtime.KeptPodStart
-	memoryKills      memoryKillQueues
-	volume           runtime.VolumeReported
-	reported         func(token claim.Token)
-	log              *slog.Logger
+	beforeStart func(ctx context.Context, token claim.Token)
+	keptStart   runtime.KeptPodStart
+	memoryKills memoryKillQueues
+	volume      runtime.VolumeReported
+	reported    func(token claim.Token)
+	log         *slog.Logger
 }
 
 type launcherSession struct {
@@ -52,13 +52,13 @@ type launcherSession struct {
 	readsWorkspace   bool
 	credentialWait   bool
 
-	mu                 sync.Mutex
-	conn               net.Conn
-	write              *shimwire.Writer
-	state              shimwire.LauncherState
-	ready              chan struct{}
-	waiters            map[string]chan shimwire.Frame
-	closed             bool
+	mu      sync.Mutex
+	conn    net.Conn
+	write   *shimwire.Writer
+	state   shimwire.LauncherState
+	ready   chan struct{}
+	waiters map[string]chan shimwire.Frame
+	closed  bool
 }
 
 func newLaunchers(keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
@@ -71,7 +71,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		readsWorkspace:   hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s

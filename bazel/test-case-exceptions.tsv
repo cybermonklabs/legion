@@ -4795,8 +4795,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestEveryOptionGhsReferenceNamesARepositoryWithIsInTheTable"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestGhGraphQLQueryRead"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestGhReadGrammarNamesEachOptionAsItsHelpDoes"]	300	-
-//packages/daemon/internal/ghroute:ghroute_test	go	["TestGhReadsAreProvenAgainstThePinnedCheck"]	300	-
-//packages/daemon/internal/ghroute:ghroute_test	go	["TestGhReadsOnlyWhatTheSharedCheckReadsAsARead"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestGhTargetOfFailsClosed"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestGhTargetOfNamesTheOneRepositoryEverySelectorNames"]	300	-
 //packages/daemon/internal/ghroute:ghroute_test	go	["TestGhTargetOfReadsTheFilesTheCallWouldSend"]	300	-

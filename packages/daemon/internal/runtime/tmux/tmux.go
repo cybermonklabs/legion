@@ -34,84 +34,84 @@ const pollInterval = 100 * time.Millisecond
 const pipeDrainDelay = time.Second
 
 type Options struct {
-	Project                 string
-	StateDir                string
-	StreamAddress           string
-	DaemonURL               string
-	EnvoyURL                string
-	NatsURLs                []string
-	DispatchURL             string
-	DispatchTokenFile       string
-	DispatchTokenBroker     bool
-	GitHubBundles           func() *appauth.Bundles
-	ControllerCredential    runtime.ControllerCredential
-	GH                      string
-	ClaimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
-	ClaimRole               func(ctx context.Context, token claim.Token) (claim.Role, error)
-	Launchers               map[runtime.Backend]Launcher
-	StopGrace               time.Duration
-	ProbeInterval           time.Duration
-	ProviderEnvDir          string
-	SessionDSNFile          string
-	PaneEnv                 map[string]string
-	PiConfigFiles           []string
-	RoleConfigFiles         map[claim.Role][]string
-	ExperimentVariants      []runtime.Variant
-	TakeOver                string
-	CommandTimeout          time.Duration
-	Conns                   runtime.Conns
-	PaneUser                *paneuser.Deployment
-	LaunchGate              func(ctx context.Context) error
-	TmuxPath                string
-	Environ                 []string
-	Executable              func() (string, error)
-	Now                     func() time.Time
-	Clock                   clock.Clock
-	Log                     *slog.Logger
+	Project              string
+	StateDir             string
+	StreamAddress        string
+	DaemonURL            string
+	EnvoyURL             string
+	NatsURLs             []string
+	DispatchURL          string
+	DispatchTokenFile    string
+	DispatchTokenBroker  bool
+	GitHubBundles        func() *appauth.Bundles
+	ControllerCredential runtime.ControllerCredential
+	GH                   string
+	ClaimRepository      func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
+	ClaimRole            func(ctx context.Context, token claim.Token) (claim.Role, error)
+	Launchers            map[runtime.Backend]Launcher
+	StopGrace            time.Duration
+	ProbeInterval        time.Duration
+	ProviderEnvDir       string
+	SessionDSNFile       string
+	PaneEnv              map[string]string
+	PiConfigFiles        []string
+	RoleConfigFiles      map[claim.Role][]string
+	ExperimentVariants   []runtime.Variant
+	TakeOver             string
+	CommandTimeout       time.Duration
+	Conns                runtime.Conns
+	PaneUser             *paneuser.Deployment
+	LaunchGate           func(ctx context.Context) error
+	TmuxPath             string
+	Environ              []string
+	Executable           func() (string, error)
+	Now                  func() time.Time
+	Clock                clock.Clock
+	Log                  *slog.Logger
 }
 
 type Runtime struct {
-	socket                  string
-	stateDir                string
-	streamAddress           string
-	daemonURL               string
-	envoyURL                string
-	natsURLs                []string
-	dispatchURL             string
-	dispatchToken           string
-	newGitHubBundles        func() *appauth.Bundles
-	controllerCredential    runtime.ControllerCredential
-	gh                      string
-	claimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
-	claimRole               func(ctx context.Context, token claim.Token) (claim.Role, error)
-	launchers               map[runtime.Backend]Launcher
-	markers                 []string
-	agents                  string
-	stopGrace               time.Duration
-	probeInterval           time.Duration
-	commandTimeout          time.Duration
-	pipeDrainDelay          time.Duration
-	conns                   runtime.Conns
-	paneEnv                 map[string]string
-	environ                 []string
-	pane                    *paneuser.Deployment
-	launchGate              func(ctx context.Context) error
-	ownEnviron              []string
-	tmuxPath                string
-	legion                  string
-	now                     func() time.Time
-	clock                   clock.Clock
-	log                     *slog.Logger
-	providerEnvDir          string
-	providerKeys            []string
-	sessionDSNFile          string
-	operatorEnv             map[string]string
-	piConfigFiles           []string
-	roleConfigFiles         map[claim.Role][]string
-	takeOver                string
-	paneBroker              *paneBroker
-	paneMu                  sync.Mutex
-	paneSessions            map[claim.Token]*paneSession
+	socket               string
+	stateDir             string
+	streamAddress        string
+	daemonURL            string
+	envoyURL             string
+	natsURLs             []string
+	dispatchURL          string
+	dispatchToken        string
+	newGitHubBundles     func() *appauth.Bundles
+	controllerCredential runtime.ControllerCredential
+	gh                   string
+	claimRepository      func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
+	claimRole            func(ctx context.Context, token claim.Token) (claim.Role, error)
+	launchers            map[runtime.Backend]Launcher
+	markers              []string
+	agents               string
+	stopGrace            time.Duration
+	probeInterval        time.Duration
+	commandTimeout       time.Duration
+	pipeDrainDelay       time.Duration
+	conns                runtime.Conns
+	paneEnv              map[string]string
+	environ              []string
+	pane                 *paneuser.Deployment
+	launchGate           func(ctx context.Context) error
+	ownEnviron           []string
+	tmuxPath             string
+	legion               string
+	now                  func() time.Time
+	clock                clock.Clock
+	log                  *slog.Logger
+	providerEnvDir       string
+	providerKeys         []string
+	sessionDSNFile       string
+	operatorEnv          map[string]string
+	piConfigFiles        []string
+	roleConfigFiles      map[claim.Role][]string
+	takeOver             string
+	paneBroker           *paneBroker
+	paneMu               sync.Mutex
+	paneSessions         map[claim.Token]*paneSession
 
 	run         func(ctx context.Context, argv []string) (result, error)
 	readProc    func(path string) ([]byte, error)
@@ -224,49 +224,49 @@ func New(opts Options) (*Runtime, error) {
 	}
 	markers, agents := agentMarkers(opts.Launchers)
 	r := &Runtime{
-		socket:                  "legion-" + opts.Project,
-		stateDir:                opts.StateDir,
-		streamAddress:           opts.StreamAddress,
-		daemonURL:               opts.DaemonURL,
-		envoyURL:                opts.EnvoyURL,
-		natsURLs:                opts.NatsURLs,
-		dispatchURL:             opts.DispatchURL,
-		dispatchToken:           opts.DispatchTokenFile,
-		newGitHubBundles:        opts.GitHubBundles,
-		controllerCredential:    opts.ControllerCredential,
-		gh:                      opts.GH,
-		claimRepository:         opts.ClaimRepository,
-		claimRole:               opts.ClaimRole,
-		launchers:               opts.Launchers,
-		markers:                 markers,
-		agents:                  agents,
-		stopGrace:               opts.StopGrace,
-		probeInterval:           opts.ProbeInterval,
-		commandTimeout:          opts.CommandTimeout,
-		conns:                   opts.Conns,
-		paneEnv:                 paneEnv,
-		pane:                    opts.PaneUser,
-		launchGate:              opts.LaunchGate,
-		ownEnviron:              environ,
-		tmuxPath:                opts.TmuxPath,
-		legion:                  legion,
-		now:                     opts.Now,
-		clock:                   opts.Clock,
-		log:                     opts.Log,
-		providerEnvDir:          opts.ProviderEnvDir,
-		providerKeys:            providerKeys,
-		sessionDSNFile:          opts.SessionDSNFile,
-		operatorEnv:             opts.PaneEnv,
-		piConfigFiles:           opts.PiConfigFiles,
-		roleConfigFiles:         opts.RoleConfigFiles,
-		takeOver:                takeOver,
-		readProc:                os.ReadFile,
-		writeBundle:             ghconfig.WriteBundle,
-		tracked:                 map[string]*trackedProcess{},
-		displaced:               map[claim.Token]runtime.Locator{},
-		paneReplaced:            map[string]paneReplacement{},
-		paneBroker:              broker,
-		paneSessions:            map[claim.Token]*paneSession{},
+		socket:               "legion-" + opts.Project,
+		stateDir:             opts.StateDir,
+		streamAddress:        opts.StreamAddress,
+		daemonURL:            opts.DaemonURL,
+		envoyURL:             opts.EnvoyURL,
+		natsURLs:             opts.NatsURLs,
+		dispatchURL:          opts.DispatchURL,
+		dispatchToken:        opts.DispatchTokenFile,
+		newGitHubBundles:     opts.GitHubBundles,
+		controllerCredential: opts.ControllerCredential,
+		gh:                   opts.GH,
+		claimRepository:      opts.ClaimRepository,
+		claimRole:            opts.ClaimRole,
+		launchers:            opts.Launchers,
+		markers:              markers,
+		agents:               agents,
+		stopGrace:            opts.StopGrace,
+		probeInterval:        opts.ProbeInterval,
+		commandTimeout:       opts.CommandTimeout,
+		conns:                opts.Conns,
+		paneEnv:              paneEnv,
+		pane:                 opts.PaneUser,
+		launchGate:           opts.LaunchGate,
+		ownEnviron:           environ,
+		tmuxPath:             opts.TmuxPath,
+		legion:               legion,
+		now:                  opts.Now,
+		clock:                opts.Clock,
+		log:                  opts.Log,
+		providerEnvDir:       opts.ProviderEnvDir,
+		providerKeys:         providerKeys,
+		sessionDSNFile:       opts.SessionDSNFile,
+		operatorEnv:          opts.PaneEnv,
+		piConfigFiles:        opts.PiConfigFiles,
+		roleConfigFiles:      opts.RoleConfigFiles,
+		takeOver:             takeOver,
+		readProc:             os.ReadFile,
+		writeBundle:          ghconfig.WriteBundle,
+		tracked:              map[string]*trackedProcess{},
+		displaced:            map[claim.Token]runtime.Locator{},
+		paneReplaced:         map[string]paneReplacement{},
+		paneBroker:           broker,
+		paneSessions:         map[claim.Token]*paneSession{},
 	}
 	if r.commandTimeout == 0 {
 		r.commandTimeout = defaultCommandTimeout

@@ -20,10 +20,10 @@ import (
 )
 
 type idleRigWorkspaces struct {
-	root      string
-	remote    string
-	repo      ghrepo.Repository
-	home      string
+	root   string
+	remote string
+	repo   ghrepo.Repository
+	home   string
 
 	mu   sync.Mutex
 	live map[string]idleRigWorkspace

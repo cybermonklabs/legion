@@ -366,8 +366,8 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 					"promptRetires":  current.Budgets.PromptRetires,
 				},
 			},
-			"pendingCause":   current.PendingCause,
-			"launchProfile":  current.LaunchProfile,
+			"pendingCause":  current.PendingCause,
+			"launchProfile": current.LaunchProfile,
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
 			t.Errorf("the claim view is %s, want the record's own values, %s", got, wanted)

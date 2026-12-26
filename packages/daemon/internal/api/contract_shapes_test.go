@@ -1166,6 +1166,7 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:   heldPodsNoLongerWritten,
 	{answer: AnswerRefusal, path: "heldPods.*.claims"}:   heldPodsNoLongerWritten,
 	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}: heldPodsNoLongerWritten,
+
 	{answer: AnswerState, path: "issues.*.workers.*.claim.leakCheckCause"}: leakCheckCauseNoLongerWritten,
 	{answer: AnswerState, path: "issues.*.claims.*.claim.leakCheckCause"}:  leakCheckCauseNoLongerWritten,
 	{answer: AnswerIssueRecord, path: "workers.*.claim.leakCheckCause"}:    leakCheckCauseNoLongerWritten,

@@ -114,16 +114,16 @@ type AgentSecretsTokenResult struct {
 }
 
 type LauncherHello struct {
-	Token              string `json:"token"`
-	Sandbox            string `json:"sandbox"`
-	Role               string `json:"role"`
-	PodUID             string `json:"podUid"`
-	LauncherID         string `json:"launcherId"`
-	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	CredentialWait     bool   `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool   `json:"pool,omitempty"`
+	Token            string `json:"token"`
+	Sandbox          string `json:"sandbox"`
+	Role             string `json:"role"`
+	PodUID           string `json:"podUid"`
+	LauncherID       string `json:"launcherId"`
+	ResumesBySession bool   `json:"resumesBySession,omitempty"`
+	ReadsWorkspace   bool   `json:"readsWorkspace,omitempty"`
+	CredentialWait   bool   `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp  bool   `json:"actsAfterGiveUp,omitempty"`
+	Pool             bool   `json:"pool,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would

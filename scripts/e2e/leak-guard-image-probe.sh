@@ -89,7 +89,7 @@ export GIT_AUTHOR_NAME='Probe Clean'
 export GIT_AUTHOR_EMAIL="probe@$clean_domain"
 export GIT_COMMITTER_NAME='Probe Clean'
 export GIT_COMMITTER_EMAIL="probe@$clean_domain"
-must mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$TMPDIR" "$runs" "$scratch/empty"
+must mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$TMPDIR" "$runs"
 : > "$GIT_CONFIG_GLOBAL"
 echo "HOME=$HOME XDG_CONFIG_HOME=$XDG_CONFIG_HOME TMPDIR=$TMPDIR"
 
@@ -131,28 +131,6 @@ if [ "$daemon_answered" != yes ] || ! kill -0 "$daemon_pid" 2> /dev/null; then
   die "the git daemon of this Job did not answer a git ls-remote at $daemon_url within 60 s"
 fi
 echo "the git daemon: pid $daemon_pid, serving $runs at $daemon_url"
-
-echo
-echo "== the stand-in shared public leak check this Job writes for itself"
-check_dir=$scratch/leak-check
-must mkdir -p "$check_dir"
-clears=$check_dir/public-leak-check.sh
-internal_error=$check_dir/public-leak-check-internal-error.sh
-cat > "$clears" <<'SH'
-#!/usr/bin/env bash
-# Clears every call: the private-name rules are what decide each verdict that keeps this check.
-exit 0
-SH
-cat > "$internal_error" <<'SH'
-#!/usr/bin/env bash
-# k7's second shared-check failure: a check that could not finish.
-echo "LEAK CHECK ERROR: this stand-in could not finish" >&2
-exit 2
-SH
-must chmod +x "$clears" "$internal_error"
-check "no check on PATH" "$(command -v public-leak-check.sh > /dev/null 2>&1 && echo found || echo none)" none
-echo "the clearing stand-in: $clears"
-echo "the internal-error stand-in: $internal_error"
 
 echo
 echo "== the private-name rule files this Job writes for itself"
@@ -234,8 +212,6 @@ match_line_of() {
 
 failure_of() {
   case "$1" in
-    no-check) printf 'the shared public leak check could not be found' ;;
-    internal-error) printf 'the shared public leak check could not finish (exit 2)' ;;
     rules-missing) printf 'the private-name rule file %s, which %s names, could not be opened' "$missing_rule_file" "$rules_var" ;;
     rules-unparseable) printf 'the private-name rule file %s, which %s names, is no rule file the guard can run' "$unparseable_rule_file" "$rules_var" ;;
     *) printf '' ;;
@@ -391,14 +367,11 @@ run_case() {
   esac
 
   case "$variant" in
-    clears) push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$rule_file") ;;
-    no-rules) push_env=(-u "$rules_var" "PUBLIC_LEAK_CHECK=$clears") ;;
-    no-check) push_env=(-u PUBLIC_LEAK_CHECK "HOME=$scratch/empty" "XDG_CONFIG_HOME=$scratch/empty"
-      "LEGION_LEAK_CHECKER_MANIFEST_SHA256=5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" "$rules_var=$rule_file") ;;
-    internal-error) push_env=("PUBLIC_LEAK_CHECK=$internal_error" "$rules_var=$rule_file") ;;
-    rules-missing) push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$missing_rule_file") ;;
-    rules-unparseable) push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$unparseable_rule_file") ;;
-    local-path) push_env=(-u PUBLIC_LEAK_CHECK "$rules_var=$rule_file") ;;
+    rules) push_env=("$rules_var=$rule_file") ;;
+    no-rules) push_env=(-u "$rules_var") ;;
+    rules-missing) push_env=("$rules_var=$missing_rule_file") ;;
+    rules-unparseable) push_env=("$rules_var=$unparseable_rule_file") ;;
+    local-path) push_env=("$rules_var=$rule_file") ;;
     *) die "no such variant: $variant" ;;
   esac
 
@@ -421,8 +394,8 @@ run_case() {
 
   local want=land
   case "$variant" in
-    clears) [ "$kase" = clean ] || want=refuse-rules ;;
-    no-check | internal-error | rules-missing | rules-unparseable) want=refuse-setup ;;
+    rules) [ "$kase" = clean ] || want=refuse-rules ;;
+    rules-missing | rules-unparseable) want=refuse-setup ;;
     local-path) [ "$arm" = head ] || want=refuse-rules ;;
   esac
 
@@ -458,11 +431,10 @@ run_case() {
 
 echo
 echo "======== k1: the five cases, under git push and under each jj shape"
-echo "Each push names the Job's own rule file in $rules_var, the stand-in shared check clears, and"
-echo "the push goes to the git daemon."
+echo "Each push names the Job's own rule file in $rules_var, and the push goes to the git daemon."
 for shape in git jj-bare jj-all jj-change jj-named; do
   for kase in message author line branch clean; do
-    run_case "$shape" "$kase" clears
+    run_case "$shape" "$kase" rules
   done
 done
 echo
@@ -472,7 +444,7 @@ echo "added line have no form under --deleted; the four shapes above drive them.
 echo "can carry is the ref name, which is the branch-name case, and a name that holds nothing,"
 echo "which is the clean case; both are driven here."
 for kase in branch clean; do
-  run_case jj-deleted "$kase" clears
+  run_case jj-deleted "$kase" rules
 done
 
 echo
@@ -488,12 +460,11 @@ done
 run_case jj-deleted branch no-rules
 
 echo
-echo "======== k7: the four setup failures, at k1's own call sites"
-echo "Two are the shared check's: none resolves, and the one that resolves exits 2 for an internal"
-echo "error. Two are the rule file's: $rules_var names a path at which no file"
-echo "is, or a file that is no TOML. Each is driven under git push and under every jj shape, on the"
-echo "clean case, so the only reason to refuse is the failure itself, and both arms refuse each."
-for variant in no-check internal-error rules-missing rules-unparseable; do
+echo "======== k7: the rule file's two setup failures, at k1's own call sites"
+echo "$rules_var names a path at which no file is, or a file that is no TOML. Each is driven under"
+echo "git push and under every jj shape, on the clean case, so the only reason to refuse is the"
+echo "failure itself, and both arms refuse each."
+for variant in rules-missing rules-unparseable; do
   for shape in git jj-bare jj-all jj-change jj-named jj-deleted; do
     run_case "$shape" clean "$variant"
   done
@@ -503,8 +474,8 @@ echo
 echo "======== local-path: a refusable push that can only write to a local path"
 echo "The line case, from a repository whose every remote is a local bare repository, to that"
 echo "repository by its path, under git push and under jj git push --bookmark, with $rules_var naming"
-echo "the Job's rule file and no shared check named. On the head's image the hook clears a push that"
-echo "can only write to a local path, so each lands and prints no LEAK CHECK line. Main's image at"
+echo "the Job's rule file. On the head's image the hook clears a push that can only write to a local"
+echo "path, so each lands and prints no LEAK CHECK line. Main's image at"
 echo "the base reads it as it reads any push, and its rules refuse it."
 for shape in git jj-bookmark; do
   run_case "$shape" line local-path
@@ -518,8 +489,8 @@ done
 
 run_outside_case() {
   local shape=$1
-  local id="$shape/message/clears"
-  local name=$shape-message-clears
+  local id="$shape/message/rules"
+  local name=$shape-message-rules
   local dir=$runs/$name
   local bare=$dir/origin.git workspace=$dir/work url=$daemon_url/$name/origin.git
   local branch ref before after out status
@@ -543,7 +514,7 @@ run_outside_case() {
       ;;
     *) die "no such shape: $shape" ;;
   esac
-  push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$rule_file")
+  push_env=("$rules_var=$rule_file")
   out=$(push_in_shape "$shape" "$workspace" "$url" "$branch" 2>&1)
   status=$?
   after=$(remote_state "$url")
