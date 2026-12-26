@@ -175,6 +175,12 @@ go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/mai
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
+For changed Go files behind build tags, add `--go-build-tags twobuild` to the quality report command.
+The comma-separated tags form one supplemental pass; the default pass and its findings remain.
+The report selects supplemental packages from changed files on either side that the tags include and the default build excludes, then uses that selection on both sides without rerunning unrelated modules with those tags.
+Each side's `Coverage` entries in `report.json` record the tags, selected and loaded packages, covered changed files and whether inventory and lint completed.
+Only completed passes cover an input on that side; remaining excluded files keep the row `PARTIAL`, and a failed pass makes it `FAILED`.
+
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `packages/daemon/internal/prompts/roles/pod.md` keeps in the pod the tests and files a role
 added or changed, run by name, such as

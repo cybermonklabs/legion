@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build/constraint"
 	"io"
 	"log"
 	"net/http"
@@ -43,6 +44,7 @@ var removeWorktree = gitx.RemoveWorktree
 type reportFlags struct {
 	base, head, repo, out, summary, tools string
 	deadline, jobTimeout                  time.Duration
+	goBuildTags                           []string
 }
 
 func newReport(stdout io.Writer) *cobra.Command {
@@ -58,6 +60,9 @@ func newReport(stdout io.Writer) *cobra.Command {
 			"not read all of the change), and success otherwise.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("go-build-tags") && len(f.goBuildTags) == 0 {
+				return usageError{errors.New("--go-build-tags requires at least one Go build tag")}
+			}
 			token := os.Getenv("GH_TOKEN")
 			if err := os.Unsetenv("GH_TOKEN"); err != nil {
 				return err
@@ -85,6 +90,7 @@ func newReport(stdout io.Writer) *cobra.Command {
 	fl.StringVar(&f.out, "out", "", "the directory report.json, summary.md, check-summary.md and conclusion go to (default: a new temporary directory)")
 	fl.StringVar(&f.summary, "summary", "", "a file the summary is appended to, such as $GITHUB_STEP_SUMMARY (default: standard output)")
 	fl.StringVar(&f.tools, "tools", "", "the tools to run, comma-separated (default: all eight)")
+	fl.StringSliceVar(&f.goBuildTags, "go-build-tags", nil, "additional comma-separated Go build tags for a supplemental pass over changed tagged packages; retains the default pass")
 	fl.DurationVar(&f.deadline, "deadline", 14*time.Minute, "the deadline of the whole report, from its start")
 	fl.DurationVar(&f.jobTimeout, "job-timeout", 0, "the job's timeout-minutes: the report ends where it leaves the steps after it 3m (default: none known)")
 	return cmd
@@ -93,6 +99,15 @@ func newReport(stdout io.Writer) *cobra.Command {
 func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func(string) string, client *http.Client) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if len(f.goBuildTags) > 0 {
+		for _, tag := range f.goBuildTags {
+			expr, err := constraint.Parse("//go:build " + tag)
+			parsed, ok := expr.(*constraint.TagExpr)
+			if err != nil || !ok || parsed.Tag != tag {
+				return false, usageError{fmt.Errorf("--go-build-tags names %q, which is not a Go build tag", tag)}
+			}
+		}
 	}
 	passed := fmt.Sprintf("the report's %s deadline passed", shortDuration(f.deadline))
 	ctx, cancel := context.WithTimeoutCause(ctx, f.deadline, errors.New(passed))
@@ -134,6 +149,7 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if err != nil {
 		return false, err
 	}
+	env.GoBuildTags = slices.Clone(f.goBuildTags)
 	selected, err := selectTools(all, env, changes)
 	if err != nil {
 		return false, err

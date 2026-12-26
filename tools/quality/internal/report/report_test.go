@@ -353,6 +353,10 @@ func TestJSONRoundTrips(t *testing.T) {
 	row.ConfigNew = []string{".ryl.toml"}
 	row.Deleted = []string{"dir/f1"}
 	row.Elapsed = 2*time.Minute + 27*time.Second
+	row.Coverage = []run.Coverage{{
+		Side: "head", Tags: []string{"twobuild"}, Selected: []string{"pkg"}, Packages: []string{"pkg"},
+		Covered: []string{"pkg/tagged_test.go"}, Complete: true,
+	}}
 	r := Report{
 		Schema: Schema, Base: "0123456789abcdef0123456789abcdef01234567", Head: "fedcba9876543210fedcba9876543210fedcba98",
 		PullRequest:   4978,

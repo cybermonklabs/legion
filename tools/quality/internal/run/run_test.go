@@ -747,3 +747,32 @@ func TestBaseFilesAreWrittenUnderTempWithoutABaseWorktree(t *testing.T) {
 		t.Fatalf("the tool read %q, want %q", seen, want)
 	}
 }
+
+func TestExecuteCarriesCoverageAndPreservesFailure(t *testing.T) {
+	tool := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
+	tool.plan = func(_ context.Context, env Env, _, _ []string, _ bool) (Plan, error) {
+		return Plan{
+			Units:      []string{"pkg"},
+			GoVariants: []GoVariant{{Tags: env.GoBuildTags, Units: []string{"pkg"}}},
+		}, nil
+	}
+	tool.run = func(_ context.Context, _ Env, side Side, plan Plan) (Result, error) {
+		pass := Coverage{
+			Side: side.Name, Tags: plan.GoVariants[0].Tags, Selected: plan.GoVariants[0].Units,
+			Packages: []string{"pkg"}, Covered: side.Files, Complete: side.Name == "base",
+		}
+		if side.Name == "head" {
+			pass.Covered = nil
+			return Result{Version: "2.15.0", Coverage: []Coverage{pass}}, &Unreadable{Reason: "Go build tags [twobuild]: lint failed"}
+		}
+		return Result{Version: "2.15.0", Inputs: 1, Coverage: []Coverage{pass}}, nil
+	}
+	env := fakeEnv(t, map[string]string{"pkg/a.go": "go"})
+	env.GoBuildTags = []string{"twobuild"}
+	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "pkg/a.go"}})
+	requireStatus(t, row, StatusFailed)
+	requireReason(t, row, "Go build tags [twobuild]: lint failed")
+	if len(row.Coverage) != 2 || !row.Coverage[0].Complete || row.Coverage[1].Complete || len(row.Coverage[1].Covered) != 0 {
+		t.Fatalf("Coverage = %+v, want completed base and incomplete head", row.Coverage)
+	}
+}

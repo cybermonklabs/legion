@@ -31,6 +31,8 @@ go_library(
 
 _DOCKER_CASES = "^Test(DockerCancellationRemovesOnlyItsOwnedContainer|IntegrationDockerMountReadsARootHoldingAColon)$$"
 
+_GOLANGCI_CASES = "^TestIntegrationGolangciTaggedInventoryAndFindings$$"
+
 _TSC_GROUPS = {
     "tools_tsc_test": ["TestIntegrationTsc"],
     "tools_tsc_composite_test": ["TestIntegrationTscCompositeProgramWithAReference"],
@@ -69,6 +71,8 @@ go_test(
         "env_test.go",
         "exec_linux_test.go",
         "exec_test.go",
+        "golangci_native_test.go",
+        "golangci_tagged_test.go",
         "knip_test.go",
         "markdownlint_test.go",
         "ryl_test.go",
@@ -80,7 +84,7 @@ go_test(
         "tsc_test.go",
         "unread_test.go",
     ],
-    args = ["-test.skip=(" + _DOCKER_CASES + ")|(" + _TSC_CASES + ")"],  # keep
+    args = ["-test.skip=(" + _DOCKER_CASES + ")|(" + _TSC_CASES + ")|(" + _GOLANGCI_CASES + ")"],  # keep
     data = glob(["testdata/**"]) + [
         "//:.dependency-cruiser.json",  # keep
         "//:.markdownlint.jsonc",  # keep
@@ -110,6 +114,7 @@ go_test(
         "//packages/envoy/testexec",
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
+        "//tools/quality/internal/gitx",
         "//tools/quality/internal/run",
         "//tools/quality/internal/testgit",
     ] + select({
@@ -150,4 +155,15 @@ go_test_part(
     env = {"QUALITY_TEST_DOCKER_IMAGE": IMAGE_TAGS[_DOCKER_IMAGE]},
     images = [_DOCKER_IMAGE],
     tags = ["requires-docker"],
+)
+
+go_test_part(
+    name = "tools_golangci_test",
+    of = "tools_test",
+    args = ["-test.run=" + _GOLANGCI_CASES],
+    shared = True,
+    tools = [
+        "go_sdk",
+        "tar",
+    ],
 )

@@ -281,6 +281,27 @@ func summaryLines(r Report) []line {
 	for _, row := range rows {
 		out = append(out, line{text: tableRow(row), row: true})
 	}
+	if slices.ContainsFunc(rows, func(row run.Row) bool { return len(row.Coverage) > 0 }) {
+		add("")
+	}
+	for _, row := range rows {
+		for _, pass := range row.Coverage {
+			tags := "default"
+			if len(pass.Tags) > 0 {
+				tags = strings.Join(pass.Tags, ",")
+			}
+			state := "completed"
+			if !pass.Complete {
+				state = "not completed"
+			}
+			selected := "none"
+			if len(pass.Selected) > 0 {
+				selected = someOf(pass.Selected)
+			}
+			add(fmt.Sprintf("- %s %s, Go build tags %s: %s; selected %s; packages loaded: %d; changed files covered: %d. See report.json for the paths.",
+				text(row.Tool), text(pass.Side), code(tags), state, selected, len(pass.Packages), len(pass.Covered)))
+		}
+	}
 	add("")
 	if len(r.Unread) > 0 {
 		add("Changed files of classes no tool reads:", "")

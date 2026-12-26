@@ -17,14 +17,15 @@ import (
 )
 
 type Env struct {
-	Repo       string
-	HeadRoot   string
-	BaseRoot   string
-	Base, Head string
-	Temp       string
-	Cache      string
-	Deadline   time.Duration
-	Deadlines  map[string]time.Duration
+	Repo        string
+	HeadRoot    string
+	BaseRoot    string
+	Base, Head  string
+	Temp        string
+	Cache       string
+	Deadline    time.Duration
+	Deadlines   map[string]time.Duration
+	GoBuildTags []string
 
 	Classes      func(side string, paths []string) (map[string]string, error)
 	ConfigSource func(name string) (path string, headCopy bool, err error)
@@ -43,10 +44,25 @@ type Side struct {
 }
 
 type Plan struct {
-	Pin    string
-	Units  []string
-	Whole  bool
-	Unread []string
+	Pin        string
+	Units      []string
+	Whole      bool
+	Unread     []string
+	GoVariants []GoVariant
+}
+
+type GoVariant struct {
+	Tags  []string
+	Units []string
+}
+
+type Coverage struct {
+	Side     string
+	Tags     []string
+	Selected []string
+	Packages []string
+	Covered  []string
+	Complete bool
 }
 
 type Result struct {
@@ -54,6 +70,7 @@ type Result struct {
 	Inputs   int
 	Findings []diag.Finding
 	Unread   []string
+	Coverage []Coverage
 }
 
 type Unreadable struct{ Reason string }
@@ -79,6 +96,7 @@ type Row struct {
 	Deleted       []string
 	Unread        []string
 	Elapsed       time.Duration
+	Coverage      []Coverage `json:",omitempty"`
 }
 
 const (
@@ -162,6 +180,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		res, err := within(ctx, deadline, func(ctx context.Context) (Result, error) {
 			return t.Run(ctx, env, side, plan)
 		})
+		row.Coverage = append(row.Coverage, res.Coverage...)
 		if err != nil {
 			return failed(side.Name + ": " + reason(err))
 		}
