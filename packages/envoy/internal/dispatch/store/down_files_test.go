@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -60,7 +61,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
-		applied := applyStatements(ctx, conn, pgmigrate.Statements(migration.Down))
+		applied := applyDownFile(ctx, conn, migration.Down)
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {
@@ -83,6 +84,52 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		applyAgain(end)
 	}
 	return ran, failures
+}
+
+func applyDownFile(ctx context.Context, conn *pgx.Conn, sql string) error {
+	tree, err := pgmigrate.ParseTree(sql)
+	if err != nil {
+		return fmt.Errorf("parse down file: %w", err)
+	}
+	nodes, ok := pgmigrate.StatementsOf(sql, tree)
+	if !ok {
+		return fmt.Errorf("invalid statement span in down file")
+	}
+
+	statements := pgmigrate.Statements(sql)
+	if len(nodes) == 1 {
+		drop := nodes[0].GetDropStmt()
+		if drop.GetConcurrent() && drop.GetRemoveType() == pg_query.ObjectType_OBJECT_INDEX &&
+			drop.GetMissingOk() && len(drop.GetObjects()) == 1 {
+			return applyStatements(ctx, conn, statements)
+		}
+	}
+
+	explicit := false
+	if len(nodes) >= 2 {
+		start := nodes[0].GetTransactionStmt().GetKind()
+		end := nodes[len(nodes)-1].GetTransactionStmt()
+		explicit = (start == pg_query.TransactionStmtKind_TRANS_STMT_BEGIN || start == pg_query.TransactionStmtKind_TRANS_STMT_START) &&
+			end.GetKind() == pg_query.TransactionStmtKind_TRANS_STMT_COMMIT && !end.GetChain()
+	}
+	if explicit {
+		nodes = nodes[1 : len(nodes)-1]
+	}
+	for _, node := range nodes {
+		if statement := node.GetTransactionStmt(); statement != nil {
+			switch statement.GetKind() {
+			case pg_query.TransactionStmtKind_TRANS_STMT_SAVEPOINT, pg_query.TransactionStmtKind_TRANS_STMT_RELEASE, pg_query.TransactionStmtKind_TRANS_STMT_ROLLBACK_TO:
+			default:
+				return fmt.Errorf("unexpected transaction statement %s in down file", statement.GetKind())
+			}
+		}
+	}
+	if explicit {
+		return applyStatements(ctx, conn, statements)
+	}
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		return applyStatements(ctx, tx.Conn(), statements)
+	})
 }
 
 type downRange struct{ start, last, end int }

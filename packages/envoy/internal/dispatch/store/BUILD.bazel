@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 ISOLATED = {
     "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+    "store_migration_source_census_test": "TestNoGoSourceNamesTheMigrationFile",
 }
 
 go_library(
@@ -62,6 +63,16 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":store"],
+    embedsrcs = glob([
+        "testdata/graph_counters/*",
+        "testdata/graph_matrix/*",
+        "testdata/graph_migration/*",
+        "testdata/graph_migration_census/*",
+        "testdata/graph_observer/*",
+    ]) + [
+        "testdata/graph_migration_history.json",
+        "testdata/graph_migration_main_cut.json",
+    ],  # keep
     env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
@@ -113,6 +124,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/graphmigrationtest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
@@ -153,13 +165,18 @@ go_test(
 [
     go_test_part(
         name = name,
-        timeout = "moderate",
+        size = "small" if name == "store_migration_source_census_test" else "medium",
+        timeout = "short" if name == "store_migration_source_census_test" else "moderate",
         of = "store_test",
         args = [
             "-test.run",
             anchored([test]),
         ],
-        deadline = 120,
+        data = [
+            "//packages/envoy:go_import_tree",
+            "//packages/envoy:go_tree",
+        ] if name == "store_migration_source_census_test" else None,
+        deadline = 60 if name == "store_migration_source_census_test" else 120,
         shared = True,
         tags = ["cpu:3"],
         tools = ["postgresql"],
