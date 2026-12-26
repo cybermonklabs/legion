@@ -7066,7 +7066,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOpenStatusWriteIsOneTheRecordHasNotPassedOrMatched"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestAnOutboxKeyNamesItsRowAndItsCreatedAt"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes"]	300	-

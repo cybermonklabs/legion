@@ -283,7 +283,34 @@ A fact passes through one pipeline:
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry or compact an agent, or give it a fresh session.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
 
-- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox can retry the notice until it is delivered or a rule ends it, such as one of `deliverNotice` in `internal/daemon/outbox.go` or of `internal/daemon/notice_exceptions.go`, and a later wake can resume a released claim, as `resumeByRule` in `internal/supervise/table.go` decides.
+- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox can retry the notice until it is delivered or a rule ends it, such as one of `deliverNotice` in `internal/daemon/outbox.go` or of `internal/daemon/notice_exceptions.go`.
+
+- Each attempt of a role send has one key: a send takes a new key after a refusal of the Envoy listener, and once after a take by another session; every other retry keeps the key.
+  The role service the listener hands the daemon's sends to answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
+  A refusal is a 400, 403, 404, 409 or 413 of the listener's publish route whose body the daemon read, whatever that body says: a proxy in front of the listener can answer the same, and since it forwarded nothing, a new key costs nothing there.
+  Diagnostic text is bounded, but the publisher reads the complete response under its existing request timeout before it marks a refusal; a read error beyond the diagnostic prefix keeps the outcome unknown.
+  A 5xx or a 504 can follow a message the listener stored, and a 401 or a 421 is no answer of the role service, so each keeps the key.
+  A held role message applies terminal and registration decisions to its final claim snapshot before publication.
+  A failed launch follows the existing undelivered disposition; a launch that still can register waits until it records a target session.
+  A queued claim that retains a known session can still receive the message.
+  Once the target is known, the message goes out only while the listener's holder read names no other session, so a take needs a holder change between that read and the publish.
+  The outbox's one publish path makes every attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no executor makes a key of its own.
+  Every retry of one row under one key sends the bytes the first attempt of that row under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then; a re-held copy is a row of its own, which normally goes out first under the copied attempt's key with the bytes it composes.
+  The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
+
+- A saved publication (`outbox.first_publish`) wins as a whole, including its key, message and payload, before notice-key retention, controller read-back retention and publication.
+  A decoded saved publication with no key, no message or no valid JSON payload remains pending before any executor exit or publish, with its saved record unchanged and a durable row-and-field diagnostic that includes no payload bytes.
+  It sends nothing and borrows no fields from a new composition; later notices for that architect wait behind it until its saved field is repaired.
+  When the daemon enqueues a copy of an older id-only notice key, it records that origin in `processed_events`, under its own source and keyed by the physical copy row, in the same transaction that enqueues it.
+  Without a saved publication, that copy keeps the exact id-only key before its first recorded refusal; afterward its key names the original row, the copy's stable database `created_at` and the refusal count.
+  That first refusal changes a legacy copy's base once; a timestamped copy retains the base of the attempt it copies.
+  The origin mark survives a rollback and has no expiry: outbox ids are not reused, so a mark left after its physical row ends is inert and cannot affect another copy.
+  An architect-notice copy queued by an older release before upgrade or during a permitted rollback, with neither a legacy-origin mark nor any saved first publication, instead starts under `legion-outbox:<original row>:<physical copy created_at>`.
+  Both older enqueue paths qualify: a listener exception report and a saved id-only publication answered `504 receipt_timeout`.
+  The daemon does not recover its copied key from a surviving source record; an id-only original and its inherited timed copy can deliver the same notice twice.
+  This population is unmeasured, and source recovery is not proved impossible.
+  This first-copy limitation changes neither the literal identity of a newly marked copy nor full saved-publication replay, incomplete-record preservation, later retry rules or the rollback floor before the role service first serves.
+  A catch-up's decision to withhold the approval it keeps is written in the transaction that keeps those bytes, under the same lease, so the settlement after a delivery reads the decision of the text delivered, not of an earlier composition.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 

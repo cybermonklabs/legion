@@ -449,7 +449,7 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
 	}
 	key := ticks[0].key
-	if _, createdAt, ok := record.ParseOutboxKey(key); !ok || createdAt.IsZero() {
+	if _, createdAt, _, ok := record.ParseOutboxKey(key); !ok || createdAt.IsZero() {
 		r.fails("tick-notice", "the first tick stored for %s, event %s, names the outbox key %q, want the daemon's key legion-outbox:<row>:<created_at>", session, first, key)
 	}
 	r.note("the first tick is event %s under %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",

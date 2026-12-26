@@ -115,25 +115,47 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 	return nil
 }
 
-func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error) {
-	encoded, err := json.Marshal(first)
-	if err != nil {
-		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
-	}
+func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error) {
 	var kept []byte
-	err = tx.QueryRow(ctx, `update outbox set first_publish = coalesce(first_publish, $3::jsonb)
-		where id = $1 and `+heldUnder("$2")+` returning first_publish`, id, leaseToken, string(encoded)).Scan(&kept)
+	err := tx.QueryRow(ctx, `select first_publish from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}
 	if err != nil {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
 	}
-	var stored FirstPublish
-	if err := json.Unmarshal(kept, &stored); err != nil {
-		return FirstPublish{}, fmt.Errorf("read the first publish that outbox row %d keeps: %w", id, err)
+	if kept != nil {
+		var stored FirstPublish
+		if err := json.Unmarshal(kept, &stored); err != nil {
+			return FirstPublish{}, fmt.Errorf("read the first publish that outbox row %d keeps: %w", id, err)
+		}
+		return stored, nil
 	}
-	return stored, nil
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
+	}
+	if _, err := tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, id, string(encoded)); err != nil {
+		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
+	}
+	if withholding != nil {
+		if err := s.keepWithholding(ctx, tx, *withholding); err != nil {
+			return FirstPublish{}, fmt.Errorf("keep whether the first publish of outbox row %d withholds its kept approval: %w", id, err)
+		}
+	}
+	return first, nil
+}
+
+func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding Withholding) error {
+	told, err := s.Processed(ctx, tx, KeptToldSource, withholding.Key)
+	if err != nil || told {
+		return err
+	}
+	if withholding.Withheld {
+		_, err = s.MarkProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
+		return err
+	}
+	return s.ForgetProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
 }
 
 func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
@@ -187,6 +209,13 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	if _, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1, first_publish = null where id = $1 and `+heldUnder("$2"), id, leaseToken); err != nil {
+		return fmt.Errorf("count the refused or taken attempt of outbox row %d: %w", id, err)
 	}
 	return nil
 }
