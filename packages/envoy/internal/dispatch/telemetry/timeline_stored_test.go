@@ -21,11 +21,12 @@ const (
 	timelineReconcile = "timeline_changes_reconcile"
 	ciRefresh         = "issue_ci_rows_refresh"
 	ciDue             = "timeline_changes_ci_due"
+	segmentsRefresh   = "visit_segment_rows_refresh"
 )
 
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh} {
 		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
 			continue
 		}
@@ -38,12 +39,22 @@ func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 func runRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 	t.Helper()
 	admin := store.Client(telemetrytest.Admin)
+	stateQuery := "SELECT status, exception FROM system.view_refreshes WHERE database = 'events' AND view = '" + view + "'"
+	requireEnabled := func() string {
+		state := store.Query(t, telemetrytest.Admin, stateQuery)
+		status, failure, found := strings.Cut(state, "\t")
+		if !found || status == "" || status == "Disabled" || strings.Contains(state, "\n") {
+			t.Fatalf("events.%s has no enabled refresh in system.view_refreshes: %q", view, state)
+		}
+		return failure
+	}
+	requireEnabled()
 	for _, statement := range []string{"SYSTEM REFRESH VIEW events." + view, "SYSTEM WAIT VIEW events." + view} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	if failed := store.Query(t, telemetrytest.Admin, "SELECT exception FROM system.view_refreshes WHERE database = 'events' AND view = '"+view+"'"); failed != "" {
+	if failed := requireEnabled(); failed != "" {
 		t.Fatalf("events.%s's refresh failed: %s", view, failed)
 	}
 }
@@ -61,6 +72,11 @@ func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 func refreshCI(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	runRefreshable(t, store, ciRefresh)
+}
+
+func refreshSegments(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	runRefreshable(t, store, segmentsRefresh)
 }
 
 func settleCI(t *testing.T, store *telemetrytest.Store) {

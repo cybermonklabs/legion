@@ -290,6 +290,7 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesResults:     true,
 			ServesApproveOnly: true,
 			WaitArm:           testwait.BoundArm(t),
+			ServesDeploys:     true,
 		}
 		for _, option := range options {
 			option(&opts)

@@ -221,9 +221,9 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 	}{
 		{"takes a record's oldest write", []string{"argMax(payload, event_id) AS record", "argMin(payload, event_id) AS record"}},
 		{"keeps a refused prompt", []string{"lane_kind = 'prompt' AND refused_sends < sends", "lane_kind = 'prompt'"}},
-		{"takes a claim state though it overlaps no visit", []string{"if(v.started_at IS NULL OR NOT arrayExists(c -> c.role = v.stage\n" +
-			"        AND c.started_at < ifNull(v.ended_at, as_of) AND ifNull(c.ended_at, as_of) > assumeNotNull(v.started_at), claims)",
-			"if(v.started_at IS NULL OR NOT arrayExists(c -> c.role = v.stage, claims)"}},
+		{"takes a claim state though it overlaps no visit", []string{
+			"(y.stage, assumeNotNull(y.started_at), toUInt8(1),", "(y.stage, toDateTime64(0, 3, 'UTC'), toUInt8(1),",
+			"(y.stage, ifNull(y.ended_at, as_of), toUInt8(2),", "(y.stage, toDateTime64('2200-01-01 00:00:00', 3, 'UTC'), toUInt8(2),"}},
 	} {
 		restore := changedView(t, store, "stage_visits", control.replacements...)
 		if got := timelineRows(t, store, on(visitsQuery, "TL-3")); got == wantVisits {
@@ -356,7 +356,7 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	if got := timelineRows(t, store, summaryQuery); got != wantSummary {
 		t.Errorf("events.issue_type_summaries:\n got %s\nwant %s", got, wantSummary)
 	}
-	restore = changedView(t, store, "issue_type_summaries", "AND v.open AND v.started_at IS NOT NULL AND NOT v.issue_done", "AND v.open AND v.started_at IS NOT NULL")
+	restore = changedView(t, store, "issue_type_summaries", "AND open AND started_at IS NOT NULL AND NOT issue_done", "AND open AND started_at IS NOT NULL")
 	if got := timelineRows(t, store, summaryQuery); got == wantSummary {
 		t.Errorf("control: events.issue_type_summaries that counts an open visit of a done issue as stuck still gives %s", got)
 	}
