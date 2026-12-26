@@ -105,6 +105,7 @@ import {
   reclaimEndedSharedCodexRecords,
   recordOfProcess,
   type SharedCodexState,
+  seedSharedCodexResume,
   sessionEnded,
   sharedAppServer,
   sharedAppServerExit,
@@ -1177,6 +1178,19 @@ async function runSharedCodexOwner(
   signal.addEventListener("abort", stopThreads, { once: true })
   try {
     while (!signal.aborted) {
+      const launch = codexLaunchForPid(codexPid, process.env)
+      if (standbyFor === undefined && launch !== undefined) {
+        await seedSharedCodexResume({
+          stateDirectory,
+          launch,
+          started,
+          home: codexHome(process.env),
+          signal,
+        }).catch((error: unknown) => {
+          if (!signal.aborted)
+            warn(`could not record the resumed Codex thread: ${messageFor(error)}`)
+        })
+      }
       const state = await readSharedCodexState(stateDirectory, codexPid, started).catch(
         (error: unknown) => {
           warn(`could not read Codex thread records: ${messageFor(error)}`)
@@ -1185,7 +1199,6 @@ async function runSharedCodexOwner(
       )
       if (signal.aborted) break
       if (state !== undefined) {
-        const launch = codexLaunchForPid(codexPid, process.env)
         for (const [thread, slot] of threads) {
           if (
             state.live.get(thread)?.generation !== slot.generation ||

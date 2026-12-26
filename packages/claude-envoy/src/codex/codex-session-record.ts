@@ -2,6 +2,11 @@ import { readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
 import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
+import {
+  CODEX_RESUMED_THREAD_FILE,
+  type CodexLaunch,
+  readCodexResumedThread,
+} from "@legion/envoy-client/codex-dispatch"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { processExists, processReads } from "../session-identity"
@@ -48,12 +53,67 @@ export async function writeSharedCodexRecord(
   file: string,
   record: CodexSessionRecord & { generation: string },
   signal?: AbortSignal,
+  seededGeneration?: string,
 ): Promise<void> {
   if (record.codex_started === null)
     throw new Error("a shared Codex record must name its process start")
   await withSharedCodexMutation(
     sharedCodexMutationDirectory(file, record.codex_started),
-    () => writeCodexSessionRecord(file, record),
+    async () => {
+      if (seededGeneration !== undefined) {
+        const existing = await readCodexSessionRecord(file)
+        if (
+          existing?.generation === seededGeneration &&
+          existing.codex_started === record.codex_started &&
+          existing.session_id === record.session_id &&
+          existing.transcript_path === record.transcript_path &&
+          existing.cwd === record.cwd &&
+          !(await sharedCodexThreadEnded(file, seededGeneration))
+        )
+          return
+      }
+      await writeCodexSessionRecord(file, record)
+    },
+    signal,
+  )
+}
+
+export async function seedSharedCodexResume({
+  stateDirectory,
+  launch,
+  started,
+  home,
+  signal,
+}: {
+  stateDirectory: string
+  launch: CodexLaunch
+  started: string
+  home: string
+  signal: AbortSignal
+}): Promise<void> {
+  const resumed = readCodexResumedThread(launch)
+  if (resumed === undefined) return
+  const file = sharedCodexRecordFile(stateDirectory, launch.pid, resumed.thread)
+  await withSharedCodexMutation(
+    sharedCodexMutationDirectory(file, started),
+    async () => {
+      signal.throwIfAborted()
+      if (readCodexResumedThread(launch)?.thread !== resumed.thread) return
+      const existing = await readCodexSessionRecord(file)
+      if (existing === undefined || !recordOfProcess(existing, started)) {
+        await writeCodexSessionRecord(file, {
+          session_id: resumed.thread,
+          transcript_path: resumed.transcript,
+          cwd: resumed.cwd,
+          source: "resume",
+          codex_home: home,
+          codex_executable: codexExecutable(launch.pid) ?? null,
+          codex_started: started,
+          generation: launch.marker,
+        })
+      }
+      await rm(join(launch.directory, CODEX_RESUMED_THREAD_FILE), { force: true })
+    },
     signal,
   )
 }

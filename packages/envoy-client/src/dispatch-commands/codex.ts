@@ -121,7 +121,13 @@ export async function launchDispatchCodex(
       if (performance.now() >= until) throw new Error("codex app-server did not open its socket");
       await Bun.sleep(20);
     }
-    const relay = await codexRelay({ backend, directory, catalog: catalogFile, cwd: io.cwd });
+    const relay = await codexRelay({
+      backend,
+      directory,
+      catalog: catalogFile,
+      cwd: io.cwd,
+      resumeThread: verb === "resume" ? thread : undefined,
+    });
     closeRelay = relay.close;
     const serverPid = findCodexAppServer(app.pid, catalogFile, backend);
     if (serverPid === undefined)

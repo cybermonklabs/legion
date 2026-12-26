@@ -141,6 +141,32 @@ test("the relay is the only backend client and filters thread settings and accou
   ).toBe(true);
 }, 15_000);
 
+test.each([
+  { args: ["resume", ORIGINAL_THREAD], policy: "none", shouldRegister: true },
+  { args: ["resume", ORIGINAL_THREAD], policy: "feature", shouldRegister: false },
+  { args: [], policy: "none", shouldRegister: false },
+])(
+  "only a launcher-requested admitted resume supplies a record ($args $policy)",
+  async ({ args, policy, shouldRegister }) => {
+    const answer = await runFixture(["codex", ...args], {
+      ...signedIn,
+      env: { CODEX_TEST_INITIAL_POLICY: policy },
+    });
+    expect(answer.code, answer.output).toBe(0);
+    const observed = eventsFrom(answer.calls).find((event) => "resumedRecord" in Object(event));
+    expect(observed.resumedRecord).toEqual(
+      shouldRegister
+        ? {
+            thread: ORIGINAL_THREAD,
+            cwd: observed.cwd,
+            transcript: join(observed.cwd, `${ORIGINAL_THREAD}.jsonl`),
+          }
+        : null
+    );
+  },
+  15_000
+);
+
 test.each(["system", "feature", "sqlite", "catalog", "after:feature"])(
   "the relay refuses the affected thread for life when %s supplies protected policy",
   async (scenario) => {

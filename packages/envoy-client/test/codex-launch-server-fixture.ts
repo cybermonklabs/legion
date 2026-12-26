@@ -66,7 +66,7 @@ function backend(args: readonly string[]) {
     process.env.CODEX_TEST_SOCKET_SYMLINK === "1"
       ? join(process.cwd(), "physical.sock")
       : advertised;
-  let policy = "none";
+  let policy = process.env.CODEX_TEST_INITIAL_POLICY ?? "none";
   let nextStart: string | undefined;
   let submitted: Record<string, unknown> | undefined;
   Bun.serve({
@@ -166,7 +166,15 @@ function backend(args: readonly string[]) {
             break;
           case "thread/read":
           case "thread/resume":
-            result = { thread: { id: thread, cwd: process.cwd(), status: { type: "idle" } } };
+            result = {
+              thread: {
+                id: thread,
+                cwd: process.cwd(),
+                path: join(process.cwd(), `${thread}.jsonl`),
+                ephemeral: false,
+                status: { type: "idle" },
+              },
+            };
             break;
           case "thread/queue/add":
             submitted = { id: "submission", clientUserMessageId: params.clientUserMessageId };
@@ -231,6 +239,13 @@ async function terminal(args: readonly string[]) {
         sqlite_home: "/shared",
         "unrelated.option": "kept",
       },
+    });
+    const resumedRecord = join(address, "..", "resumed-thread.json");
+    evidence({
+      resumedRecord: existsSync(resumedRecord)
+        ? JSON.parse(readFileSync(resumedRecord, "utf8"))
+        : null,
+      cwd: process.cwd(),
     });
     for (const method of ["account/login/start", "accountSession/switch"]) {
       const reply = await call(method);

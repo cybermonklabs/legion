@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { hasErrnoCode } from "./errors";
 
@@ -18,6 +18,7 @@ export const CODEX_QUESTION = "tools.experimental_request_user_input.enabled";
 export const CODEX_MESSAGE_FEATURE = "features.send_message_to_user_async";
 export const CODEX_CATALOG = "model_catalog_json";
 export const CODEX_SQLITE_HOME = "sqlite_home";
+export const CODEX_RESUMED_THREAD_FILE = "resumed-thread.json";
 
 type Environment = Readonly<
   Record<string, string | undefined> & {
@@ -227,6 +228,24 @@ export function codexThreadAdmission(
 
 export function codexThreadAdmitted(record: CodexLaunch | undefined, thread: string | undefined) {
   return codexThreadAdmission(record, thread) === "admitted";
+}
+
+const ResumedThread = z.object({
+  thread: z.string().regex(CODEX_THREAD_ID),
+  cwd: z.string().refine(isAbsolute),
+  transcript: z.string().refine(isAbsolute),
+});
+
+export function readCodexResumedThread(launch: CodexLaunch) {
+  try {
+    const resumed = ResumedThread.parse(
+      JSON.parse(readFileSync(join(launch.directory, CODEX_RESUMED_THREAD_FILE), "utf8"))
+    );
+    return codexThreadAdmitted(launch, resumed.thread) ? resumed : undefined;
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return undefined;
+    throw error;
+  }
 }
 
 export function setCodexThreadAdmission(directory: string, thread: string, admitted: boolean) {

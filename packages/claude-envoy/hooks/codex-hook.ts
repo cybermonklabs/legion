@@ -108,7 +108,8 @@ async function sessionEnd(raw: unknown): Promise<void> {
 
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
-  if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, input.session_id)) {
+  const launch = nearestCodexLaunch(process.env)?.launch
+  if (!codexThreadAdmitted(launch, input.session_id)) {
     process.stdout.write(`${CODEX_REFUSAL}\n`)
     return
   }
@@ -161,6 +162,7 @@ async function sessionStart(raw: unknown): Promise<void> {
               sharedCodexRecordFile(pluginData, pid, input.session_id),
               { ...record, generation: crypto.randomUUID() },
               signal,
+              launch?.marker,
             )
             recorded = true
           } catch (error) {

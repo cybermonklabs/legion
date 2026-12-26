@@ -1,10 +1,11 @@
-import { mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   CODEX_CATALOG,
   CODEX_MESSAGE_FEATURE,
   CODEX_QUESTION,
   CODEX_REFUSAL,
+  CODEX_RESUMED_THREAD_FILE,
   CODEX_SQLITE_HOME,
   CODEX_THREAD_ID,
   type CodexObject,
@@ -68,6 +69,7 @@ interface CodexRelayOptions {
   readonly directory: string;
   readonly catalog: string;
   readonly cwd: string;
+  readonly resumeThread?: string | undefined;
 }
 
 export async function codexRelay(options: CodexRelayOptions) {
@@ -82,6 +84,8 @@ export async function codexRelay(options: CodexRelayOptions) {
   const messages = new Map<string, HeldMessage[]>();
   const inboxes = new Map<string, string>();
   const flushing = new Map<string, Promise<void>>();
+  const resumedRecord = join(options.directory, CODEX_RESUMED_THREAD_FILE);
+  let publishedResume = false;
   let terminal: Bun.ServerWebSocket<undefined> | undefined;
   let initialising: Promise<CodexObject> | undefined;
   let next = 0;
@@ -247,6 +251,7 @@ export async function codexRelay(options: CodexRelayOptions) {
     } else if (packet.method === "thread/closed") {
       thread.status = "notLoaded";
       thread.attached = false;
+      if (id === options.resumeThread) rmSync(resumedRecord, { force: true });
     } else if (packet.method === "turn/started") {
       thread.status = "active";
     } else if (packet.method === "item/completed") {
@@ -360,6 +365,26 @@ export async function codexRelay(options: CodexRelayOptions) {
         const actual = typeof loadedCwd === "string" ? loadedCwd : (cwd ?? options.cwd);
         const after = await codexConfigurationAdmitted(call, actual, options.catalog);
         reportThread(thread, before && after && actual === cwd, actual);
+        if (
+          !publishedResume &&
+          method === "thread/resume" &&
+          source !== undefined &&
+          source === options.resumeThread &&
+          thread.id === source &&
+          threads.get(source)?.admitted === true &&
+          thread.ephemeral === false &&
+          typeof thread.path === "string" &&
+          isAbsolute(thread.path)
+        ) {
+          const staged = `${resumedRecord}.tmp`;
+          writeFileSync(
+            staged,
+            JSON.stringify({ thread: source, cwd: actual, transcript: thread.path }),
+            { mode: 0o600 }
+          );
+          renameSync(staged, resumedRecord);
+          publishedResume = true;
+        }
       } else if (source !== undefined && known?.admitted && !refused.has(source)) {
         setCodexThreadAdmission(options.directory, source, true);
       }
