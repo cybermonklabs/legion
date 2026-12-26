@@ -39,8 +39,8 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	var restricted bool
 	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key,
 		func(answer model.ProjectAccess) int64 { return answer.VisibilityRevision },
-		func(ctx context.Context) (model.ProjectAccess, error) {
-			record, limited, err := access.ReadProjectForCredential(ctx, pool, key, credential, admin)
+		func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+			record, limited, err := access.ReadProjectForCredential(ctx, q, key, credential, admin)
 			restricted = limited
 			return record, err
 		})
@@ -256,7 +256,12 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 
 func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, access.ErrRaisePending) {
-		s.writeHandlerError(w, r, &apiError{code: apicode.VisibilityNotReady, message: err.Error(), retryAfter: startRaiseRetryAfter})
+		s.writeHandlerError(w, r, &apiError{code: apicode.VisibilityNotReady, message: access.ErrRaisePending.Error(), retryAfter: startRaiseRetryAfter})
+		return
+	}
+	if errors.Is(err, access.ErrStartRaiseEnded) || errors.Is(err, access.ErrProjectVisibilityStateMissing) {
+		s.log().Error("dispatch: the project's visibility revision cannot be served", "project", r.PathValue("key"), "error", err)
+		s.writeHandlerError(w, r, &apiError{code: apicode.VisibilityNotReady, message: access.ErrRaisePending.Error(), retryAfter: startRaiseRetryAfter})
 		return
 	}
 	for _, refusal := range []struct {

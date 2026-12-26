@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type projectAccessAnswerQuery struct {
@@ -56,7 +57,9 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 	person := strings.TrimSpace(v2Query[projectAccessAnswerQuery](r).Person)
 	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key,
 		func(answer model.AccessAnswer) int64 { return answer.VisibilityRevision },
-		func(ctx context.Context) (model.AccessAnswer, error) { return access.Answer(ctx, pool, key, person) })
+		func(ctx context.Context, q store.Queryer) (model.AccessAnswer, error) {
+			return access.Answer(ctx, q, key, person)
+		})
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return

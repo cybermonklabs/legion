@@ -186,19 +186,18 @@ func (f visibilityFieldsFixture) floorAboveTheClock(t *testing.T, served *server
 	return floor
 }
 
-const deploymentRaiseWait, deploymentRaiseWaitMargin = 2 * time.Second, 1500 * time.Millisecond
+const (
+	deploymentRaiseWait       = time.Second
+	deploymentRepairStatement = 500 * time.Millisecond
+)
 
-func (f visibilityFieldsFixture) wantRefusedPastTheWait(t *testing.T, answered <-chan *httptest.ResponseRecorder, sent time.Time, what, held, rows string) {
+func (f visibilityFieldsFixture) wantRefusedPastTheWait(t *testing.T, answered <-chan *httptest.ResponseRecorder, sent time.Time, lower time.Duration, what, held, rows string) {
 	t.Helper()
-	response, ok := testwait.Within(answered, deploymentRaiseWait+deploymentRaiseWaitMargin)
-	if !ok {
-		t.Fatalf("step 2: %s has not answered %s after it was sent, while %s; want 503 %s once a deployment's wait of %s passed",
-			what, deploymentRaiseWait+deploymentRaiseWaitMargin, held, apicode.VisibilityNotReady.Name(), deploymentRaiseWait)
-	}
+	response := testwait.Receive(t, what+" to return its visibility refusal", answered)
 	waited := testwait.Now().Sub(sent)
-	if waited < deploymentRaiseWait {
-		t.Errorf("step 2: %s answered %d after %s, while %s; want no answer before a deployment's wait of %s passed",
-			what, response.Code, waited, held, deploymentRaiseWait)
+	if waited < lower {
+		t.Errorf("step 2: %s answered %d after %s, while %s; want no answer before %s from when it was sent",
+			what, response.Code, waited, held, lower)
 	}
 	wantAccess(t, "step 2: "+what+", after "+waited.String(), response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
 	if retry := response.Header().Get("Retry-After"); retry != strconv.Itoa(startRaiseRetryAfter) {
@@ -252,16 +251,38 @@ func anAnswerWaitsForTheStartRaise(t *testing.T, path visibilityAnswerPath) {
 
 func anAnswerPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 	f := newPathFixture(t, "AA")
-	b, release := f.heldServerB(t, "step 1", func(options *testServerOptions) { options.deploymentStartRaiseWait = true })
+	b, served := f.startServerBWith(t, func(options *testServerOptions) {
+		options.deploymentStartRaiseWait = true
+	})
+	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
 	rows := f.accessRowsAndChanges(t, "PRIV")
+	state := storetest.VisibilityStateOf(t, f.database, "PRIV")
 	request := path.request(t, f, "PRIV")
 	what := "B's " + request.Method + " " + request.URL.String() + ", alone"
 	sent := testwait.Now()
-	f.wantRefusedPastTheWait(t, startResultRequest(b, request), sent, what, "B's start raise waits on AA's owner lock", rows)
+	served.startServedRevisions()
+	answered := startResultRequest(b, request)
+	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 1: B's start raise", answered); ok {
+		t.Fatalf("step 1: %s answered %d before B's start raise waited on AA's owner lock", what, early.Code)
+	}
+	t.Run("first_request", func(t *testing.T) {
+		f.wantRefusedPastTheWait(t, answered, sent, deploymentRaiseWait, what,
+			"B's start raise waits on AA's owner lock", rows)
+	})
+	t.Run("after_startup_window", func(t *testing.T) {
+		later := path.request(t, f, "PRIV")
+		sent := testwait.Now()
+		f.wantRefusedPastTheWait(t, startResultRequest(b, later), sent, 0, what+" sent after the startup window",
+			"the same start raise still waits on AA's owner lock", rows)
+	})
+	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
+		t.Errorf("step 2: PRIV's state row is %+v after the two refusals, want %+v", after, state)
+	}
 
-	release()
+	hold.Release()
 	if answer, ok := f.answerSentAgain(t, b, path, what, "B's start raise could end"); ok {
 		wantVisibility(t, "step 3", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
+		wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, state.Revision, "PRIV's revision before B's real start raise could reach it")
 	}
 }
 
@@ -280,7 +301,7 @@ func aRepairPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 		t.Fatalf("step 2: %s answered %d (%.400s) before its raise waited on PRIV's owner lock, which the test holds",
 			what, early.Code, early.Body.String())
 	}
-	f.wantRefusedPastTheWait(t, answered, sent, what, "the test holds PRIV's owner lock", rows)
+	f.wantRefusedPastTheWait(t, answered, sent, deploymentRepairStatement, what, "the test holds PRIV's owner lock", rows)
 	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
 		t.Errorf("step 2: PRIV's state row is %+v after %s, want %+v: a refused read raises nothing", after, what, state)
 	}

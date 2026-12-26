@@ -7,9 +7,11 @@ body: |-
   project's visibility or closing mark and at each Dispatch process's start, and never goes below
   one the same Dispatch process answered for the project before the request's read, apart from the
   stored first answer that a keyed write's repeat returns. The routes that answer either schema
-  declare a new refusal, 503 `VISIBILITY_NOT_READY` with `Retry-After`, for a request that a
-  starting Dispatch process held 2 seconds without having raised every project's revision, or a
-  read held 2 seconds for a project's lock to raise its revision.
+  declare a new refusal, 503 `VISIBILITY_NOT_READY` with `Retry-After`, while the start raise is
+  unfinished, a visibility-state row is missing, or a read's revision repair fails. The startup
+  waiting window is one second for the process; later requests are refused at once until the
+  raise succeeds. A read repairing a restored revision bounds its owner-lock and state-update
+  statements to 500 milliseconds each and reads its answer in the same transaction.
 time: 2026-12-23T03:03:33Z
 custom:
     Issue: INFRA-9504

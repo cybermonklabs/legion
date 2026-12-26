@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -21,7 +21,7 @@ func TestAStartRaiseThatNeverSucceedsHoldsNoShutdown(t *testing.T) {
 	options := visibilityFieldsOptions(t, f.issuer, metrics.New())
 	options.store = f.database
 	options.floorUnwaited = true
-	handler, _, served, stop := newStoppableTestServer(t, options)
+	handler, _, _, stop := newStoppableTestServer(t, options)
 
 	target := "/api/v2/projects/PRIV/access/persons/" + accessFull
 	keyed := newDispatchRequest(t, http.MethodPut, target, nil, accessOwner)
@@ -52,18 +52,15 @@ func TestAStartRaiseThatNeverSucceedsHoldsNoShutdown(t *testing.T) {
 	if _, ok := testwait.Within(stopped, 30*time.Second); !ok {
 		t.Fatalf("the server's stop has not returned 30 seconds after it began, want a start raise that ends unfinished to release every write waiting on it")
 	}
-	refused := httptest.NewRecorder()
-	served.writeAccessError(refused, newDispatchRequest(t, http.MethodPut, target, nil, accessOwner), access.ErrStartRaiseEnded)
-	wantCode, _ := refusalOf(t, refused)
 	for _, write := range writes {
 		response, ok := testwait.Within(write.answered, 30*time.Second)
 		if !ok {
 			t.Errorf("%s has not answered 30 seconds after the server's stop, want the end of the start raise to release it", write.name)
 			continue
 		}
-		if code, _ := refusalOf(t, response); response.Code != refused.Code || code != wantCode {
-			t.Errorf("%s answered %d %.400s after the server's stop, want %d %s, the refusal of a start raise that ended unfinished",
-				write.name, response.Code, response.Body.String(), refused.Code, wantCode)
+		wantAccess(t, write.name+" after the server's stop", response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
+		if retry := response.Header().Get("Retry-After"); retry != "1" {
+			t.Errorf("%s answered Retry-After %q after the server's stop, want 1", write.name, retry)
 		}
 	}
 }

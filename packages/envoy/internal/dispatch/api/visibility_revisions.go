@@ -13,7 +13,7 @@ const startRaiseLockBound = 5 * time.Second
 
 const startRaiseRetry = time.Second
 
-const startRaiseWait = 2 * time.Second
+const startRaiseWait = time.Second
 
 const startRaiseRetryAfter = int(startRaiseRetry / time.Second)
 
@@ -45,8 +45,8 @@ func (s *server) startServedRevisions() {
 			if s.lifetime.Err() != nil {
 				return
 			}
-			s.log().Error("dispatch: the start raise of every project's visibility revision failed; until it succeeds, each request that answers a project's visibility revision is refused 503 VISIBILITY_NOT_READY once it has waited request_wait",
-				"retry_in", startRaiseRetry, "request_wait", wait, "error", err)
+			s.log().Error("dispatch: the start raise of every project's visibility revision failed; until it succeeds, requests that answer a project's visibility revision are refused 503 VISIBILITY_NOT_READY after startup_wait from the process's start",
+				"retry_in", startRaiseRetry, "startup_wait", wait, "error", err)
 			if polls.Sleep(s.lifetime, startRaiseRetry) != nil {
 				return
 			}

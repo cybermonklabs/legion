@@ -26,10 +26,10 @@ var (
 	visibilityNotReadyRefusal  = apicode.Refusal{Condition: apicode.VisibilityRaisePending, Code: apicode.VisibilityNotReady}
 )
 
-var visibilityNotReadyNote = fmt.Sprintf("While this process has not yet raised every project's visibility revision at its start, the "+
-	"request waits for that raise at most %s, and a read that raises the project's row above what this process answered before "+
-	"waits as long at most for the project's owner lock and its state row; past that it is 503 VISIBILITY_NOT_READY with Retry-After: %d, and a "+
-	"write writes nothing.", secondsDescription(startRaiseWait), startRaiseRetryAfter)
+var visibilityNotReadyNote = fmt.Sprintf("While this process's start raise is unfinished, requests wait only until %s after that raise began; "+
+	"later requests are refused at once. A read that repairs a restored visibility revision bounds its owner-lock and state-update "+
+	"statements to half that window each, and reads its answer in the same transaction. An unfinished start raise, a missing visibility "+
+	"state row, or a failed repair is 503 VISIBILITY_NOT_READY with Retry-After: %d; a refused write writes nothing.", secondsDescription(startRaiseWait), startRaiseRetryAfter)
 
 func projectAccessWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, accessNotOwnedRefusal, accessInputRefusal, visibilityNotReadyRefusal}, more...)

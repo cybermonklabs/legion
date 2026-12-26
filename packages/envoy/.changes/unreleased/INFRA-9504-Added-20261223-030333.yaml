@@ -7,14 +7,17 @@ body: |-
   `/projects/{key}/membership`), at `/api/v1` and `/api/v2`, carry `visibility_revision`, and
   `closing: true` while the project's switch to private is closing; a reader takes an absent
   `closing` as false. The revision is an integer of microseconds that only rises: the database
-  raises it at every write of a visibility or a closing mark, whoever writes it, each process
-  raises every project's at its start and answers none of these before that, holding such a
-  request at most 2 seconds, and a read that raises a row below what it answered before at most as
-  long for the project's owner lock and its state row, and then refusing it 503
-  `VISIBILITY_NOT_READY` with `Retry-After: 1`, a write writing nothing (Cipher's membership
-  client reads that refusal as Dispatch not answering), and no process answers a revision below
-  the highest it answered for the project before the request's read, also after a restore of the
-  database, apart from the stored first answer that a keyed write's repeat returns. A closing
+  raises it at every write of a visibility or a closing mark, whoever writes it. Each process
+  raises every project's at its start; visibility answers wait only until one second after that
+  raise begins, then are refused at once until it succeeds. A read repairing a restored revision
+  bounds its owner-lock and state-update statements to 500 milliseconds each and reads its answer
+  in the same transaction. An unfinished or stopped start raise, a missing state row, or a failed
+  repair returns 503 `VISIBILITY_NOT_READY` with `Retry-After: 1`; a refused write writes nothing.
+  Cipher treats that code as a refusal and serves no kept membership answer for it. A revoke by
+  the grant's named operator or approver still needs no project read; a group approver's revoke
+  is refused until a membership read succeeds. No process answers a revision below the highest it
+  answered for the project before the request's read, also after a restore of the database,
+  apart from the stored first answer that a keyed write's repeat returns. A closing
   project still answers `visibility: public`. GET `/projects/{key}/access` reads whom the caller
   sees, and whether an administrator reaches the whole record, in its own statement, and each
   access write decides its caller's sight, kind and authority under the project's lock; so a

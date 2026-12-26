@@ -40,7 +40,13 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A project's visibility revision, kept with its closing mark in `access`'s table `project_visibility_states`, one row for each project, only rises, also across a restore of the database.
   The database's triggers raise it at every write of a visibility or a closing mark, whoever writes it; each process raises every project's at its start, before it answers any; and no process answers one below the highest it answered for that project before the request's read.
-  A request waits at most 2 seconds for that start raise, and a read at most as long for a project's owner lock and state row to raise the project's row above that highest revision, and is then refused (503 `VISIBILITY_NOT_READY`), since the credential checked before the wait must not be served long past its end.
+  The start raise's waiting window is one second for the process, counted from when the raise begins; after it, each request is refused at once until the raise succeeds.
+  A read repairing a restored row bounds its owner-lock statement and state-update statement to 500 milliseconds each with PostgreSQL's `statement_timeout`, restores the prior timeout, and reads the answer in that same transaction.
+  These added waits must end before Cipher's shortest membership read, 1.5 seconds, or Cipher would treat its own timeout as an outage and serve an older kept answer.
+  A Cipher read over several projects held at once can still accumulate these waits; a timeout caused by other Dispatch work keeps Cipher's existing outage policy.
+  Every new inability to serve a visibility revision is 503 `VISIBILITY_NOT_READY`: an unfinished or stopped start raise, a missing state row, or any failure of the read's repair transaction other than a missing project or the request's own end.
+  Cipher serves no kept membership answer for that refusal.
+  The read before a repair keeps ordinary database failures under the existing outage policy; faults other than an expired wait are logged with the project.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
@@ -71,7 +77,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
   The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
-  A counted run takes precedence at that repository and commit, even if it arrives after the agent's result. Expiry of the listener record does not restore a superseded result.
+  A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
+  Expiry of the listener record does not restore a superseded result.
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): the one selection of a check's runs holds the rule for the results read, the check states settler and the merge gate alike (`internal/dispatch/cichecks`).
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
@@ -80,8 +87,10 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
-  A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names. `check.state_changed` carries that failure as evidence without making it the check's verdict.
-  A plan, step or role-holder change can change whether an absent-job result counts. Its write marks the issue that owns the check for publication and the merge window in the same transaction.
+  A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
+  `check.state_changed` carries that failure as evidence without making it the check's verdict.
+  A plan, step or role-holder change can change whether an absent-job result counts.
+  Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
