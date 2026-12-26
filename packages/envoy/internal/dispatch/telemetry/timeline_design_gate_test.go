@@ -50,21 +50,15 @@ func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	const wantSpans = "TL-21\tspec\tclosed\t09:10\t09:40\nTL-21\t\topen\t09:40\t\\N\n" +
 		"TL-22\t\tclosed\t10:10\t10:40\nTL-22\t\topen\t10:40\t\\N\n" +
 		"TL-23\tspec\tclosed\t11:10\t11:50"
-	// Each issue's segments are read on their own, as a reader names one issue, and as the admin
-	// login: a live read of events.issue_intervals takes about a second of 2 CPUs, and on a busy
-	// machine passed legion_dispatch_reader's 5 s. This test checks the rules; the reader's limits
-	// are TestTheTimelineReadsOneIssueInUnderASecond's.
+	// The three issues' segments are read in one query, as the admin login: a live read of
+	// events.issue_intervals takes several seconds of 2 CPUs whether it names one issue or three, and on
+	// a busy machine passed legion_dispatch_reader's 5 s. This test checks the rules; the reader's
+	// limits are TestTheTimelineReadsOneIssueInUnderASecond's.
 	const waitsQuery = "SELECT issue_key, formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), segment, detail, ref FROM events.issue_intervals " +
-		"WHERE project = 'TL' AND issue_key = '%s' AND segment = 'design gate' ORDER BY position"
+		"WHERE project = 'TL' AND issue_key IN ('TL-21', 'TL-22', 'TL-23') AND segment = 'design gate' ORDER BY issue_key, position"
 	waits := func() string {
 		t.Helper()
-		var rows []string
-		for _, issue := range []string{"TL-21", "TL-22", "TL-23"} {
-			if got := store.Query(t, telemetrytest.Admin, on(waitsQuery, issue)); got != "" {
-				rows = append(rows, got)
-			}
-		}
-		return strings.Join(rows, "\n")
+		return store.Query(t, telemetrytest.Admin, waitsQuery)
 	}
 	const wantWaits = "TL-21\t09:10\t09:40\tdesign gate\tspec\tgate/spec\n" +
 		"TL-22\t10:10\t10:40\tdesign gate\t\tgate\n" +
