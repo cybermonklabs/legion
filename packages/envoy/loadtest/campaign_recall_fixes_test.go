@@ -282,3 +282,147 @@ func TestCampaignBuildsATestOnlyFixIntoTheRunsServerCommit(t *testing.T) {
 			rec["server_commit"], rec["check_commit"], rec["check_version"], rc.Passed, testGoTestServer, fixAt, v.Hash)
 	}
 }
+
+func TestCampaignAppliesEachNamedFixResultOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ outcome, decision string }{
+		{shapeRecallPass, ""},
+		{shapeRecallMiss, ""},
+		{shapeRecallInvalid, ""},
+		{shapeRecallControlNeverFalls, ""},
+		{shapeRecallControlNeverFalls, shapeRecallPass},
+		{shapeRecallControlNeverFalls, shapeRecallMiss},
+	} {
+		outcome := tc.outcome
+		t.Run(outcome+"/"+cmp.Or(tc.decision, "result"), func(t *testing.T) {
+			dir := t.TempDir()
+			firstDir := filepath.Join(dir, "first")
+			if err := os.MkdirAll(firstDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeIndentedJSON(filepath.Join(firstDir, campaignRecallFile), map[string]any{"outcome": outcome}); err != nil {
+				t.Fatal(err)
+			}
+			at := testCampaignSnapshot
+			attempt := &campaignJob{Name: "fixed-check", Role: campaignRoleRecall, Dump: 1, Copy: tableCopyPrepared,
+				State: jobSucceeded, Fetched: true, Dir: firstDir}
+			run := &campaignJob{Name: "measured-run", Role: campaignRoleShape, Dump: 1, Shape: "prod-32",
+				Kind: shapeKindFirst, Judged: true, Decided: true}
+			recall := &campaignCopyRecall{ServerCommit: testGoTestServer, File: filepath.Join(dir, "earlier-record.json"),
+				Attempts: []*campaignRecallAttempt{{Job: attempt.Name, Fix: "example/fix-one", Version: "v1"}}}
+			copy := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Recall: recall}
+			c := &campaign{dir: dir, out: io.Discard, now: func() time.Time { return at }, st: &campaignState{Schema: campaignSchema,
+				RecallVersions: []*campaignRecallVersion{{Hash: "v1", Commit: testRecallCommit}},
+				Dumps:          []*campaignDump{{Index: 1, Copies: []*campaignCopy{copy}}}, Jobs: []*campaignJob{run, attempt}}}
+			if next, err := c.recallEnded(context.Background(), attempt); err != nil || next != nil {
+				t.Fatalf("first result returned next=%v, error=%v", next, err)
+			}
+			if run.Decided || recall.File != filepath.Join(firstDir, "recall-record.json") {
+				t.Fatalf("first result left decided=%t and record=%q", run.Decided, recall.File)
+			}
+			if tc.decision != "" {
+				if err := c.decideRecall(c.st.Dumps[0], copy, tc.decision+":example/decision"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantFile, wantPassed, wantHeld := recall.File, recall.Passed, recall.Held
+			run.Decided = true
+			if err := c.save(); err != nil {
+				t.Fatal(err)
+			}
+			if next, err := c.recallEnded(context.Background(), attempt); err != nil || next != nil {
+				t.Fatalf("repeated result returned next=%v, error=%v", next, err)
+			}
+			saved, err := readCampaignState(dir)
+			if err != nil || !run.Decided || !saved.Jobs[0].Decided {
+				t.Fatalf("repeated completed fix invalidated a subsequent decision: decided=%t, state error=%v", run.Decided, err)
+			}
+			savedRecall := saved.Dumps[0].Copies[0].Recall
+			if recall.File != wantFile || savedRecall.File != wantFile || recall.Held != wantHeld || savedRecall.Held != wantHeld ||
+				(recall.Passed == nil) != (wantPassed == nil) || (savedRecall.Passed == nil) != (wantPassed == nil) {
+				t.Fatalf("repeated completed fix replaced the recall decision: recall=%+v, saved=%+v", recall, savedRecall)
+			}
+			if wantPassed != nil && (*recall.Passed != *wantPassed || *savedRecall.Passed != *wantPassed) {
+				t.Fatalf("repeated completed fix changed the decided outcome: recall=%+v, saved=%+v", recall, savedRecall)
+			}
+			if got := testRecallRecord(t, filepath.Join(firstDir, "recall-record.json")); string(got["outcome"]) != `"`+outcome+`"` {
+				t.Fatalf("the original terminal outcome was overwritten: %s", got["outcome"])
+			}
+
+			nextDir := filepath.Join(dir, "next")
+			if err := os.MkdirAll(nextDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeIndentedJSON(filepath.Join(nextDir, campaignRecallFile), map[string]any{"outcome": outcome}); err != nil {
+				t.Fatal(err)
+			}
+			nextAttempt := &campaignJob{Name: "next-fixed-check", Role: campaignRoleRecall, Dump: 1, Copy: tableCopyPrepared,
+				State: jobSucceeded, Fetched: true, Dir: nextDir}
+			recall.Attempts = append(recall.Attempts, &campaignRecallAttempt{Job: nextAttempt.Name, Fix: "example/fix-two", Version: "v1"})
+			c.st.Jobs = append(c.st.Jobs, nextAttempt)
+			if _, err := c.recallEnded(context.Background(), nextAttempt); err != nil {
+				t.Fatal(err)
+			}
+			if run.Decided || recall.File != filepath.Join(nextDir, "recall-record.json") {
+				t.Fatalf("a later fix did not replace the earlier result: decided=%t, recall=%+v", run.Decided, recall)
+			}
+			if outcome == shapeRecallPass || outcome == shapeRecallMiss {
+				if recall.Passed == nil || *recall.Passed != (outcome == shapeRecallPass) || recall.Held != "" {
+					t.Fatalf("a later fix lost its result: %+v", recall)
+				}
+			} else if recall.Passed != nil || recall.Held != outcome {
+				t.Fatalf("a later fix lost its hold: %+v", recall)
+			}
+		})
+	}
+}
+
+func TestCampaignResumesARecallFetchedBeforeItsResultWasApplied(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"advance", "finish"} {
+		t.Run(route, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			if err := tc.run(tc.start...); err != nil {
+				t.Fatal(err)
+			}
+			st := tc.stateNow()
+			cp := copyOfState(st, 1, tableCopyPrepared)
+			rc := cp.Recall
+			a := rc.Attempts[len(rc.Attempts)-1]
+			job := jobOfName(st, a.Job)
+			wantFile := rc.File
+			if route == "advance" {
+				st.Outcome = nil
+				st.Dumps[0].Done = ""
+			} else {
+				a.Fix = "example/interrupted-fix"
+			}
+			rc.File, rc.Passed, rc.Held = "", nil, ""
+			a.Record, a.Failure, job.Fetched = "", "", false
+			c := &campaign{dir: tc.state, st: st, out: &tc.out, now: tc.clock.now, kube: tc.cluster}
+			if err := c.fetch(context.Background(), job); err != nil {
+				t.Fatal(err)
+			}
+			interrupted := tc.stateNow()
+			if !jobOfName(interrupted, job.Name).Fetched || copyOfState(interrupted, 1, tableCopyPrepared).Recall.File != "" {
+				t.Fatal("the saved interruption is not between fetch and result application")
+			}
+			made := slices.Clone(tc.cluster.creates)
+			kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, fetched: func(name, _ string) {
+				if name == job.Name {
+					t.Error("resume fetched the completed recall again instead of applying its retained result")
+				}
+			}}
+			if err := tc.runOn(kube, tc.tools, "-state", tc.state, "-resume"); err != nil {
+				t.Fatalf("resume ended with %v; it printed:\n%s", err, &tc.out)
+			}
+			resumed := copyOfState(tc.stateNow(), 1, tableCopyPrepared).Recall
+			if resumed.File != wantFile || resumed.Passed == nil || !*resumed.Passed || resumed.Held != "" {
+				t.Fatalf("resume lost the fetched recall result: %+v", resumed)
+			}
+			if len(resumed.Attempts) != len(rc.Attempts) || !slices.Equal(tc.cluster.creates, made) {
+				t.Fatal("resume repeated a completed attempt or created another job")
+			}
+		})
+	}
+}

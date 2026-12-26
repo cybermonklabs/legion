@@ -3389,14 +3389,29 @@ func (c *campaign) rerunBound(host *campaignJob, cut bool) (time.Duration, error
 	return min(bound, host.PausedAt.Add(most-campaignRecallStart-c.readyMax()).Sub(c.now())), nil
 }
 
-func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJob, error) {
+func (c *campaign) pendingRecall(j *campaignJob) *campaignCopy {
+	if j.Role != campaignRoleRecall {
+		return nil
+	}
 	d := c.st.Dumps[j.Dump-1]
 	cp := d.Copies[slices.IndexFunc(d.Copies, func(cp *campaignCopy) bool { return cp.Key == j.Copy })]
 	rc := cp.Recall
 	a := rc.Attempts[len(rc.Attempts)-1]
-	if a.Job != j.Name || a.Failure != "" || (rc.File != "" && a.Fix == "") {
+	if a.Job != j.Name || a.Failure != "" || rc.HostLost != "" || (rc.File != "" && (a.Fix == "" || filepath.Dir(rc.File) == j.Dir)) {
+		return nil
+	}
+	return cp
+}
+
+func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJob, error) {
+	cp := c.pendingRecall(j)
+	if cp == nil {
 		return nil, nil
 	}
+	d := c.st.Dumps[j.Dump-1]
+	rc := cp.Recall
+	a := rc.Attempts[len(rc.Attempts)-1]
+	jobRecord := filepath.Join(j.Dir, "recall-record.json")
 	if argAfterFlag(j.Args, "--check-claim") != "" {
 		if _, err := os.Stat(filepath.Join(j.Dir, campaignRecallFile)); errors.Is(err, os.ErrNotExist) {
 			if err := c.fetch(ctx, j); err != nil {
@@ -3463,7 +3478,7 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 				return nil, err
 			}
 		}
-		record = filepath.Join(j.Dir, "recall-record.json")
+		record = jobRecord
 		if err := writeIndentedJSON(record, rec); err != nil {
 			return nil, err
 		}
@@ -4148,7 +4163,9 @@ func (c *campaign) verdictReady(j *campaignJob) bool {
 }
 
 func (c *campaign) finishJobs(ctx context.Context) error {
-	jobs := slices.DeleteFunc(slices.Clone(c.st.Jobs), func(j *campaignJob) bool { return j.Fetched || j.State == jobQueued || j.State == jobLate })
+	jobs := slices.DeleteFunc(slices.Clone(c.st.Jobs), func(j *campaignJob) bool {
+		return (j.Fetched && c.pendingRecall(j) == nil) || j.State == jobQueued || j.State == jobLate
+	})
 	return c.drive(ctx, jobs, 0, nil)
 }
 
@@ -4260,7 +4277,7 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 	var jobs []*campaignJob
 	var under []campaignPlannedRun
 	for _, j := range c.st.Jobs {
-		if !j.Fetched && j.State != jobLate {
+		if (!j.Fetched || c.pendingRecall(j) != nil) && j.State != jobLate {
 			jobs = append(jobs, j)
 		}
 		if j.Role == campaignRoleShape && (j.State == jobQueued || j.State == jobCreating || j.State == jobRunning) {

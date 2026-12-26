@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -35,6 +36,13 @@ func isTextBearingType(dataType, udtName string) bool {
 
 func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
+	return handler
+}
+
+func newStoppableCopyTestServer(t *testing.T, database *store.Store) (http.Handler, func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
 	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-test-signing-key"), nil)}
@@ -51,18 +59,21 @@ func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 	})
 	if err != nil {
 		cancel()
+		_ = docSvc.Shutdown(context.Background())
 		t.Fatalf("api.NewDeps: %v", err)
 	}
 	mux := http.NewServeMux()
 	bg := dispatchapi.Register(mux, ctx, deps)
-	t.Cleanup(func() {
-		cancel()
-		bg.Wait()
-		if err := docSvc.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown docs service: %v", err)
-		}
-	})
-	return mux
+	var once sync.Once
+	return mux, func() {
+		once.Do(func() {
+			cancel()
+			bg.Wait()
+			if err := docSvc.Shutdown(context.Background()); err != nil {
+				t.Errorf("shutdown docs service: %v", err)
+			}
+		})
+	}
 }
 
 func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {
