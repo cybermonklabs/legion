@@ -83,14 +83,13 @@ func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstru
 }
 
 type sandboxTaken struct {
-	uid      types.UID
-	released bool
+	uid types.UID
 }
 
 func (r *Runtime) noteTaken(name string, took sandboxTaken) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.caughtUp(name, took, nil) {
+	if !r.caughtUp(name, took) {
 		r.taken[name] = took
 	}
 }
@@ -103,8 +102,8 @@ func (r *Runtime) storedTaken(name string) (*unstructured.Unstructured, sandboxT
 	return u, took, held, err
 }
 
-func (r *Runtime) dropCaughtUp(name string, event *unstructured.Unstructured) {
-	if took, held := r.taken[name]; held && r.caughtUp(name, took, event) {
+func (r *Runtime) dropCaughtUp(name string) {
+	if took, held := r.taken[name]; held && r.caughtUp(name, took) {
 		delete(r.taken, name)
 	}
 }
@@ -115,15 +114,9 @@ func (r *Runtime) forgetTaken(name string) {
 	delete(r.taken, name)
 }
 
-func (r *Runtime) caughtUp(name string, took sandboxTaken, event *unstructured.Unstructured) bool {
+func (r *Runtime) caughtUp(name string, took sandboxTaken) bool {
 	u, err := r.storedObject(name)
-	switch {
-	case err != nil:
-		return false
-	case u == nil || u.GetUID() != took.uid:
-		return true
-	}
-	return took.released && (recordsRelease(u, took.uid) || recordsRelease(event, took.uid))
+	return err == nil && (u == nil || u.GetUID() != took.uid)
 }
 
 func recordsRelease(u *unstructured.Unstructured, uid types.UID) bool {

@@ -730,7 +730,7 @@ func TestTheOrphanSweepKeepsAKnownControllersSandboxAndDeletesAnUnknownOnes(t *t
 	if g.sandbox(name) == nil {
 		t.Fatal("the sweep deleted the Sandbox of a running controller")
 	}
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: controllerToken}, {Claim: workerToken, Locator: &worker}}, 0); err != nil {
@@ -849,7 +849,7 @@ func TestTheOrphanSweepKeepsTheSandboxOfAControllerLaunchedSinceItsClaimsWereRea
 		t.Fatalf("the Sandbox of a controller launched after the claims were read is %+v; want its launch's Sandbox %s kept, its volume and session with it", s, launched.UID)
 	}
 
-	g.store.retire(controllerToken)
+	g.store.forget(controllerToken)
 	if err := g.r.ReconcileOrphans(g.ctx, known, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -896,10 +896,10 @@ type answeringStore struct {
 	once     sync.Once
 }
 
-func (s *answeringStore) ClaimUnretired(ctx context.Context, token claim.Token) (bool, error) {
-	unretired, err := s.fakeStore.ClaimUnretired(ctx, token)
+func (s *answeringStore) ClaimLive(ctx context.Context, token claim.Token) (bool, error) {
+	live, err := s.fakeStore.ClaimLive(ctx, token)
 	s.once.Do(func() { close(s.answered) })
-	return unretired, err
+	return live, err
 }
 
 func TestReleasingTheControllerWaitsForItsPodsLaunchTurn(t *testing.T) {
