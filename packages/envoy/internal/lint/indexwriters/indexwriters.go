@@ -111,6 +111,8 @@ var IndexPasses = map[string]string{
 	"cmd/dispatch-seed/write_core.go#writeIssues":              "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeAsks":               "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeMessages":           "the seed's own plan",
+	"conversationnodes/operations.go#create":                   "the authenticated create operation, source and served nodes checked under their graph plan, and the last rank under that source",
+	"conversationnodes/operations.go#update":                   "the authenticated operation, the held node and its revision, the current placement and fields, and any new source and served nodes",
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes":      "the seed's own plan",
 	"graphcensus/backfill_blocks.go#writeBlockBatch":           "each pre-store document_blocks row's own content and the document it is in",
 	"graphcensus/backfill_block_refs.go#writeBlockRefBatch":    "each pre-store block_refs row's own content",

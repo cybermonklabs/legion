@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "address",
+    "state",
+    "revision"
+  ],
+  "type": "object"
+}

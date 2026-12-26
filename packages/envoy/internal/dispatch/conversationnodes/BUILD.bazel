@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "conversationnodes",
+    srcs = [
+        "operations.go",
+        "selection.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/conversationnodes",
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "conversationnodes_test",
+    srcs = [
+        "imports_test.go",
+        "lock_order_test.go",
+    ],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
+    embed = [":conversationnodes"],
+    embedsrcs = [
+        "imports_test.go",
+        "lock_order_test.go",
+        "operations.go",
+        "selection.go",
+    ],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

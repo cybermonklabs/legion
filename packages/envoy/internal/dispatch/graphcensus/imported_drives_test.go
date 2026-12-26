@@ -24,6 +24,74 @@ import (
 // test binary starts.
 func init() { graphcensus.ImportedDrives = importedDrives }
 
+func conversationDrives(r *writersRig) []graphcensus.StoreDrive {
+	const createSite = "conversationnodes/operations.go#create"
+	const updateSite = "conversationnodes/operations.go#update"
+	const words = "Keep ten rows visible"
+	var source, check string
+	var answered time.Time
+	var counts = map[graphcensus.StoredKind][]string{}
+	for _, node := range []struct{ kind, term string }{
+		{graphstore.KindRequirement, "conversation_requirement"},
+		{graphstore.KindCheck, "conversation_check"},
+	} {
+		for _, field := range []string{
+			graphstore.AttributeVisibility, graphstore.AttributeState, graphstore.AttributeProject,
+			graphstore.AttributeText, graphstore.AttributeRank, graphstore.TupleOfIssue,
+			graphstore.TuplePartOf, graphstore.TupleAuthoredBy,
+		} {
+			counts[graphcensus.StoredKind{From: node.kind, Kind: field}] = []string{node.term}
+		}
+	}
+	for _, field := range []string{"source_quote", "source_occurrence", "source_answer_at", "source_from", "source_to", "source_choice"} {
+		counts[graphcensus.StoredKind{From: graphstore.KindRequirement, Kind: field}] = []string{"conversation_requirement"}
+	}
+	for _, field := range []string{graphstore.TupleServes, "when", "negative_control"} {
+		counts[graphcensus.StoredKind{From: graphstore.KindCheck, Kind: field}] = []string{"conversation_check"}
+	}
+	type reply struct {
+		Nodes []struct{ Address string } `json:"nodes"`
+	}
+	apply := func(t *testing.T, ops ...map[string]any) reply {
+		t.Helper()
+		return decoded[reply](t, r.request(t, http.MethodPost, "/api/v2/issues/"+r.issue+"/node-operations",
+			map[string]any{"ops": ops}, "alice", http.StatusOK))
+	}
+	return []graphcensus.StoreDrive{{
+		Name: createSite, Sites: []string{createSite}, Database: r.database,
+		Ready: func(t *testing.T) {
+			ask := decoded[struct{ ID string }](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks",
+				map[string]any{"question": "Which rows should stay visible?",
+					"options": []map[string]string{{"label": words}, {"label": "Keep all rows visible"}}},
+				"alice", http.StatusCreated))
+			r.request(t, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+				map[string]any{"selected": []string{words}, "expected_edited_at": nil}, "alice", http.StatusOK)
+			if err := r.database.Pool.QueryRow(t.Context(), `select (answer->>'at')::timestamptz from asks where id=$1`, ask.ID).Scan(&answered); err != nil {
+				t.Fatal(err)
+			}
+			source = "dispatch://ask/" + ask.ID
+		},
+		Drive: func(t *testing.T) {
+			requirement := apply(t, map[string]any{"op": "create", "kind": "requirement", "under": source, "text": words,
+				"selection": map[string]any{"quote": words, "occurrence": 0, "answer_at": answered, "choice": 0}}).Nodes[0].Address
+			check = apply(t, map[string]any{"op": "create", "kind": "check", "serves": []string{requirement},
+				"text": "Count the visible rows", "fields": map[string]any{"negative_control": "Insert an extra row"}}).Nodes[0].Address
+		},
+		Counts: counts,
+	}, {
+		Name: updateSite, Sites: []string{updateSite}, Database: r.database,
+		Drive: func(t *testing.T) {
+			apply(t, map[string]any{"op": "move", "node": check, "under": source},
+				map[string]any{"op": "text", "node": check, "text": "Count the ten visible rows"})
+		},
+		Counts: map[graphcensus.StoredKind][]string{
+			{From: graphstore.KindCheck, Kind: graphstore.TuplePartOf}:   {"conversation_update"},
+			{From: graphstore.KindCheck, Kind: graphstore.AttributeRank}: {"conversation_update"},
+			{From: graphstore.KindCheck, Kind: graphstore.AttributeText}: {"conversation_update"},
+		},
+	}}
+}
+
 // importedDrives are the drives of every site the register of the store's writers lists in api,
 // docs and asks, each the real site reached as its own lock-step driver reaches it: the API's
 // through its HTTP routes, the settle of a delivery through the send the stand-in listener
@@ -612,7 +680,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				map[string]any{"state": graphstore.StateOvertaken}, "alice", http.StatusOK)
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
-	}}, append(askDrives(t, r), evalSeedDrive(t))...)
+	}}, slices.Concat(askDrives(t, r), conversationDrives(r), []graphcensus.StoreDrive{evalSeedDrive(t)})...)
 }
 
 func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {

@@ -101,6 +101,8 @@ import type {
   UserIssueState,
 } from "./types";
 
+export type ConversationNodesPage = Json200<Op<"/api/v2/issues/{key}/conversation-nodes", "get">>;
+
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
 export type IssueReferencePresentation =
@@ -2260,6 +2262,35 @@ export class DispatchApiClient {
         ...(error.retryAfter === undefined ? {} : { retry_after: error.retryAfter }),
       };
     }
+  }
+
+  listConversationNodes(
+    key: string,
+    query: { after: string; kind?: "requirement" | "check"; ancestors?: boolean },
+    signal?: AbortSignal
+  ): Promise<ConversationNodesPage> {
+    return this.read("/api/v2/issues/{key}/conversation-nodes", { key }, query, { signal });
+  }
+
+  writeConversationNodes(
+    key: string,
+    body: Body<"/api/v2/issues/{key}/node-operations", "post">,
+    bounds: WriteBounds
+  ) {
+    return this.post("/api/v2/issues/{key}/node-operations", { key }, body, bounds);
+  }
+
+  settleConversationNode(key: string, id: string, revision: string, bounds: WriteBounds) {
+    return this.post("/api/v1/issues/{key}/nodes/{id}/settle", { key, id }, { revision }, bounds);
+  }
+
+  reopenConversationNode(key: string, id: string, revision: string, bounds: WriteBounds) {
+    return this.post(
+      "/api/v1/issues/{key}/nodes/{id}/state",
+      { key, id },
+      { state: "proposed", revision },
+      bounds
+    );
   }
 
   getReferences(reference: string, options: { kind?: string; view?: "node" } = {}) {
