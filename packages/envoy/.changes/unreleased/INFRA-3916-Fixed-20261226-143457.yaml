@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   Dispatch reads pull-request attribution through the public attributiontext contract, backed by the listener's existing parser. Both readers preserve versioned body inputs, citation order and unread-versus-empty lists. Kept-head reads declare the row-lock answers they consume.
+  The pmdoc differential build includes the attribution parser that the comparison base's contracts import.
 time: 2026-12-26T14:34:57Z
 custom:
   Issue: INFRA-3916

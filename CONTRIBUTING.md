@@ -26,6 +26,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.
+  Pull-request and staging CI reserve 256 MiB for reports and release it when the build shell exits, with an always-run release before Docker teardown.
+  A failed reservation warns without failing the build.
+  Disk snapshots before the build and before Docker teardown use `df` for byte and inode availability and `du` for allocated bytes and inodes of the reported roots.
+  Each whole snapshot, including its descendants and artifact write, has a 20-second and 32-KiB limit.
+  Incomplete, unavailable and truncated measurements stay explicit; overlapping roots are not additive.
+  Snapshots appear in the job log and, when writable, the `bazel-bep` artifact as `disk-before-build.txt` and `disk-exit-before-docker.txt`.
+  These diagnostics do not change the build commands, selected targets, output routing or process group, and do not run in `main-cache`.
 
 - Every tracked path has a `quality-class` in `.gitattributes`.
   Lint and format checks use Bazel test targets.

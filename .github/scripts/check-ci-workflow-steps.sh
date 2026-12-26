@@ -27,6 +27,28 @@ SETUP_BAZEL = "./.github/actions/setup-bazel"
 # main-cache keeps restoring it, because its own successful run saves it. This one input may
 # differ; every other setting of the step must still match.
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
+CI_REPORT_RESERVE = """if ! fallocate -l 256M -- "$RUNNER_TEMP/ci-report-disk-reserve"; then
+  rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+  echo '::warning::Could not reserve disk space for CI reports.'
+fi
+"""
+CI_REPORT_EXIT = """trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve" || :' EXIT
+"""
+CI_CENSUS = """census="$GITHUB_WORKSPACE/.github/scripts/ci-disk-census.sh"
+if [[ ! -f "$census" ]]; then census="$PWD/.github/scripts/ci-disk-census.sh"; fi
+bash "$census" %s || printf '%%s\\n' '::warning::%s disk census unavailable.'
+"""
+CI_RELEASE_STEP = {
+    "name": "Release report disk reserve",
+    "if": "always()",
+    "working-directory": ".",
+    "run": 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"',
+}
+CI_EXIT_CENSUS_STEP = {
+    "name": "Report disk before Docker teardown",
+    "if": "always()",
+    "run": CI_CENSUS % ("exit-before-docker", "Post-build"),
+}
 
 
 def job_settings(path, job):
@@ -76,8 +98,43 @@ def permits_ci_cache_skip(ci_step, cache_step):
     return {**ci_step, "with": shared_inputs} == cache_step
 
 
+def diagnostic_steps(steps):
+    steps = [dict(step) for step in steps]
+    names = [step.get("name") for step in steps]
+    additions = (
+        ("Free disk space", CI_REPORT_RESERVE,
+         "  /opt/hostedtoolcache/CodeQL\n", "df -h /\n"),
+        ("Build and test", CI_REPORT_EXIT,
+         "set -euo pipefail\n", 'if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then\n'),
+    )
+    for name, block, before, after in additions:
+        if names.count(name) != 1:
+            sys.exit(f"::error::{CI}: expected exactly one {name!r} step")
+        step = steps[names.index(name)]
+        run = step.get("run", "")
+        needle = before + block + after
+        if run.count(block) != 1 or run.count(needle) != 1:
+            sys.exit(f"::error::{CI}: unexpected diagnostics in {name!r}")
+        step["run"] = run.replace(needle, before + after, 1)
+    before_name = "Report free space before build"
+    if names.count(before_name) != 1:
+        sys.exit(f"::error::{CI}: expected exactly one {before_name!r} step")
+    before_step = steps[names.index(before_name)]
+    if before_step != {"name": before_name, "run": CI_CENSUS % ("before-build", "Pre-build")}:
+        sys.exit(f"::error::{CI}: unexpected pre-build disk census")
+    before_step["run"] = "df -h /"
+    if names.count(CI_RELEASE_STEP["name"]) != 1 or names.count(CI_EXIT_CENSUS_STEP["name"]) != 1:
+        sys.exit(f"::error::{CI}: expected exactly one reserve release and exit census")
+    build = names.index("Build and test")
+    if steps[build + 1:build + 3] != [CI_RELEASE_STEP, CI_EXIT_CENSUS_STEP] or names[build + 3:build + 4] != ["Stop isolated test Docker"]:
+        sys.exit(f"::error::{CI}: reserve release and exit census must precede Docker teardown")
+    del steps[build + 1:build + 3]
+    return steps
+
+
 ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
 cache_timeout, main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
+ci = diagnostic_steps(ci)
 unique_docker_steps = all(
     sum(step.get("name") == DOCKER_SETUP for step in steps) == 1 for steps in (ci, main_cache)
 )
