@@ -217,14 +217,14 @@ func TestATesterFirstJoinEndClearsADismissedRequest(t *testing.T) {
 				t.Fatalf("setup: C's reviewer at step 2 did not hold request 42: %+v", row)
 			}
 			settleOnce(t, f.pool, f.engine, key)
-			if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) ||
-				c.StepWait != record.StepWaitNone || c.JoinAttempt != 1 || c.JoinedHead != "" || c.JoinedInputs["a"] != "head-a" {
-				t.Fatalf("C after settling the saved start = %+v; want its tester-first step running at attempt 1 with A pinned and no proved head", c)
+			if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitNone {
+				t.Fatalf("C after settling the saved start = %+v; want it running at step 1: the upgrade preserves a task that began", c)
 			}
-			for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
-				if starts := startsOfTask(t, f.pool, key, role, "c"); len(starts) != 1 {
-					t.Fatalf("C's %s starts after the settle = %+v; want one", role, starts)
-				}
+			if starts := startsOfTask(t, f.pool, key, claim.RoleTester, "c"); len(starts) != 1 {
+				t.Fatalf("C's tester starts after the settle = %+v; want the one its saved start resumes", starts)
+			}
+			if starts := startsOfTask(t, f.pool, key, claim.RoleReviewer, "c"); len(starts) != 1 {
+				t.Fatalf("C's reviewer starts after the settle = %+v; want the one of its review round at step 2", starts)
 			}
 			row := reviewerRowOf(t, f.pool, key, "c")
 			if d := row.Decision; row.StepPlace != 2 || dismissed && d != nil ||

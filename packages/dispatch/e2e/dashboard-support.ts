@@ -46,16 +46,23 @@ export const LINKED_STEPS: readonly Step[] = STEPS.filter((step) => roundsOf(ste
 
 export const ROLE_WORDS: Readonly<Record<string, string>> = {
   failed: "failed",
+  "failed to start": "failed",
   idle: "idle",
   launch_uncertain: "starting",
   launching: "starting",
   queued: "starting",
   ready: "idle",
   registered: "idle",
+  running: "idle",
   shim_connected: "starting",
+  starting: "starting",
   suspended: "paused",
   working: "in a turn",
 };
+
+export function roleWordsOf(role: { readonly state: string; readonly in_turn?: boolean }): string {
+  return role.in_turn === true ? "in a turn" : (ROLE_WORDS[role.state] ?? "in another state");
+}
 
 export const TILES = {
   children: "Children done",
@@ -128,10 +135,11 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case `${issue}/handoffs`:
     case `${issue}/legion`:
     case `${issue}/decisions`:
-    case `${issue}/results`:
     case `${issue}/coverage`:
     case `${issue}/summary`:
       return query === "";
+    case `${issue}/results`:
+      return query === "comparisons=none&results=standing";
     case `${issue}/asks`:
       return query === "state=open";
     case "/api/v1/me/replies":
