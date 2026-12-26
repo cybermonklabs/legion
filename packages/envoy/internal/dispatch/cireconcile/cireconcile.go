@@ -126,6 +126,8 @@
 // The pass reads Postgres, the CI bucket and GitHub, and writes the CI bucket and head stamps.
 // It holds no lease of its own. Lease names the one a caller's loop runs it under, so one
 // process's pass is what the App's budget pays for in a period however many processes run.
+//
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -135,8 +137,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -163,17 +165,15 @@ const (
 	// wait before it names a held head (cistore's heldAfter).
 	UnreadGrace = 10 * time.Minute
 
-	// UnreadPerPass is the most heads one pass takes up. A head whose record a webhook marked
-	// costs one read of the CI bucket and no GitHub call. Every other head costs a read of two or
-	// three requests, RequestPace apart: some 200 such heads fill a pass's five minutes, and a pass
-	// with more ends on its bound and leaves the heads it did not reach for the passes after it.
-	// So the first passes of this release, which take up every open head once (migration
-	// 20261130021129) while no record written before this release carries the mark, end on their
-	// bound; and so does every pass beside a listener that writes no mark, where each pass reads
-	// the open heads in turn (every one, stamped or not, where the process knows which listener
-	// ran in the last hour), the heads it has not read first, the newest event first, then those
-	// read longest ago (waits.go): some 2,700 open heads take about 70 minutes, what the listing
-	// pass spent reading every open head.
+	// UnreadPerPass is the most heads one pass takes up (unreadHeads, which leaves out the heads
+	// waits.go holds back), and the most heads whose CI record is due to expire it checks
+	// (checkExpired) or, when it cannot bind the CI record writer, marks (markDueWithoutBucket). A
+	// head it takes up whose records carry it on by themselves (carriesHead) costs one read of the
+	// CI bucket and no GitHub call, unless the process's first pass marked it to be read whole
+	// (readCarried). A head it reads from GitHub costs at least two requests, RequestPace apart
+	// (readWhole, and a stopped head's named-pull read), so a pass that reads ends on its
+	// five-minute bound, at some 200 such heads, before it reaches 500, and leaves the heads it did
+	// not reach for the passes after it; 500 bounds the rows each of those statements reads.
 	UnreadPerPass = 500
 )
 
@@ -391,10 +391,21 @@ func (s *stop) endedThe(what string) error {
 // githubapp.Client's own read before every request does: the limits are the database's, and
 // GitHub still answers each process's requests with the limit.
 func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
+	return r.limitedBy(ctx, (*ratelimit.Store).InForce, under)
+}
+
+// queryLimited is limited before a GraphQL query: a limit made of REST primary limits alone, which
+// GitHub counts apart from GraphQL points, holds none (ratelimit.Store.SharedInForce), as it holds
+// none of githubapp.Client's own queries.
+func (r *Reconciler) queryLimited(ctx context.Context, under ...string) *stop {
+	return r.limitedBy(ctx, (*ratelimit.Store).SharedInForce, under)
+}
+
+func (r *Reconciler) limitedBy(ctx context.Context, read func(*ratelimit.Store, context.Context, ...string) (ratelimit.Limit, bool, error), under []string) *stop {
 	if r.Limits == nil {
 		return nil
 	}
-	limit, found, err := r.Limits.InForce(ctx, under...)
+	limit, found, err := read(r.Limits, ctx, under...)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not read the shared GitHub rate limits", "scopes", under, "error", err)
 		return nil

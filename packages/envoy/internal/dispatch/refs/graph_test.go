@@ -585,54 +585,28 @@ func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatemen
 	return recorder.statements[0]
 }
 
-// TestEveryEdgeReadStatementOpensWithSelectAndItsTag holds readEdgeRows to EdgesTag: the statement
-// it sends for the in and the out read of a node of every kind nodeRegistry resolves (nodeKinds),
-// and for a document's in read with WholeDocuments true, opens with `select` and then the tag, so
-// the query text pg_stat_statements and pg_stat_activity show for the graph's edge read names it
-// apart from the node loads that follow it; pg_stat_statements drops a comment before the first
-// token, so the tag follows the select. The node read is addressed by a uuid, as an ask, a comment
-// and a message are, so that the arms over an item's blocks are in the statements too. The
-// database is empty: only the text the read sends is judged, and Postgres still runs every
-// statement.
-func TestEveryEdgeReadStatementOpensWithSelectAndItsTag(t *testing.T) {
-	t.Parallel()
-	pool := storetest.Open(t).Pool
-	const id = "00000000-0000-4000-8000-000000000001"
-	var queries []Query
-	for _, kind := range nodeKinds {
-		for _, direction := range []string{"in", "out"} {
-			queries = append(queries, Query{Direction: direction, Kind: kind, ID: id})
-		}
-	}
-	queries = append(queries, Query{Direction: "in", Kind: "artifact", ID: id, WholeDocuments: true})
-	for _, query := range queries {
-		recorder := &statementRecorder{Queryer: pool}
-		if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
-			t.Fatalf("read the edge rows of %+v: %v", query, err)
-		}
-		if len(recorder.statements) == 0 {
-			t.Errorf("readEdgeRows sent no statement for %+v; want its one", query)
-		}
-		for _, statement := range recorder.statements {
-			if !strings.HasPrefix(statement.sql, "select "+EdgesTag+" ") {
-				t.Errorf("readEdgeRows' statement for %+v does not open with select and then EdgesTag %q:\n%s", query, EdgesTag, statement.sql)
-			}
-		}
-	}
-}
-
-// edgeStatementRows runs an in statement and answers its rows, in the order it gave them.
-func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatement) []edgeKey {
+func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatement) (keys []edgeKey, kinds []*string) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), statement.sql, statement.args...)
 	if err != nil {
 		t.Fatalf("run the in statement: %v\n%s", err, statement.sql)
 	}
 	defer rows.Close()
-	var keys []edgeKey
+	fields := rows.FieldDescriptions()
+	switch {
+	case len(fields) == 7 && fields[6].Name == "dependency_kind":
+		kinds = []*string{}
+	case len(fields) != 6:
+		t.Fatalf("the in statement answers %d columns, want main's six, and dependency_kind seventh on the head's", len(fields))
+	}
 	for rows.Next() {
 		var row edgeRow
-		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
+		var kind *string
+		targets := []any{&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock}
+		if kinds != nil {
+			targets = append(targets, &kind)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			t.Fatalf("scan a row of the in statement: %v", err)
 		}
 		key := edgeKey{kind: row.kind, otherKind: row.otherKind, otherID: row.otherID, createdAt: row.createdAt.UnixMicro(), sourceSeq: -1}
@@ -643,18 +617,23 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 			key.sourceSeq = *row.sourceSeq
 		}
 		keys = append(keys, key)
+		if kinds != nil {
+			kinds = append(kinds, kind)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate the rows of the in statement: %v", err)
 	}
-	return keys
+	return keys, kinds
 }
 
 // requireMainsRows holds read's statement to main's: main's rows list every key of read.listed
-// and none of read.hidden, and the head's rows are main's, in order.
+// and none of read.hidden, and the head's rows are main's, in order, compared by main's six
+// fields. The head's statement answers dependency_kind besides, which only a depends_on edge
+// carries: a row of any other kind that carries one fails.
 func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
-	want := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
+	want, _ := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
 	answered := map[edgeKey]bool{}
 	for _, key := range want {
 		answered[key] = true
@@ -669,8 +648,17 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 			t.Errorf("main's statement lists %s, which the fixture wrote as a row no read lists", key)
 		}
 	}
-	if got := edgeStatementRows(t, q, read.statement); !slices.Equal(got, want) {
+	got, kinds := edgeStatementRows(t, q, read.statement)
+	if !slices.Equal(got, want) {
 		t.Errorf("the in statement answered %d rows that are not main's %d, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
+	}
+	if kinds == nil {
+		t.Errorf("the in statement answers no dependency_kind beside main's six columns")
+	}
+	for index, kind := range kinds {
+		if kind != nil && got[index].kind != "depends_on" {
+			t.Errorf("the in statement answers %s with the dependency kind %q, which only a depends_on edge carries", got[index], *kind)
+		}
 	}
 }
 

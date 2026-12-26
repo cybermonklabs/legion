@@ -15,6 +15,7 @@ go_library(
         "config.go",
         "created.go",
         "fetch.go",
+        "gitcache.go",
         "gitworktree.go",
         "jjgit.go",
         "origin.go",
@@ -33,6 +34,8 @@ go_library(
         "steps.go",
         "taskcopylock.go",
         "verified_history.go",
+        "virtual.go",
+        "virtual_fetch.go",
         "work.go",
     ],
     embedsrcs = ["stale-git-lock-note.txt"],
@@ -40,17 +43,20 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
-        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/vwsclient",
+        "//packages/daemon/internal/vwsclient/vwsv1",
+        "//packages/daemon/stockgit",
+        "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsurl",
         "//packages/envoy/programfile",
@@ -62,8 +68,9 @@ go_library(
 
 go_test(
     name = "workspace_test",
-    size = "large",  # keep
+    size = "medium",  # keep
     srcs = [
+        "bookmark_template_test.go",
         "bookmark_test.go",
         "cache_packs_test.go",
         "cache_packs_tls_timeout_test.go",
@@ -92,14 +99,22 @@ go_test(
         "realtools_test.go",
         "removals_links_test.go",
         "review_ancestry_test.go",
+        "review_format_test.go",
         "review_object_test.go",
         "review_prepare_test.go",
         "reviewclone_test.go",
+        "sha256_bookmark_steps_test.go",
+        "sha256_cache_sources_test.go",
+        "sha256_repository_test.go",
+        "sha256_review_test.go",
+        "sha256_work_read_test.go",
+        "sha256_workspace_steps_test.go",
         "sharedclone_test.go",
         "stalelock_test.go",
         "start_at_branch_lifecycle_test.go",
         "start_at_branch_test.go",
         "steps_test.go",
+        "stopafterexit_linux_test.go",
         "stopsignal_test.go",
         "storelock_test.go",
         "stream_test.go",
@@ -108,29 +123,40 @@ go_test(
         "taskdir_fixture_test.go",
         "testhelpers_test.go",
         "verified_history_test.go",
+        "virtual_gitcache_test.go",
+        "virtual_gitworktree_test.go",
+        "virtual_halfbuilt_test.go",
+        "virtual_kept_test.go",
+        "virtual_refs_test.go",
+        "virtual_retry_test.go",
+        "virtual_test.go",
+        "virtual_treeless_test.go",
         "work_test.go",
         "workspace_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/workspace/workspace_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
-        "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":workspace"],
-    tags = ["x86_64"],
-    # git: the workspace's reads run the pinned git, as a pod's does; a runner's older host git
-    # refuses their --no-lazy-fetch (exit 129).
-    tools = ["git"],  # keep
+    shards = 4,  # keep
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],  # keep
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/fakegcs",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -140,6 +166,11 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/vwsclient",
+        "//packages/daemon/internal/vwsclient/vwstest",
+        "//packages/daemon/internal/vwsclient/vwsv1",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
@@ -147,7 +178,6 @@ go_test(
     ],
 )
 
-# The note src/git-lock.test.ts of //packages/pi-shared holds git-lock.ts's copy to.
 # keep
 filegroup(
     name = "reads_pi_shared",

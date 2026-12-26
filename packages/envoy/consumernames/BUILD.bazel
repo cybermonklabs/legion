@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags odatrace
 
@@ -23,8 +23,11 @@ go_library(
     ],
 )
 
+_REPLICATED_CONFLICT = anchored(["TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict"])
+
 go_test(
     name = "consumernames_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "family_keys_test.go",
@@ -52,9 +55,9 @@ go_test(
         "store_contract_test.go",
         "store_write_check_test.go",
     ],
+    args = ["-test.skip=" + _REPLICATED_CONFLICT],  # keep
     embed = [":consumernames"],
-    # forced-order.sh's runs of this package compile its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_go_srcs).
+    shards = 6,
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames/consumernamestest",
@@ -65,4 +68,13 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
     ],
+)
+
+# keep
+go_test_part(
+    name = "consumernames_replicated_conflict_test",
+    of = "consumernames_test",
+    args = ["-test.run=" + _REPLICATED_CONFLICT],
+    deadline = 60,
+    shared = True,
 )

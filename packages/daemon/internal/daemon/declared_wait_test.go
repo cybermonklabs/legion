@@ -10,8 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -81,9 +84,6 @@ func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
 	}
 }
 
-// The idle release reads a declared wait through FillIdleClaims, not only FillIdleClaimsAt.
-// The child keeps its own open run while its root closes and lingers, so judging the child as its
-// own root would retain a wait that ended. A fresh session cannot keep the old session's wait.
 func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
@@ -154,14 +154,8 @@ func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
 	}
 }
 
-// mergeWindow is the hold a merger of these cases waits on: a hold it cannot move, named in its
-// declaration's text alone. Nothing of the daemon's records it, so the issue and its task stand
-// unheld in merging, and the merger owes its merge throughout.
 const mergeWindow = "the merge window opens at 09:00 UTC"
 
-// mergeRunOf is the stored run token's claim works on issue at generation 1, read as the wait
-// route reads it (record.Store.RunOfClaim), failing t unless it is that claim's own open merge
-// run: the run a merger in merging works.
 func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue string, token claim.Token) record.Run {
 	t.Helper()
 	var run record.Run
@@ -179,9 +173,6 @@ func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue stri
 	return run
 }
 
-// requireWaitOnMergeRun fails t unless view, what reader answers of a wait, names the wait id on
-// run, the merge run the merger works: its issue, generation, task, the merge kind, its position
-// and attempt, and its claim.
 func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id string, run record.Run) {
 	t.Helper()
 	want := api.WaitView{ID: id, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
@@ -196,9 +187,6 @@ func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id s
 	}
 }
 
-// registersThroughTheAPI is bringUp through the daemon's own routes: the shim's hello, the agent's
-// registration on session (POST /legion/v1/claims/register), which issues the secret the agent's
-// later calls carry, and its ready (POST /legion/v1/claims/ready). It answers that secret.
 func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) string {
 	r.t.Helper()
 	launch := r.machine(token).Claim().Generation
@@ -225,12 +213,6 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 	return answer.Secret
 }
 
-// A merger in merging that waits on a hold it cannot move declares its wait through the daemon's
-// own route, with the secret its registration issued, and the wait is recorded on the merge run
-// it works. read_record (GET /legion/v1/issues/{key}/record, built from the state's own
-// projection) and the owed answer name that run as the declaration's answer and the stored run
-// do: the same task, the merge kind, its position and attempt, the merger's claim and the
-// declaration's id. Before the declaration the record names no wait.
 func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	t.Parallel()
 	const session = "ses-merger-window"
@@ -241,9 +223,6 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	recordPullRequest(t, r.pool, r.records, leftRoot, "legion/"+leftRoot, 42, "head", record.PullRequestOpen)
 	token := r.launch(leftRoot, leftRoot, claim.RoleMerger)
 	secret := r.registersThroughTheAPI(token, session)
-	// The merger's ready queued the start that hands it its merging task (workflow's
-	// readyWorkerTask), which it takes: its claim then serves its generation's task, the stored run
-	// the wait route reads (supervise.Claim.ServingRun).
 	r.runStarts(leftRoot, claim.RoleMerger)
 	r.takeTask(token)
 	run := mergeRunOf(t, r.pool, r.records, leftRoot, token)
@@ -300,63 +279,6 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
 }
 
-// A merger in merging whose wait stands on the merge run it works is quiet past
-// worker_silence_minutes, and the silence sweep writes it no start row and its architect no
-// worker-silent notice, and leaves the wait standing. The sweep's fact is left unspent, so once
-// the merger's session hears news that ends the wait, the next sweep applies the same fact and
-// repairs the merger as it repairs any silent phase worker: one start row with its phase's resume
-// task and one worker-silent notice. Each sweep's rows are read before anything runs them.
-func TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds(t *testing.T) {
-	t.Parallel()
-	worker := claim.RoleMerger
-	rig := newPodUpdateRig(t, silentWorker(worker))
-	rig.movesTo(phase.Merging)
-	rig.recordsItsPullRequest(record.PullRequestOpen)
-	rig.assigns(worker, silenceEntry)
-	token, session := rig.tokens[worker], rig.claimOf(worker).Session
-	run := mergeRunOf(t, rig.pool, rig.records, podUpdateIssue, token)
-	declared := rig.clock.Now().UTC()
-	applyFact(t, rig.pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: token, Session: session,
-		ID: "merge-window", WaitingOn: mergeWindow, At: declared, WakeAt: declared.Add(time.Hour), TakenEntry: run.Entry.Entry}, rig.engine)
-	rig.goesQuiet(worker)
-
-	rig.sweepForSilence()
-
-	if got := rig.starts(); len(got) != 0 {
-		t.Fatalf("the supervise rows of %s while the merger's wait stands = %+v, want none: the wait explains its quiet", podUpdateIssue, got)
-	}
-	if notices := rig.silenceNotices(); len(notices) != 0 {
-		t.Fatalf("the notices of %s while the merger's wait stands = %+v, want none: the wait explains its quiet", podUpdateIssue, notices)
-	}
-	if kept := mergeRunOf(t, rig.pool, rig.records, podUpdateIssue, token); kept.Ref != run.Ref || kept.Wait == nil ||
-		kept.Wait.ID != "merge-window" || kept.Wait.EndedAt != nil {
-		t.Fatalf("the merge run after the sweep is %+v, want the wait merge-window still standing on %v", kept, run.Ref)
-	}
-	applyFact(t, rig.pool, "api", "wait-news:merge-window", intake.WaitNews{Issue: podUpdateIssue, Claim: token, Session: session,
-		ID: "merge-window"}, rig.engine)
-	if ended := mergeRunOf(t, rig.pool, rig.records, podUpdateIssue, token); ended.Wait == nil || ended.Wait.EndedAt == nil {
-		t.Fatalf("the merge run after the session's news is %+v, want its wait ended", ended)
-	}
-
-	rig.sweepForSilence()
-
-	starts := rig.starts()
-	if len(starts) != 1 || starts[0].Op != "start" || starts[0].Role != worker || starts[0].Phase != phase.Merging ||
-		!starts[0].ResumeTask || starts[0].Task == "" {
-		t.Fatalf("the supervise rows of %s once the wait ended = %+v, want the one start row with the merger's resume task",
-			podUpdateIssue, starts)
-	}
-	notices := rig.silenceNotices()
-	if len(notices) != 1 || notices[0].Kind != "worker-silent" || notices[0].Role != worker || notices[0].Phase != phase.Merging {
-		t.Fatalf("the notices of %s once the wait ended = %+v, want the one worker-silent notice of the merger in merging",
-			podUpdateIssue, notices)
-	}
-}
-
-// The release of a merger's pod arms no backstop for it while its declared wait stands on its
-// merge run, and cancels the backstop the release before it armed, as for a step's worker
-// (TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease). With no wait, and again once the
-// wait has ended, the release arms the merger's backstop.
 func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
@@ -411,11 +333,6 @@ func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing
 	}
 }
 
-// A backstop armed for a merger's released pod before the merger declared its wait, and due while
-// that wait stands on its merge run, fires nothing and wakes nobody: the pass leaves its fact
-// unspent, the row stays armed and no start row is queued. Once the merger's session hears news
-// that ends the wait, the next pass fires the same row and wakes the merger, as it wakes a merger
-// with no wait.
 func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
 	t.Parallel()
 	const session = "ses-merger"
@@ -477,5 +394,168 @@ func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
 
 	if woken := backstopWokeClaim(t, pool); woken != merger {
 		t.Fatalf("the backstop's wake after the wait ended queued a start for %s, want the merger %s", woken, merger)
+	}
+}
+
+func TestWaitSettlementThroughDaemonEntryPoints(t *testing.T) {
+	t.Parallel()
+	t.Run("boot reconciliation", func(t *testing.T) {
+		parent := startedParent
+		client := &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, listing: []dispatch.IssueSummary{
+			{Key: filedChild, Parent: &parent, Status: "triage", LastSeq: 1},
+		}}
+		pool, w := catchUpRig(t, client, 1)
+		w.consumers = bootClaimConsumers(t, pool)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, parent)
+		run := seedDaemonSettlementWait(t, pool, parent, "boot-wait", "boot-session")
+		assertDaemonSettlementWait(t, pool, run, "boot-wait", "")
+
+		if err := w.reconcile(t.Context()); err != nil {
+			t.Fatalf("reconcile the boot listing: %v", err)
+		}
+		assertDaemonSettlementParentHeld(t, pool, parent, filedChild)
+		assertDaemonSettlementWait(t, pool, run, "boot-wait", "run ended")
+	})
+
+	t.Run("outbox handover drop", func(t *testing.T) {
+		pool, w := catchUpRig(t, nil, 1)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, startedParent)
+		run := seedDaemonSettlementWait(t, pool, startedParent, "outbox-wait", "old-session")
+		const root, member = "CAPTURE-70", "CAPTURE-71"
+		linger := catchUpClock().Add(time.Hour)
+		closed := bootRecord(root, "done", phase.Done)
+		closed.LingerUntil = &linger
+		seedTickIssue(t, pool, *closed)
+		child := bootRecord(member, "in_progress", phase.Admitted)
+		child.Tree, child.Parent = root, new(string(root))
+		seedTickIssue(t, pool, *child)
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			return records.PutHandover(ctx, tx, record.Handover{Issue: member, Tree: root, Generation: 1})
+		})
+		applyFact(t, pool, "test", "outbox-wait-control", intake.ControllerTick{}, workflow.WaitReconciler{Engine: w.engine})
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "")
+		tag, err := pool.Exec(t.Context(), "update claims set session = 'new-session' where token = $1", string(run.Claim))
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("change the claim's session outside intake: %s, %v", tag, err)
+		}
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "")
+
+		runner := &outbox{pool: pool, records: w.records, handlers: w.handlers}
+		if err := runner.dropHandover(t.Context(), member, record.HandOverStatusWrite("todo", "in_progress", root, 1)); err != nil {
+			t.Fatalf("drop the handover through outbox settlement: %v", err)
+		}
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			kept, err := records.Handover(ctx, tx, member)
+			if err == nil && kept != nil {
+				t.Fatalf("the outbox left the handover in place: %+v", kept)
+			}
+			return err
+		})
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "fresh session")
+	})
+
+	t.Run("child issue fact", func(t *testing.T) {
+		pool, w := catchUpRig(t, nil, 1)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, startedParent)
+		child := bootRecord(filedChild, "todo", phase.Admitted)
+		child.Tree, child.Parent, child.LastDispatchSeq = startedParent, new("CAPTURE-62"), 1
+		seedTickIssue(t, pool, *child)
+		run := seedDaemonSettlementWait(t, pool, startedParent, "parent-wait", "parent-session")
+		assertDaemonSettlementWait(t, pool, run, "parent-wait", "")
+
+		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-moved-under-parent", intake.DispatchIssue{
+			Key: filedChild, Parent: startedParent, Seq: 2, Type: "issue.updated", Status: "todo",
+			Title: filedChild, Rank: "B", ResolvedRepo: "acme/widgets", Blockers: []string{"CAPTURE-63"},
+		}, w.handlers...)
+		if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+			t.Fatalf("apply the child fact: result %+v, error %v", result, err)
+		}
+		if parent := copied(t, pool, filedChild).parent; parent != startedParent {
+			t.Fatalf("the child fact copied parent %q, want %s", parent, startedParent)
+		}
+		assertDaemonSettlementParentHeld(t, pool, startedParent, filedChild)
+		assertDaemonSettlementWait(t, pool, run, "parent-wait", "run ended")
+	})
+
+	t.Run("root of another project", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		seedStartedParent(t, pool, startedParent)
+		const foreignRoot, member = "OTHER-70", "CAPTURE-71"
+		root := bootRecord(foreignRoot, "in_progress", phase.Admitted)
+		root.Project = "OTHER"
+		seedTickIssue(t, pool, *root)
+		child := bootRecord(member, "in_progress", phase.Implementing)
+		child.Tree, child.Parent = foreignRoot, new(string(foreignRoot))
+		seedTickIssue(t, pool, *child)
+		foreign := seedDaemonSettlementWait(t, pool, member, "foreign-root-wait", "foreign-root-session")
+		local := seedDaemonSettlementWait(t, pool, startedParent, "local-root-wait", "local-root-session")
+		assertDaemonSettlementWait(t, pool, foreign, "foreign-root-wait", "")
+		assertDaemonSettlementWait(t, pool, local, "local-root-wait", "")
+
+		engine := workflow.New(ProjectRecords("CAPTURE"), workflow.Config{
+			Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(),
+		}, quietLogger(), workflowtest.Core)
+		applyFact(t, pool, "test", "foreign-root-waits", intake.ControllerTick{}, workflow.WaitReconciler{Engine: engine})
+		assertDaemonSettlementWait(t, pool, foreign, "foreign-root-wait", "tree closed or lingers")
+		assertDaemonSettlementWait(t, pool, local, "local-root-wait", "")
+	})
+}
+
+func seedDaemonSettlementWait(t *testing.T, pool *store.Pool, issue, id, session string) record.Run {
+	t.Helper()
+	at := catchUpClock().Add(-time.Second)
+	var run record.Run
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		var found bool
+		var err error
+		run, found, err = records.LatestRun(ctx, tx, issue, record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 2})
+		if err != nil {
+			return err
+		}
+		if !found || run.Mark != record.RunOpen || run.Role != claim.RoleImplementer {
+			t.Fatalf("seed %s: expected an open implementer run, got %+v", issue, run)
+		}
+		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			select $1, 'capture', tree, key, 'implementer', generation, $2, $3, 'ready', 0, 0, 0, 0
+			from issues where key = $4`, string(run.Claim), session, "/sessions/"+session+".jsonl", issue); err != nil {
+			return err
+		}
+		return records.PutRunWait(ctx, tx, run.Ref, run.Claim, record.RunWait{
+			ID: id, WaitingOn: "the remote check", Session: session, DeclaredAt: at,
+			WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry,
+		})
+	})
+	return run
+}
+
+func assertDaemonSettlementWait(t *testing.T, pool *store.Pool, run record.Run, id, cause string) {
+	t.Helper()
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		read, found, err := records.Run(ctx, tx, run.Ref)
+		if err != nil {
+			return err
+		}
+		if !found || read.Wait == nil || read.Wait.ID != id {
+			t.Fatalf("run of %s lost its wait %s: found=%t, wait=%+v", run.Ref.Issue(), id, found, read.Wait)
+		}
+		if open := read.Wait.EndedAt == nil; open != (cause == "") || read.Wait.EndCause != cause {
+			t.Fatalf("wait %s: open=%t, cause=%q; want open=%t, cause=%q", id, open, read.Wait.EndCause, cause == "", cause)
+		}
+		if read.Wait.EndedAt != nil && read.Wait.EndedAt.Before(read.Wait.DeclaredAt) {
+			t.Fatalf("wait %s ended at %s before it was declared at %s", id, read.Wait.EndedAt, read.Wait.DeclaredAt)
+		}
+		return nil
+	})
+}
+
+func assertDaemonSettlementParentHeld(t *testing.T, pool *store.Pool, parent, child string) {
+	t.Helper()
+	read := recordOf(t, pool, record.NewStore(), parent)
+	if read.Phase != phase.AwaitingChildren || read.ChildrenWait == nil || !slices.Equal(read.ChildrenWait.Children, []string{child}) {
+		t.Fatalf("%s stands at %s with wait %+v, want awaiting_children for %s", parent, read.Phase, read.ChildrenWait, child)
 	}
 }

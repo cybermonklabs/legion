@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "inbox",
     srcs = [
+        "mentions.go",
         "read.go",
         "rows.go",
         "statement.go",
@@ -21,6 +22,7 @@ go_library(
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -36,6 +38,7 @@ go_test(
         "read_test.go",
         "statement_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/inbox/inbox_test.tsv",
     # After its tests pass, the database-skip count over this run's log, as api_test's.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":inbox"],

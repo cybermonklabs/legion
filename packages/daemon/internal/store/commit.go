@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 )
 
-// TxPool opens a transaction; the daemon's Pool and a raw pgx pool both satisfy it.
 type TxPool = pg.BeginPool
 
 func Transact(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error) error {
@@ -44,8 +43,6 @@ func init() {
 	noticelog.Install(logOnCommit)
 }
 
-// logOnCommit logs after the transaction commits, or immediately with an error when the
-// caller's context has no live commit scope.
 func logOnCommit(ctx context.Context, write func(log *slog.Logger)) {
 	log := pg.LoggerOf(ctx)
 	if pg.CommitScoped(ctx) {

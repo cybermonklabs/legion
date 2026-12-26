@@ -111,14 +111,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage == nil {
-		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if outage != nil && !s.callerIsProjectDaemon(r, input.Project) {
+	if outage != nil && !caller.provesProjectDaemon(input.Project) {
 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
+		return
+	}
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
+		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor := caller.actor
@@ -136,7 +135,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	var assignee *string
 	if input.Unassigned {
 		// Validate before an existing external reference can return its issue.
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -308,7 +307,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// A create that did not request unassignment retains the existing assignee parsing order,
 	// including an already-imported external issue's early return.
 	if !input.Unassigned {
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -744,7 +743,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), s.goingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -778,6 +777,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
+	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &issue)
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
 }
 
@@ -956,6 +956,7 @@ func (s *server) respondWithExistingExternalIssue(
 		source:  suggestionSource{kind: "issue", issueKey: existingKey, actor: actor},
 		record:  true,
 	}, relatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
+	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &existing)
 	WriteJSON(w, http.StatusOK, withSuggestions(existing, advice, suggestions))
 }
 

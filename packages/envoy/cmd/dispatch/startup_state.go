@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -9,13 +10,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -27,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -50,19 +50,11 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	// signals ends at SIGINT or SIGTERM. ctx, the boot's and the loops' context, ends with it and
-	// at every exit of the boot, so only signals says whether a signal stopped the process.
 	signals     context.Context
 	stopSignals context.CancelFunc
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
-	// server, its request observer and the readiness gate after the publisher's stream check, and
-	// serveErr is that server's. In step-off mode serve makes the listener, server and observer;
-	// state.gate and state.observer stay nil.
-	// registration is this process's row in the registry of live server processes once the
-	// registry admitted it: in registerBeforeLoops in step-on mode, in serve in step-off mode.
 	listener     net.Listener
 	server       *http.Server
 	serveErr     <-chan error
@@ -75,44 +67,43 @@ type startupState struct {
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database           *store.Store
-	mergeWindow        []string
-	approvalCheck      mergewindow.ApprovalCheck
-	mergeableReadSince time.Time
-	attributor         *delivery.Attributor
-	webDistDir         string
-	release            readiness.Build
-	dashboardEntry     string
-	releaseEnv         releasePassEnv
-	fileStore          files.Store
-	// searchIndexesInBackground is that openDatabase left the search indexes to the background
-	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
+	database                  *store.Store
+	mergeWindow               []string
+	approvalCheck             mergewindow.ApprovalCheck
+	mergeableReadSince        time.Time
+	attributor                *delivery.Attributor
+	webDistDir                string
+	release                   readiness.Build
+	dashboardEntry            string
+	releaseEnv                releasePassEnv
+	fileStore                 files.Store
 	searchIndexesInBackground bool
 
-	signIn          *oidc.CodeFlow
-	people          *peoplestore.PgPeopleStore
-	signingKey      auth.SigningKeys
-	sessions        *peoplestore.PgSessionStore
-	requestIdentity identity.Identity
-	identityCache   *identity.Cache
-	broker          *events.Broker
-	documentService *docs.Service
-	specForm        api.SpecForm
-	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.VerifierSet
-	embedder        embed.Embedder
-	gitHubCalls     *githubrate.Counter
-	answersLatency  *sessionanswers.Latency
-	built           routes.AppContextOptions
-	met             *metrics.Registry
+	signIn                 *oidc.CodeFlow
+	people                 *peoplestore.PgPeopleStore
+	signingKey             auth.SigningKeys
+	sessions               *peoplestore.PgSessionStore
+	requestIdentity        identity.Identity
+	identityCache          *identity.Cache
+	broker                 *events.Broker
+	documentService        *docs.Service
+	specForm               api.SpecForm
+	decisionStep           *docs.DecisionStep
+	serviceTokens          *oidc.VerifierSet
+	embedder               embed.Embedder
+	gitHubCalls            *githubrate.Counter
+	githubRatePublications *metrics.Counter
+	answersLatency         *sessionanswers.Latency
+	built                  routes.AppContextOptions
+	met                    *metrics.Registry
+	shares                 *accesslog.Shares
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
 	appCtx       *routes.AppContext
 
-	outboxPublisher   *outbox.Outbox
-	outboxStopped     chan struct{}
-	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
+	outboxPublisher *outbox.Outbox
+	outboxStopped   chan struct{}
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
@@ -122,25 +113,27 @@ type startupState struct {
 	gitHubReadCopy         *githubreads.Copy
 	sweeper                *redeliver.Sweeper
 	ciReconcileInterval    time.Duration
+	ciRecordClock          clock.Clock
 	ciInstance             *registeredInstance
-	reconciler             *cireconcile.Reconciler
+	ciPollingAvailable     bool
+	ciPollingActive        atomic.Bool
 	windowRecords          delivery.CIRecords
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes func()
-	waitFill    func()
-	waitCounts  func()
-	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
-	// cancelled ctx stops it.
+	waitIntakes      func()
+	waitFill         func()
+	waitCounts       func()
+	waitPush         func()
+	waitShares       func()
 	waitCancel       func()
+	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
 	routesHandler    http.Handler
 	serving          chan struct{}
-	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
-	exitDeadline time.Time
+	exitDeadline     time.Time
 }
 
 type startupLeases struct {
@@ -156,6 +149,8 @@ type startupLeases struct {
 	redeliver               duty.Leases
 	ciReconcile             duty.Leases
 	windowReconcile         duty.Leases
+	windowReadinessRepair   duty.Leases
+	windowReadinessSweep    duty.Leases
 	mergeWindow             duty.Leases
 	ciVerify                duty.Leases
 	architectureImport      duty.Leases
@@ -173,12 +168,15 @@ type startupLeases struct {
 	legionIntake            delivery.DurableLeases
 	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
+	pushSender              *pgxpool.Pool
 }
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
+	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
+	blockIndexTest                                    <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}
@@ -187,6 +185,10 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
-	privateProjects                                   <-chan struct{}
+	pushEvents, pushReleased                          <-chan struct{}
+	searchItemsEvents                                 <-chan struct{}
+	taskProgressOwed, taskProgressMembership          <-chan struct{}
+	announcerMembership, announcerAnnounced           <-chan struct{}
+	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

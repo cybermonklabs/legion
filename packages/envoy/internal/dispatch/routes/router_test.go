@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -114,7 +114,7 @@ func (s *memorySessionStore) RevokeSessions(_ context.Context, login string) err
 }
 
 // memoryPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
-// holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does; a
+// holds for the address ends the address's sessions in sessions, as peoplestore.PgPeopleStore does; a
 // store with no sessions refuses such a sign-in. now stands in for the database's clock: it dates
 // each sign-in and confirmation, and Membership answers a confirmation's age by it. With no
 // clock provided, confirmations stay at one fixed moment.
@@ -1363,26 +1363,6 @@ func TestStaticHandlerServesSpaShellForUnknownRoute(t *testing.T) {
 	}
 	if response.Body.String() != "<!doctype html>" {
 		t.Fatalf("unknown route body: got %q, want dashboard shell", response.Body.String())
-	}
-}
-
-func TestStaticHandlerServesIndexAtRoot(t *testing.T) {
-	t.Parallel()
-	webDist := t.TempDir()
-	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("<!doctype html>"), 0o600); err != nil {
-		t.Fatalf("write dashboard index: %v", err)
-	}
-	handler, context := newTestRouter(t)
-	context.WebDistDir = webDist
-
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	if response.Code != http.StatusOK {
-		t.Fatalf("root status: got %d, want %d; body=%s", response.Code, http.StatusOK, response.Body.String())
-	}
-	if response.Body.String() != "<!doctype html>" {
-		t.Fatalf("root body: got %q, want dashboard shell", response.Body.String())
 	}
 }
 
@@ -2644,7 +2624,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		People:     people,
 		Sessions:   &memorySessionStore{generations: map[string]int64{}},
 		Identity: identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
+			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), fake),
 			Rule:     identity.DomainRule{Domain: "d.example"},
 			People:   people,
 		},

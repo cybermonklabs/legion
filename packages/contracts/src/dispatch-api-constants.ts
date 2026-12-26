@@ -34,7 +34,8 @@ import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
 
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
- *  `model.ScopeApprove`, `model.ScopeP0` and `model.ScopeIssueCreate` and the agent token check.
+ *  `model.ScopeApprove`, `model.ScopeP0`, `model.ScopeSettings` and `model.ScopeIssueCreate` and
+ *  the agent token check.
  *  `person` acts as the credential's own person on every route a person reaches through the
  *  dashboard. `approve` settles what a person settles: a document review, a decision's Keep, the
  *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
@@ -45,22 +46,44 @@ import { outage } from "./http-status";
  *  takes from an issue above it (`resolved_priority`). It also files a new issue with no priority
  *  under a parent that reads P0. The parent's own architect can file that child without `p0`.
  *  The project's registered Legion controller can make all four writes in its own project
- *  without `p0` when its broker credential proves the registered session.
+ *  without `p0` when its broker credential proves the registered session; Dispatch binds a
+ *  controller for P0 only when its project's daemon, running under `dispatch_token_broker` with
+ *  `controller_p0` on, publishes it.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
+ *  `settings` permits writing Dispatch settings. The controller that binding names writes its own
+ *  project's four project settings without it (`default-assignee`, `proven-sessions`, and its
+ *  architecture and spec sources), and no deployment setting. Readers accept it on a Dispatch
+ *  sign-in's token before the sign-in can grant it.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
  *  permits it, and every existing access, P0 and parent rule still applies.
- *  A browser sign-in holds them all. A personal token holds `p0` or `issue-create` only where its
- *  maker gave it, and may hold either alone: no mint gives either scope by default. A credential
- *  holding `approve` holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's
- *  holds `p0`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
- *  `issue-create` where its person approved it too, and so does the token of the pod the broker's
+ *  A browser sign-in holds them all. A personal token holds `p0`, `settings` or `issue-create`
+ *  only where its maker explicitly gives it (`DISPATCH_EXPLICIT_ONLY_SCOPES`), and may hold any
+ *  of them alone: no mint gives them by default. A credential holding `approve` holds `person`
+ *  too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its person
+ *  approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds `issue-create` where its
+ *  person approved it too, and so does the token of the pod the broker's
  *  `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod,
- *  when that pod proves its registered key and does not ask for `read`. The
- *  consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates and
- *  approves no credential. The approve-only token calls the approve list's routes and
+ *  when that pod proves its registered key and does not ask for `read`. None holds `settings`.
+ *  The consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but
+ *  creates and approves no credential. The approve-only token calls the approve list's routes and
  *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
  *  No shared or service-account token holds `p0`. */
-export const DISPATCH_SCOPES = ["person", "approve", "p0", "issue-create"] as const;
+export const DISPATCH_SCOPES = ["person", "approve", "p0", "settings", "issue-create"] as const;
+
+/** Scopes a personal token receives only when its maker explicitly selects them: a mint that
+ *  names no scopes gives none of them. */
+export const DISPATCH_EXPLICIT_ONLY_SCOPES = [
+  "p0",
+  "settings",
+  "issue-create",
+] as const satisfies readonly DispatchScope[];
+
+/** Whether a scope must be selected explicitly when it is granted to a personal token. */
+export function isExplicitOnlyScope(
+  scope: string
+): scope is (typeof DISPATCH_EXPLICIT_ONLY_SCOPES)[number] {
+  return (DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(scope);
+}
 
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
  *  its person approves for Dispatch alone), in the order a page lists them: `person`, which lets
@@ -71,7 +94,8 @@ export const DISPATCH_SCOPES = ["person", "approve", "p0", "issue-create"] as co
  *  sign-in holds it only where its person ticks it. `approve` is never among them, since it
  *  settles what only the person settles. The broker (`oauthwire.ConsentableScopes`), the clients
  *  and the machine-login page each read this list; `scripts/gen-go.ts` emits it as
- *  `contracts.DispatchSignInScopes`. */
+ *  `contracts.DispatchSignInScopes`. Token readers also retain `settings`, so they can deploy
+ *  before a flow that grants it. */
 export const DISPATCH_SIGN_IN_SCOPES = [
   "person",
   "p0",
@@ -79,16 +103,24 @@ export const DISPATCH_SIGN_IN_SCOPES = [
 ] as const satisfies readonly DispatchScope[];
 export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
 
-/** The scope words the personal token APIs accept: `person`, `approve`, `p0`, `issue-create`
- *  and `read`. A token that holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal
- *  token holds it alone or beside `person`, never beside `approve`, `p0` or `issue-create`.
- *  Default mints omit both `p0` and `issue-create`, leaving `person` and `approve` for a browser.
- *  `read` is a mark on the token and not a scope a credential acts under, so no act records it.
+/** The scope words the personal token APIs accept: `person`, `approve`, `p0`, `settings`,
+ *  `issue-create` and `read`. A token that holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`):
+ *  a personal token holds it alone or beside `person`, never beside `approve`, `p0`, `settings` or
+ *  `issue-create`. Default mints omit `p0`, `settings` and `issue-create`, leaving `person` and
+ *  `approve` for a browser. `read` is a mark on the token and not a scope a credential acts under,
+ *  so no act records it.
  *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
  *  broker token, which holds it alone (`WhoamiResponse`): it proves that token for the daemon's
  *  step records, its plans and its role-holder publications, so no act records it either, and
  *  no personal token can hold it. */
-export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "issue-create", "read"] as const;
+export const DISPATCH_TOKEN_SCOPES = [
+  "person",
+  "approve",
+  "p0",
+  "settings",
+  "issue-create",
+  "read",
+] as const;
 
 /**
  * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a
@@ -509,6 +541,13 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
+export const CARRY_SOURCE_HAS_NO_PASS = "CARRY_SOURCE_HAS_NO_PASS";
+export const CARRY_SOURCE_NOT_IN_PULL_REQUEST = "CARRY_SOURCE_NOT_IN_PULL_REQUEST";
+export const CHECK_CANNOT_BE_CARRIED = "CHECK_CANNOT_BE_CARRIED";
+
+/** Maximum Unicode characters in the one-line reason for carrying a pass. */
+export const RESULT_CARRY_REASON_MAX = 300;
+
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
@@ -516,9 +555,12 @@ export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
  * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
- * Dispatch's verdict, and the same key would be answered with it again. The page and the
- * `dispatch` command both retry by this rule. The page first classifies a Define's stored 5xx
- * after its model call as Dispatch's refusal, before consulting this rule.
+ * Dispatch's verdict, and the same key would be answered with it again, except
+ * `403 ISSUE_CREATE_SCOPE_REQUIRED`: Dispatch does not store it, since it wrote nothing and the
+ * grant it lacked can be turned on, so a repeat under the same key runs the create again; this rule
+ * still does not retry it. The page and the `dispatch` command both retry by this rule. The page
+ * first classifies a Define's stored 5xx after its model call as Dispatch's refusal, before
+ * consulting this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
@@ -860,7 +902,13 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * 412 is HTTP's "Precondition Failed", which the admission the fleet withdrew is.
  * The socket closes with it too once the Identity-Aware Proxy assertion its
  * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
- * is judged again. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * is judged again. Every socket of a room closes with it as well when the room's store fails, or
+ * does not hold within ten seconds, an edit the socket was to receive: the socket never receives
+ * that edit, and the reconnect reads the document the store holds, so the page keeps its saved
+ * rows. A socket of a page without the `document-delete` capability closes with it, in place of
+ * `DOCUMENT_DELETED_CLOSE_CODE`, on which such a page destroys its editor, where its document was
+ * deleted since its admission: before any answer to its token, and where the delete closes its
+ * room. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 

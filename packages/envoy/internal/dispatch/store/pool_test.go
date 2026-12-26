@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -674,4 +676,161 @@ func beginFromOneSite(ctx context.Context, pool *Pool) (pgx.Tx, error) {
 
 func beginFromAnotherSite(ctx context.Context, pool *Pool) (pgx.Tx, error) {
 	return pool.Begin(ctx)
+}
+
+// A transaction's BeforeCommit step that fails rolls the transaction back before its COMMIT is
+// sent, and Commit answers the step's failure as *BeforeCommitError, with the step's own error
+// reachable and its message kept, so a caller tells it from a COMMIT that ran. That holds for a
+// step the caller's deadline ends while its statement waits, which pgx reports as sent
+// (pgconn.SafeToRetry false), the shape a bounded write's commit step meets at its bound. A
+// COMMIT that Postgres refuses after a step that passed is no BeforeCommitError.
+func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	if _, err := database.Pool.Exec(context.Background(),
+		`create table commit_step_probe (id int unique deferrable initially deferred)`); err != nil {
+		t.Fatalf("create the probe table: %v", err)
+	}
+	probeRows := func(t *testing.T) int {
+		t.Helper()
+		var rows int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from commit_step_probe`).Scan(&rows); err != nil {
+			t.Fatalf("count the probe table's rows: %v", err)
+		}
+		return rows
+	}
+	errStep := errors.New("the commit step failed")
+	for _, row := range []struct {
+		name       string
+		step       BeforeCommit
+		timeout    time.Duration
+		stepFailed bool
+		want       func(error) bool
+	}{
+		{
+			name:       "a step that fails",
+			step:       func(context.Context, pgx.Tx) error { return errStep },
+			stepFailed: true,
+			want:       func(err error) bool { return errors.Is(err, errStep) && err.Error() == errStep.Error() },
+		},
+		{
+			name: "a step the deadline ends while its statement waits",
+			step: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `select pg_sleep(2)`)
+				return err
+			},
+			timeout:    200 * time.Millisecond,
+			stepFailed: true,
+			want: func(err error) bool {
+				return errors.Is(err, context.DeadlineExceeded) && !pgconn.SafeToRetry(err)
+			},
+		},
+		{
+			name: "a step that passes before a COMMIT Postgres refuses",
+			step: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `insert into commit_step_probe values (1)`)
+				return err
+			},
+			stepFailed: false,
+			want: func(err error) bool {
+				var refused *pgconn.PgError
+				return errors.As(err, &refused) && refused.Code == "23505"
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := WithBeforeCommit(context.Background(), row.step)
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err := tx.Exec(ctx, `insert into commit_step_probe values (1)`); err != nil {
+				t.Fatalf("write the probe row: %v", err)
+			}
+			commit := ctx
+			if row.timeout > 0 {
+				var cancel context.CancelFunc
+				commit, cancel = context.WithTimeout(ctx, row.timeout)
+				defer cancel()
+			}
+			err = tx.Commit(commit)
+			var stepFailed *BeforeCommitError
+			if errors.As(err, &stepFailed) != row.stepFailed || !row.want(err) {
+				t.Fatalf("Commit = %v (%T), want a BeforeCommitError: %t, and the error the row names", err, err, row.stepFailed)
+			}
+			if rows := probeRows(t); rows != 0 {
+				t.Fatalf("the probe table holds %d rows after a commit that failed, want none", rows)
+			}
+		})
+	}
+}
+
+// A layer that installs its commit step inside another's keeps both: the step already on the
+// context runs first, an error from it ends the commit before the later step, and
+// WithoutBeforeCommit takes every step off.
+func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
+	t.Parallel()
+	var ran []string
+	step := func(name string, err error) BeforeCommit {
+		return func(context.Context, pgx.Tx) error {
+			ran = append(ran, name)
+			return err
+		}
+	}
+	stepOf := func(ctx context.Context) BeforeCommit {
+		got, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+		return got
+	}
+
+	both := WithBeforeCommit(WithBeforeCommit(context.Background(), step("outer", nil)), step("inner", nil))
+	if err := stepOf(both)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"outer", "inner"}) {
+		t.Fatalf("the chained steps ran %q with error %v, want outer then inner and no error", ran, err)
+	}
+
+	ran = nil
+	refused := errors.New("the outer step refuses")
+	stopped := WithBeforeCommit(WithBeforeCommit(context.Background(), step("outer", refused)), step("inner", nil))
+	if err := stepOf(stopped)(context.Background(), nil); !errors.Is(err, refused) || !slices.Equal(ran, []string{"outer"}) {
+		t.Fatalf("a refusing outer step ran %q with error %v, want outer alone and its error", ran, err)
+	}
+
+	ran = nil
+	laterRefusal := errors.New("the inner step refuses")
+	laterStopped := WithBeforeCommit(WithBeforeCommit(context.Background(), step("outer", nil)), step("inner", laterRefusal))
+	if err := stepOf(laterStopped)(context.Background(), nil); !errors.Is(err, laterRefusal) || !slices.Equal(ran, []string{"outer", "inner"}) {
+		t.Fatalf("a refusing inner step ran %q with error %v, want both steps and its error", ran, err)
+	}
+
+	if got := stepOf(WithBeforeCommit(WithoutBeforeCommit(both), step("after", nil))); got == nil {
+		t.Fatal("a step installed after WithoutBeforeCommit is missing")
+	} else if ran = nil; got(context.Background(), nil) != nil || !slices.Equal(ran, []string{"after"}) {
+		t.Fatalf("after WithoutBeforeCommit the steps ran %q, want the later step alone", ran)
+	}
+}
+
+// begin composes request-write steps, in installation order, before ordinary steps.
+// WithoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
+func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
+	t.Parallel()
+	var ran []string
+	step := func(name string) BeforeCommit {
+		return func(context.Context, pgx.Tx) error {
+			ran = append(ran, name)
+			return nil
+		}
+	}
+	ctx := WithBeforeCommit(context.Background(), step("ordinary"))
+	ctx = WithBeforeRequestWriteCommit(ctx, step("first"))
+	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
+	if err := beforeCommitOf(ctx)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
+		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
+	}
+	ran = nil
+	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx))(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
+		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
+	}
+	if beforeCommitOf(WithoutBeforeCommit(ctx)) != nil {
+		t.Fatal("WithoutBeforeCommit left a composed step")
+	}
 }

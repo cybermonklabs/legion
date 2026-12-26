@@ -3,15 +3,12 @@ package manifest
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-// QuintStages are a Quint model's stages, in the order a run reports them.
-var QuintStages = []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
+var QuintStages = []string{"typecheck", "test", "inductive", "simulate", "exhaustive", "go-tests"}
 
-// quintStagesAt returns the stages a Quint model runs at a depth: typecheck always, test where it
-// has Quint tests, its own or an input the depth reads (InputAt), a search stage where the depth
-// has its bounds and a property it checks, and go-tests where a property it checks names a Go test.
 func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	stages := []string{"typecheck"}
 	inputs, _ := m.get("inputs").([]any)
@@ -20,8 +17,9 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	}) {
 		stages = append(stages, "test")
 	}
-	for _, stage := range searchStages {
-		if d.has(stage) && slices.ContainsFunc(facts.props, func(p property) bool { return p.routing().ChecksAt(name) && p.routing().ChecksStage(stage) }) {
+	for _, stage := range []string{"inductive", "simulate", "exhaustive"} {
+		if d.has(stage) && (slices.ContainsFunc(facts.props, func(p property) bool { return p.routing().ChecksAt(name) && p.routing().ChecksStage(stage) }) ||
+			len(facts.inductiveFaults(name, stage)) != 0) {
 			stages = append(stages, stage)
 		}
 	}
@@ -31,17 +29,6 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	return stages
 }
 
-// legs checks each depth's legs: at the depth ci each leg is a Bazel test target of its own
-// (tests/models/matrix-leg.sh), so the legs must split the depth's checks without dropping one
-// or running one twice. Every stage the depth
-// runs is in exactly one leg, except typecheck, which a leg may repeat; a leg names only stages
-// the depth runs; and of the stages the depth runs, those that decide one property
-// (Property.DecidingStages) are in one leg. An unstaged non-temporal property is decided by
-// simulate and exhaustive together where the depth runs both: a witness the samples miss waits for
-// TLC, and a run selects the property into each leg that runs either stage. An unstaged temporal
-// property is decided by exhaustive alone, and a property with a stage or a Go test by one stage,
-// so neither ties two legs. A planted fault is checked against its property's results, so it goes
-// with them.
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
@@ -60,13 +47,36 @@ func (v validator) legs(m object, facts modelFacts) error {
 		if len(items) < 2 {
 			return v.error(field, "expected two or more legs; a depth without legs runs in one")
 		}
+		if name == "ci" && slices.ContainsFunc(items, func(item any) bool {
+			leg, _ := item.(object)
+			return leg.has("part")
+		}) {
+			if err := v.ciParts(facts, d, items, field); err != nil {
+				return err
+			}
+			continue
+		}
 		runs := quintStagesAt(m, facts, name, d)
+		scoped := name == "deep" && slices.ContainsFunc(items, func(item any) bool {
+			leg, _ := item.(object)
+			return leg.has("properties")
+		})
+		var legStages []set
+		var propertyLegs map[string]int
+		if scoped {
+			legStages = make([]set, 0, len(items))
+			propertyLegs = make(map[string]int, len(facts.props))
+		}
 		names := make(set)
 		in := map[string]int{}
 		typechecked := false
 		for i, item := range items {
 			legField := fmt.Sprintf("%s[%d]", field, i)
-			leg, err := v.fields(item, legField, "name stages", "")
+			required := "name stages"
+			if scoped {
+				required += " properties"
+			}
+			leg, err := v.fields(item, legField, required, "")
 			if err != nil {
 				return err
 			}
@@ -99,9 +109,32 @@ func (v validator) legs(m object, facts modelFacts) error {
 					continue
 				}
 				if other, ok := in[stage]; ok {
+					if scoped && (stage == "simulate" || stage == "exhaustive") {
+						continue
+					}
 					return v.error(stageField, fmt.Sprintf("%s also runs in %s[%d]; each stage but typecheck runs in one leg", stage, field, other))
 				}
 				in[stage] = i
+			}
+			if scoped {
+				legStages = append(legStages, seen)
+				properties, err := v.array(leg, "properties", legField+".properties")
+				if err != nil {
+					return err
+				}
+				if len(properties) == 0 {
+					return v.error(legField+".properties", "expected a non-empty array")
+				}
+				for _, value := range properties {
+					prop, ok := value.(string)
+					if !ok || !slices.ContainsFunc(facts.props, func(p property) bool { return p.name == prop && p.routing().ChecksAt(name) }) {
+						return v.error(legField+".properties", fmt.Sprintf("%v is not checked at %s", value, name))
+					}
+					if _, assigned := propertyLegs[prop]; assigned {
+						return v.error(legField+".properties", prop+" is already assigned to a leg")
+					}
+					propertyLegs[prop] = i
+				}
 			}
 		}
 		if !typechecked {
@@ -125,12 +158,224 @@ func (v validator) legs(m object, facts modelFacts) error {
 				continue
 			}
 			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
+			if scoped {
+				leg, ok := propertyLegs[p.name]
+				if !ok {
+					return v.error(field, "no leg lists "+p.name)
+				}
+				for _, stage := range deciding {
+					if !legStages[leg][stage] {
+						return v.error(fmt.Sprintf("%s[%d].stages", field, leg), stage+" decides "+p.name+" and must run in its leg")
+					}
+				}
+				continue
+			}
 			for _, stage := range deciding[min(1, len(deciding)):] {
 				if in[stage] != in[deciding[0]] {
 					return v.error(field, fmt.Sprintf("%s[%d] runs %s and %s[%d] runs %s, which together decide properties[%d] (%s); put the stages that decide a property in one leg",
 						field, in[deciding[0]], deciding[0], field, in[stage], stage, i, p.name))
 				}
 			}
+		}
+		for j, f := range facts.faults {
+			i := slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })
+			if len(f.tests) == 0 || !facts.props[i].routing().ChecksAt(name) {
+				continue
+			}
+			p := facts.props[i]
+			if scoped {
+				leg := propertyLegs[p.name]
+				if !legStages[leg]["test"] {
+					return v.error(fmt.Sprintf("%s[%d].stages", field, leg), "test must run in the leg that decides "+p.name+" to check fault "+f.name)
+				}
+				continue
+			}
+			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
+			if len(deciding) != 0 && in["test"] != in[deciding[0]] {
+				return v.error(field, fmt.Sprintf("faults[%d] (%s) runs in test, which %s[%d] runs, but %s[%d] runs %s, which decides its property %s; put test in the leg that decides the property",
+					j, f.name, field, in["test"], field, in[deciding[0]], deciding[0], p.name))
+			}
+		}
+		for _, stage := range []string{"simulate", "exhaustive"} {
+			for _, j := range facts.inductiveFaults(name, stage) {
+				if scoped {
+					f := facts.faults[j]
+					leg := propertyLegs[f.violates]
+					if !legStages[leg][stage] {
+						return v.error(fmt.Sprintf("%s[%d].stages", field, leg), stage+" must run in the leg that decides "+f.violates+" to search fault "+f.name)
+					}
+					continue
+				}
+				if leg, ok := in[stage]; ok && leg != in["inductive"] {
+					f := facts.faults[j]
+					return v.error(field, fmt.Sprintf("faults[%d] (%s) is searched in %s, which %s[%d] runs, but %s[%d] runs inductive, which decides its property %s; put the stages that search it in the leg that runs inductive",
+						j, f.name, stage, field, leg, field, in["inductive"], f.violates))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// SampleShard splits the sample count and separates Quint's starting RNG counters by the
+// reviewed Slice F stride. Quint's random choices advance the counter within each shard.
+func SampleShard(base, total, index, count uint64) (seed, samples uint64, ok bool) {
+	const stride uint64 = 1 << 40
+	if count == 0 || count > total || index >= count || index > (^uint64(0)-base)/stride {
+		return 0, 0, false
+	}
+	samples = total / count
+	if index < total%count {
+		samples++
+	}
+	return base + index*stride, samples, true
+}
+
+func (v validator) ciParts(facts modelFacts, d object, items []any, field string) error {
+	if !d.has("simulate") || d.has("exhaustive") || d.has("faults") ||
+		d.has("inductive") && d.obj("inductive").get("faults") != false {
+		return v.error(field, "parts require simulation without exhaustive, a fault module, or inductive fault checks")
+	}
+	want := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
+	needed := map[Part]bool{PartScripted: true}
+	for _, p := range facts.props {
+		if !p.routing().ChecksAt("ci") {
+			continue
+		}
+		switch {
+		case p.goTest || p.temporal:
+			return v.error(field, "parts do not support Go or temporal properties")
+		case p.stage == "inductive":
+			needed[PartInductive] = true
+			want[PartInductive][p.name] = true
+		case p.kind == "hold":
+			needed[PartHold] = true
+		case p.kind == "witness":
+			needed[PartWitness] = true
+			want[PartWitness][p.name] = true
+		default:
+			return v.error(field, "parts do not support property "+p.name)
+		}
+	}
+	for _, f := range facts.faults {
+		i := slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates && p.routing().ChecksAt("ci") })
+		if len(f.tests) != 0 || i < 0 {
+			continue
+		}
+		if facts.props[i].stage != "inductive" {
+			return v.error(field, "parts search only faults of inductive holds: "+f.name)
+		}
+		needed[PartFaults] = true
+		want[PartFaults][f.name] = true
+	}
+	assigned := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
+	names, count := make(set), make(map[Part]int)
+	proofs := make(map[Obligation]int)
+	steps := make(set)
+	for i, item := range items {
+		where := fmt.Sprintf("%s[%d]", field, i)
+		leg, err := v.fields(item, where, "name part", "members obligation step")
+		if err != nil {
+			return err
+		}
+		if err := v.unique(leg.get("name"), names, where+".name", modelIDPattern); err != nil {
+			return err
+		}
+		part := Part(leg.text("part"))
+		if !needed[part] {
+			return v.error(where+".part", "no CI checks for part "+string(part))
+		}
+		count[part]++
+		if part == PartInductive {
+			obligation := Obligation(leg.text("obligation"))
+			proofs[obligation]++
+			if leg.has("step") != (obligation == ObligationPreserve) {
+				return v.error(where+".step", "only a preservation obligation requires a step name")
+			}
+			switch obligation {
+			case "", ObligationInit, ObligationFalseInit:
+				if leg.has("members") || proofs[obligation] > 1 {
+					return v.error(where, "the full proof, initiation and false-init control each run once without members")
+				}
+				continue
+			case ObligationPreserve:
+				if leg.has("members") {
+					return v.error(where, "a preservation obligation checks the invariant, not individual holds")
+				}
+				if err := v.unique(leg.get("step"), steps, where+".step", identPattern); err != nil {
+					return err
+				}
+				continue
+			case ObligationImplies:
+			default:
+				return v.error(where+".obligation", "expected init, false-init, preserve or implies")
+			}
+		} else if leg.has("obligation") || leg.has("step") {
+			return v.error(where, "only an inductive part can name a proof obligation")
+		}
+		if part == PartScripted && count[part] != 1 {
+			return v.error(where+".part", string(part)+" must run exactly once")
+		}
+		if !leg.has("members") && part != PartInductive && part != PartFaults {
+			continue
+		}
+		if want[part] == nil {
+			return v.error(where+".members", "only inductive, witness and faults parts name members")
+		}
+		members, err := v.array(leg, "members", where+".members")
+		if err != nil {
+			return err
+		}
+		if len(members) == 0 {
+			return v.error(where+".members", "expected a non-empty array")
+		}
+		for _, value := range members {
+			name, ok := value.(string)
+			if !ok || !want[part][name] {
+				return v.error(where+".members", fmt.Sprintf("%v is not a CI %s check", value, part))
+			}
+			if assigned[part][name] {
+				return v.error(where+".members", name+" is already assigned")
+			}
+			assigned[part][name] = true
+		}
+	}
+	if proofs[""] > 0 && count[PartInductive] != 1 {
+		return v.error(field, "cannot combine full and separate inductive obligations")
+	}
+	if count[PartInductive] > 0 && proofs[""] == 0 &&
+		(proofs[ObligationInit] != 1 || proofs[ObligationFalseInit] != 1 || proofs[ObligationPreserve] == 0) {
+		return v.error(field, "inductive obligations require one initiation, one false-init control and at least one preservation part")
+	}
+	for _, p := range facts.props {
+		if proofs[""] == 0 && want[PartInductive][p.name] && !assigned[PartInductive][p.name] {
+			return v.error(field, "no inductive part proves "+p.name)
+		}
+		if want[PartWitness][p.name] && !assigned[PartWitness][p.name] {
+			return v.error(field, "no witness part requires "+p.name)
+		}
+	}
+	for _, f := range facts.faults {
+		if want[PartFaults][f.name] && !assigned[PartFaults][f.name] {
+			return v.error(field, "no fault part checks "+f.name)
+		}
+	}
+	sim := d.obj("simulate")
+	base, seedErr := ParseSeed(sim.text("seed"))
+	samples, sampleErr := strconv.ParseUint(number(sim, "samples").String(), 10, 64)
+	for _, part := range []Part{PartScripted, PartInductive, PartHold, PartWitness, PartFaults} {
+		n := count[part]
+		if n == 0 && needed[part] {
+			return v.error(field, "no part runs "+string(part))
+		}
+		if n == 0 || !part.sharded() {
+			continue
+		}
+		if sampleErr != nil || uint64(n) > samples {
+			return v.error(field, "more sample shards than samples")
+		}
+		if _, _, ok := SampleShard(base, samples, uint64(n-1), uint64(n)); seedErr != nil || !ok {
+			return v.error(field, "sample shard seed would overflow uint64")
 		}
 	}
 	return nil

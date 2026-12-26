@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The merge window reads a list of exactly 3,000 changed files, the most GitHub lists, as whole where GitHub counts as many changed files as the list names; before, every such list was recorded unread at its head, so its code owners stayed unread until a push. A list GitHub counts more than 3,000 files for stays unread at that head, and one with no matching count, such as one that names a file twice, is read again later. An unread pull request that lands on a known trunk other than the default branch, other than through an unread queue place, no longer holds a pull request on the default branch, which it could not hold if it were ready; this includes one whose older approval may or may not carry to its head. Where such a pull request holds one through its unread queue place, that verdict names the queue place. A pull request whose last read of its stack failed is now judged as one whose trunk is not read, whatever trunk an earlier read stored, so it can hold pull requests on the default branch; before, the window left it out where that stored trunk was another branch.'
+time: 2026-12-22T13:09:59.525472Z
+custom:
+    Issue: pr12130

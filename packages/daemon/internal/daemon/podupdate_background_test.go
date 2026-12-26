@@ -1,22 +1,7 @@
 package daemon
 
-// The early end's wait for background work (dispatch://INFRA-4203 R1, R4, R5): before its bound,
-// a round whose asked claims have all answered, and in which no turn runs, still keeps its pod
-// while a claim that records a process in that pod reports background work that runs, has sent no
-// activity report, or has sent none since its last turn started (supervise.Claim.LastTurnStart).
-// A failed, retired or suspended claim holds nothing, nor does a claim whose process is in another
-// pod. At the bound the round ends as it did before, whatever runs, and the bound's line names
-// each claim that R1's hold still named.
-//
-// Each report here is written through the store's own call (store.PutClaimActivity, by
-// silence_test.go's reportsBackgroundWork and reportsNothingRunning), as the activity route writes
-// it, and no activity field is set on a claim's machine. Every role answers through
-// answersWithoutReport, which sends no report, so each test writes the report of every role that it
-// does not mean to hold the round with, and each test holds the round for the reason its case
-// names and no other. These cases drive the pod-update rig of podupdate_test.go, with the bound of
-// podupdate_bound_test.go.
-
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -26,33 +11,18 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
-	// backgroundWaitLine is the line the walk logs for a round that R1's hold keeps open before its
-	// bound (completePodUpdate). It names the issue and the round, a background object from each
-	// holding role to the kinds its report names, and an unreported list of the roles with no
-	// report since their last turn. Each of those two fields is written only when it names a role,
-	// and the line carries no working and no unanswered list: it is written only once every asked
-	// claim has answered and no turn runs, so either list would name nobody.
-	backgroundWaitLine = "supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound"
-	// backgroundTwoPodsLine is the walk's line for a live group whose claims record two pods, a
-	// replacement in flight (completePodUpdate's waitsForPodInFlight).
+	backgroundWaitLine    = "supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound"
 	backgroundTwoPodsLine = "supervise: the claims of this issue run in two pods now; this round's replacement waits for the one in flight"
-	// backgroundNotDueLine is the line of a replacement that the daemon's last word refused under
-	// the pod's launch turn (replacementDue). Its reason field is that refusal, which names what
-	// held the replacement.
-	backgroundNotDueLine = "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open"
+	backgroundNotDueLine  = "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open"
 )
 
-// answersWithoutReport is the worker answering ready_for_update, as api's
-// claims/ready-for-update posts it, with no activity report sent. The rig's own answer
-// (podUpdateRig.signal) is this answer plus the report that an answering turn's end sends. Each
-// test here writes every report itself, so a claim with no report at all is a case it can hold.
-// The answer waits for the machine to have handled each acknowledgement it is owed
-// (supervise.PromptAcked) before it is sent.
 func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(r.tokens[role])
@@ -68,8 +38,6 @@ func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
 	}
 }
 
-// openRoundAnsweredBy scripts the drift of the issue's pod, sweeps the round open over it, and
-// has each of roles answer the round through answersWithoutReport, so no report is sent.
 func (r *podUpdateRig) openRoundAnsweredBy(roles ...claim.Role) {
 	r.t.Helper()
 	r.drifts(podUpdateDrift)
@@ -82,18 +50,12 @@ func (r *podUpdateRig) openRoundAnsweredBy(roles ...claim.Role) {
 	}
 }
 
-// sweepSettled is one sweep over machines that decide nothing: a claim whose machine is deciding
-// reads as one that has not answered (masked), so a sweep over a settled rig decides
-// by the rule under test and by nothing else, and its outcome can be read once.
 func (r *podUpdateRig) sweepSettled() {
 	r.t.Helper()
 	r.settleAll()
 	r.tick()
 }
 
-// heldLines is every line the walk logged for a round that R1's hold keeps open
-// (backgroundWaitLine), each checked to be of this rig's issue and round and to carry neither a
-// working nor an unanswered list.
 func heldLines(t *testing.T, rig *podUpdateRig) []map[string]any {
 	t.Helper()
 	lines := loggedMessages(t, rig.logs.String(), backgroundWaitLine)
@@ -110,8 +72,6 @@ func heldLines(t *testing.T, rig *podUpdateRig) []map[string]any {
 	return lines
 }
 
-// backgroundOf is the background field of a decoded log line: each role it names, with the kinds
-// the role's report names, in the line's order. A line with no such field names no role.
 func backgroundOf(line map[string]any) map[string][]string {
 	field, _ := line["background"].(map[string]any)
 	named := make(map[string][]string, len(field))
@@ -125,8 +85,6 @@ func backgroundOf(line map[string]any) map[string][]string {
 	return named
 }
 
-// unreportedOf is the unreported field of a decoded log line: the roles it names, in the line's
-// order. A line with no such field names no role.
 func unreportedOf(line map[string]any) []string {
 	listed, _ := line["unreported"].([]any)
 	names := make([]string, len(listed))
@@ -136,9 +94,6 @@ func unreportedOf(line map[string]any) []string {
 	return names
 }
 
-// wantHold holds one line that names R1's hold to exactly the roles of background, each with its
-// kinds in that order, and exactly the roles of unreported, in that order. Each of the two fields
-// is written only when it names a role, so a field that names none must be absent from the line.
 func wantHold(t *testing.T, line map[string]any, background map[claim.Role][]string, unreported ...claim.Role) {
 	t.Helper()
 	if _, present := line["background"]; present != (len(background) > 0) {
@@ -163,9 +118,6 @@ func wantHold(t *testing.T, line map[string]any, background map[claim.Role][]str
 	}
 }
 
-// holdLinesNaming is every line of the sweep's log whose background or unreported field names
-// role, whatever words the line is in: the walk's line, the replacement's line and the bound's
-// line all name a role that R1's hold names in those two fields.
 func holdLinesNaming(t *testing.T, rig *podUpdateRig, role claim.Role) []map[string]any {
 	t.Helper()
 	var naming []map[string]any
@@ -178,15 +130,6 @@ func holdLinesNaming(t *testing.T, rig *podUpdateRig, role claim.Role) []map[str
 	return naming
 }
 
-// A round that every asked claim has answered, and in which no turn runs, is not replaced before
-// its bound while one role's report names a subagent that runs (R1, R5 case 1). The sweep runs
-// when the round opens, half-way to the bound and a minute before the bound, and replaces nothing
-// each time, and its line names the role that holds the round, with the kind its report names,
-// and no other role.
-//
-// This is the loss of dispatch://BET-1064: the round ended on the answers while the implementer's
-// report named running subagents. Before R1, the first sweep after the answers replaces the pod,
-// and the first assertion fails.
 func TestPodUpdateBackgroundSubagentHoldsTheRoundBeforeItsBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -212,9 +155,6 @@ func TestPodUpdateBackgroundSubagentHoldsTheRoundBeforeItsBound(t *testing.T) {
 	}
 }
 
-// The same round ends at the first sweep after the report that nothing runs (R5 case 2): that
-// report is all the hold waited for, so the pod is replaced there, before the bound, as on a round
-// that its answers end, and no line says the bound made the replacement.
 func TestPodUpdateBackgroundReportOfNothingRunningEndsTheRoundAtTheNextSweep(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -247,9 +187,6 @@ func TestPodUpdateBackgroundReportOfNothingRunningEndsTheRoundAtTheNextSweep(t *
 	}
 }
 
-// A round with no background work ends on its answers, as before R1 (R5 case 3): each role
-// reports that nothing runs, and the next sweep replaces the pod. No line of the hold is written,
-// and no line says the bound made the replacement.
 func TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -273,11 +210,6 @@ func TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound(t *testing.T) {
 	}
 }
 
-// Background work that outlives the bound holds the round to the bound and no further (R1, R4,
-// R5 case 4). Before the bound nothing is replaced; at the bound the pod is replaced whatever
-// runs. The replacement's line says the bound made it, and the bound's own line names the role
-// that R1's hold named, with the kind its report names, apart from the claims that had not
-// answered and the turns that ran, of which there were none.
 func TestPodUpdateBackgroundThatOutlivesTheBoundEndsAtTheBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -319,11 +251,6 @@ func TestPodUpdateBackgroundThatOutlivesTheBoundEndsAtTheBound(t *testing.T) {
 	wantField(t, line, "answered", claim.RoleImplementer, claim.RoleTester)
 }
 
-// A report read before the claim's last turn started says nothing of that turn, so the claim
-// holds the round as a claim with no report does (R1, R5 case 5). The tester reports that nothing
-// runs; the clock moves on, and then a turn of the tester's own starts and ends, a turn that can
-// have started work the earlier report does not name. Once the tester reports again after that
-// turn, the pod is replaced.
 func TestPodUpdateBackgroundReportOlderThanTheLastTurnHoldsTheRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -357,11 +284,6 @@ func TestPodUpdateBackgroundReportOlderThanTheLastTurnHoldsTheRound(t *testing.T
 	rig.awaitReplacement(1, "once the tester reported after its turn that nothing runs")
 }
 
-// R1 weighs only a claim that can still run work in the round's pod, and a failed or a suspended
-// claim runs none there, whatever its report says (R1, R5 case 6). The planner failed with a
-// process still recorded in the pod, and the daemon suspended the tester after the tester
-// answered; the report of each names work that runs. The round ends on the answers at the next
-// sweep, and no line of the hold names either claim.
 func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -401,11 +323,6 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 	}
 }
 
-// The daemon's last word under the pod's launch turn reads the reports again (R1, R5 case 7).
-// Every role answered and reported that nothing runs, so the sweep found the round complete; while
-// the runtime waited for the pod's launch turn, the implementer reported an async job. The last
-// word refuses the replacement once, naming the implementer and its kind, nothing is replaced,
-// and the round stays open. Once the implementer reports that nothing runs, the pod is replaced.
 func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -414,9 +331,6 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.clock.advance(time.Minute)
 
-	// The runtime holds where it waits for the pod's launch turn, and the implementer's session
-	// reports an async job inside that wait. One hold only: the next call finds the pod as the
-	// sweep left it.
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)
 		rig.reportsBackgroundWork(claim.RoleImplementer, "async-job")
@@ -448,11 +362,6 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	rig.awaitReplacement(1, "once the implementer reported that nothing runs")
 }
 
-// The line of a held reading names each claim that holds the round and nothing else (R4, R5 case
-// 8): the implementer, with the kinds its report names in the order the session sent them, and
-// the tester, whose report predates its last turn, as a role with no report since that turn. The
-// reviewer reported that nothing runs and is named nowhere, and the line carries no list of the
-// answers or the turns.
 func TestPodUpdateBackgroundHeldLineNamesEachRoleAndItsKinds(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
@@ -483,10 +392,6 @@ func TestPodUpdateBackgroundHeldLineNamesEachRoleAndItsKinds(t *testing.T) {
 	}
 }
 
-// A claim with a process in the round's pod and no activity report at all (activity_at null)
-// holds the round (R1, R5 case 9): a session that cannot report degrades to the bound, not to the
-// loss of its work. The line names it as unreported, and its first report that nothing runs ends
-// the round.
 func TestPodUpdateBackgroundNoReportAtAllHoldsTheRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -512,13 +417,177 @@ func TestPodUpdateBackgroundNoReportAtAllHoldsTheRound(t *testing.T) {
 	rig.awaitReplacement(1, "once the implementer sent its first report, that nothing runs")
 }
 
-// A claim whose machine's view is of a later launch than the store's row the sweep read is read
-// as a claim with no report (R1, R5 case 10). The sweep's read is minutes old: the implementer's
-// row in it says that nothing runs, and since that read the daemon suspended the implementer and
-// resumed it in the round's pod, a launch that cleared the report. The walk over the older read
-// takes the report from the row only at the view's own generation, so it holds the round with the
-// implementer unreported, rather than end the round on the report of the process that went. The
-// relaunched process's first report that nothing runs ends the round.
+func TestPodUpdateBackgroundDoesNotWaitForAnEndedProcess(t *testing.T) {
+	t.Parallel()
+	const ended, live = claim.RoleReviewer, claim.RoleImplementer
+	reviewer := readyWorker(ended)
+	reviewer.agent = "reviewer-2"
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: pacedUntil(pauseLetOut)}, reviewer, readyWorker(live))
+	rig.openRoundAnsweredBy(ended, live)
+	rig.clock.advance(time.Minute)
+	rig.envoyTurn(ended)
+	rig.clock.advance(time.Minute)
+	rig.handle(ended, supervise.StreamTurnEnd{Claim: rig.tokens[ended]})
+
+	old := rig.claimOf(ended)
+	rig.handle(ended, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *old.Locator, Kind: runtime.Gone, At: rig.clock.Now(),
+	}})
+	after := rig.claimOf(ended)
+	if after.State != supervise.StateIdle || after.UpdateSignalledAt == nil || podOf(after.Locator) != podUpdatePod ||
+		after.ProcessEndedAt().IsZero() || after.LastTurnStart.IsZero() {
+		t.Fatalf("the ended worker must still be idle, answered and recorded in the old pod with a turn and a process end: %+v", after)
+	}
+
+	releaser := projectReleaser{store: releasingStore{rig.st}, log: rig.log}
+	ask, hold := releaser.asks(rig.ctx, releaseRead{read: true}, []supervise.ClaimView{{Claim: after}})
+	if want := "reviewer " + string(rig.tokens[ended]); !ask || !slices.Equal(hold.unreported, []string{want}) {
+		t.Fatalf("project release asks = %t, unreported = %v; want an ask for %s despite its process end", ask, hold.unreported, want)
+	}
+
+	rig.sweepSettled()
+	if got := len(rig.replacements()); got != 0 {
+		t.Fatalf("replacement count = %d with a live worker still unreported, want 0", got)
+	}
+
+	rig.reportsNothingRunning(live)
+	rig.rt.HoldReplacePod(func() {
+		rig.rt.ScriptProbeOf(old.Token, fake.ProbeResult{Kind: runtime.Gone})
+	})
+	rig.sweepSettled()
+	if got := len(rig.replacements()); got != 1 {
+		t.Fatalf("replacement count = %d after the last live worker reported; the ended worker cannot report, want 1 before the bound", got)
+	}
+	rig.awaitClaim(live, "its round to end with the replacement", func(c supervise.Claim) bool {
+		return c.UpdateRound == ""
+	})
+}
+
+func TestPodUpdateBackgroundWaitsWhenTheRecordedProcessEndIsNotConfirmed(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		probe fake.ProbeResult
+	}{
+		{"same process still runs", fake.ProbeResult{Kind: runtime.Alive}},
+		{"process status unknown", fake.ProbeResult{Kind: runtime.Uncertain}},
+		{"probe unavailable", fake.ProbeResult{Err: errors.New("launcher unavailable")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			const reviewer, live = claim.RoleReviewer, claim.RoleImplementer
+			role := readyWorker(reviewer)
+			role.agent = "reviewer-2"
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: pacedUntil(pauseLetOut)}, role, readyWorker(live))
+			rig.openRoundAnsweredBy(reviewer, live)
+			rig.clock.advance(time.Minute)
+			rig.envoyTurn(reviewer)
+			rig.clock.advance(time.Minute)
+			rig.handle(reviewer, supervise.StreamTurnEnd{Claim: rig.tokens[reviewer]})
+
+			before := rig.claimOf(reviewer)
+			rig.handle(reviewer, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *before.Locator, Kind: runtime.Gone, At: rig.clock.Now(),
+			}})
+			after := rig.claimOf(reviewer)
+			if after.ProcessEndedAt().IsZero() || after.Generation != before.Generation || after.Locator.Incarnation != before.Locator.Incarnation {
+				t.Fatal("the observation did not record the end of the same process")
+			}
+
+			rig.reportsNothingRunning(live)
+			rig.rt.HoldReplacePod(func() {
+				rig.rt.ScriptProbeOf(before.Token, tt.probe)
+			})
+			rig.sweepSettled()
+			if got := len(rig.replacements()); got != 0 {
+				t.Fatalf("replacement count = %d after the last report with %s, want 0 before the bound", got, tt.name)
+			}
+			if got := len(rig.notDue()); got != 1 {
+				t.Fatalf("the replacement's final decision refused %d times, want exactly 1", got)
+			}
+			if c := rig.claimOf(live); c.UpdateRound != podUpdateRound {
+				t.Fatalf("update round = %q, want %q still open", c.UpdateRound, podUpdateRound)
+			}
+		})
+	}
+}
+
+func TestPodUpdateBackgroundRechecksTheRoundAfterProbingAnExit(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		change func(*podUpdateRig, claim.Role)
+	}{
+		{"sibling reports running work", func(r *podUpdateRig, role claim.Role) {
+			r.reportsBackgroundWork(role, "async-job")
+		}},
+		{"sibling starts a turn", func(r *podUpdateRig, role claim.Role) {
+			r.envoyTurn(role)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			const ended, live = claim.RoleReviewer, claim.RoleImplementer
+			reviewer := readyWorker(ended)
+			reviewer.agent = "reviewer-2"
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: pacedUntil(pauseLetOut)}, reviewer, readyWorker(live))
+			rig.openRoundAnsweredBy(ended, live)
+			rig.clock.advance(time.Minute)
+			rig.envoyTurn(ended)
+			rig.clock.advance(time.Minute)
+			rig.handle(ended, supervise.StreamTurnEnd{Claim: rig.tokens[ended]})
+			c := rig.claimOf(ended)
+			rig.handle(ended, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *c.Locator, Kind: runtime.Gone, At: rig.clock.Now(),
+			}})
+			rig.reportsNothingRunning(live)
+
+			changed := false
+			rig.rt.HoldReplacePod(func() {
+				rig.rt.ScriptProbeOf(c.Token, fake.ProbeResult{Kind: runtime.Gone})
+				rig.rt.HoldProbe(func(loc runtime.Locator) {
+					if loc.Claim != c.Token || loc.Incarnation != c.Locator.Incarnation {
+						return
+					}
+					rig.rt.HoldProbe(nil)
+					rig.clock.advance(time.Second)
+					tt.change(rig, live)
+					changed = true
+				})
+			})
+			rig.sweepSettled()
+			if !changed {
+				t.Fatal("the sibling did not change while replacement probed the reviewer's exit")
+			}
+			if got := len(rig.replacements()); got != 0 {
+				t.Fatalf("replacement count = %d after a %s during the exit probe, want 0", got, tt.name)
+			}
+			if got := len(rig.notDue()); got != 1 {
+				t.Fatalf("the replacement's final decision refused %d times, want exactly 1", got)
+			}
+			if c := rig.claimOf(live); c.UpdateRound != podUpdateRound {
+				t.Fatalf("update round = %q, want %q still open", c.UpdateRound, podUpdateRound)
+			}
+		})
+	}
+}
+
+func TestPodUpdateBackgroundKeepsMissingReportAfterALaterTurn(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
+	loc := podUpdateLocator(token, podUpdateIssue, podUpdatePod)
+	worker := supervise.Claim{
+		Token: token, Role: claim.RoleImplementer, State: supervise.StateIdle, Generation: 1, Locator: loc,
+		ProcessEnded:  supervise.EndedProcess{At: podUpdateStart, Generation: 1, Incarnation: loc.Incarnation},
+		LastTurnStart: podUpdateStart.Add(time.Minute),
+		LastTurnEnd:   podUpdateStart.Add(2 * time.Minute),
+	}
+	hold := backgroundClaims([]supervise.Claim{worker}, podUpdateRound)
+	if !slices.Equal(hold.unreported, []string{holdName(t, claim.RoleImplementer)}) {
+		t.Fatalf("unreported = %v after a turn later than the process end, want the implementer", hold.unreported)
+	}
+}
+
 func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -527,9 +596,6 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.settleAll()
 
-	// The group this tick carries, read while the implementer's row holds its report. Minutes
-	// later in that same tick the daemon suspends the implementer, and it is resumed in the
-	// round's own pod, so the live read finds a later launch than that row.
 	group := rig.snapshot()
 	read := rig.claimOf(claim.RoleImplementer).Generation
 	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)
@@ -555,13 +621,6 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 	rig.awaitReplacement(1, "once the relaunched implementer reported that nothing runs")
 }
 
-// A claim whose process is in another pod than the round's holds nothing (R1, R5 case 11). After
-// the sweep's read, the tester is displaced into the pod that replaced the round's own, so its
-// relaunch has sent no report. A claim with no report in the round's pod would hold the round,
-// but one in another pod holds nothing. The walk over that read finds the live claims in two
-// pods, which holds the round as a replacement in flight (waitsForPodInFlight), and no line of
-// the hold names the tester. The case of a running report in another pod is read in
-// podupdate_background_reading_test.go.
 func TestPodUpdateBackgroundOfAClaimInAnotherPodHoldsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -588,11 +647,6 @@ func TestPodUpdateBackgroundOfAClaimInAnotherPodHoldsNothing(t *testing.T) {
 	}
 }
 
-// A claim in the round's pod that the round has not asked holds the round too (R1, R5 case 12).
-// The planner is still launching there with no session, so the round neither asks it nor waits
-// for its answer (roundAsks): only its report can hold the round, and that report names a
-// subagent. The line names the planner with that kind, and the planner's report that nothing
-// runs ends the round.
 func TestPodUpdateBackgroundOfAClaimTheRoundHasNotAskedHoldsTheRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -630,13 +684,6 @@ func TestPodUpdateBackgroundOfAClaimTheRoundHasNotAskedHoldsTheRound(t *testing.
 	rig.awaitReplacement(1, "once the planner reported that nothing runs")
 }
 
-// The round reads the report from the store's row, not from the claim's machine
-// (dispatch://INFRA-4203/spec, Design, "The round reads the report from the store"). The
-// implementer reports a subagent, and the daemon restarts: each machine boots holding the report
-// it read then. The activity route writes the store and posts nothing to a machine, so the later
-// report that nothing runs reaches the row alone, and the restarted daemon replaces the pod on
-// it, before the bound. A round that read the machine's view would wait for the bound. The
-// restarted supervision logs to a quiet logger, so the test reads the replacements.
 func TestPodUpdateBackgroundIsReadFromTheStoreAcrossARestart(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -665,5 +712,27 @@ func TestPodUpdateBackgroundIsReadFromTheStoreAcrossARestart(t *testing.T) {
 		if !at.Before(podUpdateBound) {
 			t.Fatalf("the replacement was made at %s, want it before the bound %s: the store said that nothing runs", at, podUpdateBound)
 		}
+	}
+}
+
+func (r *podUpdateRig) reportsBackgroundWork(role claim.Role, kinds ...string) time.Time {
+	r.t.Helper()
+	at := r.clock.Now().UTC()
+	known, err := r.st.PutClaimActivity(r.ctx, r.tokens[role], r.claimOf(role).Generation, claim.SessionActivity{
+		At:             at,
+		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: kinds},
+	})
+	if err != nil || !known {
+		r.t.Fatalf("report the background work of the %s: known %v, %v", role, known, err)
+	}
+	return at
+}
+
+func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
+	r.t.Helper()
+	known, err := r.st.PutClaimActivity(r.ctx, r.tokens[role], r.claimOf(role).Generation, claim.SessionActivity{
+		At: r.clock.Now().UTC()})
+	if err != nil || !known {
+		r.t.Fatalf("report that nothing of the %s runs: known %v, %v", role, known, err)
 	}
 }

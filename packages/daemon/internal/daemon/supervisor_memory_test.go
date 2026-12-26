@@ -44,7 +44,7 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 		}
 		pending := supervise.Delivery{ID: fmt.Sprintf("delivery-%d", i), Task: strings.Repeat("x", 4096), QueuedAt: time.Now()}
 		_, release, created, err := sup.Create(ctx, supervise.Claim{Token: token, Project: project, Tree: tree,
-			Issue: issue, Role: claim.RoleTester, State: supervise.StateQueued, Pending: &pending}, "")
+			Issue: issue, Role: claim.RoleTester, State: supervise.StateQueued, Pending: &pending})
 		if err != nil || !created {
 			t.Fatalf("create %s: created=%t err=%v", token, created, err)
 		}
@@ -65,9 +65,8 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	for i := range 50 {
 		live = append(live, create(i))
 	}
-	// Warm the HTTP and Postgres paths before measuring supervisor growth.
-	for i := 1050; i < 2050; i++ {
-		stop(create(i))
+	for i := range len(live) {
+		stop(create(1050 + i))
 	}
 	if got := sup.count(); got != len(live) {
 		t.Fatalf("after warmup the supervisor holds %d machines, want %d", got, len(live))
@@ -89,8 +88,6 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	goruntime.GC()
 	var after goruntime.MemStats
 	goruntime.ReadMemStats(&after)
-	// Heap in use per idle machine with a 4 KiB pending task, over 1,000 machines at S1's base
-	// (c3d06c95:packages/daemon/internal/daemon/machine_heap_measure_test.go).
 	const measuredMachine = 14049
 	const bound = 50 * measuredMachine * 11 / 10
 	growth := int64(after.HeapInuse) - int64(before.HeapInuse)

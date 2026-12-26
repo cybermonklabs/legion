@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
@@ -30,41 +32,33 @@ var patchSource = "package client\n\nimport \"example.com/patch/old/lib\"\n\nvar
 	strings.Repeat("// spacer\n", 6) + "// side-token: BASEONLY\n"
 
 type patchFixture struct {
-	dir, base, first, preimage, diff string
-	m                                manifest.Manifest
+	dir, base, first, preimage, diff, applied string
+	m                                         manifest.Manifest
 }
 
-func patchBinary(t *testing.T) string {
+func withoutPodEnv(env []string) []string {
+	return slices.DeleteFunc(env, func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return strings.HasPrefix(name, "LEGION_") || strings.HasPrefix(name, "GH_") || strings.HasPrefix(name, "GITHUB_") || strings.HasPrefix(name, "OMP_SESSION_") || name == "SSH_AUTH_SOCK" || name == "SSH_ASKPASS"
+	})
+}
+
+func patchCommand(t *testing.T, dir, program string, args ...string) *exec.Cmd {
 	t.Helper()
-	bin := testrepo.LegionCarry(t, ".")
-	dropPodEnvironment(t)
+	cmd := exec.Command(program, args...)
+	cmd.Dir = dir
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	testrepo.Isolate(t)
-	return bin
-}
-
-// dropPodEnvironment unsets, for the rest of the test, the pod's repository pointers and
-// credentials, before any fixture command.
-func dropPodEnvironment(t *testing.T) {
-	t.Helper()
-	for _, kv := range os.Environ() {
-		name, value, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "GIT_") || strings.HasPrefix(name, "JJ_") || strings.HasPrefix(name, "LEGION_") || strings.HasPrefix(name, "GH_") || strings.HasPrefix(name, "GITHUB_") || strings.HasPrefix(name, "OMP_SESSION_") || name == "SSH_AUTH_SOCK" || name == "SSH_ASKPASS" {
-			t.Setenv(name, value)
-			if err := os.Unsetenv(name); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+	cmd.Env = append(testrepo.Env(withoutPodEnv(cmd.Environ())),
+		"HOME="+home,
+		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
+		"XDG_STATE_HOME="+filepath.Join(home, "state"),
+	)
+	return cmd
 }
 
 func patchCLI(t *testing.T, dir, bin string, want int, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(bin, args...)
-	cmd.Dir = dir
+	cmd := patchCommand(t, dir, bin, args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
@@ -82,24 +76,40 @@ func patchCLI(t *testing.T, dir, bin string, want int, args ...string) string {
 	return out.String()
 }
 
-// newPatchFixture makes the patch map's repository. Each of seeds writes files of the merge base
-// into its directory before the map, symbolic links and executables among them.
-func newPatchFixture(t *testing.T, bin, intervening string, seeds ...func(t *testing.T, dir string)) patchFixture {
+func patchCarry(t testing.TB, want int, args ...string) string {
 	t.Helper()
-	dir := testrepo.Init(t, map[string]string{
+	home := t.TempDir()
+	ctx := gitx.WithCommandEnv(testrepo.Context(t.Context()),
+		"HOME="+home,
+		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
+		"XDG_STATE_HOME="+filepath.Join(home, "state"),
+	)
+	var out bytes.Buffer
+	if code := execute(ctx, args, &out, &out); code != want {
+		t.Fatalf("legion-carry %q: exit %d, want %d\n%s", args, code, want, out.String())
+	}
+	return out.String()
+}
+
+func patchBaseFiles() map[string]string {
+	return map[string]string{
 		"go.mod":            "module example.com/patch\n\ngo 1.27\n",
 		"old/lib/lib.go":    "package lib\n\nconst Value = 1\n",
 		patchFile:           patchSource,
 		"clean.txt":         "clean base\n",
 		"delete.txt":        "delete base\n",
 		"unrelated/old.txt": "unrelated\n",
-	})
-	if len(seeds) > 0 {
-		for _, seed := range seeds {
-			seed(t, dir)
-		}
-		testrepo.Commit(t, dir, nil, nil, "base seeds")
 	}
+}
+
+func patchMap() manifest.Manifest {
+	return manifest.Manifest{ID: patchID, Kind: manifest.FileRename,
+		Sources: []string{"old/lib"}, Destinations: []string{"new/lib"}, Writes: []string{"old", "new", patchFile, "clean.txt", "delete.txt"}}
+}
+
+func newPatchFixture(t testing.TB, intervening string) patchFixture {
+	t.Helper()
+	dir := testrepo.Init(t, patchBaseFiles())
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	if intervening != "" {
 		content := "intervening main edit\n"
@@ -109,11 +119,10 @@ func newPatchFixture(t *testing.T, bin, intervening string, seeds ...func(t *tes
 		testrepo.Commit(t, dir, map[string]string{intervening: content}, nil, "intervening main edit")
 	}
 	patchesBase := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	m := manifest.Manifest{ID: patchID, Kind: manifest.FileRename,
-		Sources: []string{"old/lib"}, Destinations: []string{"new/lib"}, Writes: []string{"old", "new", patchFile, "clean.txt", "delete.txt"}}
+	m := patchMap()
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
 	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m)}, nil, "kind-only map for diff creation")
-	patchCLI(t, dir, bin, 0, "apply", "-C", dir, patchID)
+	patchCarry(t, 0, "apply", "-C", dir, patchID)
 	preimage := testrepo.Git(t, dir, "rev-parse", ":"+patchFile)
 	kindSource := testrepo.Read(t, dir, patchFile)
 	testrepo.Write(t, dir, map[string]string{
@@ -124,9 +133,79 @@ func newPatchFixture(t *testing.T, bin, intervening string, seeds ...func(t *tes
 	testrepo.Git(t, dir, "restore", "--source=HEAD", "--staged", "--worktree", ".")
 	m.Patches, m.PatchesBase = []string{"diffs/change.diff"}, patchesBase
 	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + m.Patches[0]: diff}, nil, "full patch map")
-	patchCLI(t, dir, bin, 0, "apply", "-C", dir, patchID)
+	patchCarry(t, 0, "apply", "-C", dir, patchID)
+	applied, err := testrepo.Command(dir, "git", "diff", "--cached", "--full-index", "--binary", "--no-ext-diff").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
 	first := testrepo.Commit(t, dir, nil, nil, "kind then patches")
-	return patchFixture{dir: dir, base: base, first: first, preimage: preimage, diff: diff, m: m}
+	return patchFixture{dir: dir, base: base, first: first, preimage: preimage, diff: diff, applied: string(applied), m: m}
+}
+
+var preparedPatchFixtures struct {
+	sync.Mutex
+	byIntervening map[string]*sharedPatchFixture
+}
+
+type sharedPatchFixture struct {
+	once  sync.Once
+	f     patchFixture
+	built bool
+}
+
+func preparedPatchFixture(t *testing.T, intervening string) patchFixture {
+	t.Helper()
+	preparedPatchFixtures.Lock()
+	if preparedPatchFixtures.byIntervening == nil {
+		preparedPatchFixtures.byIntervening = map[string]*sharedPatchFixture{}
+	}
+	s := preparedPatchFixtures.byIntervening[intervening]
+	if s == nil {
+		s = &sharedPatchFixture{}
+		preparedPatchFixtures.byIntervening[intervening] = s
+	}
+	preparedPatchFixtures.Unlock()
+	s.once.Do(func() {
+		s.f = newPatchFixture(packageTB{t}, intervening)
+		s.built = true
+	})
+	if !s.built {
+		t.Fatalf("the patch fixture with the intervening edit %q did not build", intervening)
+	}
+	return s.f
+}
+
+func (f patchFixture) seeded(t *testing.T, seed func(t *testing.T, dir string)) patchFixture {
+	t.Helper()
+	f = f.cloneMove(t)
+	dir := f.dir
+	testrepo.Git(t, dir, "checkout", "-q", "-B", "main", f.base)
+	seed(t, dir)
+	base := testrepo.Commit(t, dir, nil, nil, "base seeds")
+	testrepo.Git(t, dir, "checkout", "-q", "-B", "move")
+	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, patchMap())}, nil, "kind-only map for diff creation")
+	m := f.m
+	m.PatchesBase = base
+	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + m.Patches[0]: f.diff}, nil, "full patch map")
+	cmd := testrepo.Command(dir, "git", "apply", "--index", "--binary", "-")
+	cmd.Stdin = strings.NewReader(f.applied)
+	if _, err := testrepo.TryCommand(cmd); err != nil {
+		t.Fatal(err)
+	}
+	f.base = base
+	f.first = testrepo.Commit(t, dir, nil, nil, "kind then patches")
+	f.m = m
+	return f
+}
+
+func (f patchFixture) cloneMove(t *testing.T) patchFixture {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(f.dir)); err != nil {
+		t.Fatal(err)
+	}
+	f.dir = dir
+	return f
 }
 
 func (f patchFixture) branch(t *testing.T, conflict bool) {
@@ -199,10 +278,10 @@ func requirePatchConflictAt(t *testing.T, dir, path, patchChoice string, interve
 }
 
 func TestPatchCleanApply(t *testing.T) {
-	bin := patchBinary(t)
-	f := newPatchFixture(t, bin, "")
+	t.Parallel()
+	f := preparedPatchFixture(t, "").cloneMove(t)
 	f.branch(t, false)
-	patchCLI(t, f.dir, bin, 0, "-C", f.dir, "move")
+	patchCarry(t, 0, "-C", f.dir, "move")
 	got := testrepo.Read(t, f.dir, patchFile)
 	for _, text := range []string{"patch-line", "clean-slot: patch", "branch-slot: branch", "example.com/patch/new/lib"} {
 		if !strings.Contains(got, text) {
@@ -210,10 +289,11 @@ func TestPatchCleanApply(t *testing.T) {
 		}
 	}
 	t.Run("immutable registry bytes", func(t *testing.T) {
-		f := newPatchFixture(t, bin, "")
+		t.Parallel()
+		f := preparedPatchFixture(t, "").cloneMove(t)
 		f.branch(t, false)
 		testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "diffs/change.diff": "not a diff\n"}, nil, "branch replacement registry")
-		patchCLI(t, f.dir, bin, 2, "-C", f.dir, "move")
+		patchCarry(t, 2, "-C", f.dir, "move")
 		if got := testrepo.Read(t, f.dir, patchFile); !strings.Contains(got, "patch-line") {
 			t.Fatalf("branch registry bytes replaced the target's patch:\n%s", got)
 		}
@@ -222,7 +302,8 @@ func TestPatchCleanApply(t *testing.T) {
 		}
 	})
 	t.Run("ordered patches and zero object IDs", func(t *testing.T) {
-		f := newPatchFixture(t, bin, "")
+		t.Parallel()
+		f := preparedPatchFixture(t, "").cloneMove(t)
 		testrepo.Write(t, f.dir, map[string]string{"clean.txt": "clean second\n", "added.txt": "new file\n"})
 		testrepo.Git(t, f.dir, "add", "-N", "added.txt")
 		second := testrepo.Git(t, f.dir, "diff", "--full-index", "--", "clean.txt", "added.txt") + "\n"
@@ -230,7 +311,7 @@ func TestPatchCleanApply(t *testing.T) {
 		m.Patches = append(m.Patches, "diffs/second.diff")
 		testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + "diffs/second.diff": second}, nil, "second ordered patch")
 		f.branch(t, false)
-		patchCLI(t, f.dir, bin, 0, "-C", f.dir, "move")
+		patchCarry(t, 0, "-C", f.dir, "move")
 		if got := testrepo.Read(t, f.dir, "clean.txt"); got != "clean second\n" {
 			t.Fatalf("patches applied out of order: %q", got)
 		}
@@ -241,8 +322,8 @@ func TestPatchCleanApply(t *testing.T) {
 }
 
 func TestPatchRefusesShortIndex(t *testing.T) {
-	bin := patchBinary(t)
-	f := newPatchFixture(t, bin, "")
+	t.Parallel()
+	f := preparedPatchFixture(t, "").cloneMove(t)
 	index := regexp.MustCompile(`(?m)^index ([0-9a-f]{40})\.\.([0-9a-f]{40})(.*)$`)
 	headers := index.FindAllString(f.diff, -1)
 	masked := strings.Replace(f.diff, headers[0], headers[0]+"\n"+headers[0], 1)
@@ -259,7 +340,7 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "diffs/change.diff": tc.diff}, nil, "invalid patch")
 			before := testrepo.Git(t, f.dir, "rev-parse", "HEAD^{tree}")
-			out := patchCLI(t, f.dir, bin, 1, "apply", "-C", f.dir, patchID)
+			out := patchCarry(t, 1, "apply", "-C", f.dir, patchID)
 			if !strings.Contains(out, "bad-move-map") || !strings.Contains(out, "full") || !strings.Contains(out, "index") {
 				t.Fatalf("map was not refused while loading:\n%s", out)
 			}
@@ -270,7 +351,7 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		want string // a detail the refusal must name, beside bad-move-map
+		want string
 	}{
 		{name: "missing diff"},
 		{name: "missing base"},
@@ -296,14 +377,12 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 			case "invalid declared base":
 				diff = strings.Replace(diff, "-const Choice = \"base-line\"", "-const Choice = \"not-the-declared-base\"", 1)
 			case "conflicting declared base":
-				// The patch's preimage blob exists, so git apply --3way merges it into this base
-				// and stages a conflict on the line both change, with no error.
 				testrepo.Git(t, f.dir, "checkout", "-q", "-b", "declared", f.m.PatchesBase)
 				m.PatchesBase = testrepo.Commit(t, f.dir, map[string]string{patchFile: strings.Replace(patchSource, "base-line", "declared-line", 1)}, nil, "declared base changes the patched line")
 				testrepo.Git(t, f.dir, "checkout", "-q", "move")
 			}
 			testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + "diffs/change.diff": diff}, nil, "invalid patch declaration")
-			out := patchCLI(t, f.dir, bin, 1, "apply", "-C", f.dir, patchID)
+			out := patchCarry(t, 1, "apply", "-C", f.dir, patchID)
 			if !strings.Contains(out, "bad-move-map") {
 				t.Fatalf("invalid declaration was not refused:\n%s", out)
 			}
@@ -318,10 +397,12 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 }
 
 func TestPatchConflictGit(t *testing.T) {
-	bin := patchBinary(t)
+	t.Parallel()
+	prepared := preparedPatchFixture(t, "")
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
-			c.check(t, c.carryGit(t, bin))
+			t.Parallel()
+			c.check(t, c.carryGit(t, prepared))
 		})
 	}
 	for _, tc := range []struct {
@@ -329,17 +410,15 @@ func TestPatchConflictGit(t *testing.T) {
 		filler        bool
 	}{
 		{"later patch in same map renames conflict", "--find-renames", false},
-		// Git records the rename in the patch, so apply follows it at any similarity.
 		{"later patch in same map renames conflict below default similarity", "--find-renames=1%", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newPatchFixture(t, bin, "")
+			t.Parallel()
+			f := prepared.cloneMove(t)
 			const destination = "renamed.go"
 			testrepo.Git(t, f.dir, "mv", patchFile, destination)
 			renamed := strings.Replace(testrepo.Read(t, f.dir, destination), "side-token: BASEONLY", "side-token: second-patch", 1)
 			if tc.filler {
-				// Rewrite every spacer except those beside a line the branch or the first
-				// patch changes, so Git's three-way apply stays clean on the carried head.
 				lines := strings.SplitAfter(renamed, "\n")
 				for i, line := range lines {
 					if line == "// spacer\n" && !slices.ContainsFunc(lines[max(i-1, 0):min(i+2, len(lines))], func(near string) bool {
@@ -370,14 +449,12 @@ func TestPatchConflictGit(t *testing.T) {
 			}, nil, "target independent edit after rename")
 			f.branch(t, true)
 			f = f.fresh(t)
-			patchCLI(t, f.dir, bin, 2, "-C", f.dir, "origin/move")
+			patchCarry(t, 2, "-C", f.dir, "origin/move")
 			requirePatchConflictAt(t, f.dir, destination, "patch-line", false)
 			got := testrepo.Read(t, f.dir, destination)
 			if !strings.Contains(got, "side-token: second-patch") {
 				t.Fatalf("second patch edit lost:\n%s", got)
 			}
-			// Git may repeat unchanged lines in both sides of a conflict marker region.
-			// Each marker-free side must retain every filler hunk of the second patch.
 			for _, number := range []string{"2", "3"} {
 				stage := testrepo.Git(t, f.dir, "show", ":"+number+":"+destination)
 				if strings.Count(stage, "// rewritten filler ") != strings.Count(renamed, "// rewritten filler ") {
@@ -402,7 +479,8 @@ func TestPatchConflictGit(t *testing.T) {
 		})
 	}
 	t.Run("later patch in same map reverses conflicting line", func(t *testing.T) {
-		f := newPatchFixture(t, bin, patchFile)
+		t.Parallel()
+		f := preparedPatchFixture(t, patchFile).cloneMove(t)
 		testrepo.Write(t, f.dir, map[string]string{
 			patchFile: strings.Replace(testrepo.Read(t, f.dir, patchFile), "const Choice = \"patch-line\"", "const Choice = \"base-line\"", 1),
 		})
@@ -412,20 +490,21 @@ func TestPatchConflictGit(t *testing.T) {
 		testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + "diffs/reverse.diff": second}, nil, "second patch reverses conflicting line")
 		f.branch(t, true)
 		f = f.fresh(t)
-		patchCLI(t, f.dir, bin, 2, "-C", f.dir, "origin/move")
+		patchCarry(t, 2, "-C", f.dir, "origin/move")
 		requirePatchConflictAt(t, f.dir, patchFile, "base-line", true)
 		if ancestor := testrepo.Git(t, f.dir, "show", ":1:"+patchFile); !strings.Contains(ancestor, "const Choice = \"patch-line\"") {
 			t.Fatalf("latest patch conflict lost its native pre-patch ancestor:\n%s", ancestor)
 		}
 	})
 	t.Run("target agrees with head probe", func(t *testing.T) {
-		f := newPatchFixture(t, bin, "")
+		t.Parallel()
+		f := prepared.cloneMove(t)
 		source := strings.Replace(testrepo.Read(t, f.dir, patchFile), "patch-line", "branch-line", 1)
 		source = strings.Replace(source, "main-slot: base", "main-slot: final-target", 1)
 		testrepo.Commit(t, f.dir, map[string]string{patchFile: source, "target.txt": "independent target\n"}, nil, "target agrees on conflicting line")
 		f.branch(t, true)
 		f = f.fresh(t)
-		patchCLI(t, f.dir, bin, 2, "-C", f.dir, "origin/move")
+		patchCarry(t, 2, "-C", f.dir, "origin/move")
 		requirePatchConflict(t, f.dir, false)
 		if got := testrepo.Read(t, f.dir, patchFile); !strings.Contains(got, "main-slot: final-target") {
 			t.Fatalf("independent target hunk lost:\n%s", got)
@@ -435,11 +514,12 @@ func TestPatchConflictGit(t *testing.T) {
 		}
 	})
 	t.Run("base deletion mismatch stays an error", func(t *testing.T) {
-		f := newPatchFixture(t, bin, "delete.txt")
+		t.Parallel()
+		f := newPatchFixture(t, "delete.txt")
 		f.deletionPatch(t)
 		f.branch(t, false)
 		head := testrepo.Git(t, f.dir, "rev-parse", "HEAD")
-		out := patchCLI(t, f.dir, bin, 1, "-C", f.dir, "move")
+		out := patchCarry(t, 1, "-C", f.dir, "move")
 		if !strings.Contains(out, "patch-failed") || !strings.Contains(out, "merge base") {
 			t.Fatalf("base-side patch failure became a head conflict:\n%s", out)
 		}
@@ -448,7 +528,8 @@ func TestPatchConflictGit(t *testing.T) {
 		}
 	})
 	t.Run("settled real path keeps companion", func(t *testing.T) {
-		checkPatchSettleCompanion(t, bin, false)
+		t.Parallel()
+		checkPatchSettleCompanion(t, false)
 	})
 }
 
@@ -460,10 +541,6 @@ func (f *patchFixture) deletionPatch(t *testing.T) {
 	f.patch(t, "delete.diff", "delete.txt")
 }
 
-// patch records the change of paths in the work tree as the map's next diff, as
-// tools/moves/README.md, "Patches after a kind transform", says, and commits the map with that
-// change, so the target holds the patch. git diff writes the diff to a file, whose bytes a binary
-// patch needs whole, its closing empty line among them.
 func (f *patchFixture) patch(t *testing.T, name string, paths ...string) {
 	t.Helper()
 	testrepo.Git(t, f.dir, append([]string{"add", "-A", "--"}, paths...)...)
@@ -484,88 +561,64 @@ func (f *patchFixture) patch(t *testing.T, name string, paths ...string) {
 }
 
 func TestPatchConflictJJ(t *testing.T) {
+	t.Parallel()
 	testrepo.RequireJJ(t)
-	bin := patchBinary(t)
+	prepared := preparedPatchFixture(t, "")
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
-			c.check(t, c.carryJJ(t, bin))
+			t.Parallel()
+			c.check(t, c.carryJJ(t, prepared))
 		})
 	}
 	t.Run("settled real path keeps companion", func(t *testing.T) {
-		checkPatchSettleCompanion(t, bin, true)
+		t.Parallel()
+		checkPatchSettleCompanion(t, true)
 	})
 }
 
-// patchOutcome is what a carry of patchCases must leave at the patch's conflicted path.
 type patchOutcome int
 
 const (
-	// patchRepaired: the agreeing-hunk repair gave stage 3 the target with the patch's change.
 	patchRepaired patchOutcome = iota
-	// patchKept: the merge's own stages hold every choice.
 	patchKept
-	// patchUnresolved: the final conflict stays at the real path, and a companion holds the
-	// native patch conflict.
 	patchUnresolved
-	// patchRefused: native application refuses the patch on the carried head.
 	patchRefused
 )
 
-// patchCase is one carry that TestPatchConflictGit makes in a fresh git clone and
-// TestPatchConflictJJ in a jj workspace: the patch map of newPatchFixture, the base files of seed,
-// the target commits of target after the map, the branch of patchFixture.branch with the commits
-// of branch, and the untracked entries checkout writes before the carry.
 type patchCase struct {
-	name     string
-	seed     func(t *testing.T, dir string)
-	target   func(t *testing.T, f *patchFixture)
-	conflict bool
-	branch   func(t *testing.T, f patchFixture)
-	checkout func(t *testing.T, dir string)
-	outcome  patchOutcome
-	// targetChoices are what stage 3 of a repaired path holds.
+	name          string
+	seed          func(t *testing.T, dir string)
+	target        func(t *testing.T, f *patchFixture)
+	conflict      bool
+	branch        func(t *testing.T, f patchFixture)
+	checkout      func(t *testing.T, dir string)
+	outcome       patchOutcome
 	targetChoices []string
 	companions    []patchCompanion
 	occupants     []patchOccupant
-	// facts holds the carry to the case's own facts.
-	facts func(t *testing.T, r patchRun)
-	// recover follows the README's and the Next line's recovery of the first companion.
-	recover bool
+	facts         func(t *testing.T, r patchRun)
+	recover       bool
 }
 
-// patchCompanion is an unresolved path real and its companion name: the native stages there have
-// modes (100644 each where modes is nil, "" a missing side); the companion's file holds has and
-// none of lacks, and the real path's file holds realHas.
 type patchCompanion struct {
 	real, name          string
 	modes               []string
 	has, lacks, realHas []string
 }
 
-// patchOccupant is an entry that takes the first companion name: the carry leaves it as entry,
-// and tracked or not.
 type patchOccupant struct {
 	path    string
 	entry   patchSide
 	tracked bool
 }
 
-// patchSide is one version of a path: its mode (120000 a symbolic link) and its content (a link's
-// target) with no trailing newline, and its object where it is known. A missing side has no mode.
 type patchSide struct{ mode, oid, content string }
 
-// same reports whether a and b are one version: the same mode and content and, where both know
-// their object, the same object, which also tells apart contents that differ only in trailing
-// newlines.
 func same(a, b patchSide) bool {
 	return a.mode == b.mode && a.content == b.content && (a.oid == "" || b.oid == "" || a.oid == b.oid)
 }
 
-// patchCases are the cases of tools/moves/README.md's patch-conflict text: a repaired path, a
-// kept path, each unresolved shape, each entry that takes the first companion name, and the
-// recovery.
 func patchCases() []patchCase {
-	// edit commits on the target client.go with each old, new pair replaced, and a file of its own.
 	edit := func(pairs ...string) func(*testing.T, *patchFixture) {
 		return func(t *testing.T, f *patchFixture) {
 			t.Helper()
@@ -573,12 +626,9 @@ func patchCases() []patchCase {
 		}
 	}
 	finalTarget := []string{"main-slot: base", "main-slot: final-target"}
-	// agree keeps the branch's line at the patched hunk and conflicts at the branch's slot.
 	agree := edit(append([]string{`"patch-line"`, `"branch-line"`, "branch-slot: base", "branch-slot: target"}, finalTarget...)...)
 	distinct := edit(append([]string{`"patch-line"`, `"target-line"`}, finalTarget...)...)
 	distinctReal := []string{`const Choice = "target-line"`, `const Choice = "branch-line"`, "main-slot: final-target", "clean-slot: patch", "branch-slot: branch"}
-	// companion is client.go's companion: the branch's line against the patch's, with the clean
-	// hunks of both and none of the target's own lines.
 	companion := func(name string, realHas []string, lacks ...string) patchCompanion {
 		return patchCompanion{real: patchFile, name: name, realHas: realHas,
 			has:   []string{`const Choice = "patch-line"`, `const Choice = "branch-line"`, "clean-slot: patch", "branch-slot: branch", "example.com/patch/new/lib"},
@@ -625,7 +675,6 @@ func patchCases() []patchCase {
 	return []patchCase{
 		{name: "repaired agreeing hunk, ordinary conflict elsewhere", target: agree, conflict: true, outcome: patchRepaired,
 			targetChoices: []string{`const Choice = "patch-line"`, "branch-slot: target"}},
-		// The target also rewrites a line the patch wrote cleanly.
 		{name: "repaired agreeing hunk, target re-edits a clean patch line",
 			target:   edit(append([]string{`"patch-line"`, `"branch-line"`, "branch-slot: base", "branch-slot: target", "clean-slot: patch", "clean-slot: target"}, finalTarget...)...),
 			conflict: true, outcome: patchRepaired,
@@ -635,7 +684,6 @@ func patchCases() []patchCase {
 			conflict: true, outcome: patchKept},
 		{name: "unresolved distinct target line", target: distinct, conflict: true, outcome: patchUnresolved,
 			companions: []patchCompanion{companion(firstCompanion, distinctReal)}},
-		// The target reverts the patch, and conflicts with the branch at the branch's slot.
 		{name: "unresolved target never took the patch",
 			target:   edit(`"patch-line"`, `"base-line"`, "clean-slot: patch", "clean-slot: base", "branch-slot: base", "branch-slot: target"),
 			conflict: true, outcome: patchUnresolved,
@@ -648,8 +696,6 @@ func patchCases() []patchCase {
 			target:   edit(append([]string{"\"patch-line\"\n// spacer\n", "\"target-overlap\"\n// target-overlap\n"}, finalTarget...)...),
 			conflict: true, outcome: patchUnresolved,
 			companions: []patchCompanion{companion(firstCompanion, []string{`const Choice = "target-overlap"`, "// target-overlap", `const Choice = "branch-line"`, "main-slot: final-target", "clean-slot: patch", "branch-slot: branch"}, "target-overlap")}},
-		// The target agrees with the branch at the patched line, a zone the repair takes, and has
-		// a line of its own where the patch and the branch also conflict at the clean slot.
 		{name: "unresolved repairable and unresolved zones",
 			target:   edit(append([]string{`"patch-line"`, `"branch-line"`, "clean-slot: patch", "clean-slot: target"}, finalTarget...)...),
 			conflict: true,
@@ -672,7 +718,6 @@ func patchCases() []patchCase {
 				testrepo.Commit(t, f.dir, nil, nil, "branch makes the patched file executable")
 			},
 			outcome: patchUnresolved,
-			// git apply --3way stages every side at the mode of the branch's input.
 			companions: []patchCompanion{func() patchCompanion {
 				c := companion(firstCompanion, []string{`const Choice = "patch-line"`, `const Choice = "branch-line"`, "main-slot: final-target", "clean-slot: patch", "branch-slot: branch"})
 				c.modes = []string{"100755", "100755", "100755"}
@@ -714,7 +759,6 @@ func patchCases() []patchCase {
 			branch:     commit(write(map[string]string{"blob.bin": "\x00\x01branch\x00\n"}), "branch edits the binary file"),
 			outcome:    patchUnresolved,
 			companions: []patchCompanion{{real: "blob.bin", name: firstCompanion}}},
-		// Each unresolved path takes its own companion, the next unused name.
 		{name: "unresolved two paths take two companions",
 			target: func(t *testing.T, f *patchFixture) {
 				t.Helper()
@@ -725,7 +769,6 @@ func patchCases() []patchCase {
 			branch:     commit(write(map[string]string{"delete.txt": "branch edit of deleted file\n"}), "modify deleted input"),
 			outcome:    patchUnresolved,
 			companions: []patchCompanion{companion(firstCompanion, distinctReal), deleted(".legion-carry-patch-1")}},
-		// git apply --3way refuses a new file whose path the branch also adds.
 		{name: "refused add-add",
 			target: func(t *testing.T, f *patchFixture) {
 				t.Helper()
@@ -754,8 +797,6 @@ func patchCases() []patchCase {
 	}
 }
 
-// patchRun is one carry of a patchCase: the origin fixture, the checkout the carry wrote, whether
-// it is a jj workspace, the branch head and the target it joined, and what the carry printed.
 type patchRun struct {
 	f              patchFixture
 	dir            string
@@ -771,14 +812,14 @@ func (c patchCase) exit() int {
 	return 2
 }
 
-// fixture makes the case's origin repository, with the branch checked out.
-func (c patchCase) fixture(t *testing.T, bin string) patchFixture {
+func (c patchCase) fixture(t *testing.T, prepared patchFixture) patchFixture {
 	t.Helper()
-	var seeds []func(*testing.T, string)
-	if c.seed != nil {
-		seeds = append(seeds, c.seed)
+	var f patchFixture
+	if c.seed == nil {
+		f = prepared.cloneMove(t)
+	} else {
+		f = prepared.seeded(t, c.seed)
 	}
-	f := newPatchFixture(t, bin, "", seeds...)
 	if c.target != nil {
 		c.target(t, &f)
 	}
@@ -789,24 +830,21 @@ func (c patchCase) fixture(t *testing.T, bin string) patchFixture {
 	return f
 }
 
-// carryGit carries the case's branch onto origin/move in a fresh clone.
-func (c patchCase) carryGit(t *testing.T, bin string) patchRun {
+func (c patchCase) carryGit(t *testing.T, prepared patchFixture) patchRun {
 	t.Helper()
-	origin := c.fixture(t, bin)
+	origin := c.fixture(t, prepared)
 	clone := origin.fresh(t)
 	if c.checkout != nil {
 		c.checkout(t, clone.dir)
 	}
 	r := patchRun{f: origin, dir: clone.dir, head: testrepo.Git(t, clone.dir, "rev-parse", "HEAD"), upstream: testrepo.Git(t, clone.dir, "rev-parse", "origin/move")}
-	r.out = patchCLI(t, clone.dir, bin, c.exit(), "-C", clone.dir, "origin/move")
+	r.out = patchCarry(t, c.exit(), "-C", clone.dir, "origin/move")
 	return r
 }
 
-// carryJJ carries the case's branch onto move@origin in a jj workspace on the branch, and checks
-// that the carry pushed nothing and, for a conflict, that @ is a jj conflict.
-func (c patchCase) carryJJ(t *testing.T, bin string) patchRun {
+func (c patchCase) carryJJ(t *testing.T, prepared patchFixture) patchRun {
 	t.Helper()
-	origin := c.fixture(t, bin)
+	origin := c.fixture(t, prepared)
 	remote := testrepo.Git(t, origin.dir, "show-ref")
 	dir := filepath.Join(t.TempDir(), "jj")
 	testrepo.JJ(t, filepath.Dir(dir), "git", "clone", origin.dir, dir)
@@ -814,10 +852,13 @@ func (c patchCase) carryJJ(t *testing.T, bin string) patchRun {
 	if c.checkout != nil {
 		c.checkout(t, dir)
 	}
-	r := patchRun{f: origin, dir: dir, jj: true,
-		head:     testrepo.JJ(t, dir, "log", "--no-graph", "-r", "branch@origin", "-T", "commit_id"),
-		upstream: testrepo.JJ(t, dir, "log", "--no-graph", "-r", "move@origin", "-T", "commit_id")}
-	r.out = patchCLI(t, dir, bin, c.exit(), "-C", dir, "move@origin")
+	refs := map[string]string{}
+	for line := range strings.Lines(remote) {
+		oid, ref, _ := strings.Cut(strings.TrimSpace(line), " ")
+		refs[ref] = oid
+	}
+	r := patchRun{f: origin, dir: dir, jj: true, head: refs["refs/heads/branch"], upstream: refs["refs/heads/move"]}
+	r.out = patchCarry(t, c.exit(), "-C", dir, "move@origin")
 	if after := testrepo.Git(t, origin.dir, "show-ref"); after != remote {
 		t.Fatalf("the carry pushed to the fixture remote:\nbefore %s\nafter %s", remote, after)
 	}
@@ -832,7 +873,6 @@ func (c patchCase) carryJJ(t *testing.T, bin string) patchRun {
 	return r
 }
 
-// check holds the carry r to the case's outcome, then to its occupants, its own facts and its recovery.
 func (c patchCase) check(t *testing.T, r patchRun) {
 	t.Helper()
 	switch c.outcome {
@@ -871,16 +911,14 @@ func (c patchCase) check(t *testing.T, r patchRun) {
 	}
 }
 
-// requirePatched holds a repaired or a kept client.go: the one conflicted path, your branch's line
-// at stage 2, and at stage 3 the target with the patch's change for a repaired path
-// (c.targetChoices), the target's own version for a kept one; and no companion.
 func (r patchRun) requirePatched(t *testing.T, c patchCase) {
 	t.Helper()
 	if got := r.conflicted(t); !slices.Equal(got, []string{patchFile}) {
 		t.Fatalf("conflicted paths %q, want %s alone", got, patchFile)
 	}
-	testrepo.Contains(t, "stage 2, your branch,", r.side(t, patchFile, 2).content, `const Choice = "branch-line"`, "branch-slot: branch")
-	theirs := r.side(t, patchFile, 3)
+	sides := r.sides(t, sideKey{patchFile, 2}, sideKey{patchFile, 3})
+	testrepo.Contains(t, "stage 2, your branch,", sides[sideKey{patchFile, 2}].content, `const Choice = "branch-line"`, "branch-slot: branch")
+	theirs := sides[sideKey{patchFile, 3}]
 	content := testrepo.Read(t, r.dir, patchFile)
 	testrepo.Contains(t, patchFile, content, "<<<<<<<", "branch-line", "patch-line", "clean-slot: patch", "branch-slot: branch", "example.com/patch/new/lib", "main-slot: final-target")
 	if got := testrepo.Read(t, r.dir, "target.txt"); got != "independent target\n" {
@@ -898,7 +936,6 @@ func (r patchRun) requirePatched(t *testing.T, c patchCase) {
 	} else {
 		testrepo.Contains(t, "stage 3, the target with the patch's change,", theirs.content, c.targetChoices...)
 		r.requireLine(t, patchID, patchFile)
-		// Each marker region shows the target's side first and the branch's after "=======".
 		if !r.jj && !slices.ContainsFunc(strings.Split(content, "<<<<<<<")[1:], func(region string) bool {
 			region, _, _ = strings.Cut(region, ">>>>>>>")
 			target, branch, _ := strings.Cut(region, "=======")
@@ -913,11 +950,6 @@ func (r patchRun) requirePatched(t *testing.T, c patchCase) {
 	r.requireNoCompanion(t)
 }
 
-// requireCompanions holds an unresolved carry: each real path and its companion conflicted, and no
-// other path; at each real path the final conflict, whose stage 3 is the target's own version, and
-// its clean hunks; at each companion the native patch stages, with their modes and missing sides,
-// and the clean hunks of their merge; a line of the report naming the map, the real path and the
-// companion; and, under git, a commit that refuses.
 func (r patchRun) requireCompanions(t *testing.T, companions []patchCompanion) {
 	t.Helper()
 	var want []string
@@ -928,27 +960,38 @@ func (r patchRun) requireCompanions(t *testing.T, companions []patchCompanion) {
 	if got := r.conflicted(t); !slices.Equal(got, want) {
 		t.Fatalf("conflicted paths %q, want %q", got, want)
 	}
-	for _, c := range companions {
+	natives := make([][3]patchSide, len(companions))
+	var keys []sideKey
+	for i, c := range companions {
+		natives[i] = r.f.nativeStages(t, c.real, r.f.input(t, c.real), c.modes)
+		if r.jj && natives[i][1].mode == "120000" {
+			continue
+		}
+		for n := 1; n <= 3; n++ {
+			if !r.jj || n > 1 {
+				keys = append(keys, sideKey{c.name, n})
+			}
+		}
+		keys = append(keys, sideKey{c.real, 3})
+	}
+	sides := r.sides(t, keys...)
+	for i, c := range companions {
 		r.requireLine(t, patchID, c.real, c.name)
-		native := r.f.nativeStages(t, c.real, r.f.input(t, c.real), c.modes)
+		native := natives[i]
 		target := r.f.targetSide(t, c.real)
 		if r.jj && native[1].mode == "120000" {
-			// jj resolves no conflict of symbolic links: its materialized conflict names each
-			// side's object.
 			testrepo.Contains(t, c.name, testrepo.Read(t, r.dir, c.name), native[0].oid, native[1].oid, native[2].oid)
 			testrepo.Contains(t, c.real, testrepo.Read(t, r.dir, c.real), target.oid)
 		} else {
 			for n := 1; n <= 3; n++ {
 				if r.jj && n == 1 {
-					continue // jj resolve has no tool that takes the base
+					continue
 				}
-				if got := r.side(t, c.name, n); !same(got, native[n-1]) {
+				if got := sides[sideKey{c.name, n}]; !same(got, native[n-1]) {
 					t.Fatalf("side %d of the companion %s is %s %q, want the native patch stage, %s %q", n, c.name, got.mode, got.content, native[n-1].mode, native[n-1].content)
 				}
 			}
-			// jj merges the executable bit of a conflict's sides apart from their content, so
-			// its :theirs gives the target's content at that merged bit.
-			if got := r.side(t, c.real, 3); got.content != target.content || (got.mode == "") != (target.mode == "") || (!r.jj && got.mode != target.mode) {
+			if got := sides[sideKey{c.real, 3}]; got.content != target.content || (got.mode == "") != (target.mode == "") || (!r.jj && got.mode != target.mode) {
 				t.Fatalf("stage 3 of %s is %s %q, want the target's own version, %s %q", c.real, got.mode, got.content, target.mode, target.content)
 			}
 		}
@@ -980,13 +1023,10 @@ func (r patchRun) requireCompanions(t *testing.T, companions []patchCompanion) {
 	}
 }
 
-// isTextSide reports whether s is an existing regular file with no NUL byte.
 func isTextSide(s patchSide) bool {
 	return (s.mode == "100644" || s.mode == "100755") && !strings.ContainsRune(s.content, 0)
 }
 
-// requireTextConflictMarkers fails unless content holds native diff3/merge conflict markers with
-// patchSide on the first (target/patch) side and branchSide on the second (branch) side.
 func requireTextConflictMarkers(t *testing.T, path, content, patchSide, branchSide string) {
 	t.Helper()
 	blocks := strings.Split(content, "<<<<<<<")
@@ -1019,13 +1059,7 @@ func requireTextConflictMarkers(t *testing.T, path, content, patchSide, branchSi
 	t.Fatalf("%s holds no native patch-versus-branch conflict markers:\n%s", path, content)
 }
 
-// checkPatchSettleCompanion drives the CLI on a file_split map with settle ["appended"] that also
-// patches an entry: the head patch conflicts natively, the final merge conflicts at that entry,
-// the agreeing-hunk repair leaves it unresolved, and settle then resolves the real path. The
-// carry must still exit 2, keep the companion with all native patch stages, keep the real path
-// settled, and classify the real path as settled rather than conflicted in both the report and
-// the Next line.
-func checkPatchSettleCompanion(t *testing.T, bin string, jj bool) {
+func checkPatchSettleCompanion(t *testing.T, jj bool) {
 	t.Helper()
 	const (
 		guideID     = "20261201150000-guide"
@@ -1044,7 +1078,7 @@ func checkPatchSettleCompanion(t *testing.T, bin string, jj bool) {
 		registry + "manifest.json": mapJSON(t, m),
 		registry + "split.go":      splittest.Splitter,
 	}, nil, "kind-only split map")
-	patchCLI(t, dir, bin, 0, "apply", "-C", dir, guideID)
+	patchCarry(t, 0, "apply", "-C", dir, guideID)
 	preimageOID := testrepo.Git(t, dir, "rev-parse", ":"+alpha)
 	alphaPreimage := testrepo.Read(t, dir, alpha)
 	alphaPostimage := replaced(t, alphaPreimage, "# Alpha's reason.\n", "# Alpha's reason.\n#Patch\n")
@@ -1056,7 +1090,7 @@ func checkPatchSettleCompanion(t *testing.T, bin string, jj bool) {
 		registry + "manifest.json": mapJSON(t, m),
 		registry + m.Patches[0]:    diff,
 	}, nil, "split map with patch")
-	patchCLI(t, dir, bin, 0, "apply", "-C", dir, guideID)
+	patchCarry(t, 0, "apply", "-C", dir, guideID)
 	testrepo.Commit(t, dir, nil, nil, "kind then patch")
 	targetAlpha := replaced(t, alphaPostimage, "#Patch\n", "#Branch\n#TargetOther\n")
 	testrepo.Commit(t, dir, map[string]string{alpha: targetAlpha}, nil, "target replaces patch comment")
@@ -1082,7 +1116,7 @@ func checkPatchSettleCompanion(t *testing.T, bin string, jj bool) {
 		targetRef = "origin/move"
 	}
 
-	out := patchCLI(t, workDir, bin, 2, "-C", workDir, targetRef)
+	out := patchCarry(t, 2, "-C", workDir, targetRef)
 	r := patchRun{dir: workDir, jj: jj, out: out}
 
 	if got := r.conflicted(t); !slices.Equal(got, []string{companion}) {
@@ -1100,10 +1134,11 @@ func checkPatchSettleCompanion(t *testing.T, bin string, jj bool) {
 		if got := testrepo.JJ(t, workDir, "log", "-r", "@", "--no-graph", "-T", "conflict"); got != "true" {
 			t.Fatalf("@ is not a real jj conflict: %q", got)
 		}
-		if got := r.side(t, companion, 2); !same(got, wantBranch) {
+		jjSides := r.sides(t, sideKey{companion, 2}, sideKey{companion, 3})
+		if got := jjSides[sideKey{companion, 2}]; !same(got, wantBranch) {
 			t.Fatalf("jj :ours of %s is %+v, want %+v", companion, got, wantBranch)
 		}
-		if got := r.side(t, companion, 3); !same(got, wantPatch) {
+		if got := jjSides[sideKey{companion, 3}]; !same(got, wantPatch) {
 			t.Fatalf("jj :theirs of %s is %+v, want %+v", companion, got, wantPatch)
 		}
 		testrepo.JJ(t, workDir, "bookmark", "create", "carried", "-r", "@")
@@ -1155,10 +1190,6 @@ func checkPatchSettleCompanion(t *testing.T, bin string, jj bool) {
 	}
 }
 
-// recoverGit follows the git recovery tools/moves/README.md and the Next line give: the real file
-// reconciled from both conflicts and added by name, then the Next line's command that removes the
-// companion, and its commit. The merge then holds the chosen choices and clean hunks, every other
-// file as the carry left it, and no companion.
 func (r patchRun) recoverGit(t *testing.T, c patchCompanion) {
 	t.Helper()
 	resolved := r.resolved(t, c.real)
@@ -1183,10 +1214,6 @@ func (r patchRun) recoverGit(t *testing.T, c patchCompanion) {
 	r.requireRecovered(t, before, c.real, testrepo.Paths(t, r.dir, "HEAD"))
 }
 
-// recoverJJ follows the jj recovery: jj refuses to push the conflicted merge; the real file
-// reconciled in @, the Next line's removal of the companion, the merge described, then jj new.
-// The merge then holds the chosen choices and clean hunks, every other file as the carry left it,
-// no companion and no conflict, and pushes.
 func (r patchRun) recoverJJ(t *testing.T, c patchCompanion) {
 	t.Helper()
 	resolved := r.resolved(t, c.real)
@@ -1216,15 +1243,11 @@ func (r patchRun) recoverJJ(t *testing.T, c patchCompanion) {
 	}
 }
 
-// resolved is real reconciled from both conflicts: the target's version with the patch's line, from
-// the companion, and the branch's own slot, from the real path's conflict.
 func (r patchRun) resolved(t *testing.T, real string) string {
 	t.Helper()
 	return replaced(t, testrepo.Show(t, r.f.dir, "move", real)+"\n", `"target-line"`, `"patch-line"`, "branch-slot: base", "branch-slot: branch")
 }
 
-// requireRecovered holds the recovered merge's paths to the files before recovery and real, and
-// each of those files to its version before recovery, with no companion in the work tree.
 func (r patchRun) requireRecovered(t *testing.T, before map[string]patchSide, real string, paths []string) {
 	t.Helper()
 	want := []string{real}
@@ -1244,8 +1267,6 @@ func (r patchRun) requireRecovered(t *testing.T, before map[string]patchSide, re
 	}
 }
 
-// runNext runs in the checkout, with sh, each command that the carry's Next line quotes in
-// backticks and keep selects, and returns how many it ran.
 func (r patchRun) runNext(t *testing.T, keep func(command string) bool) int {
 	t.Helper()
 	at := strings.LastIndex(r.out, "Next: ")
@@ -1257,8 +1278,7 @@ func (r patchRun) runNext(t *testing.T, keep func(command string) bool) int {
 		if !keep(quoted[1]) {
 			continue
 		}
-		cmd := exec.Command("sh", "-c", quoted[1])
-		cmd.Dir = r.dir
+		cmd := patchCommand(t, r.dir, "sh", "-c", quoted[1])
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("the Next line's %s: %v\n%s", quoted[1], err, out)
 		}
@@ -1267,7 +1287,6 @@ func (r patchRun) runNext(t *testing.T, keep func(command string) bool) int {
 	return ran
 }
 
-// conflicted lists the paths the carry left conflicted, sorted.
 func (r patchRun) conflicted(t *testing.T) []string {
 	t.Helper()
 	var listed string
@@ -1281,7 +1300,6 @@ func (r patchRun) conflicted(t *testing.T) []string {
 	return paths
 }
 
-// tracked lists every path the checkout tracks: git's index, or jj's @.
 func (r patchRun) tracked(t *testing.T) []string {
 	t.Helper()
 	if r.jj {
@@ -1290,7 +1308,6 @@ func (r patchRun) tracked(t *testing.T) []string {
 	return strings.Fields(testrepo.Git(t, r.dir, "ls-files"))
 }
 
-// settled is each tracked path the carry did not leave conflicted, as the work tree holds it.
 func (r patchRun) settled(t *testing.T) map[string]patchSide {
 	t.Helper()
 	conflicted := r.conflicted(t)
@@ -1303,33 +1320,55 @@ func (r patchRun) settled(t *testing.T) map[string]patchSide {
 	return entries
 }
 
-// side reads side n of the conflict at path: 2 your branch's, 3 the target slot's. Under git it is
-// index stage n; under jj the version `jj resolve --tool :ours` or `:theirs` takes, read in a
-// child of @ that is then abandoned.
-func (r patchRun) side(t *testing.T, path string, n int) patchSide {
-	t.Helper()
-	if !r.jj {
-		for line := range strings.Lines(testrepo.Git(t, r.dir, "ls-files", "-u", "--", path)) {
-			meta, _, _ := strings.Cut(line, "\t")
-			if fields := strings.Fields(meta); len(fields) == 3 && fields[2] == strconv.Itoa(n) {
-				return patchSide{mode: fields[0], oid: fields[1], content: testrepo.Git(t, r.dir, "cat-file", "blob", fields[1])}
-			}
-		}
-		return patchSide{}
-	}
-	tool := ":ours"
-	if n == 3 {
-		tool = ":theirs"
-	}
-	testrepo.JJ(t, r.dir, "new", "@")
-	testrepo.JJ(t, r.dir, "resolve", "--tool", tool, `root-file:"`+path+`"`)
-	side := worktreeEntry(t, r.dir, path)
-	testrepo.JJ(t, r.dir, "abandon", "@")
-	testrepo.JJ(t, r.dir, "edit", "@-")
-	return side
+type sideKey struct {
+	path string
+	n    int
 }
 
-// requireLine fails unless one line of the carry's report names each of parts.
+func (r patchRun) sides(t *testing.T, keys ...sideKey) map[sideKey]patchSide {
+	t.Helper()
+	got := map[sideKey]patchSide{}
+	if !r.jj {
+		for _, k := range keys {
+			got[k] = r.side(t, k.path, k.n)
+		}
+		return got
+	}
+	for _, side := range []struct {
+		n    int
+		tool string
+	}{{2, ":ours"}, {3, ":theirs"}} {
+		var filesets []string
+		for _, k := range keys {
+			if k.n == side.n {
+				filesets = append(filesets, `root-file:"`+k.path+`"`)
+			}
+		}
+		if len(filesets) == 0 {
+			continue
+		}
+		testrepo.JJ(t, r.dir, append([]string{"resolve", "--tool", side.tool}, filesets...)...)
+		for _, k := range keys {
+			if k.n == side.n {
+				got[k] = worktreeEntry(t, r.dir, k.path)
+			}
+		}
+		testrepo.JJ(t, r.dir, "undo")
+	}
+	return got
+}
+
+func (r patchRun) side(t *testing.T, path string, n int) patchSide {
+	t.Helper()
+	for line := range strings.Lines(testrepo.Git(t, r.dir, "ls-files", "-u", "--", path)) {
+		meta, _, _ := strings.Cut(line, "\t")
+		if fields := strings.Fields(meta); len(fields) == 3 && fields[2] == strconv.Itoa(n) {
+			return patchSide{mode: fields[0], oid: fields[1], content: testrepo.Git(t, r.dir, "cat-file", "blob", fields[1])}
+		}
+	}
+	return patchSide{}
+}
+
 func (r patchRun) requireLine(t *testing.T, parts ...string) {
 	t.Helper()
 	for line := range strings.Lines(r.out) {
@@ -1340,7 +1379,6 @@ func (r patchRun) requireLine(t *testing.T, parts ...string) {
 	t.Fatalf("no line of the report names each of %q:\n%s", parts, r.out)
 }
 
-// requireNoCompanion fails where the report, the work tree or the tracked paths name a companion.
 func (r patchRun) requireNoCompanion(t *testing.T) {
 	t.Helper()
 	if strings.Contains(r.out, ".legion-carry-patch-") {
@@ -1356,10 +1394,6 @@ func (r patchRun) requireNoCompanion(t *testing.T) {
 	}
 }
 
-// nativeStages are the stages git apply --3way leaves at path for the latest of the map's diffs
-// that changes it: 1 the patch preimage, 2 your branch's input (input, an object of the origin)
-// and 3 the patch postimage, at modes (100644 each where modes is nil); a side whose mode is "" is
-// missing.
 func (f patchFixture) nativeStages(t *testing.T, path, input string, modes []string) [3]patchSide {
 	t.Helper()
 	if modes == nil {
@@ -1387,8 +1421,6 @@ func (f patchFixture) nativeStages(t *testing.T, path, input string, modes []str
 	return stages
 }
 
-// input is the object of path that the branch's head holds with the moves applied: client.go with
-// the rename's import path, any other path as the branch holds it.
 func (f patchFixture) input(t *testing.T, path string) string {
 	t.Helper()
 	if path != patchFile {
@@ -1402,7 +1434,6 @@ func (f patchFixture) input(t *testing.T, path string) string {
 	return testrepo.Git(t, f.dir, "hash-object", "-w", "--no-filters", "--", file)
 }
 
-// targetSide is path as the target holds it, or no side where it holds none.
 func (f patchFixture) targetSide(t *testing.T, path string) patchSide {
 	t.Helper()
 	meta, _, found := strings.Cut(testrepo.Git(t, f.dir, "ls-tree", "move", "--", path), "\t")
@@ -1413,8 +1444,6 @@ func (f patchFixture) targetSide(t *testing.T, path string) patchSide {
 	return patchSide{mode: fields[0], oid: fields[2], content: testrepo.Git(t, f.dir, "cat-file", "blob", fields[2])}
 }
 
-// worktreeEntry is path's entry in the work tree of dir: a symbolic link's target or a file's
-// content, and its mode; no side where nothing is there.
 func worktreeEntry(t *testing.T, dir, path string) patchSide {
 	t.Helper()
 	full := filepath.Join(dir, filepath.FromSlash(path))
@@ -1439,8 +1468,6 @@ func worktreeEntry(t *testing.T, dir, path string) patchSide {
 	return patchSide{mode: mode, content: strings.TrimRight(testrepo.Read(t, dir, path), "\n")}
 }
 
-// replaced is s with each old of pairs (old, new, old, new...) replaced once by its new, failing
-// the test where s holds no old.
 func replaced(t *testing.T, s string, pairs ...string) string {
 	t.Helper()
 	for i := 0; i+1 < len(pairs); i += 2 {
@@ -1453,25 +1480,25 @@ func replaced(t *testing.T, s string, pairs ...string) string {
 }
 
 func TestPatchOlderBranchBase(t *testing.T) {
-	bin := patchBinary(t)
-	f := newPatchFixture(t, bin, patchFile)
+	t.Parallel()
+	f := preparedPatchFixture(t, patchFile).cloneMove(t)
 	f.branch(t, true)
 	f = f.fresh(t)
-	patchCLI(t, f.dir, bin, 2, "-C", f.dir, "origin/move")
+	patchCarry(t, 2, "-C", f.dir, "origin/move")
 	requirePatchConflict(t, f.dir, true)
 }
 
 func TestPatchConflictLaterMap(t *testing.T) {
-	bin := patchBinary(t)
+	t.Parallel()
+	bin := testrepo.LegionCarry(t, ".")
 	for _, name := range []string{"a later rename", "b later removal", "c base-only change", "d head-only change", "e unrelated later map", "f one merge brings both"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			intervening := patchFile
 			if name[0] == 'b' {
-				// Git applies deletion diffs directly: keep their preimage identical on
-				// T(B), while the intervening main commit changes another file.
 				intervening = "intervening.txt"
 			}
-			f := newPatchFixture(t, bin, intervening)
+			f := preparedPatchFixture(t, intervening).cloneMove(t)
 			later := manifest.Manifest{ID: laterPatchID, Kind: manifest.FileRename,
 				Sources: []string{"unrelated/old.txt"}, Destinations: []string{"unrelated/new.txt"}, Writes: []string{"unrelated", patchFile, "renamed.go"}}
 			registry := manifest.RegistryDir + "/" + laterPatchID + "/"
@@ -1493,11 +1520,9 @@ func TestPatchConflictLaterMap(t *testing.T) {
 			}
 			files[registry+"manifest.json"] = mapJSON(t, later)
 			testrepo.Commit(t, f.dir, files, nil, "later map")
-			patchCLI(t, f.dir, bin, 0, "apply", "-C", f.dir, laterPatchID)
+			patchCarry(t, 0, "apply", "-C", f.dir, laterPatchID)
 			target := testrepo.Commit(t, f.dir, nil, nil, "later transform")
 			if name[0] == 'f' {
-				// Main's first-parent history sees both maps in this one merge; their
-				// individual commits remain ordered along its second parent.
 				testrepo.Git(t, f.dir, "checkout", "-q", "main")
 				testrepo.Commit(t, f.dir, map[string]string{"main.txt": "main\n"}, nil, "main work")
 				testrepo.Git(t, f.dir, "merge", "-q", "--no-ff", "-m", "both maps", "move")
@@ -1509,14 +1534,14 @@ func TestPatchConflictLaterMap(t *testing.T) {
 			}
 			head, status := testrepo.Git(t, f.dir, "rev-parse", "HEAD"), testrepo.Git(t, f.dir, "status", "--porcelain=v1")
 			if name[0] == 'e' {
-				patchCLI(t, f.dir, bin, 2, "-C", f.dir, target)
+				patchCarry(t, 2, "-C", f.dir, target)
 				requirePatchConflict(t, f.dir, true)
 				if got := testrepo.Read(t, f.dir, "unrelated/new.txt"); got != "unrelated\n" {
 					t.Fatal(got)
 				}
 				return
 			}
-			out := patchCLI(t, f.dir, bin, 1, "-C", f.dir, "--base", f.base, target)
+			out := patchCarry(t, 1, "-C", f.dir, "--base", f.base, target)
 			refusal := ""
 			for line := range strings.Lines(out) {
 				if strings.HasPrefix(line, "legion-carry: REFUSED [") {
@@ -1540,13 +1565,11 @@ func TestPatchConflictLaterMap(t *testing.T) {
 				if !strings.Contains(next, "by hand") || strings.Contains(next, "&&") {
 					t.Fatalf("false recovery parent:\n%s", next)
 				}
-				// Execute the printed hand-merge command, then resolve the native merge.
 				start, end := strings.Index(next, "(`"), strings.Index(next, "`)")
 				if start < 0 || end <= start {
 					t.Fatalf("missing hand-merge command: %s", next)
 				}
-				cmd := exec.Command("sh", "-c", next[start+2:end])
-				cmd.Dir = f.dir
+				cmd := patchCommand(t, f.dir, "sh", "-c", next[start+2:end])
 				mergeOut, mergeErr := cmd.CombinedOutput()
 				if mergeErr == nil || testrepo.Git(t, f.dir, "ls-files", "-u") == "" {
 					t.Fatalf("hand merge should stage conflicts: %v\n%s", mergeErr, mergeOut)
@@ -1569,10 +1592,9 @@ func TestPatchConflictLaterMap(t *testing.T) {
 			if len(parts) != 2 || !strings.Contains(parts[0], f.first[:12]) || !strings.Contains(parts[0], "--base '"+f.base+"'") || !strings.Contains(parts[1], target) {
 				t.Fatalf("incorrect two-step recovery:\n%s", next)
 			}
-			// Run the literal printed commands with this test's built binary on PATH.
-			t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
-			first := exec.Command("sh", "-c", parts[0])
-			first.Dir = f.dir
+			commandPath := "PATH=" + filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH")
+			first := patchCommand(t, f.dir, "sh", "-c", parts[0])
+			first.Env = append(first.Env, commandPath)
 			firstOut, firstErr := first.CombinedOutput()
 			var exit *exec.ExitError
 			if !errors.As(firstErr, &exit) || exit.ExitCode() != 2 {
@@ -1582,14 +1604,12 @@ func TestPatchConflictLaterMap(t *testing.T) {
 			if name[0] == 'b' && testrepo.Read(t, f.dir, "intervening.txt") != "intervening main edit\n" {
 				t.Fatal("first recovery lost the intervening main edit")
 			}
-			// Resolving to the target version explicitly accepts deletion in the removal
-			// case on the second carry, and avoids inventing a second resolution policy.
 			resolved := testrepo.Show(t, f.dir, f.first, patchFile) + "\n"
 			testrepo.Write(t, f.dir, map[string]string{patchFile: resolved})
 			testrepo.Git(t, f.dir, "add", "--", patchFile)
 			testrepo.Git(t, f.dir, "commit", "-q", "--no-edit")
-			second := exec.Command("sh", "-c", parts[1])
-			second.Dir = f.dir
+			second := patchCommand(t, f.dir, "sh", "-c", parts[1])
+			second.Env = append(second.Env, commandPath)
 			if secondOut, secondErr := second.CombinedOutput(); secondErr != nil {
 				t.Fatalf("second recovery must exit 0: %v\n%s", secondErr, secondOut)
 			}

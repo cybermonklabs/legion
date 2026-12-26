@@ -28,8 +28,6 @@ const (
 	goingStoppedByPerson  = "STOPPED: its person stopped it"
 )
 
-// GoingRunEventSignal wakes local readers after each committed run notification. A
-// reconnected listener wakes every reader to cover the gap in notifications.
 type GoingRunEventSignal struct {
 	mu   sync.Mutex
 	runs map[string]*goingRunWaiters
@@ -53,6 +51,11 @@ func (g *GoingRunEventSignal) Notify(run string) {
 	}
 }
 
+func (g *GoingRunEventSignal) NotifyRunChanged(run string) {
+	g.Notify(run)
+	g.Notify("")
+}
+
 func (g *GoingRunEventSignal) Wake() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -62,7 +65,6 @@ func (g *GoingRunEventSignal) Wake() {
 	clear(g.runs)
 }
 
-// Register the waiter before reading the store so a notification cannot slip between the read and wait.
 func (g *GoingRunEventSignal) wait(run string) (<-chan struct{}, func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -250,6 +252,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		s.goingRunEvents.NotifyRunChanged(started.ID)
 		WriteJSON(w, http.StatusCreated, started)
 	}
 }
@@ -258,35 +261,37 @@ func writeGoingRunNotFound(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, apicode.GoingRunNotFound, "run not found")
 }
 
-func (s *server) callGoingRun(w http.ResponseWriter, r *http.Request) (id, login string, ok bool) {
-	caller, ok := s.actingPerson(w, r)
+func (s *server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, model.Actor, bool) {
+	caller, ok := s.actingPersonWithCredential(w, r)
 	if !ok {
-		return "", "", false
+		return "", model.Actor{}, false
 	}
+	id, ok := parseGoingRunID(w, r)
+	if !ok {
+		return "", model.Actor{}, false
+	}
+	return id, caller, true
+}
+
+func parseGoingRunID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	parsed, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		writeGoingRunNotFound(w, r)
-		return "", "", false
+		return "", false
 	}
-	return parsed.String(), model.CanonicalLogin(caller.ID), true
+	return parsed.String(), true
 }
 
 func (s *server) getGoingRun(w http.ResponseWriter, r *http.Request) {
-	id, login, ok := s.callGoingRun(w, r)
+	id, caller, ok := s.callGoingRun(w, r)
 	if ok {
-		s.writeGoingRun(w, r, id, login)
+		s.writeGoingRun(w, r, id, caller)
 	}
 }
 
-func (s *server) writeGoingRun(w http.ResponseWriter, r *http.Request, id, login string) {
-	run, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
-	case err != nil:
-		s.writeHandlerError(w, r, err)
-	default:
-		WriteJSON(w, http.StatusOK, run)
+func (s *server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) {
+	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
+		WriteJSON(w, http.StatusOK, answer)
 	}
 }
 
@@ -295,12 +300,12 @@ type stopGoingRunStateInput struct {
 }
 
 func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
-	id, login, ok := s.callGoingRun(w, r)
+	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.deps.Store.Pool, id, login, goingStoppedByPerson); err != nil {
+	if err := goingrun.Stop(ctx, s.deps.Store.Pool, id, model.CanonicalLogin(caller.ID), goingStoppedByPerson); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {
@@ -308,14 +313,16 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.writeGoingRun(w, r, id, login)
+	s.goingRunEvents.NotifyRunChanged(id)
+	s.writeGoingRun(w, r, id, caller)
 }
 
 func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
-	id, login, ok := s.callGoingRun(w, r)
+	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return
 	}
+	login := model.CanonicalLogin(caller.ID)
 	if _, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)

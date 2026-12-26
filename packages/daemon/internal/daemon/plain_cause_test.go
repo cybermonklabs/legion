@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// toldNotice is one notice row a failure wrote: its outbox kind, the notice's own kind, the
-// failure it carries and its reason. inReason, on a wanted row, says the row carries no failure
-// record and names the death in its reason instead.
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
@@ -30,15 +27,6 @@ type toldNotice struct {
 	inReason     bool
 }
 
-// When memory-related deaths fail a claim, the notice names the exceeded limit before the
-// runtime's own detail. The phase worker's architect receives worker-died and no held notice
-// (worker_lost does not hold the issue). If the tree's architect fails, the controller receives
-// worker-died. These notices carry the last death in failure.death. The row sent to the tree
-// architect's own role has no failure record and puts the same words in its reason (workflow's
-// deathReason). The deaths are real
-// ones: a `roles` container the kubelet ended OOMKilled under a 19Gi limit ends the role's open turn
-// twice, against a launch failure limit of two, and the daemon's own hook carries the failure to
-// the workflow, which writes the notices.
 func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) {
 	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (OOMKilled, exit code 137)"
@@ -71,7 +59,7 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: tc.role, State: supervise.StateQueued}, "")
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: tc.role, State: supervise.StateQueued})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,9 +119,6 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 	}
 }
 
-// plainCauseNotices are the notice rows of a claim's failure the outbox holds, the holds and the
-// worker-dieds, in the order they were written, each decoded as the daemon's executor decodes it.
-// A root architect's ready writes a catch-up beside them, which is no notice of the failure.
 func plainCauseNotices(t *testing.T, pool *store.Pool) []toldNotice {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), "select id, kind, issue, payload from outbox where kind in ($1, $2) order by id",

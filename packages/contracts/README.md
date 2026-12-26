@@ -9,11 +9,12 @@ each stays readable as the fragment file that holds it, under `.changes/unreleas
 Run each from this directory.
 
 - `bun test`; one file: `bun test src/dispatch-tools.test.ts`.
+  Run `bun run gen:api` first if the OpenAPI documents are missing or their source entries changed.
 
 - `bun run typecheck` and `bun run lint`.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
-  `bun run check:go` names a stale one and writes nothing.
+  `bun run check:go` names a stale one without changing any generated files in the checkout.
 
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` again;
   a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
@@ -36,8 +37,9 @@ Change the source and regenerate; never edit these by hand.
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
-  `listenerwire/native/subjects_generated.go`, `records_generated.go` and `frames_generated.go`
-  (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
+  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
+  `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
+  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
@@ -57,6 +59,8 @@ Change the source and regenerate; never edit these by hand.
   on every machine, so `//packages/contracts:api_generated` runs `scripts/gen-api.ts` once, in a
   cached action, and each Bun target that reads an assembled document takes its output as the
   overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
+  `//packages/contracts:typecheck` uses that overlay and runs `bun x --no-install tsgo --noEmit`.
+  The local `bun run typecheck` script still regenerates the API first.
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
 
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add a route never edit one generated file.
@@ -67,6 +71,36 @@ Change the source and regenerate; never edit these by hand.
 
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
+
+## Legion worker events
+
+The daemon publishes worker events on `notifications.legion.<token>.worker`.
+The payload names the project, daemon run, event time and an array of events.
+Launches name the issue, role, session, requested model selector and daemon release.
+The role is any role of the step grammar (`legionStepRole`): one of Legion's own, one the deployment defines, or one the issue's plan defines.
+The model selector is the one the daemon asked for, not the model that answered: a role the deployment or the plan defines runs the model its definition names, and one whose definition names none, as each of Legion's own, runs its settings' `default` model role, which an Oh My Pi launch names as `@default` and a Claude-backend launch as the empty selector.
+A pod launch also names its worker image; a tmux launch, and a pod launch whose image the daemon could not read, has none.
+Resumed launches name the session resumed.
+Each prompt records the decision to send and the reason the daemon sends it, which every prompt names.
+One delivery can be sent more than once, after a restart or a lost transport, so a prompt's events name both its delivery and its send, the stream request id of that send, and a reader pairs them by the send, never by the delivery alone or by their order.
+A prompt result records `sent`, `refused`, `timeout` (no answer before the wait ended), `closed` (the connection closed after the frame was written), or another send error.
+A send that an answer of its task made moot while the daemon recorded its prompt writes no frame, and its `prompt_result` is a send error other than `timeout` or `closed`, so the send reads not delivered.
+`sent` means the worker side accepted the send; its own frame need not have reached the worker. The shim can answer a held send with an earlier send's acknowledgement, or answer a retry from its record.
+A `prompt_confirmed` names the exact send whose request id the worker's result says ran a turn. For a send this daemon remembers, it records confirmation when the frame was written but unanswered (`timeout` or `closed`), unless already confirmed or refused; for a send it no longer remembers, it records confirmation regardless of its earlier result.
+For a send this daemon remembers, `prompt_refused` is recorded under the send for a worker's refusal on a connection after it accepted that connection's latest send, for a refusal of a send whose wait ran out (`timeout`) that comes on the connection that sent it after that wait ended, and for a refusal the shim replays from its backlog on a later connection of a send it accepted or left written and unanswered (`timeout` or `closed`). Any other refusal that comes on the connection that sent the send after its request stopped waiting is logged by the daemon and not recorded.
+A replay of an answer to a known send answered otherwise records no `prompt_refused`; a refusal of a send this daemon does not remember is recorded as that send's `prompt_result` `refused`.
+A send's reading is order-free. Any refusal or result error other than `timeout` or `closed` means not delivered. Otherwise a `sent` result or `prompt_confirmed` means delivered. Otherwise, with no result or only `timeout` and `closed`, it is unknown.
+Measures count delivered deliveries, not sends: the shim can acknowledge multiple sends for a single delivery.
+A delivery was delivered when one of its sends was.
+Releases name the pod by its uid; an empty uid means the runtime could not read it. Ends name the session.
+`notice` records a message accepted by the listener for an issue's role, once for each message: its kind, a reason that names the kind and quotes none of its text, the recipient role, and the session only when the listener named one.
+`send_back` records the work sent back to an earlier phase: the prompt that starts the worker of that phase again, or the owner-step that returns an issue to its owner's acceptance. It names the sending role, the source and destination phases, and the transition that sent it.
+Both record `text_sha256`, the lowercase hexadecimal SHA-256 of what the recipient is given, without the text itself.
+For a `notice` that is the message's text, or, for a notice whose payload is structured (an architect's or a controller's notice), that payload's JSON document as sent, which carries its instructions; for a forwarded question it is the question's text with the tool calls already run for it.
+For a `send_back` it is the prompt the worker receives, or the task the owner-step sends.
+`tick` is the daemon's beat, every five minutes, and names no issue: `state_seq` is the highest state-lane sequence its outbox has published for the project, so a reader tells a stopped daemon, or a state lane that no longer publishes, from a quiet project.
+Each message's `dedupe_key` is `legion-outbox:<row id>:<created_at>`, where `created_at` is the row's creation time in microseconds since the Unix epoch. The listener stores the message under a `Nats-Msg-Id` made from that key, the subject and a hash of the message's content.
+The daemon composes a worker row's message from the row alone, so every try publishes the same bytes: a republish of one row after a crash or a lost answer is stored once within the stream's duplicate window, and a different message under the same key is stored as its own. A tick that waits with no try made yet is the one row whose bytes change: the tick that comes due gives it the newer sequence and time instead of queueing a second. From its first try on, a tick's bytes stay as they are, so a tick retried after an outage names the time and the sequence of its last composition, and the tick that comes due next names the sequence current then.
 
 ## Native envelope and refusal readers
 
@@ -106,7 +140,7 @@ Sender routing names `session_id` and the concrete notification `subject` on whi
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
 A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
-Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, the catch-up forms and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
 The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.
@@ -172,27 +206,21 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 
 ### GitHub's body on the envelope
 
-With `ENVOY_GITHUB_BODIES=on`, the listener carries GitHub's own body on each envelope of a
-non-CI kind (`pull_request`, `pull_request_review`, `pull_request_review_comment`,
-`issue_comment`, `issues`, `sub_issues`, `push`, `merge_group` and the four authority kinds),
-every mention copy among them, beside the capped `payload`:
+With `ENVOY_GITHUB_BODIES=on`, the listener adds these fields to `pull_request`,
+`pull_request_review` and `push` envelopes, including any mention copies:
 
-- `github_event`: the delivery's `X-GitHub-Event`;
-- `github_body`: GitHub's body as GitHub sent it, a JSON text, read whole, or, in its place,
-- `github_body_omitted`: the marker of a body the hub cannot take in one message (its envelope
-  within 8 KiB of the hub's max payload, or refused as too large), or of a body that holds an
-  object of another repository (a cross-repository sub-issue, an issue transferred out): why, the
-  body's `body_bytes`, the `event`, `action`, `delivery` and `repository`, and the delivery's
-  object, to read once from GitHub: `object_id` and `number` (a pull request, review, comment or
-  issue), `head_sha` (the head the object was made at), `object_name` (a push's ref, a merge
-  group's head ref), and
-  for a push its `before`, `pusher`, `sender` and `head_subject`. A marker keeps the capped
-  `payload`.
+- `github_event`: the delivery's `X-GitHub-Event`.
+- `github_body`: a JSON object encoded as a string. It keeps only the fields the event's decoder
+  reads, including the action and the fields used to check the repository and pull request
+  against the subject. Push commit entries stay intact because the decoder reads their raw JSON.
+- `github_body_omitted`: replaces `github_body` if the projected envelope is within 8 KiB of the
+  hub's limit or the hub refuses it as too large. The marker records the reason and `body_bytes`
+  (the incoming webhook size). It identifies the delivery and its object using the repository,
+  pull request number, review ID or push ref, as applicable.
 
-The CI kinds, a finished Actions job and a workflow run carry neither: their body is the CI
-copy's. Go readers take the body through `githubbody.Of` (packages/envoy/githubbody), which
-refuses a body of another repository or number than its subject's; an envelope with neither
-field comes from a listener with the bodies off, and its reader reads `payload`.
+The capped `payload` is unchanged. Other events and listeners with the setting off do not add
+these fields. Go readers use `githubbody.Of` to check the body against the envelope's subject.
+The separate CI copies do not use these fields.
 
 ### Subscription granularity
 
@@ -280,6 +308,15 @@ In that case, a consumer reads `check_runs` as each App's newest run.
 `fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
 
+The payload's `repository_id` and `repository_node_id` name the repository by GitHub's ids, beside `repo`, its owner/name: the numeric id in decimal digits, as the lane writes ids, and the GraphQL node id.
+A renamed repository keeps both ids under its new name, and a repository made later under the old name has ids of its own, so a consumer tells apart two repositories that held one name by the ids, where `repo` is the same.
+The listener's record of the head keeps the ids of the newest webhook delivery that changed it: a check run, a check suite, a workflow run, a commit status, a verdict run the listener left out, or a delivery that only gave the record its webhook mark.
+A write that names none, such as Dispatch's read of GitHub's check runs, keeps the record's.
+Each field is left out where no such delivery named it: a record such a delivery has not changed since the listener's release with the fields, or one only Dispatch's reads wrote.
+The ids are no part of the snapshot, so a settlement with them and one without them, of the same runs, have one `snapshot`.
+`fixtures/checks-settlement/repository-ids.json` holds a settlement with both.
+Older consumers ignore the fields; older listeners send neither and drop the record's ids when they next write it.
+
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
 The field is left out when the record holds no status.
 A commit status is no check run: `check_runs`, the status groups and the failing names hold check runs alone, and a status and a check run of one name are two entries.
@@ -287,7 +324,7 @@ A status has no id, so `created_at` orders two statuses of one context, never `g
 a settlement that names a context a consumer keeps no status of for that commit, or one with a later `created_at` than the status it keeps of that context, changes those statuses alone where its attempt set is older than the one the consumer keeps, or the same at a `generation` no higher than the kept one, and is newer, and applied whole, only where its attempt set is newer or mixed, or the same at a higher `generation`.
 A consumer merges the `statuses` of each settlement it applies into the statuses it keeps, one context at a time:
 the entry with the later `created_at` stands, on an equal one the settlement's where it is applied whole and the kept one where it changes those statuses alone, and a context the settlement leaves out stays as kept (the Legion daemon's `ClassifySettlement` and `mergedStatuses`, `packages/daemon/internal/classify/settlement.go`).
-Dispatch's CI reconcile records the statuses from GitHub's read of each open head, since GitHub's `status` webhook event names no pull request.
+GitHub's `status` webhook event names no pull request, so the listener records a status that the webhook of its own App (`ENVOY_MERGE_WINDOW_APP_ID`) delivers on every record it holds of the status's commit.
 `fixtures/checks-settlement/listener-rules.json` holds a settlement with statuses.
 
 ## Slack Topic Hierarchy

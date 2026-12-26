@@ -24,7 +24,6 @@ func failedTasksKey(tasks []string) string {
 	return ":failedTasks:" + string(encoded)
 }
 
-// attestationPlace is the reporting run's step, or the task's standing where no step run was read.
 func (p completionPosition) attestationPlace() record.TaskPlace {
 	if run := p.run.Ref.Place(); run.Task == p.task && run.Kind == record.PlaceStep {
 		return run.TaskPlace()
@@ -32,26 +31,18 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 	return p.at
 }
 
-// attestationCaller is the caller kind (githubrate.WithCaller) of an attesting completion's reads
-// of its inputs' ancestry (readAttestation), which the daemon's rate reading counts its calls on
-// each installation by.
-const attestationCaller = "attestation"
+const AttestationCaller = "attestation"
 
-// readAttestation does GitHub I/O before the fact lock. An unchanged joined read already has
-// ancestry evidence from the outbox. Every other read must contain each recorded source SHA;
-// a failed read is refused, so no completion can silently turn an outage into a passing proof.
-// The read is of the entry of the run the workflow core holds it to, never the entry the claim
-// serves: a claim still on the entry before, whose completion at the recorded head the core takes,
-// would otherwise send a read no core accepts (INFRA-9239). That run is the completion's own where
-// it is the step's, whatever its start raised (readEntry), else role's run where the task stands
-// (roleEntry).
-func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role) (*intake.AttestationRead, bool) {
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64, completionKey func(pass int) string) (*intake.AttestationRead, bool) {
 	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
 	}
-	// The task stands at the first step of a join, while each member reports the step its run
-	// names. Keep p.at for the standing fence and use the run's place for the proof.
+	if run := p.run; run.Mark == record.RunEnded && run.Role == role && run.Entry.Entry == entry {
+		if at := run.Ref.Place(); at.Kind == record.PlaceStep && at.Task == p.task {
+			return nil, true
+		}
+	}
 	place := p.attestationPlace()
 	step, ok := record.StepAt(p.steps, place)
 	if !ok || !record.AttestingStep(step) && step.Type != plan.TypeImplementation {
@@ -62,13 +53,37 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, run, head) {
 		return nil, true
 	}
+	if task.StepWait == record.StepWaitNone && record.AttestingStep(step) && !row.CompletedAt.IsZero() {
+		earlier := make([]string, 0, p.pass)
+		for pass := range p.pass {
+			earlier = append(earlier, completionKey(pass))
+		}
+		applied, err := intake.Applied(r.Context(), s.pool, "api", earlier)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read whether an earlier pass took this completion", "issue", p.issue.Key)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+			return nil, false
+		}
+		for _, key := range earlier {
+			if !applied[key] {
+				continue
+			}
+			refused, err := s.spentOnRefusal(r.Context(), p.issue.Key, key)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: read whether the workflow core refused a completion", "issue", p.issue.Key)
+				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+				return nil, false
+			}
+			if !refused {
+				s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step started again after it took this completion; "+
+					"the completion its earlier run sent stands; this call recorded nothing")
+				return nil, false
+			}
+		}
+	}
 	switch {
 	case task.StepWait == record.StepWaitNone:
 	case task.StepWait == record.StepWaitJoin && !row.CompletedAt.IsZero() && !row.CompletedAt.Before(run.StartedAt):
-		// A step joined again waits for the join of its inputs. Where the role's row holds a
-		// completion this run made, the completion stands: a retry of it carries the pass the join
-		// raised in its key, so it reaches this refusal rather than the applied check, and must not
-		// read as lost. A join of a run that has sent nothing gets the words below.
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step waits for the join of its inputs and accepts no completion now; "+
 			"a completion this step's run already sent stands; this call recorded nothing")
 		return nil, false
@@ -92,7 +107,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		return nil, false
 	}
 	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: p.readEntry(run, place.Position), Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
-	ctx := githubrate.WithCaller(r.Context(), attestationCaller)
+	ctx := githubrate.WithCaller(r.Context(), AttestationCaller)
 	var github githubrest.Client
 	for id, source := range inputs {
 		if source == head || task.JoinedHead == head && task.JoinedInputs[id] == source {
@@ -133,10 +148,6 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	return proof, true
 }
 
-// readEntry is the entry an ancestry read names: the entry of the position's own run where that run
-// is the step's at place, since the core reads the report against it, whatever its start raised (a
-// run a restore left uncounted raised none, record.RunEntry); else the entry of run, role's run
-// where the task stands (roleEntry).
 func (p completionPosition) readEntry(run record.Run, place int) int64 {
 	if own := p.run.Ref.Place(); own.Task == p.task && own.Kind == record.PlaceStep && own.Place == place {
 		return p.run.Entry.Entry
@@ -144,15 +155,14 @@ func (p completionPosition) readEntry(run record.Run, place int) int64 {
 	return run.Entry.Entry
 }
 
-// attestationWaitingMessage is why a completion of task, whose step waits, is refused: a task held
-// while the issue's merging task verifies (a passed task, or a running one that waited for its
-// attestation) waits for that verifying, while which nothing re-attests, and any other wait is its
-// inputs' or its gate's. The refusal is the same for every wait; only its words differ.
 func attestationWaitingMessage(stored *record.StoredPlan, task record.PlanTask) string {
 	if task.StepWait != record.StepWaitVerifying {
 		return "this step waits for its inputs or its gate and accepts no completion; nothing was recorded"
 	}
-	merging, _ := stored.MergingTask()
-	return fmt.Sprintf("task %s waits for the verifying of task %s, while which nothing re-attests, "+
-		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, merging)
+	of := "its issue"
+	if over, ok := stored.VerifyingTask(); ok {
+		of = "task " + over
+	}
+	return fmt.Sprintf("task %s waits for the verifying of %s, while which nothing re-attests, "+
+		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, of)
 }

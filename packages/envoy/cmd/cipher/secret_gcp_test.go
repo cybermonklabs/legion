@@ -1,14 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_test.go
-//
-// The GCP secret forms run in-process here, against a fake Secret Manager gRPC server
-// (gcptest.FakeSecretManager) standing in for the real API, with the writer's credential sources
-// armed in its options (gcp.Options, through gcptest's helpers) so no form makes a network call
-// for its identity, a stub gcloud alone on PATH (gcptest.UseGcloud) where a form can reach for a
-// gcloud login, and the shared fake broker (secretBroker, secret_test.go) answering GET
-// /v1/settings with the GCP store's shape and the reread.
-// Which source signs a call, and the words of a sign-in's or a store's refusal, are the writer's,
-// and internal/cipher/secretstore/gcp tests them; these test what a form adds: its exit code, the
-// lines it prints, the broker's rereads, the value it reads or refuses to, and --owner me.
 package main
 
 import (
@@ -27,24 +16,20 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	// testGCPProject is a project NUMBER, the form the broker's gcp_project setting and the
-	// secrets' own resource-name prefix take.
 	testGCPProject = "100000000001"
 	testKMSKeyName = "projects/acme-deployment/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets"
 	testGCPPrefix  = "projects/100000000001/secrets/agent-secrets-"
 )
 
-// gcpTestSettings are a GCP broker's settings, as the clean address https://broker.example
-// answered them (Settings.answeredBy), so a refusal a test calls directly names their fields.
 func gcpTestSettings() Settings {
 	return Settings{
 		Store:         gcp.Name,
@@ -55,13 +40,6 @@ func gcpTestSettings() Settings {
 	}
 }
 
-// gcpServedBy answers a reread as the broker would from what f holds: absent for a secret it does
-// not hold, or one scheduled for deletion (expire_time set, whether or not it has passed - a
-// broker reread treats a scheduled deletion as absent the moment it is scheduled, as AWS's
-// DeletedDate does), pending-value for one with no version that carries the create label (a
-// create waiting for its value: the fake makes every secret now, so it is always young enough),
-// no-current-value for any other with no version, and otherwise what its annotations answer
-// (servedAs): refused for a type without the GitHub owners it needs, served as its type if not.
 func gcpServedBy(f *gcptest.FakeSecretManager, settings Settings) func(name string) Reread {
 	return func(name string) Reread {
 		slug, err := policy.NameToSlug(name)
@@ -85,12 +63,8 @@ func gcpServedBy(f *gcptest.FakeSecretManager, settings Settings) func(name stri
 	}
 }
 
-// machineEmail is the service account a machine's own Application Default Credentials and its
-// own gcloud login name.
 const machineEmail = "robot@acme-deployment.iam.gserviceaccount.com"
 
-// refuseValueReads makes reading a secret's value fail t for the rest of it (failingStdin): no
-// value may be asked for before the sign-in is settled.
 func refuseValueReads(t *testing.T) {
 	t.Helper()
 	restore := secretStdin
@@ -112,8 +86,6 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("create: exit %d, stderr %q", code, stderr)
 	}
-	// Each line names the store it wrote to, so an answer of this CLI's is never read as
-	// another secrets CLI's (source.go).
 	if !strings.Contains(stdout, "created SCRATCH_TEST in GCP Secret Manager project ") || !strings.Contains(stdout, "(owner=ada@example.com, tier=agent)") {
 		t.Fatalf("create stdout: %q", stdout)
 	}
@@ -176,7 +148,6 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	}
 }
 
-// fakeOwnerOf is the owner annotation of the secret f holds under slug, "" when it holds none.
 func fakeOwnerOf(f *gcptest.FakeSecretManager, slug string) string {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
@@ -187,8 +158,6 @@ func fakeOwnerOf(f *gcptest.FakeSecretManager, slug string) string {
 	return entry.Secret.GetAnnotations()[policy.TagOwner]
 }
 
-// requireNothingWritten fails t unless Secret Manager holds no secret and the broker was asked
-// for no reread: what a refused write leaves.
 func requireNothingWritten(t *testing.T, fake *gcptest.FakeSecretManager, broker *secretBroker) {
 	t.Helper()
 	if n := fake.Written(); n != 0 {
@@ -343,10 +312,7 @@ func TestGCPSecretOwnerNamedByEmail(t *testing.T) {
 	}
 }
 
-// TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates: a form signed in with a gcloud login
-// whose caller's own gcloud settings impersonate a service account
-// (CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT) exits 0, and its using line names the login and the
-// account it impersonates.
+// If this test fails because it is brittle, delete it.
 func TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.useStdin, which sets secretStdin).
 	fake := gcptest.NewFakeSecretManager()
@@ -367,11 +333,6 @@ func TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates(t *testing.T) {
 	}
 }
 
-// TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice: the command a write prints for piping a
-// value in, after refusing a value of more than one line at the prompt (exit 2), starts with the
-// sign-in's prefix for running again (RerunPrefix), here the CLOUDSDK_CORE_ACCOUNT that chose the
-// gcloud login among several, so running it picks the same login; the refused create leaves
-// nothing.
 func TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (readHidden).
 	fake := gcptest.NewFakeSecretManager()
@@ -429,9 +390,6 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 		stdout, stderr, code = runSecretIn(opts, "list")
 		close(done)
 	}()
-	// A row that ends before the form returned moves the clock to every bound armed on it, which
-	// kills the held gcloud, so the form returns before the stub, the broker and the settings it
-	// reads are taken back.
 	t.Cleanup(func() {
 		clk.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			if len(armed) == 0 {
@@ -445,8 +403,6 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 		commands := gcloud.Commands(t)
 		return commands, slices.Contains(commands, "config list --format=json")
 	})
-	// The code arms the read's bound before it starts gcloud, so the bound is armed now. The form's
-	// writer sets no GcloudSettingsDeadline, so its bound is the default a deployment runs with.
 	if armed, want := clk.Armed(), start.Add(gcp.DefaultGcloudSettingsDeadline); len(armed) != 1 || !armed[0].Equal(want) {
 		t.Fatalf("while `gcloud config list` hangs the settings read has armed %v on its clock, want only %s (%s after %s)", armed, want, gcp.DefaultGcloudSettingsDeadline, start)
 	}

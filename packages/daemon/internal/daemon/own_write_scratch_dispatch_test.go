@@ -33,20 +33,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// loggedEvent is one event of an issue's Dispatch event log, as Dispatch serves it
-// (dispatch.Client.EventsAfter): its sequence as the daemon's catch-up reads it (decodeEventLog),
-// its type, and the fact the Dispatch consumer decodes it to (intake.DecodeDispatchEvent), nil for
-// an event the consumer applies nothing of. An issue event's fact is the issue fact the catch-up
-// reads. The catch-up keeps neither the type of an event nor the payload of any other event, so
-// both are read here, for a test that names an event by its type or delivers it as the consumer
-// does.
 type loggedEvent struct {
 	seq  int64
 	kind string
 	fact intake.Fact
 }
 
-// loggedEventsAfter is every event of key's Dispatch event log after seq, oldest first.
 func loggedEventsAfter(t *testing.T, client *dispatch.HTTPClient, key string, after int64) []loggedEvent {
 	t.Helper()
 	raw, err := client.EventsAfter(context.Background(), key, after)
@@ -80,7 +72,6 @@ func loggedEventsAfter(t *testing.T, client *dispatch.HTTPClient, key string, af
 	return events
 }
 
-// applyOwnWriteFact applies fact through intake.ApplyFact under id, to handlers.
 func applyOwnWriteFact(t *testing.T, pool *store.Pool, id string, fact intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", id, fact, handlers...); err != nil {
@@ -88,8 +79,6 @@ func applyOwnWriteFact(t *testing.T, pool *store.Pool, id string, fact intake.Fa
 	}
 }
 
-// recordOwnWriteIn records write as its writer records it before its Dispatch write
-// (record.Store.RecordOwnWriteAsker), and fails the test unless it was recorded.
 func recordOwnWriteIn(t *testing.T, pool *store.Pool, write record.OwnWriteAsker) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -103,8 +92,6 @@ func recordOwnWriteIn(t *testing.T, pool *store.Pool, write record.OwnWriteAsker
 	}
 }
 
-// ownWriteRowsIn is each row of the daemon's fenced status writes of issue the store holds, by its
-// reading, as its reading, status, requester and person.
 func ownWriteRowsIn(t *testing.T, pool *store.Pool, issue string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select row(reading_seq, status, requester, person)::text from own_write_askers where issue = $1 order by reading_seq`, issue)
@@ -118,8 +105,6 @@ func ownWriteRowsIn(t *testing.T, pool *store.Pool, issue string) []string {
 	return held
 }
 
-// appliedSeqIn is the sequence of the newest issue fact of issue the daemon applied
-// (record.Store.DispatchIssueApplied).
 func appliedSeqIn(t *testing.T, pool *store.Pool, issue string) int64 {
 	t.Helper()
 	var applied int64
@@ -133,7 +118,6 @@ func appliedSeqIn(t *testing.T, pool *store.Pool, issue string) int64 {
 	return applied
 }
 
-// issueFactsOf is each issue fact among events, with its sequence.
 func issueFactsOf(events []loggedEvent) []intake.DispatchIssue {
 	var issues []intake.DispatchIssue
 	for _, event := range events {
@@ -144,17 +128,6 @@ func issueFactsOf(events []loggedEvent) []intake.DispatchIssue {
 	return issues
 }
 
-// A route's status write, made against the real Dispatch as the daemon makes it, under the key it
-// recorded with its asker before the write (dispatch.HTTPClient.SetStatusAtKeyed). The write reopens
-// a closed issue whose close withdrew an open ask: Dispatch appends the write's events right after
-// the reading, contiguous, the ask it restores first and the status event after it, the one issue
-// event among them and the last of them, at the sequence its answer names. So the write's event is
-// not the event after its reading, and the daemon's rule takes no such sequence: decoded as the
-// consumer decodes it and applied through the fact path, that event takes the controller's asker
-// and its move from the newest row below it, the route's own, and takes the row; no other event of
-// the write takes anything. Dispatch's keyed layer answers the same request under the same key with
-// the write's own answer and appends nothing, and a fresh key at the stale reading is refused
-// ISSUE_CHANGED, naming the key back, not replayed: a verdict of that request alone.
 func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -175,8 +148,6 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	if dispatch.VerdictOf(err) != dispatch.Landed || written.Status != "todo" {
 		t.Fatalf("the route's keyed write = %+v, %v; want it landed at todo", written, err)
 	}
-	// The route keeps the sequence Dispatch answered on its row (api's landOwnWrite): the bound of
-	// the write's events, which the decoded status event must lie within.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().LandOwnWriteAsker(ctx, tx, record.OwnWriteAsker{Issue: issue, ReadingSeq: closed.LastSeq, Operation: key}, written.LastSeq)
 	}); err != nil {
@@ -233,22 +204,6 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	}
 }
 
-// A controller's write that did not land leaves its row at the reading it read, which its asker
-// keeps. A person then comments on the issue, which moves its sequence and no status, and the
-// outbox hands the issue to Legion at the sequence after the comment, against the real Dispatch: the
-// outbox records the hand-over's own row, naming no asker, before its write. The event log then
-// holds the comment, which no issue fact is, and the hand-over's issue event. A plain view applies
-// nothing to the rows. Applied through the fact path as the consumer decodes them, the comment takes
-// no row and moves no applied sequence of the issue, so the daemon's applied sequence does not stand
-// past the stale row: the guard on it is not what keeps the hand-over from the controller's asker.
-// Nothing under the fact lock can tell that the controller's write never landed, so the hand-over's
-// event first waits (intake.PendingOwnWrite) and changes nothing. The event log settles the row
-// (intake.SettleOwnWrites, as the daemon's catch-up runs it): its first issue fact past the
-// controller's reading is the hand-over's, past the hand-over's own reading, so the controller's
-// write never landed and its row goes. The hand-over's own row is then the newest row below its
-// event, it names no asker, so the event takes none, and it takes that row. The negative control is
-// the release before, which recorded no row for the outbox's write: the same event, decoded from the
-// same log, then takes the stale controller's asker.
 func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -341,15 +296,11 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	}
 }
 
-// waitsForAnEarlierWrite says whether err is the Waiting RetryLater of a fact that would pass over
-// the event of an earlier status write a caller asked for (intake.OwnWritePending.Wait).
 func waitsForAnEarlierWrite(err error) bool {
 	var later *intake.RetryLater
 	return errors.As(err, &later) && later.Waiting
 }
 
-// seedClosedTreeOf records issue's closed tree, as the record holds it once its root's linger ended
-// with the root done, and the hand-over fence of issue, as handover_scratch_dispatch_test.go does.
 func seedClosedTreeOf(t *testing.T, pool *store.Pool, records record.Store, issue string) {
 	t.Helper()
 	const root = "LEGION-900"
@@ -370,21 +321,13 @@ func seedClosedTreeOf(t *testing.T, pool *store.Pool, records record.Store, issu
 	}
 }
 
-// fencingDispatch is the outbox's stand-in Dispatch, whose message post is an event of the issue,
-// so it moves the issue's sequence as Dispatch does.
 type fencingDispatch struct{ *outboxDispatch }
 
-func (d fencingDispatch) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+func (d fencingDispatch) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
 	d.issue.LastSeq++
-	return d.outboxDispatch.PostMessage(ctx, key, body, idempotencyKey)
+	return d.outboxDispatch.PostComment(ctx, key, body, idempotencyKey)
 }
 
-// An outbox hand-over due at a reading where another write's row stands — a controller's write
-// that did not settle — sends nothing at that reading and never writes over that row: it posts the
-// row's fence (record.OwnWriteAsker.Fence), after which that write has landed or never will, and
-// the row runs again. Its next attempt reads the issue past the fence, records its own row there,
-// naming no asker, before its write, and hands the issue over. The controller's row stands, for the
-// issue's next event past its reading to take.
 func TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -425,11 +368,6 @@ func TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading(t *testing.T) {
 	}
 }
 
-// Dispatch's publication can lag its listing across a daemon restart. Keep publication off while
-// the controller's real set_status commits, fail its local preparation, and boot a new runtime on
-// the same store. Its idle broker has no event to wait for. The boot must recover the controller
-// from its pending write, not turn the actorless listing into a person's request. Delivering the
-// real event afterwards must not change that identity, and the owner can withdraw it with evidence.
 func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	t.Parallel()
 	d := newMNWDispatch(t)
@@ -485,8 +423,6 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 		t.Fatalf("the committed write's real event = %+v, want one daemon todo naming no asker", events)
 	}
 
-	// Rebuild every workflow handler as at a restart. The route has answered, so no writer in
-	// r.pool's registry remains in flight.
 	engine := workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock}, quietLogger(), workflowtest.Core)
 	admission := admit.New(r.records, engine, 4, mnwProject, quietLogger())
@@ -542,16 +478,6 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	}
 }
 
-// A controller's status request that never reached Dispatch, or a crash between recording it and
-// sending it, leaves the real Dispatch at the row's reading indefinitely: reads and its event log
-// prove no committed status event exists. A different caller at that same reading still gets 409
-// ISSUE_CHANGED, sends no status request and records no new intent or request. The refusal posts
-// the earlier write's fence message, without dropping or reassigning its row, so the next reading
-// advances. Dispatch then refuses the earlier request at its old reading: it cannot land after
-// the fence. A fresh call past the fence commits through the real route, and its real own fact
-// and event start exactly its person's request, with the same withdrawal rules as the schedules.
-// Without the refusal's fence, the read after it is still the old sequence, and every later call
-// is refused there again.
 func TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	for _, unsent := range []bool{false, true} {
@@ -582,7 +508,6 @@ func TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch(t *
 			if want := []string{fmt.Sprintf(`(%d,todo,controller,"")`, reading.LastSeq)}; !slices.Equal(before, want) {
 				t.Fatalf("the pending write's rows = %q, want only the controller's, %q", before, want)
 			}
-			// Nothing unrelated moves the sequence while the first writer is no longer in flight.
 			for range 2 {
 				shown, err := client.IssueRow(r.ctx, mnwChild)
 				if err != nil || shown.LastSeq != reading.LastSeq || shown.Status != reading.Status {
@@ -615,12 +540,12 @@ func TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch(t *
 			}
 			afterFence, err := client.IssueRow(r.ctx, mnwChild)
 			if err != nil || afterFence.LastSeq != reading.LastSeq+1 || afterFence.Status != reading.Status {
-				t.Fatalf("Dispatch after the refused route = %+v, %v, want the status unchanged and its sequence past %d by one fence message",
+				t.Fatalf("Dispatch after the refused route = %+v, %v, want the status unchanged and its sequence past %d by one fence comment",
 					afterFence, err, reading.LastSeq)
 			}
-			if events := loggedEventsAfter(t, client, mnwChild, reading.LastSeq); len(events) != 1 || events[0].kind != "message.created" ||
+			if events := loggedEventsAfter(t, client, mnwChild, reading.LastSeq); len(events) != 1 || events[0].kind != "comment.created" ||
 				len(issueFactsOf(events)) != 0 {
-				t.Fatalf("the refused route's events = %+v, want only the fence message, no invented status event", events)
+				t.Fatalf("the refused route's events = %+v, want only the fence comment, no invented status event", events)
 			}
 			_, err = client.SetStatusAtKeyed(r.ctx, reading, "todo", operation)
 			var refusal *dispatch.Error

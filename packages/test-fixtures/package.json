@@ -29,6 +29,10 @@
       "types": "./src/fixture-secret.ts",
       "bun": "./src/fixture-secret.ts"
     },
+    "./go-command": {
+      "types": "./src/go-command.ts",
+      "default": "./src/go-command.ts"
+    },
     "./hang-guard": {
       "types": "./src/hang-guard.ts",
       "bun": "./src/hang-guard.ts"
@@ -45,6 +49,10 @@
       "types": "./src/host-tools.ts",
       "bun": "./src/host-tools.ts"
     },
+    "./host-tools-bin": {
+      "types": "./src/host-tools-bin.ts",
+      "bun": "./src/host-tools-bin.ts"
+    },
     "./row-clock": {
       "types": "./src/row-clock.ts",
       "bun": "./src/row-clock.ts"
@@ -57,6 +65,10 @@
       "types": "./src/memory-root.ts",
       "bun": "./src/memory-root.ts",
       "default": "./src/memory-root.ts"
+    },
+    "./mise-environment": {
+      "types": "./src/mise-environment.ts",
+      "bun": "./src/mise-environment.ts"
     },
     "./names-whole": {
       "types": "./src/names-whole.ts",
@@ -129,8 +141,7 @@
     }
   },
   "scripts": {
-    "typecheck": "bunx tsc --noEmit",
-    "test": "bun test --timeout 30000 --preload @legion/test-fixtures/row-deadline",
+    "typecheck": "bun x --no-install tsgo --noEmit",
     "lint": "bunx biome check src/"
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
 # A kept volume on a microVM pod
 
-`runtime.kubernetes.sandbox.microvm.keep_volume` makes the volume of a microVM issue pod outlive the pod.
+`runtime.kubernetes.sandbox.microvm.keep_volume` makes a checkout volume outlive its microVM issue pod.
 Its default is `false`, and with `false` or with no key each pod has the disk that [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) describes.
 The loader refuses a value that is not a boolean: `runtime.kubernetes.sandbox.microvm.keep_volume must be true or false`.
 `legion config reference --json` prints the key, and `legion state --json` shows it as `keep_volume` in the `microvm` block of `settings.runtime.kubernetes.sandbox`.
@@ -16,10 +16,11 @@ runtime:
         keep_volume: true                      # the default is false
 ```
 
-Only an issue pod that runs in a microVM keeps its volume ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
-That is an issue pod of a `microvm` project that `canary_issues` does not name, and an issue pod of a `gvisor` project that `canary_issues` names.
-A gVisor issue pod keeps its own ephemeral volume, whatever the key says.
-The key changes nothing for the controller's pod, a repository cache pod or the image probe's pod.
+Only a microVM issue pod with a checkout can keep its volume.
+This includes a microVM canary on a gVisor project ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+Virtual and gVisor issue pods use ephemeral volumes.
+The key changes nothing for the controller, repository cache or image probe pods.
+When the virtual selector names an issue with a kept checkout volume, its next pod keeps using the checkout while `keep_volume` is true ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)).
 
 **The claim.**
 The volume is the claim `issue-<sandbox name>`, which is `issue-legion-<project>-<issue key lowercased>` (`IssueClaimName`, `names.go`).
@@ -49,7 +50,7 @@ These ends of a pod keep the Sandbox, so the issue's next pod mounts the same cl
 - A launch that replaces the pod, a launch that fails after it set the Sandbox `Running`, and the end of an update round (`ReplacePod`).
 
 - An idle release, and the release of a pod that no claim owns ([Idle release](idle-release.md#idle-release)).
-  Each one sets the Sandbox `Suspended`, waits until its pod is gone, and deletes the Secrets that the Sandbox owns: the provisioning Secret and the role Secret of each slot of its pod — Legion's six, each role of `roles`, and each other slot the stored template still names, a role the deployment dropped since the pod was built, a plan agent's slot and the launching claim's own slot among them.
+  Each one sets the Sandbox `Suspended`, waits until its pod is gone, and deletes the Secrets that the Sandbox owns: the provisioning Secret and the role Secret of each slot of its pod — Legion's six and each other slot the stored template still names, a plan agent's slot and the launching claim's own slot among them.
   The Sandbox stays with the same uid, and the next launch writes each Secret again.
   After every delete succeeds, the release records on the Sandbox that it deleted the Secrets: the annotation `legion.dev/secrets-released`, whose value is the Sandbox's uid.
   A release that stops before that record writes no record, and the next release deletes the Secrets again and then writes the record.
@@ -129,8 +130,7 @@ So when the launch stops before that delete, for example because its wait for th
 The Sandbox that the reset makes carries no mark.
 A reset loses all the work on the volume that no role pushed.
 
-`legion workspace-init provision` exits 3 for a cause outside the volume, which a new volume does
-not cure:
+`legion workspace-init provision` uses exit 3 for failures that keep the volume.
 
 - A refusal before the command touches the volume: a refused argument, or a tool that is not on
   `PATH`, which is git or jj for `provision`.
@@ -139,6 +139,8 @@ not cure:
   the repository cache, a cache request that refuses or does not answer, or a transfer or ref
   listing from GitHub that fails.
 
+- A refusal while restoring a running task's working copy, such as a conflicting local bookmark or an incomplete checkout that Jujutsu cannot finish.
+
 Exit 2 is the usage error of every `legion` command.
 Every other failure exits 1.
 A failed init container in a pod that is being deleted keeps the volume: an eviction through the API, a drain or a preemption ends the container with SIGTERM or SIGKILL, and that move is the reason the volume is kept.
@@ -146,7 +148,7 @@ A pod that the kubelet ended itself keeps the volume too.
 Exit 2, exit 3, an `OOMKilled` end and a `ContainerStatusUnknown` end each replace the pod, and keep the Sandbox and its volume.
 
 **What stays open.**
-Some causes outside the volume exit 1, so they still reset it:
+While provisioning the issue's own workspace, exit 1 can also report failures outside the volume.
 
 - curl 60, a certificate that does not verify.
 

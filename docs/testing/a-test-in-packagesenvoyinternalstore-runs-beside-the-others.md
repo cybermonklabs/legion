@@ -15,7 +15,8 @@ It never replaces the default logger.
 An absence check reads a logger that every source of the line it says is absent writes to.
 
 A wait for a fact goes through `internal/testwait` (`Until`, `Receive`, `Context`), whose only bound is the test binary's deadline less its margin, and the package's own waits (`waitFor`, `waitForMatches`, `waitForHeld`) are built on it.
-No test or helper sets a timeout of its own: a request, a flush or a JetStream context the test waits on takes `testwait.Context(t)`, `testnats.Context(t)` or `testnats.MaxWait(t)`, and a seeded connection takes `testnats.AwaitConnectSeed` in place of `ConnectSeed`.
+No test or helper sets a timeout of its own: a request or a JetStream context the test waits on takes `testwait.Context(t)`, `testnats.Context(t)` or `testnats.MaxWait(t)`, and a seeded connection takes `testnats.AwaitConnectSeed` in place of `ConnectSeed`.
+A flush takes `testnats.Context(t)`, as [The fixtures a test takes rather than copies](the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies) says of a call that fails at once on a context with no deadline.
 A request deadline that is the input of a case, whose end the code under test answers, is made on the test's fake clock (`clocktest.Fake.WithTimeout`), which the test moves past it.
 
 A timer of this module's own code that a test depends on runs on a clock the test moves, and no verdict reads the wall clock:
@@ -34,6 +35,8 @@ A timer of this module's own code that a test depends on runs on a clock the tes
   The watcher's `WaitCaughtUp` barrier uses the same `WithAfterFunc` seam: a stalled interest chunk collection keeps the production `kvchunk.WriteBound` in `kvwatchtest.Waits` and fires it once the barrier has armed it, with the manifest still held.
 
 - Each stamp a verdict or a staged window reads (an interest's `UpdatedAt`, a role claim's `ClaimedAt`) comes from the clock the registry reads (`WithClock`, `Registry.now`), a fake.
+  A role claim's holder epoch comes from the registry's epoch clock (`WithEpochClock`, `Registry.epochNow`), the wall clock unless a test sets one: a raise waits for it to pass the epoch it replaces, so a registry whose `Registry.now` stands still still raises.
+  `coldRegistry` points its epoch clock at `Registry.now`, so a test that steers `Registry.now` steers its epochs too.
 
 Connections used by these tests follow [Envoy bus clients and their connections](a-go-test-that-opens-a-nats-client.md#envoy-bus-clients-and-their-connections).
 

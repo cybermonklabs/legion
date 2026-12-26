@@ -22,6 +22,10 @@ export function isGitHubQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.github === true;
 }
 
+export function isSourceBindingQuery(query: Pick<Query, "meta">): boolean {
+  return query.meta?.sourceBinding === true;
+}
+
 /** Whether a query's last answer was a 404: the record it reads does not exist. A refresh that
  *  only the event creating that record could change asks it no further (`RefreshTarget.when`). */
 export function answeredNotFound(query: Pick<Query, "state">): boolean {
@@ -99,6 +103,7 @@ interface DeferredCheck {
 // and only then, so no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
   readonly started: Map<string, number>;
+  readonly settled: Map<string, number>;
   readonly owed: Map<string, number>;
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
@@ -135,6 +140,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     owed: new Map(),
     owners: new Map(),
     started: new Map(),
+    settled: new Map(),
     timers: new Map(),
     unhold: undefined,
   };
@@ -148,6 +154,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       window.clearTimeout(state.timers.get(hash));
       state.timers.delete(hash);
       state.started.delete(hash);
+      state.settled.delete(hash);
       forgive(state, hash);
       state.deferred.delete(hash);
       return;
@@ -162,6 +169,12 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         state.started.set(hash, Date.now());
       }
       return;
+    }
+    if (
+      query.meta?.refreshAfterSettle === true &&
+      (action.type === "error" || (action.type === "success" && action.manual !== true))
+    ) {
+      state.settled.set(hash, Date.now());
     }
     if (action.type === "error") {
       // A first load that failed has no body to judge: the query shows its error and retries on
@@ -222,8 +235,9 @@ export interface QueryOwner {
  * query already marked stale takes the mark again with no change to announce. The refresh itself
  * fetches nothing for a query no enabled observer renders; the owner's `read` does, through the
  * same rules as every other fetch this scheduler starts, so its reads too never cancel a request
- * and come at most once a second. The Steps tab's catch-up is that owner
- * (`features/steps/StepsTab.tsx`).
+ * and come at most once a second. The catch-up of the steps read is that owner
+ * (`features/steps/steps-catch-up.ts`), for the Steps tab, the history in Details and the Plan
+ * view.
  */
 export function ownQuery(
   queryClient: QueryClient,
@@ -306,14 +320,12 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     holdUntilShown(state, queryClient);
     return;
   }
+  const lastRead = Math.max(started ?? -Infinity, state.settled.get(hash) ?? -Infinity);
   // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
-  const wait =
-    started === undefined
-      ? 0
-      : Math.min(
-          MIN_REFETCH_INTERVAL_MS,
-          Math.max(0, started + MIN_REFETCH_INTERVAL_MS - Date.now())
-        );
+  const wait = Math.min(
+    MIN_REFETCH_INTERVAL_MS,
+    Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - Date.now())
+  );
   if (wait > 0) {
     driveAfter(state, queryClient, hash, wait);
     return;
@@ -367,12 +379,19 @@ function driveAfter(
   );
 }
 
-/**
- * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
- * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
- * the rules above. The queries a component reports on screen (`queryScreenState`) come first, then
- * the rest, each part in the order it was reached.
- */
+export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, delay: number): void {
+  const query = queryClient.getQueryCache().find({ exact: true, queryKey });
+  if (query === undefined || !query.isActive() || query.state.fetchStatus !== "idle") return;
+  const { staleTime } = queryClient.defaultQueryOptions({ queryKey });
+  const maxAge = typeof staleTime === "function" ? staleTime(query) : staleTime;
+  if (query.state.status !== "error" && !query.isStaleByTime(maxAge)) return;
+  const state = schedulerFor(queryClient);
+  const hash = query.queryHash;
+  if (state.owed.has(hash)) return;
+  owe(state, query, Date.now());
+  if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
+}
+
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
   const cache = queryClient.getQueryCache();
@@ -386,6 +405,9 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       // GitHub query's own interval while the page is shown read it, rather than every incomplete
       // replay.
       if (isGitHubQuery(query)) {
+        continue;
+      }
+      if (isSourceBindingQuery(query)) {
         continue;
       }
       reached.set(query, true);

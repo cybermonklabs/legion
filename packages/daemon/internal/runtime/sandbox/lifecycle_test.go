@@ -1,10 +1,15 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,48 +23,118 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Suspend of a role's current process stops that child through its launcher and nothing else: the
-// issue Sandbox stays Running, so every sibling role in the pod keeps running, and the role's
-// Secret and session stay for a Resume.
-func TestSuspendStopsOnlyTheRecordedRoleProcess(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	root := g.spawn(rootSpec(t))
-	loc := g.spawn(workerSpec(t))
-	g.clearActions()
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+type roleWriter struct {
+	cmd   *exec.Cmd
+	file  string
+	ended chan struct{}
+}
+
+func startRoleWriter(t *testing.T) *roleWriter {
+	t.Helper()
+	w := &roleWriter{file: filepath.Join(t.TempDir(), "writes"), ended: make(chan struct{})}
+	w.cmd = exec.Command("/bin/sh", "-c", `trap '' HUP TERM; while :; do date +%s%N >>"$1"; sleep 0.05; done`, "sh", w.file)
+	w.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := w.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	name := SandboxName(workerToken)
-	stops := 0
-	for _, frame := range g.sent(workerToken) {
-		if stop, ok := frame.(shimwire.LauncherStop); ok {
-			stops++
-			if stop.Generation != loc.Sandbox.Generation {
-				t.Fatalf("stop of generation %d, want the recorded %d", stop.Generation, loc.Sandbox.Generation)
+	go func() {
+		_ = w.cmd.Wait()
+		close(w.ended)
+	}()
+	t.Cleanup(func() {
+		_ = w.cmd.Process.Kill()
+		<-w.ended
+	})
+	return w
+}
+
+func (w *roleWriter) lines() int {
+	raw, _ := os.ReadFile(w.file)
+	return bytes.Count(raw, []byte("\n"))
+}
+
+func (w *roleWriter) endAtGrace(grace time.Duration) {
+	_ = w.cmd.Process.Signal(syscall.SIGTERM)
+	time.AfterFunc(grace, func() { _ = w.cmd.Process.Kill() })
+}
+
+func TestOnlyAnIssueRolesReleaseEndsItsDetachedWriterWithinTheReleaseGrace(t *testing.T) {
+	t.Parallel()
+	const releaseGrace = 3 * time.Second
+	release := func(g *rig, loc runtime.Locator) error {
+		return g.r.Release(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc})
+	}
+	for _, tc := range []struct {
+		name    string
+		token   claim.Token
+		spec    func(*testing.T) runtime.SpawnSpec
+		stop    func(*rig, runtime.Locator) error
+		graceMs int
+		ends    bool
+		keeps   claim.Role
+	}{
+		{"the tester's release", workerToken, workerSpec, release, 3_000, true, claim.RoleTester},
+		{"the tester's suspension", workerToken, workerSpec, func(g *rig, loc runtime.Locator) error { return g.r.Suspend(g.ctx, loc) }, 30_000, false, claim.RoleTester},
+		{"the controller's release", controllerToken, controllerSpec, release, 30_000, false, claim.RoleArchitect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			writer := startRoleWriter(t)
+			g := newRig(t, nil, func(_ *rig, o *Options) { o.TerminationGrace = 30 * time.Second },
+				withLauncherStops(func(token claim.Token, stop shimwire.LauncherStop) {
+					if token == tc.token {
+						writer.endAtGrace(time.Duration(stop.GraceMs) * time.Millisecond)
+					}
+				}))
+			root := g.spawn(rootSpec(t))
+			loc := g.spawn(tc.spec(t))
+			g.clearActions()
+			testwait.Eventually(t, "the stopped role's detached writer to write", func() bool { return writer.lines() >= 2 })
+			began := time.Now()
+			if err := tc.stop(g, loc); err != nil {
+				t.Fatal(err)
 			}
-		}
-	}
-	if stops != 1 {
-		t.Fatalf("%d stops sent to the tester's launcher, want 1", stops)
-	}
-	for _, frame := range g.sent(rootToken) {
-		if _, ok := frame.(shimwire.LauncherStop); ok {
-			t.Fatal("the architect's launcher was sent a stop for the tester's suspension")
-		}
-	}
-	expectSteps(t, steps(t, g.writes(), name))
-	if g.sandbox(name).mode() != modeRunning || g.secret(roleSecretName(name, claim.RoleTester)) == nil {
-		t.Fatal("suspend changed the issue pod or removed what a resume needs")
-	}
-	if obs, err := g.r.Probe(g.ctx, root); err != nil || obs.Kind != runtime.Alive {
-		t.Fatalf("the architect after the tester's suspension: %s, %v", obs.Kind, err)
+			select {
+			case <-writer.ended:
+				if !tc.ends {
+					t.Fatalf("the writer ended %v after %s began, want it running past the %v release grace",
+						time.Since(began).Round(time.Millisecond), tc.name, releaseGrace)
+				}
+			case <-time.After(releaseGrace + 2*time.Second - time.Since(began)):
+				if tc.ends {
+					t.Fatalf("the writer was still running %v after %s began, want it ended within the %v release grace",
+						time.Since(began).Round(time.Millisecond), tc.name, releaseGrace)
+				}
+				written := writer.lines()
+				testwait.Eventually(t, "the writer to go on writing", func() bool { return writer.lines() > written })
+			}
+			var stops []shimwire.LauncherStop
+			for _, frame := range g.sent(tc.token) {
+				if stop, ok := frame.(shimwire.LauncherStop); ok {
+					stops = append(stops, stop)
+				}
+			}
+			if len(stops) != 1 || stops[0].Generation != loc.Sandbox.Generation || stops[0].GraceMs != tc.graceMs {
+				t.Fatalf("%s sent its launcher %+v, want one stop of the recorded generation %d with %d ms",
+					tc.name, stops, loc.Sandbox.Generation, tc.graceMs)
+			}
+			for _, frame := range g.sent(rootToken) {
+				if _, ok := frame.(shimwire.LauncherStop); ok {
+					t.Fatalf("the architect's launcher was sent a stop for %s", tc.name)
+				}
+			}
+			issue := SandboxName(rootToken)
+			expectSteps(t, steps(t, g.writes(), issue))
+			if g.sandbox(issue).mode() != modeRunning || g.secret(roleSecretName(issue, tc.keeps)) == nil {
+				t.Fatalf("%s changed the issue pod or removed what a resume needs", tc.name)
+			}
+			if obs, err := g.r.Probe(g.ctx, root); err != nil || obs.Kind != runtime.Alive {
+				t.Fatalf("the architect after %s: %s, %v", tc.name, obs.Kind, err)
+			}
+		})
 	}
 }
 
-// A locator that is no longer the role's current process is already stopped (decision 3d): a
-// newer generation of the same role in the same pod, a pod the controller replaced, or no pod.
-// Nothing is written and no stop is sent.
 func TestSuspendWithAStaleLocator(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
@@ -126,9 +201,6 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 	})
 }
 
-// Release is claim-scoped. It stops at most the role process and MUST NOT delete, suspend or
-// otherwise change its issue Sandbox, even when this runtime sees no sibling role: the tree's
-// reserved cleanup (store.CleanupReservedTree, then CleanupTree) alone deletes issue Sandboxes.
 func TestReleaseNeverDeletesTheIssueSandbox(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
@@ -168,8 +240,6 @@ func TestReleaseNeverDeletesTheIssueSandbox(t *testing.T) {
 	}
 }
 
-// Release takes the claim once. A claim paired with another claim's locator is refused before
-// anything is sent or deleted: releasing one claim never ends another's Sandbox or process.
 func TestReleaseRefusesALocatorOfAnotherClaim(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -194,14 +264,10 @@ func TestReleaseRefusesALocatorOfAnotherClaim(t *testing.T) {
 	}
 }
 
-// The daemon reads its claims before it sweeps, and a retry after boot sweeps at a grace of 0
-// while it launches claims, so a claim launched after that read is missing from known. Its tree's
-// lifecycle is open, as its launch's own lifecycle check required: the sweep keeps its Sandbox,
-// whether the launch has finished or is still waiting for its pod.
 func TestTheOrphanSweepKeepsTheSandboxesOfALiveTreeUnknownClaimsLaunched(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	var known []runtime.Known // read before either launch
+	var known []runtime.Known
 	g.spawn(workerSpec(t))
 	g.setHold(true)
 	g.launcher(childToken)
@@ -229,9 +295,6 @@ func TestTheOrphanSweepKeepsTheSandboxesOfALiveTreeUnknownClaimsLaunched(t *test
 	}
 }
 
-// A launch of a claim that begins while the sweep deletes a leftover Sandbox under the claim's
-// name waits for that delete, then launches into a Sandbox of its own: it never takes up the
-// leftover the delete then takes from under it, which would cost the claim a launch.
 func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 	t.Parallel()
 	leftover := SandboxName(workerToken)
@@ -248,8 +311,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 				_, err := g.r.Spawn(g.ctx, workerSpec(t))
 				launching <- err
 			}()
-			// The launch reads the claim's Sandbox as soon as nothing holds it back; give it the
-			// chance before this delete goes ahead.
 			select {
 			case <-got:
 			case <-time.After(time.Second):
@@ -268,7 +329,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 		sandboxObject(t, leftover, "uid-sandbox-leftover", modeSuspended, claimLabels(claim.RoleTester)),
 	}, withSandboxHooks(hooks))
 	g.launcher(workerToken)
-	// The leftover's tree had its cleanup confirmed; the launch is its re-admission's.
 	g.store.close(testTree)
 	armed.Store(true)
 	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
@@ -285,14 +345,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 	}
 }
 
-// The sweep deletes the project's Sandboxes of a tree whose cleanup confirmed (or that has no
-// lifecycle), only past the grace, and in the foreground, as the tree cleanup does
-// (deleteSandbox). A Sandbox of a live tree survives whatever claims are known, with or without a
-// locator: a suspended role has no locator while its issue is still in the live tree (N3), and a
-// claim launched after the daemon read its claims is missing from known. The image
-// probe's Sandbox is no claim's and is the probe's own to delete (#1266), and one whose labels name
-// no issue and tree is kept and reported: what cannot be told apart from a live tree's is never
-// deleted.
 func TestTheOrphanSweepDeletesOnlySandboxesOfClosedTreesPastTheGrace(t *testing.T) {
 	t.Parallel()
 	orphan := claim.Token("legion-legion-legion-9-planner")
@@ -340,16 +392,6 @@ func TestTheOrphanSweepDeletesOnlySandboxesOfClosedTreesPastTheGrace(t *testing.
 	}
 }
 
-// The sweep decides on a Sandbox as the informer held it, and takes the pod's launch turn only once
-// its tree looks closed. An issue of that closed tree can be re-admitted in between — a child
-// re-admitted as a root of its own, whose launch keeps the suspended Sandbox, relabelled for the
-// new tree with its UID unchanged (TestAnOrphanRootKeepsTheSandboxItsOldTreeLeft), and runs a pod
-// in it before the sweep's turn comes. The delete is fenced to what the decision read, as the
-// controller branch's is (TestAControllerSandboxWrittenSinceItsDeleteWasDecidedStays): the
-// re-admitted issue keeps its running Sandbox on this sweep and on the next, which reads the
-// Sandbox under its live tree. Its Sandbox owns no volume claim template, the shape this runtime
-// makes for an issue, so the launch relabels it rather than replacing it
-// (TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape).
 func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	t.Parallel()
 	orphan := claim.Token("legion-legion-legion-209-architect")
@@ -392,9 +434,6 @@ func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	kept("after the next sweep")
 }
 
-// readmittingStore is the runtime's store whose first TreeLive read of tree runs readmit before it
-// answers: a re-admission of one of the tree's issues that lands between the sweep's decision and
-// the pod turn it takes to delete.
 type readmittingStore struct {
 	*fakeStore
 	tree       string

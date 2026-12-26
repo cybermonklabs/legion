@@ -41,6 +41,22 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+The issue page's Plan view uses `plan-filter/GanttChart.tsx` for its time chart; `gantt-keys.ts` holds its keys and `GanttTimeMarks.tsx` its axis words and time marks.
+`gantt-rows.ts` reads task estimates from the plan blocks and actual times from Legion's step records.
+`plan-order.ts` orders the rows and computes their bars and dependencies; `gantt-time.ts` lays out their shared time axis in the reader's time zone.
+The chart marks now and the issue's due date in the reader's time zone, with cards at phone widths.
+The due mark keeps its date label on phone cards.
+A retro runs independently of the merge: it neither ends a task nor reopens it.
+Only a work step started after a passed merge reopens the task.
+Once a stopped default run is replaced by an owner's plan, its old times no longer schedule the new plan's unstarted tasks.
+
+Ticks stand 1, 3, 6 or 12 hours, 1 or 7 days, or a whole multiple of 28 days apart.
+The axis draws at most one tick for each 48 px, and never more than 12.
+Long spans use the smallest 28-day multiple that fits this bound.
+The bound holds for every accepted due date, from year 1 through year 9999.
+A day starts at its first instant: where the clock skips midnight, the due mark and that day's dated tick stand where the jump ends.
+On the hour axes, a day start that falls on a whole local hour has a dated tick at every step, also where a clock change of part of an hour moves the hour grid off it; a day start off the whole hour, such as Kathmandu's 00:15 on 1 January 1986, has none.
+
 In the agent live view, a scrolled-back reader's line stays in place while rows above it arrive or change.
 Such rows include the ones a session writes above a waiting Send.
 The view turns off the browser's scroll anchoring and moves the scroll itself.
@@ -55,6 +71,10 @@ After a change reaches the page, the cards must not overlap after two completed 
 While a decision card stays mounted, Dashboard's Waiting list keeps the nodes of its heading and text when the decisions read answers that decision unchanged, even when the names read changes.
 A table's sideways scroll, a selection and a link's focus in that text survive such a redraw while the card's nodes stay in place in the page, with no removal and reinsertion; the page does not promise to keep them through a redraw that moves those nodes.
 A decision whose text changed is drawn with its new text.
+
+The Send change action on a decision's kept Change keeps keyboard focus while it rereads the decision's anchor.
+It says `Sending…` and refuses another press until that read ends.
+When the replacement write removes that action, the shared focus hand-off keeps focus in its region rather than dropping it to the page body.
 
 A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
 Its accessible name does not wait for the remaining document blocks to finish building.
@@ -327,9 +347,12 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
-From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit tests
-in two targets. Run `//packages/dispatch:bun_test_web_inbox` for `Inbox.test.tsx` alone or
-`//packages/dispatch:bun_test_web_main` for the rest. Run the sign-out test separately with
+From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit suite.
+Bazel groups most tests by directory and gives each group only its imported files and the
+paths it reads from `web/test-reads.bzl`. For example, run
+`//packages/dispatch:bun_test_web_main_features_refs` for `web/src/features/refs`.
+The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` and
+`bun_test_web_inbox_send`). Run the sign-out case separately with
 `//packages/dispatch:bun_test_web_sign_out`.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
@@ -340,15 +363,21 @@ declarations only, under the ignored `.tsbuild/`, and an import of another progr
 that no reference allows fails. The clean comes first so that every run checks every file:
 `tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
 `paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
+The command also checks `web/tsconfig.scripts.json` with the native checker used in CI.
 
-CI checks the same four programs as four Bazel targets that run at once, one for each program
+CI checks the same four programs as four Bazel targets that run at once
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
-`:typecheck_e2e`, each `bun x --bun tsc -p <program> --noEmit` on the pinned Bun). A program that
-references others reads their declarations, which `bun run typecheck:declarations` writes under
-`.tsbuild/` without checking them (`tsc -b --noCheck` over `web/tsconfig.test.json`, which
-references the app and the scripts). To check one program by hand, run
-`bun run typecheck:declarations`, then `bun x --bun tsc -p e2e/tsconfig.json --noEmit` (or the
-program you changed).
+`:typecheck_e2e`). A program that references others reads their declarations, which
+`bun run typecheck:declarations` writes under `.tsbuild/` without checking them
+(`tsc -b --noCheck` over `web/tsconfig.test.json`, which references the app and
+the scripts). To check the scripts locally, run `bun run typecheck:declarations`
+and then `bun x --no-install tsgo -p web/tsconfig.scripts.json --noEmit`.
+The Bazel declaration build uses the generated API files declared by `//packages/contracts:api_generated` and runs only declaration emission.
+For the app, web tests, and browser tests, use `bun x --bun tsc -p <program> --noEmit`.
+
+Shared list marks import no issue-page vocabulary.
+Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
+The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
 
@@ -359,41 +388,6 @@ A person runs these tools by hand:
   Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
   Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
   The command checks `/healthz` before it sends queries and reports separate keyword and whole-search timings.
-
-## Test census
-
-`bun run census:tests`, from this package, runs each rule of the test census
-(`e2e/tools/census/census.ts`, one module for each rule under `e2e/tools/census/rules/`) over the
-working tree. Each rule prints what it read and the items it found. A read that found no file
-prints UNKNOWN and fails, rather than a clean count: a rule's population with no file, a rule's
-own reading with no line, and the same two over the base's tree where a first baseline is held to
-it. Each rule prints its listing and items before the census reads the base, so a run that
-cannot reach the base (no network, or a commit origin does not hold) still shows every spec's
-choice, then fails naming `--base <rev>` and `CENSUS_BASE`.
-
-The one rule today is `spec-choices`: it prints every browser spec file with the `@stack` choice
-its opening JSDoc declares, and, for a real-stack choice, the server behaviour that choice names
-(`e2e/stub/stack-declaration.ts` is the one reader of that tag, and `e2e/stub/README.md` says what
-a declaration holds). A spec file with no declaration, a `@stack real` or `@stack stub` with no
-text, two tags, a choice that is neither, or a choice the file's name refuses, is an item, and the
-command names the file and what to write. So is a code file whose name holds `.e2e.` and does
-not end `.e2e.ts`: `e2e/playwright.config.ts` runs only that ending (`testMatch: /\.e2e\.ts$/`),
-so such a file would be a spec nobody runs.
-
-A rule's baseline is `e2e/census-baselines/<rule id>.txt`, one line for each item it still allows,
-as the item's file and its content separated by one tab. An empty file allows no item, and a blank
-line or a second tab is refused by its line number. `spec-choices` starts empty, and a baseline
-only shrinks: the command fails on an item the tree's baseline does not hold, and on a line that
-baseline, or the head's where `--head` or a `pull_request` run names a commit, holds more often
-than the same file at the base. The base is `--base <rev>`, `CENSUS_BASE`, or the merge base of
-the head with `main`. Where the base holds no baseline of a rule, each line is held to the rule's
-items over the base's tree instead, so a line for an item the base already held lands, and a line
-for an item this change added, or a line that allows nothing, does not.
-
-`bun run census:tests --update` drops the lines the tree no longer holds and adds none. It makes
-no comparison with a base, so it needs no network, and it fails naming each item the pruned
-baseline does not hold; the run without `--update` is what holds a baseline to its base. It writes
-nothing for a rule that read no file. Never add a line by hand.
 
 ## Local instance
 
@@ -502,89 +496,13 @@ docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 `e2e/accessibility.e2e.ts` and the visual review
 of `e2e/visual.e2e.ts`, whose baselines are committed as
 `e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
-A baseline comes only from the pinned container, through
-`e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
-machine with no container.
+Use `e2e/visual-run.sh --update-snapshots` to capture baselines in the pinned
+container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
+comparisons and any newly captured baselines under its test outputs.
 
-A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout"), and
-`bun run e2e:layout` runs all of it. It reads the routes of `e2e/layout-routes.ts` - every
-reviewed route, the excluded ones whose reason argues only against a shot or a scan, two pages a
-reader's choice in this browser draws another way (the new issue page, the project's board), and
-the project page and its Architecture tab, which a project with an architecture source draws -
-over the review corpus and a stress layer that writes
-production's lengths (`e2e/layout-seed.ts`), at 360, 900, 1280, 1440 and 1920 px, and again in
-each state a route names (the Peek drawer open, rows or agents selected, the issues table searched
-for the stress issue, whose row the plain load's window does not draw, Dashboard's tiles opened,
-the Inbox's first item opened and left, and the stress layer's approval of a spec and its
-Verification document opened by its own row, whatever item the Inbox lists first). A state is
-read once what it opened is drawn.
-A route marked `fillsWidth` is read at 2560 and 3840 px too, and each of its readings also fails
-on a column that stops short of its room (`capped-column`): the page's own region narrower than
-the room beside navigation and open panels, or a block inside it narrower than the box that lays
-it out. A reading of such a route that compared no column fails too.
-At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at every wider width
-unless the route is marked `reuseWide`: it resizes such a page from 1280 px instead, where the
-reading there was 1280 px wide. After a resize it waits for the page to draw the new width and what
-its size observers and resize listeners draw for it in the next frame (`resizeDrawn`). Either way
-it then waits for `waitForRouteSettled` and for the pinned faces. Then it runs `measureLayout`
-(`e2e/layout-measure.ts`) in the page: a page that
-scrolls sideways, a box that does for anything but a code block, one picture wider than the box, a
-data table, a board's lanes or an issue map's own box, something cut off at a side with no
-ellipsis (a code block's text, a picture and a fixed
-layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
-group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
-control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
-Each direct child of a `data-layout-group` element is one entry, except the one "+N" control,
-which is marked `data-layout-more`; so each child must be one chip, since a child that draws
-several chips still counts as one and its group can show more chips than its cap and pass. The
-rows are
-`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer in every merge group: their HTTP answers are
-recorded as every stubbed row's are, and the document and live sockets beside the HAR
-(`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
-a change to the stress layer. Before the next width, the row moves the pointer to the viewport
-origin so a resize does not open a link preview at the previous click's position.
-The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds
-its licence), the faces CI resolves for them: the root's
-`Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
-in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
-`JetBrains Mono` in DejaVu Sans Mono. Each document a row loads makes those faces as `FontFace`s
-from the files' bytes, so it requests no font file, and the row routes none: a routed page has
-Chromium send every request through Playwright and keep none in its cache. A reading fails if a
-face is missing from its document or its bytes did not load, or if the sheet that opens the stacks
-with them never reached the page. The rows run
-in `en-US` and UTC, so a run on any machine measures the text CI measures.
-`e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
-case, and holds the instrument to reporting the one and not the other;
-`e2e/layout-measure-column.stub.e2e.ts` does the same for `capped-column`.
-The Delivery setup form and the machine login page's lookup error and looked-up login, states the
-layout recordings do not draw, are held to the column rule, and to no column running past the
-room, in their own real-stack rows (`e2e/delivery.e2e.ts`, `e2e/machine-login.e2e.ts`) through
-`expectColumnFills`.
-`e2e/__tests__/resize-drawn.test.ts` holds `resizeDrawn` to returning only after a stand-in page's
-size observer has seen the new width and the frame it queued has drawn.
-Every row of `e2e/layout-rule.stub.e2e.ts` holds where a state is read: `checkLayout` counts the
-documents the page's main frame commits before each width's plain reading and before each state's
-act, and again after the act of a state that loads none, and the row ends at the first count its
-place does not make. A width's plain reading follows a fresh load, one document or more (the app
-may reload its own document, and a load retried after a network change commits Chromium's error
-page first), and none at a width a `reuseWide` route reads by resizing; a route's first state
-follows none, and so does a state that continues the state just before it in its route's list
-(`after` in `e2e/layout-routes.ts`), read on the page that state's reading left; every other state
-follows a fresh load.
-`e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
-360 and 1280 px, and each issue tab whole inside its list and the viewport.
-`e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360
-and 1440 px, from its loading skeleton to its document's text, and fails on a frame whose content
-is shorter than one before it: a reader's place in it never moves (point 6). It then resizes the
-window and the reading column, fails where either step changed no height of the box, and fails on
-any `error` event the window takes, as a `ResizeObserver` that resizes what it watches can raise.
-A row fails on every breach a reading finds, each named by the locator the row prints (for a page
-that scrolls sideways, that of the deepest element past the viewport), on a group the route must
-mark and the page does not, on a page whose own region drew fewer than 100 elements (or the
-route's own `minElements`), and on a reading or a state's act after another count of document
-loads than its place makes. Nothing lets a breach through: a page that breaks the rule is fixed in
-the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
-page.
+`bun run e2e:layout` checks that issue tabs remain reachable and open their panels at narrow and
+wide widths, and that resizing an open Inbox approval raises no browser error. The Delivery and
+machine sign-in specs check their real pages for columns that exceed the available room.
 
 Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
@@ -923,6 +841,7 @@ one with no request.
 
 The whole-step time ends at the first visible draw, even if a live update draws it before the
 HTTP response arrives. A later response can confirm a draw measured before leaving the page.
+An issue comment sent from a document's margin is measured to its saved row in that margin.
 For a live-view Send, that draw is the person's own row once it names its stored message and is
 no longer held: a read that names the message while the write is still out does not end the step.
 Browser request time is the answering attempt's own: from that attempt's start until the browser
@@ -1050,6 +969,15 @@ arguments. A total database time or an unexplained remainder does not prove a CP
 
 ### Page weight
 
+CI runs `//packages/dispatch:route_budget_test` against `//packages/dispatch:route_budget_web_dist`, which uses the production build inputs and adds only `--manifest`. The manifest is not shipped in the Envoy image.
+The test checks which chunks each route loads and reports the raw JavaScript bytes for each route, the entry and other chunks, plus the gzip-9 entry size. It compares raw bytes with `web/route-budgets.json`.
+To run the budget command from this directory on a build without test hooks:
+
+```sh
+env -u DISPATCH_TEST_HOOKS bun run build:web -- --manifest
+bun run check:bundle-budget
+```
+
 `bun run measure:page-weight` measures what each page of a `--manifest` build makes a browser download: its JavaScript, by file and by module, and the JSON of its first load.
 It reads production through `dispatch proxy`, which carries reads alone, and sends no write.
 
@@ -1083,7 +1011,6 @@ DISPATCH_RUM_APPLICATION_ID=<the deployment's setting> FILES='^(Margin|ThreadCar
 
 It prints one line for each view path group: its views, and the matching resource events with their summed and p90 `@resource.size`.
 It exits 0 when the read holds; 1 under `--expect-none` when a matching event exists; 2 with `UNKNOWN` when it cannot measure: an input unset, a read that failed or came back cut short (it warns, or holds as many groups as the read's limit, 10,000, since RUM drops the rarest groups first), no view in any group, or, under `--expect-none`, a group with fewer than `MIN_VIEWS` views (20 unless set).
-`e2e/__tests__/page-weight-rum.test.ts` runs it over the saved answers of `e2e/acceptance/page-weight-rum.fixture/`.
 
 ### Check browser timings before rollout
 
@@ -1131,10 +1058,9 @@ The `jq -j` option extracts the full `markdown` string without appending a newli
 )
 ```
 
-Run the fixtures and the same record validator that the reader uses:
+Run the same record validator that the reader uses:
 
 ```bash
-bun test packages/dispatch/e2e/__tests__/expert-path-timing-
 bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
