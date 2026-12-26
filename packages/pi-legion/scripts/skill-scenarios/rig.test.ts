@@ -621,7 +621,6 @@ describe("a batch's own containers", () => {
       `#!/bin/sh\necho "docker $*" >>${JSON.stringify(calls)}\n${client}\n`,
       { mode: 0o755 }
     );
-    const started = performance.now();
     const result = bash(
       `set -euo pipefail\n${dockerCallSource}\n${defs("fail", "given_services", "docker_daemon", "services_docker", "services_up", "services_down")}\n` +
         `connections_needed() { echo connections_needed >>"$S/calls"; per_run=1; needs=32; }\n` +
@@ -637,7 +636,7 @@ describe("a batch's own containers", () => {
     const probe = existsSync(probeFile)
       ? readFileSync(probeFile, "utf8").trimEnd().split("\n")
       : [];
-    return { result, seen, probe, seconds: (performance.now() - started) / 1000 };
+    return { result, seen, probe, ready: existsSync(path.join(dir, "client-ready")) };
   }
 
   for (const [name, client, how, status, complete] of [
@@ -685,21 +684,27 @@ describe("a batch's own containers", () => {
   });
 
   test("services_down names the batch's containers when docker does not confirm their removal, and goes on", () => {
-    const { result, seen, seconds } = batch(
+    const { result, seen, probe } = batch(
       "exec sleep 600",
       "1",
-      'batch_containers=1\nservices_down\necho "services_down $?" >>"$S/calls"'
+      'rig_docker_reason_file=$S/probe-result\nbatch_containers=1\nservices_down\necho "services_down $?" >>"$S/calls"'
     );
+    expect(probe).toHaveLength(1);
+    const fields = probe[0].split(" ");
+    expect([fields[2], fields[4], fields[5], fields[7]]).toEqual([
+      "deadline",
+      "137",
+      "no",
+      "docker/rm",
+    ]);
     expect({
       code: result.code,
-      withinBound: seconds < 4,
       namesBoth: result.stderr
         .split("\n")
         .some((line) => line.includes("fixture-nats") && line.includes("fixture-pg")),
       seen,
     }).toEqual({
       code: 0,
-      withinBound: true,
       namesBoth: true,
       seen: ["docker rm -fv fixture-nats fixture-pg", "released", "services_down 0"],
     });
@@ -716,19 +721,27 @@ describe("a batch's own containers", () => {
     ["NATS to be ready", "container_nats_ready", "docker logs fixture-nats"],
   ]) {
     test(`the wait for ${what} stops at the first call its bound ends, naming the bound`, () => {
-      const { result, seen } = batch(
-        "exec sleep 600",
-        "1",
+      const { result, seen, ready } = batch(
+        `: >"\${0%/*}/../client-ready" || exit 7
+exec sleep 600`,
+        "8",
         `${e2eLib("until_true")}\n${fn("container_nats_ready")}\nnote() { :; }\nevidence=$S timeout_hook= rig_docker_reason_dir=$S\n` +
-          `until_true 4 ${JSON.stringify(what)} ${poll}`
+          `until_true 20 ${JSON.stringify(what)} ${poll}`
       );
       expect({
+        ready,
         code: result.code,
         stoppedAtOneCall:
           result.stderr.includes("after 1 polls") && result.stderr.includes("status 137"),
         namesTheBound: result.stderr.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
         seen,
-      }).toEqual({ code: 1, stoppedAtOneCall: true, namesTheBound: true, seen: [call] });
+      }).toEqual({
+        ready: true,
+        code: 1,
+        stoppedAtOneCall: true,
+        namesTheBound: true,
+        seen: [call],
+      });
     });
   }
 

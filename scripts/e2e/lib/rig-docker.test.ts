@@ -117,6 +117,39 @@ printf 'result %s %s %s %s\\n' "$status" "$docker_call_how" "$rig_docker_complet
   });
 }
 
+test("a poll journal with a NUL in the kind cannot authorize success", () => {
+  const outcomes = ["exit", "ex\\000it", "ex!it"].map((kind) => {
+    const ran = run(
+      scene("printf payload"),
+      `${untilTrue}
+work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+note() { :; }
+fail() { printf '%s\\n' "$*" >>"$LOG"; exit 1; }
+sample() {
+  local answer version id rest
+  answer=$(docker_call 8 '' docker ps) || return
+  printf 'client delivered %s\\n' "$answer" >>"$LOG"
+  IFS=' ' read -r version id rest <"$rig_docker_reason_file" || return
+  printf 'v1 %s ${kind} complete 0 yes 8 docker/ps -\\n' "$id" >"$rig_docker_reason_file"
+  [ "$answer" = payload ]
+}
+until_true 20 "result fixture" sample`
+    );
+    return {
+      kind,
+      status: ran.code,
+      calls: ran.lines.filter((line) => line === "docker ps"),
+      delivered: ran.lines.includes("client delivered payload"),
+      refused: ran.lines.some((line) => line.includes("after 1 polls")),
+    };
+  });
+  expect(outcomes).toEqual([
+    { kind: "exit", status: 0, calls: ["docker ps"], delivered: true, refused: false },
+    { kind: "ex\\000it", status: 1, calls: ["docker ps"], delivered: true, refused: true },
+    { kind: "ex!it", status: 1, calls: ["docker ps"], delivered: true, refused: true },
+  ]);
+});
+
 for (const [name, holdOwn, startOther, otherClient, otherCalls] of [
   [
     "another wait does not stop on a concurrent Docker deadline",

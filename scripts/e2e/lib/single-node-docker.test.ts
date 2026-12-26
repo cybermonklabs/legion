@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   calls,
@@ -99,6 +99,45 @@ test("build_envoy_image refuses an image inspect that does not answer, and build
     quiet: { code: 1, built: false, refused: 1 },
     lacking: { code: 0, calls: ["docker image", "docker build", "docker image", "end"] },
   });
+});
+
+test("image inspection cannot authorize a build with a NUL in its result kind", () => {
+  const python = process.env.LEGION_TEST_DOCKER_PYTHON ?? Bun.which("python3");
+  if (!python) throw new Error("Python is required for the runner fixture");
+  const outcomes = [
+    ["exit", "1"],
+    ["ex\\000it", "1"],
+    ["exit", "7"],
+  ].map(([kind, status]) => {
+    const dir = scene(singleNodeDaemon);
+    writeFileSync(
+      path.join(dir, "bin/python3"),
+      `#!/bin/bash
+code=0
+${shellQuote(python)} "$@" || code=$?
+if [ "$code" = 1 ] && [ "$5 $6 $7" = 'docker image inspect' ]; then
+  printf 'v1 %s ${kind} complete ${status} yes\\n' "\${3##*/}" >"$3/result"
+fi
+exit "$code"`,
+      { mode: 0o755 }
+    );
+    const ran = run(
+      dir,
+      singleNodeScript(dir, `${singleNodeFunctions("build_envoy_image")}\nbuild_envoy_image`, "8")
+    );
+    return {
+      kind,
+      status,
+      code: ran.code,
+      inspected: ran.lines.some((line) => line.startsWith("docker image inspect ")),
+      built: existsSync(path.join(dir, "state/built")),
+    };
+  });
+  expect(outcomes).toEqual([
+    { kind: "exit", status: "1", code: 0, inspected: true, built: true },
+    { kind: "ex\\000it", status: "1", code: 1, inspected: true, built: false },
+    { kind: "exit", status: "7", code: 1, inspected: true, built: false },
+  ]);
 });
 
 test("only completed container absence counts as gone during teardown", () => {
@@ -208,11 +247,12 @@ for (const mode of ["terminal", "signalled", "ready after retry", "later wait"] 
   printf 'park query %s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >>"$LOG"
   if [ ! -e "$STATE/park-queried" ]; then
     touch "$STATE/park-queried"
-    ${mode === "ready after retry" ? "exit 0" : mode === "signalled" ? 'echo 1; (kill -KILL "$$")' : "echo 1; exec sleep 600"}
+    ${mode === "ready after retry" ? "exit 0" : mode === "signalled" ? 'echo 1; echo "park client ready" >>"$LOG"; kill -KILL "$$"' : "echo 1; exec sleep 600"}
   fi
   echo 1
 fi`);
     const parkWait = 'until_true 300 "park" counter_park_queued 2000-01-01';
+    const dockerWait = mode === "signalled" || mode === "ready after retry" ? "8" : "2";
     const wait =
       mode === "later wait"
         ? `(${parkWait}) || :
@@ -230,7 +270,7 @@ unset -f sleep
 issue=TEST-1 timeout_hook=
 ${wait}
 `,
-        "2"
+        dockerWait
       )
     );
     const beforeLater = ran.lines.slice(0, ran.lines.indexOf("later"));
@@ -250,7 +290,8 @@ ${wait}
     } else {
       expect(ran.code).toBe(1);
       const failures = mode === "later wait" ? beforeLater : ran.lines;
-      expect(namesCallAndBound(failures.join("\n"), "docker exec", "2")).toBe(true);
+      expect(namesCallAndBound(failures.join("\n"), "docker exec", dockerWait)).toBe(true);
+      if (mode === "signalled") expect(failures).toContain("park client ready");
       expect(failures.some((line) => line.includes("after 1 polls"))).toBe(true);
       expect(
         failures.some((line) =>

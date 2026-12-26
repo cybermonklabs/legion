@@ -18,7 +18,7 @@ docker_call_signal() {
 }
 
 docker_call() {
-  local seconds=$1 deadline_message=$2 control input pid status=0 before sig saved received='' signals=0 record extra
+  local seconds=$1 deadline_message=$2 control input pid status=0 before sig saved received='' signals=0 record
   local call identity
   local -A dispositions
   shift 2
@@ -64,9 +64,8 @@ docker_call() {
     [ "$before" != "$signals" ] || break
   done
   docker_call_status=$status
-  if [ -r "$control/result" ] &&
-    { IFS= read -r record && ! IFS= read -r extra && [ -z "$extra" ]; } <"$control/result" &&
-    docker_call_decode "$record" "$identity" "$status"; then
+  if docker_call_read_wire "$control/result" record &&
+    docker_call_decode "${record%$'\n'}" "$identity" "$status"; then
     :
   else
     if (( status >= 128 )); then
@@ -94,6 +93,15 @@ docker_call() {
 docker_call_unreported() {
   docker_call_how=unknown docker_call_output=lost:stdout,stderr docker_call_status=125
   rig_docker_complete=no rig_docker_reason=unknown
+}
+
+docker_call_read_wire() {
+  local LC_ALL=C wire alphabet=$'^[a-zA-Z0-9.,:/_+ \n-]*$'
+  [ -r "$1" ] || return 1
+  # Normal Bash reads discard NUL. With NUL as the delimiter, finding one is an error.
+  { if IFS= read -r -d '' wire; then return 1; fi; } <"$1" || return 1
+  [[ $wire =~ $alphabet && ( -z $wire || $wire == *$'\n' ) ]] || return 1
+  printf -v "$2" '%s' "$wire"
 }
 
 docker_call_decode() {
@@ -138,19 +146,19 @@ docker_call_publish() {
 }
 
 docker_call_poll_failure() {
-  local file=$1 line record bound call bound_name docker_call_id docker_call_how docker_call_output docker_call_status rig_docker_complete
+  local file=$1 journal line record bound call bound_name docker_call_id docker_call_how docker_call_output docker_call_status rig_docker_complete
   local grammar='^(v1 [a-zA-Z0-9.-]{1,64} [a-z]+ [a-z:,]+ [0-9]{1,3} (yes|no)) ([0-9.eE+-]{1,24}) ([a-zA-Z0-9_/.-]{1,64}) ([a-zA-Z0-9_/.-]{1,64})$'
   local -A seen=()
   if [ ! -r "$file" ] || [ -e "$file.failed" ]; then
     until_true_stop="could not record the Docker call result"
     return 0
   fi
-  while :; do
-    if ! IFS= read -r line; then
-      [ -n "$line" ] || break
-      until_true_stop="could not read the Docker call result"
-      return 0
-    fi
+  if ! docker_call_read_wire "$file" journal; then
+    until_true_stop="could not read the Docker call result"
+    return 0
+  fi
+  [ -n "$journal" ] || return 1
+  while IFS= read -r line; do
     if [[ ! $line =~ $grammar ]]; then
       until_true_stop="could not read the Docker call result"
       return 0
@@ -166,6 +174,6 @@ docker_call_poll_failure() {
       if [ "$bound_name" != - ]; then until_true_stop+=" ($bound_name)"; fi
       return 0
     fi
-  done <"$file"
+  done <<<"${journal%$'\n'}"
   return 1
 }
