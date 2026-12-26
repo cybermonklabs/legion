@@ -26,6 +26,16 @@ export function pageGaps(claims: readonly Coverage[]) {
   return gaps;
 }
 
+/**
+ * The sentences of one partial claim's gap that the page's line of gaps does not already carry,
+ * for a figure that states its own gap in its own card. A sentence the line gives stays there:
+ * one figure, one place.
+ */
+export function unsaidGaps(claim: Coverage, said: readonly string[]): string[] {
+  if (claim.state !== "partial" || claim.detail === null) return [];
+  return claim.detail.split(sentence).filter((text) => !said.includes(text));
+}
+
 /** A host whose transcript receipt is not complete, with its read time and the receipt's detail. */
 export type HostRead = { host: string; through: string | null; detail: string | null };
 

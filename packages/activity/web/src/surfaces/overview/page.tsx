@@ -11,7 +11,7 @@ import {
   RecordsCard,
 } from "./checkin";
 import { Claimed, formatCount, Gaps, Period, Timestamp } from "./layout";
-import { formatUtc } from "./present";
+import { formatUtc, pageGaps } from "./present";
 import { OpenWorkFigure, ShouldMoveFigure, WorkCards } from "./work";
 
 /** The claims of the figures the page shows, in page order, so the page can state each gap once. */
@@ -78,6 +78,9 @@ export function OverviewPage({
   const scope = receipt.scope;
   const title = scope.kind === "project" ? `${scope.project} project` : receipt.label;
   const lists = { checkin, receipt, selection, since, observedAt, reload };
+  // The one line of gaps, and with it the sentences the production card must not repeat.
+  const shown = shownClaims(overview, checkin);
+  const said = pageGaps(shown);
   return (
     <main
       className="overview"
@@ -126,12 +129,12 @@ export function OverviewPage({
       {/* Section 1, the state cards: what needs the reader, in one screen. */}
       <dl className="overview-kpis">
         <DoneFigure checkin={checkin} pending={checkinPending} />
-        <ProductionFigure checkin={checkin} pending={checkinPending} />
+        <ProductionFigure checkin={checkin} pending={checkinPending} said={said} />
         <NotMergedFigure checkin={checkin} pending={checkinPending} />
         <OpenWorkFigure work={work} />
         <ShouldMoveFigure work={work} />
       </dl>
-      <Gaps claims={shownClaims(overview, checkin)} />
+      <Gaps claims={shown} />
       {/* Section 2, the issue rows: where the time went, one row for each tree that moved. */}
       <IssueRows {...lists} />
       <CheckinColumns {...lists} error={checkinError} apply={apply} />

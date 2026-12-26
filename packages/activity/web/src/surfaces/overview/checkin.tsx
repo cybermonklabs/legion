@@ -25,7 +25,14 @@ import {
   Timestamp,
 } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
-import { changeLabel, changeLink, type HostRead, holdView, laggingHosts } from "./present";
+import {
+  changeLabel,
+  changeLink,
+  type HostRead,
+  holdView,
+  laggingHosts,
+  unsaidGaps,
+} from "./present";
 
 type CheckinPage = z.infer<typeof checkinPageSchema>;
 type SectionPage<S extends CheckinSection> = Extract<CheckinPage, { section: S }>["page"];
@@ -143,22 +150,31 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
             </>
           )}
         </Claimed>
-        {/* Quiet only while the figure's own claim is unknown, which the block above states
-            once. With a claim the server can make, a tree the Timeline measures nothing for
-            reads "Unknown" from that claim, never a zero. */}
-        <Claimed
-          quiet={claims.agentHours.state === "unknown"}
-          figure="agentHours"
-          claim={claims.agentHours}
-          value={issue.agentMs}
-        >
-          {(ms) => (
-            <span data-row-hours={ms}>
-              {" · "}
-              {hours.format(ms / 3_600_000)} agent hours
-            </span>
-          )}
-        </Claimed>
+        {/* The hours of this tree. While the figure's own claim is unknown the cell stays
+            empty, because the block above the rows states that once. With a claim the server
+            can make, a tree the prepared rows measure nothing for says so in its own words,
+            with the claim's gap after them when there is one: a bare "Unknown" beside the
+            merge line leaves the reader to guess which figure it belongs to. */}
+        {claims.agentHours.state !== "unknown" && issue.agentMs === null ? (
+          <span className="overview-gap" data-row-hours="none">
+            {" · agent hours not known: no agent records for this tree in the window"}
+            {claims.agentHours.detail && ` ${claims.agentHours.detail}`}
+          </span>
+        ) : (
+          <Claimed
+            quiet={claims.agentHours.state === "unknown"}
+            figure="agentHours"
+            claim={claims.agentHours}
+            value={issue.agentMs}
+          >
+            {(ms) => (
+              <span data-row-hours={ms}>
+                {" · "}
+                {hours.format(ms / 3_600_000)} agent hours
+              </span>
+            )}
+          </Claimed>
+        )}
       </p>
       <Claimed
         block
@@ -432,10 +448,14 @@ export function NotMergedFigure({
 export function ProductionFigure({
   checkin,
   pending,
+  said = [],
 }: {
   checkin: Checkin | undefined;
   pending: boolean;
+  /** The gap sentences the page's line under the figures already carries. */
+  said?: readonly string[];
 }) {
+  const own = checkin ? unsaidGaps(checkin.claims.production, said) : [];
   return (
     <Kpi
       label="In production"
@@ -455,35 +475,47 @@ export function ProductionFigure({
       }
       detail={
         checkin && (
-          <Claimed
-            quiet
-            figure="production"
-            claim={checkin.claims.production}
-            value={checkin.production}
-          >
-            {({ notKnown, reasons, newestDeployAt }) => (
-              <>
-                {/* The card counts the merges of the check-in, so it states their period, and
-                    beside it the newest deploy of the repositories they are in. */}
-                of the merges <Period from={checkin.checkpoint.at} to={checkin.asOf} />
-                {newestDeployAt && (
-                  <>
-                    {" · newest deploy "}
-                    <Timestamp at={newestDeployAt} />
-                  </>
-                )}
-                {notKnown > 0 && (
-                  <p data-production-not-known={notKnown}>
-                    Not known for {formatCount(notKnown)}:{" "}
-                    {reasons
-                      .map(({ reason, merges }) => `${reason} (${formatCount(merges)})`)
-                      .join("; ")}
-                    .
-                  </p>
-                )}
-              </>
+          <>
+            <Claimed
+              quiet
+              figure="production"
+              claim={checkin.claims.production}
+              value={checkin.production}
+            >
+              {({ notKnown, reasons, newestDeployAt }) => (
+                <>
+                  {/* The card counts the merges of the check-in, so it states their period, and
+                      beside it the newest deploy of the repositories they are in. */}
+                  of the merges <Period from={checkin.checkpoint.at} to={checkin.asOf} />
+                  {newestDeployAt && (
+                    <>
+                      {" · newest deploy "}
+                      <Timestamp at={newestDeployAt} />
+                    </>
+                  )}
+                  {notKnown > 0 && (
+                    <p data-production-not-known={notKnown}>
+                      Not known for {formatCount(notKnown)}:{" "}
+                      {reasons
+                        .map(({ reason, merges }) => `${reason} (${formatCount(merges)})`)
+                        .join("; ")}
+                      .
+                    </p>
+                  )}
+                </>
+              )}
+            </Claimed>
+            {/* This card's own gap, the data's time and why, stands here and nowhere else: the
+                page's line of gaps leaves production out, because this card is its place, and a
+                sentence that line already gives stays there. It sits outside the Claimed
+                element, which shows a figure alone, and an unknown claim needs none of it:
+                Claimed states that with its reason where the value would be. */}
+            {own.length > 0 && (
+              <p className="overview-gap" data-production-gap>
+                {own.join(" ")}
+              </p>
             )}
-          </Claimed>
+          </>
         )
       }
     />

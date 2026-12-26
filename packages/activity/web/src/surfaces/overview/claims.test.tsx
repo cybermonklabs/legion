@@ -297,11 +297,12 @@ test("an issue row shows its own open counts, its tree's hours, and folds its me
   expect(said[0]?.textContent).toContain("Unknown");
 });
 
-test("a tree the Timeline measures nothing for reads Unknown from its claim, never a zero", () => {
+test("a tree the Timeline measures nothing for names its hours and a reason, never a zero", () => {
   const { checkin } = pages.ready;
   const issue = checkin.doneByIssue?.rows[0] ?? expect.unreachable();
   // The claim is complete: the hours were read. This one tree has no measured work, which the
-  // server states as no value, so the row must not turn that into a zero.
+  // server states as no value, so the row must neither turn that into a zero nor leave a bare
+  // "Unknown" that names no figure.
   expect(checkin.claims.agentHours.state).not.toBe("unknown");
   const container = show({
     ...pages.ready,
@@ -313,11 +314,71 @@ test("a tree the Timeline measures nothing for reads Unknown from its claim, nev
   const node =
     container.querySelector<HTMLElement>(`[data-done-issue="${issue.key}"]`) ??
     expect.unreachable();
-  expect(node.querySelector("[data-row-hours]")).toBeNull();
+  const cell = node.querySelector('[data-row-hours="none"]') ?? expect.unreachable();
+  const said = cell.textContent ?? "";
+  expect(said).toContain("agent hours");
+  expect(said).toContain("not known");
+  // It names why, and it is not a bare word hanging off the merge line.
+  expect(
+    said
+      .replace(/[^a-z ]/gi, "")
+      .trim()
+      .split(/\s+/).length
+  ).toBeGreaterThan(4);
+  expect(said.startsWith(" · ")).toBe(true);
+  expect(said).not.toMatch(/\d/);
   expect(node.textContent).not.toContain("0 agent hours");
-  const said = node.querySelector('[data-figure="agentHours"]') ?? expect.unreachable();
-  expect(said.getAttribute("data-claim")).toBe("unknown");
-  expect(said.textContent).toBe("Unknown");
+  // A measured tree still reads its hours, in the same cell.
+  const measured = show({
+    ...pages.ready,
+    checkin: {
+      ...checkin,
+      doneByIssue: { total: 1, rows: [{ ...issue, agentMs: 5_400_000 }], next: null },
+    },
+  });
+  const number = measured.querySelector("[data-row-hours]") ?? expect.unreachable();
+  expect(number.getAttribute("data-row-hours")).toBe("5400000");
+  expect(number.textContent).toContain("1.5 agent hours");
+});
+
+test("a partial production claim says in its own card when its data is old and why", () => {
+  const { checkin } = pages.ready;
+  // The live shape the tester saw: the deploy records are older than the cut, and the refresh
+  // that would have renewed them failed.
+  const detail =
+    "The production data is from 26 Dec 01:58 UTC: its refresh failed: the read failed.";
+  const partial = (claim: typeof checkin.claims.production) => ({
+    ...pages.ready,
+    checkin: { ...checkin, claims: { ...checkin.claims, production: claim } },
+  });
+  const container = show(partial({ ...checkin.claims.production, state: "partial", detail }));
+  const card = kpi(container, "In production");
+  expect(card.querySelector("[data-production-gap]")?.textContent).toBe(detail);
+  // It stands in the card and nowhere else: the page's line of gaps leaves production out.
+  expect((container.textContent ?? "").split(detail).length - 1).toBe(1);
+  expect(container.querySelector("[data-gaps]")?.textContent ?? "").not.toContain(detail);
+  // A complete claim has no gap to state, so the card shows none.
+  const complete = show(partial({ ...checkin.claims.production, state: "complete", detail: null }));
+  expect(kpi(complete, "In production").querySelector("[data-production-gap]")).toBeNull();
+  // A sentence the page's line already carries stays there, and the card does not repeat it.
+  const shared = pages.pullsLoading.checkin.claims.merged.detail ?? expect.unreachable();
+  const both = show({
+    ...pages.pullsLoading,
+    checkin: {
+      ...pages.pullsLoading.checkin,
+      claims: {
+        ...pages.pullsLoading.checkin.claims,
+        production: {
+          ...pages.pullsLoading.checkin.claims.production,
+          state: "partial",
+          detail: `${shared} ${detail}`,
+        },
+      },
+    },
+  });
+  const shownGap = kpi(both, "In production").querySelector("[data-production-gap]")?.textContent;
+  expect(shownGap).toBe(detail);
+  expect(shownGap).not.toContain(shared);
 });
 
 test("open work shows its blocked and in-progress issues, and the rest only after Show all N", async () => {
