@@ -16,7 +16,7 @@ import {
 } from "./scored-runs-contracts";
 
 const ROW_GUARD_MS = 60_000;
-setDefaultTimeout(ROW_GUARD_MS);
+setDefaultTimeout(60_000);
 
 const PROXY = path.join(import.meta.dir, "dispatch-proxy.ts");
 const freshDir = temporaryDirectories("dispatch-proxy");
