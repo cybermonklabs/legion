@@ -255,7 +255,7 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 		blocking := make(map[string]bool)
 		credentialOnly := make(map[string]bool, len(in.Unserved))
 		for _, row := range change.Put.Credentials {
-			if _, unserved := in.Unserved[row.Name]; unserved && row.Attributes.Kind == policy.TypeGitHubApp && row.Attributes.AppID == "" && !in.Served(row.Name) {
+			if isCredentialOnly(in, row) {
 				credentialOnly[row.Name] = true
 			}
 		}
@@ -305,6 +305,13 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 		}
 	}
 	return report, nil
+}
+
+// isCredentialOnly reports whether row is what the conversion writes for an App it was told is
+// unserved: a credential with no App ID and, by the same promise, no profile.
+func isCredentialOnly(in Inputs, row policyrev.CredentialRow) bool {
+	_, unserved := in.Unserved[row.Name]
+	return unserved && row.Attributes.Kind == policy.TypeGitHubApp && row.Attributes.AppID == "" && !in.Served(row.Name)
 }
 
 func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, groups record.Groups, principals []policy.Requester, name, reason string) ([]Difference, error) {

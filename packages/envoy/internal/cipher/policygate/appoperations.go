@@ -35,6 +35,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 	if len(in.Legacy.AppOperations) == 0 {
 		return nil
 	}
+	omitted := expectedOmissions(in, snap)
 	const unknownOperation = "policyGateUnknownOperation"
 	operations := append(slices.Clone(appops.All), unknownOperation)
 	known := map[string]bool{}
@@ -50,7 +51,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 			continue
 		}
 		profile := binding.Source + ".app-operations." + caller
-		configuredBinding(in, binding, profile, profiles[profile], appIDs, report)
+		configuredBinding(in, binding, profile, profiles[profile], appIDs, omitted[binding.Source], report)
 		bound := in.APIAccounts[caller]
 		if len(bound) == 0 {
 			report.missingPopulation("API accounts for App-operation binding " + profile)
@@ -115,11 +116,10 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 				row := profiles[profile]
 				if row.BindingAppID == "" {
 					after = routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "none")
-					if row.Name == "" && in.AppIDs[binding.Source] == "" && appIDs[binding.Source] == "" {
-						// A credential with no validated App ID converts to a credential row
-						// with no App ID and no profile, so no policy was asked here and this
-						// contradicts no legacy answer. configuredBinding still compares every
-						// other part of the mapping, and report.go files the credential itself.
+					if row.Name == "" && omitted[binding.Source] {
+						// The conversion owes this credential no profile, so no policy was asked
+						// here and this contradicts no legacy answer. configuredBinding still
+						// compares a profile that exists, and report.go files the credential.
 						after.stage = stageNotAsked
 					}
 				} else {
@@ -164,10 +164,10 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 // it is not a case: it adds nothing to the census, and Operation "binding" keeps it from
 // standing in for one, which is the field sameControlDifference keys on.
 //
-// One row is conditioned, and only one: a credential with no validated App ID on either side
-// converts to a credential row with no App ID and no profile, so "configured but not converted"
-// is the expected consequence there, and report.go files the credential itself, as Unknown under
-// P20 or as an expected unserved refusal. Every other row still blocks for such a credential —
+// One row is conditioned, and only one: a credential that expectedOmissions names converts to a
+// credential row with no App ID and no profile, so "configured but not converted" is the expected
+// consequence there, and report.go files the credential itself, as Unknown under P20 or as an
+// expected unserved refusal. Every other row still blocks for such a credential —
 // an invented profile, a changed credential name, a changed declared ID — because each is data
 // about what will sign the moment its value lands, which is why the mapping is compared even
 // where no request could sign. A credential the gate could not bind (NotCompared) has no served
@@ -176,7 +176,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 // A mapping whose source changed reads here as no converted binding, and unconfiguredBindings
 // reports the converted profile beside it. The two rows are the evidence of the change; which
 // replaced which is the reader's to draw, since the profile name is the only key either side has.
-func configuredBinding(in Inputs, binding config.AppOperationBinding, profile string, row policyrev.ProfileRow, appIDs map[string]string, report *Report) {
+func configuredBinding(in Inputs, binding config.AppOperationBinding, profile string, row policyrev.ProfileRow, appIDs map[string]string, omissionExpected bool, report *Report) {
 	if _, owned := in.Unserved[row.Credential]; row.Name != "" && owned {
 		// report.go reports this row as a profile present for an unserved App. One failure, one
 		// row: it is not reported here as well.
@@ -194,16 +194,29 @@ func configuredBinding(in Inputs, binding config.AppOperationBinding, profile st
 		if !unbound {
 			after += ":" + appIDs[row.Credential]
 		}
-	case in.AppIDs[binding.Source] == "" && appIDs[binding.Source] == "":
-		// No validated App ID: a credential row with no App ID and no profile is the expected
-		// conversion, and report.go files the credential itself. Only this row is excused, and
-		// only while the converted profile is absent.
+	case omissionExpected:
 		return
 	}
 	if before != after {
 		report.Differences = append(report.Differences, Difference{Gate: appOperationsRoute,
 			Case: Case{Credential: binding.Source, Profile: profile, Operation: "binding"}, Before: before, After: after})
 	}
+}
+
+// expectedOmissions names the credentials the conversion owes no App-operation profile: those
+// report.go counts as credential-only, where the converted credential row is present with the
+// App kind and no App ID. A credential whose row is missing altogether is not among them.
+func expectedOmissions(in Inputs, snap *cedarpolicy.Snapshot) map[string]bool {
+	if len(in.Unserved) == 0 {
+		return nil
+	}
+	omitted := make(map[string]bool, len(in.Unserved))
+	for _, row := range snap.Rows().Credentials {
+		if isCredentialOnly(in, row) {
+			omitted[row.Name] = true
+		}
+	}
+	return omitted
 }
 
 // unconfiguredBindings reports each converted App-operation profile that no configured mapping

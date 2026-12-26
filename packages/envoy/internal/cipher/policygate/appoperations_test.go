@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
@@ -314,5 +315,73 @@ func TestAppOperationReportsABindingNoMappingConfigures(t *testing.T) {
 			d.Before == "no configured mapping" && d.After == "FIRST_APP:777:321"
 	}) {
 		t.Fatalf("a converted binding no mapping configures went unreported: exit %d, %+v", report.ExitCode(), report.Differences)
+	}
+}
+
+// An App the legacy policy refuses converts to a credential row alone, whatever the reason for
+// the refusal, while the deployment can still configure an App-operation binding for it. That
+// absent profile is no difference: the gate files the credential, and its reason decides where.
+func TestAppOperationBindingOfAnUnservedAppIsAnExpectedOmission(t *testing.T) {
+	const app = "FIRST_APP"
+	for _, tc := range []struct {
+		reason string
+		filed  func(Report) bool
+	}{
+		{"owner-tag-missing", func(r Report) bool {
+			return slices.ContainsFunc(r.Unserved, func(c Case) bool { return c.Credential == app && c.Before == "owner-tag-missing" })
+		}},
+		{policy.ReasonPendingValue, func(r Report) bool {
+			return slices.Contains(r.Unknown, "GitHub App "+app+": "+policy.ReasonPendingValue)
+		}},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			in := operationFixture(t, "321")
+			in.Set = policy.NewSet(nil)
+			in.Unserved = map[string]string{app: tc.reason}
+			delete(in.AppIDs, app)
+			in.Served = func(string) bool { return false }
+			report, err := Run(t.Context(), in, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Differences) != 0 || report.ProfileCases[appOperationsRoute+"/"+boundProfile] == 0 || !tc.filed(report) {
+				t.Fatalf("exit %d, cases %v, differences %+v, unserved %+v, unknown %v", report.ExitCode(), report.ProfileCases, report.Differences, report.Unserved, report.Unknown)
+			}
+		})
+	}
+}
+
+// Only the row the conversion promised excuses the omission. A credential row that is missing,
+// carries an App ID, is served, or was never classified leaves the absent binding a difference.
+func TestOnlyACredentialOnlyRowExcusesAnOmittedBinding(t *testing.T) {
+	const app = "FIRST_APP"
+	unserved := Inputs{Served: func(string) bool { return false }}
+	unserved.Unserved = map[string]string{app: "owner-tag-missing"}
+	served, unclassified := unserved, unserved
+	served.Served = func(string) bool { return true }
+	unclassified.Unserved = nil
+	row := policyrev.CredentialRow{Name: app, Attributes: policyrev.CredentialAttributes{Kind: policy.TypeGitHubApp}}
+	withID := row
+	withID.Attributes.AppID = "321"
+	for _, tc := range []struct {
+		name string
+		in   Inputs
+		row  policyrev.CredentialRow
+		want bool
+	}{
+		{"promised", unserved, row, true},
+		{"missing row", unserved, policyrev.CredentialRow{}, false},
+		{"App ID present", unserved, withID, false},
+		{"served", served, row, false},
+		{"not classified", unclassified, row, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			excused := isCredentialOnly(tc.in, tc.row)
+			report := Report{}
+			configuredBinding(tc.in, config.AppOperationBinding{Source: app, AppID: "321"}, boundProfile, policyrev.ProfileRow{}, nil, excused, &report)
+			if excused != tc.want || (len(report.Differences) == 0) != tc.want {
+				t.Fatalf("excused %t, want %t: %+v", excused, tc.want, report.Differences)
+			}
+		})
 	}
 }
