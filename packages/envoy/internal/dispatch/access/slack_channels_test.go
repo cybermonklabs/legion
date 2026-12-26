@@ -142,8 +142,8 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	if got := changedAtOf(t, database.Pool, "PUB"); got != nil {
 		t.Fatalf("PUB's channels time before any write = %v, want null", got)
 	}
-	if read, err := ReadProject(ctx, database.Pool, "PUB"); err != nil || read.SlackChannelsChangedAt != nil {
-		t.Fatalf("ReadProject of PUB before any write = %+v, %v; want its channels time null", read, err)
+	if read, err := readProject(ctx, database.Pool, "PUB"); err != nil || read.SlackChannelsChangedAt != nil {
+		t.Fatalf("readProject of PUB before any write = %+v, %v; want its channels time null", read, err)
 	}
 
 	write([]string{}...)
@@ -159,14 +159,14 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	if payload, ok := event.Payload.(model.ProjectAccessEventPayload); !ok || payload.Change != model.AccessSlackChannelsChanged {
 		t.Errorf("the write's project.access_changed = %#v, want the slack_channels change", event.Payload)
 	}
-	read, readErr := ReadProject(ctx, database.Pool, "PUB")
+	read, readErr := readProject(ctx, database.Pool, "PUB")
 	membership, answerErr := Answer(ctx, database.Pool, "PUB", "")
 	for _, carried := range []struct {
 		name string
 		at   *time.Time
 	}{
 		{"the write's answer", answer.SlackChannelsChangedAt},
-		{"ReadProject", read.SlackChannelsChangedAt},
+		{"readProject", read.SlackChannelsChangedAt},
 		{"the membership answer", membership.SlackChannelsChangedAt},
 	} {
 		if readErr != nil || answerErr != nil || carried.at == nil || !carried.at.Equal(*first) {

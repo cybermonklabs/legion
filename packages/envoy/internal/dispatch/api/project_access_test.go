@@ -76,7 +76,7 @@ func (f accessFixture) makePrivate(t *testing.T, key string) {
 		_, _, err := access.SetVisibility(context.Background(), tx, f.deps.Events, key, model.ProjectPrivate, model.Actor{Kind: "user", ID: accessOwner})
 		return err
 	})
-	if record, err := access.ReadProject(context.Background(), f.database.Pool, key); err != nil ||
+	if record, err := access.Answer(context.Background(), f.database.Pool, key, accessOwner); err != nil ||
 		record.Visibility != model.ProjectPrivate {
 		t.Fatalf("%s after the owner made it private reads %+v (%v), want private", key, record, err)
 	}
@@ -349,11 +349,11 @@ func TestTheSwitchToPrivateIsNotYetAvailable(t *testing.T) {
 	f.project(t, "SECRET")
 	record := func(key string) model.ProjectAccess {
 		t.Helper()
-		read, err := access.ReadProject(context.Background(), f.database.Pool, key)
-		if err != nil {
-			t.Fatalf("read %s's access record: %v", key, err)
+		response := f.send(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, accessOwner)
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s's access record: %d %s", key, response.Code, response.Body.String())
 		}
-		return read
+		return decodeBody[model.ProjectAccess](t, response)
 	}
 	events := func() int {
 		t.Helper()

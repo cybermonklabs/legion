@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,9 +33,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	callDeps := rig.deps
 	callDeps.Store = call
 	routes := http.NewServeMux()
-	served := register(routes, t.Context(), callDeps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
-	awaitStartRaise(t, served)
+	registerTestServer(t, routes, callDeps)
 	backend := singleConnectionBackend(t, ctx, call)
 
 	for _, absent := range []struct{ kind, id string }{

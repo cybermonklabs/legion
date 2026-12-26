@@ -91,10 +91,8 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
+	served := registerTestServer(t, mux, deps)
 	registerQuietServer(t, database, served, documents)
-	testcleanup.Add(t, served.waitBackground)
-	awaitStartRaise(t, served)
 	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served}
 }
 

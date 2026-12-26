@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -21,11 +20,6 @@ const startRaiseRetryAfter = int(startRaiseRetry / time.Second)
 const closingGaugeReadBound = 2 * time.Second
 
 const closingGaugeReadInterval = 15 * time.Second
-
-type serverVisibilityState struct {
-	revisions     *access.ServedRevisions
-	closingGauges atomic.Pointer[closingGaugesRead]
-}
 
 type closingGaugesRead struct {
 	count, oldest int64

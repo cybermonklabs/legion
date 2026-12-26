@@ -18,11 +18,11 @@ func TestTheReadsNameWhoHasNotSignedInYet(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("name a person nobody has signed in as: %v", err)
 	}
-	project, err := ReadProject(ctx, database.Pool, "PRIV")
+	project, err := readProject(ctx, database.Pool, "PRIV")
 	if err != nil || !slices.Equal(project.NotSignedIn, []string{"newcomer@example.com"}) {
 		t.Fatalf("PRIV's not_signed_in = %v, %v, want newcomer@example.com alone", project.NotSignedIn, err)
 	}
-	if other, err := ReadProject(ctx, database.Pool, "PUB"); err != nil || other.NotSignedIn == nil || len(other.NotSignedIn) != 0 {
+	if other, err := readProject(ctx, database.Pool, "PUB"); err != nil || other.NotSignedIn == nil || len(other.NotSignedIn) != 0 {
 		t.Fatalf("PUB's not_signed_in = %#v, %v, want the empty list", other.NotSignedIn, err)
 	}
 	group, err := ReadGroup(ctx, database.Pool, "crew")

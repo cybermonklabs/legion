@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// aheadOfTheClock is a span of revisions, in microseconds (about 11.6 days), that puts a row's
-// revision far past the database's clock, so a raise above it proves the raise read the row's
-// last value or its floor, and not only the clock.
 const aheadOfTheClock = int64(1_000_000_000_000)
 
 func TestVisibilityRevisionRule(t *testing.T) {
@@ -103,8 +100,8 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		}
 		dropStateRow(t, database, "PRIV")
 		before := revisionsOf(t, database)
-		if _, err := ReadProject(ctx, database.Pool, "PRIV"); !errors.Is(err, ErrProjectVisibilityStateMissing) || !strings.Contains(err.Error(), "PRIV") {
-			t.Errorf("ReadProject(PRIV) = %v, want ErrProjectVisibilityStateMissing naming PRIV", err)
+		if _, err := readProject(ctx, database.Pool, "PRIV"); !errors.Is(err, ErrProjectVisibilityStateMissing) || !strings.Contains(err.Error(), "PRIV") {
+			t.Errorf("readProject(PRIV) = %v, want ErrProjectVisibilityStateMissing naming PRIV", err)
 		}
 		if _, err := Answer(ctx, database.Pool, "PRIV", carol); !errors.Is(err, ErrProjectVisibilityStateMissing) || !strings.Contains(err.Error(), "PRIV") {
 			t.Errorf("Answer(PRIV) = %v, want ErrProjectVisibilityStateMissing naming PRIV", err)
@@ -317,7 +314,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		reads := 0
 		read := func(ctx context.Context) (model.ProjectAccess, error) {
 			reads++
-			return ReadProject(ctx, database.Pool, "PUB")
+			return readProject(ctx, database.Pool, "PUB")
 		}
 		ending, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
@@ -340,7 +337,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		served := NewServedRevisions(time.Minute)
 		served.MarkReady()
 		readBelowTheFloor(t, database, served, "PUB", func(ctx context.Context) (model.ProjectAccess, error) {
-			return ReadProject(ctx, database.Pool, "PUB")
+			return readProject(ctx, database.Pool, "PUB")
 		}, accessRevision, func(answer model.ProjectAccess) bool { return answer.Closing }, true)
 		readBelowTheFloor(t, database, served, "PRIV", func(ctx context.Context) (model.AccessAnswer, error) {
 			return Answer(ctx, database.Pool, "PRIV", carol)
@@ -350,13 +347,52 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		reads := 0
 		answer, err := ReadAtServedRevision(ctx, served, database.Pool, "OTHER", accessRevision, func(ctx context.Context) (model.ProjectAccess, error) {
 			reads++
-			return ReadProject(ctx, database.Pool, "OTHER")
+			return readProject(ctx, database.Pool, "OTHER")
 		})
 		if err != nil || reads != 1 || answer.VisibilityRevision != held {
 			t.Errorf("ReadAtServedRevision(OTHER), never served = revision %d, %v after %d reads, want its row's %d after one read and no raise", answer.VisibilityRevision, err, reads, held)
 		}
 		if got := storetest.VisibilityStateOf(t, database, "OTHER").Revision; got != held {
 			t.Errorf("OTHER's row holds %d after a read at no floor, want %d: nothing raises it", got, held)
+		}
+	})
+
+	t.Run("WrittenAnswerAtServedRevision raises only below the floor in the caller's transaction", func(t *testing.T) {
+		database := seedAccess(t)
+		answer, err := readProject(ctx, database.Pool, "PUB")
+		if err != nil {
+			t.Fatalf("read PUB's access: %v", err)
+		}
+		before := storetest.VisibilityStateOf(t, database, "PUB")
+		served := NewServedRevisions(time.Minute)
+		served.Served("PUB", answer.VisibilityRevision)
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the access write: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		unchanged, err := WrittenAnswerAtServedRevision(ctx, served, tx, answer)
+		if err != nil || unchanged.VisibilityRevision != answer.VisibilityRevision {
+			t.Fatalf("an answer at the floor = %+v, %v, want revision %d unchanged", unchanged, err, answer.VisibilityRevision)
+		}
+		floor := answer.VisibilityRevision + aheadOfTheClock
+		served.Served("PUB", floor)
+		execState(t, database, `update project_visibility_states set closing = true where project_key = 'PUB'`)
+		raised, err := WrittenAnswerAtServedRevision(ctx, served, tx, answer)
+		if err != nil || raised.VisibilityRevision <= floor || !raised.Closing {
+			t.Fatalf("an answer below the floor = %+v, %v, want above %d with the closing mark committed after its read", raised, err, floor)
+		}
+		if got := served.Floor("PUB"); got != floor {
+			t.Errorf("the uncommitted answer moved the served floor to %d, want %d", got, floor)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("roll back the access write: %v", err)
+		}
+		if held := storetest.VisibilityStateOf(t, database, "PUB"); held.Revision == raised.VisibilityRevision || held.Revision <= before.Revision || !held.Closing {
+			t.Errorf("PUB after rollback = %+v, want the committed closing mark without raised revision %d", held, raised.VisibilityRevision)
+		}
+		if got := served.Floor("PUB"); got != floor {
+			t.Errorf("the rolled-back answer moved the served floor to %d, want %d", got, floor)
 		}
 	})
 
@@ -417,8 +453,6 @@ func raiseIn(ctx context.Context, database *store.Store, key string, above int64
 	return raised, err
 }
 
-// dropStateRow deletes key's state row as a restore or a replica's apply could leave it missing,
-// with the ordinary triggers off.
 func dropStateRow(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()

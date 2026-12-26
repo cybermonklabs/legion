@@ -19,11 +19,6 @@ type projectAccessInput struct {
 	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release."`
 }
 
-type projectAccessRead struct {
-	record     model.ProjectAccess
-	restricted bool
-}
-
 func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	caller, viewer, ok := s.actingViewer(w, r)
 	if !ok {
@@ -41,20 +36,22 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admin := s.adminCredentialReaches(r, viewer.Person, key)
+	var restricted bool
 	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key,
-		func(answer projectAccessRead) int64 { return answer.record.VisibilityRevision },
-		func(ctx context.Context) (projectAccessRead, error) {
-			record, restricted, err := access.ReadProjectForCredential(ctx, pool, key, credential, admin)
-			return projectAccessRead{record: record, restricted: restricted}, err
+		func(answer model.ProjectAccess) int64 { return answer.VisibilityRevision },
+		func(ctx context.Context) (model.ProjectAccess, error) {
+			record, limited, err := access.ReadProjectForCredential(ctx, pool, key, credential, admin)
+			restricted = limited
+			return record, err
 		})
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return
 	}
-	if answer.restricted {
-		answer.record = limitedAccessRecord(answer.record, viewer.Person)
+	if restricted {
+		answer = limitedAccessRecord(answer, viewer.Person)
 	}
-	WriteJSON(w, http.StatusOK, answer.record)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {
@@ -244,11 +241,9 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		s.writeAccessError(w, r, err)
 		return
 	}
-	if floor := s.revisions.Floor(key); answer.VisibilityRevision < floor {
-		if answer, err = access.RaiseWrittenAnswer(ctx, tx, key, floor); err != nil {
-			s.writeAccessError(w, r, err)
-			return
-		}
+	if answer, err = access.WrittenAnswerAtServedRevision(ctx, s.revisions, tx, answer); err != nil {
+		s.writeAccessError(w, r, err)
+		return
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)

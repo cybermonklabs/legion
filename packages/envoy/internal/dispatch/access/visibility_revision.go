@@ -20,8 +20,6 @@ type visibilityStateColumns struct {
 	revision *int64
 }
 
-func (c *visibilityStateColumns) targets() []any { return []any{&c.closing, &c.revision} }
-
 func (c visibilityStateColumns) into(key string, closing *bool, revision *int64) error {
 	if c.closing == nil || c.revision == nil {
 		return fmt.Errorf("%w: %s", ErrProjectVisibilityStateMissing, key)
@@ -62,15 +60,19 @@ func raiseVisibilityRevision(ctx context.Context, tx pgx.Tx, key string, above i
 	return revision, nil
 }
 
-// RaiseWrittenAnswer raises project key's revision above above in tx, an access write's
-// transaction, and answers the project as tx reads it after the raise. The write read its answer
-// before the raise took the state row, so a state write that committed in between, a closing mark
-// or a visibility, is read again here and is in the answer that the raised revision labels.
-func RaiseWrittenAnswer(ctx context.Context, tx pgx.Tx, key string, above int64) (model.ProjectAccess, error) {
-	if _, err := raiseVisibilityRevision(ctx, tx, key, above); err != nil {
+// WrittenAnswerAtServedRevision keeps an access write's answer at or above the highest revision
+// served for its project. If the answer is below that floor, it raises the project's revision in
+// tx and reads the answer again so it includes state changes committed after the original read.
+// It neither commits tx nor records the answer as served; the caller records it only after commit.
+func WrittenAnswerAtServedRevision(ctx context.Context, served *ServedRevisions, tx pgx.Tx, answer model.ProjectAccess) (model.ProjectAccess, error) {
+	floor := served.Floor(answer.Project)
+	if answer.VisibilityRevision >= floor {
+		return answer, nil
+	}
+	if _, err := raiseVisibilityRevision(ctx, tx, answer.Project, floor); err != nil {
 		return model.ProjectAccess{}, err
 	}
-	return ReadProject(ctx, tx, key)
+	return readProject(ctx, tx, answer.Project)
 }
 
 // RaiseEveryVisibilityRevision raises every project's revision above its last value and the

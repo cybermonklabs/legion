@@ -29,9 +29,9 @@
 // highest revision it answered for the project before (ServedRevisions), also after a restore of
 // the database put the row back below it: an answer below that floor raises the row above it
 // first, under the project's owner lock, and reads the project again (ReadAtServedRevision,
-// RaiseWrittenAnswer). A new process remembers no answer, so it raises every project before it
-// answers one (RaiseEveryVisibilityRevision), and a raise that ends unfinished releases every
-// answer waiting on it (ServedRevisions.End).
+// WrittenAnswerAtServedRevision). A new process remembers no answer, so it raises every project
+// before it answers one (RaiseEveryVisibilityRevision), and a raise that ends unfinished releases
+// every answer waiting on it (ServedRevisions.End).
 package access
 
 import (

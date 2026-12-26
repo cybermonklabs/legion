@@ -292,9 +292,6 @@ type testServerOptions struct {
 
 const testTakeoverWindow = 750 * time.Millisecond
 
-// testStartRaiseWait is a test server's Deps.StartRaiseWait unless its options ask for the
-// deployment's (deploymentStartRaiseWait): the test's own wait, not a deployment's bound, ends a
-// held start raise.
 const testStartRaiseWait = 10 * time.Minute
 
 const takeOverWaitBound = 2 * time.Second
@@ -361,6 +358,14 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	return buildTestServer(t, options, cleanupsOf(t))
+}
+
+func registerTestServer(t testing.TB, mux RouteMux, deps Deps) *server {
+	t.Helper()
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	awaitStartRaise(t, served)
+	return served
 }
 
 func cleanupsOf(t testing.TB) func(func()) {
@@ -2428,9 +2433,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	handler := http.NewServeMux()
-	served := register(handler, t.Context(), deps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
-	awaitStartRaise(t, served)
+	registerTestServer(t, handler, deps)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)

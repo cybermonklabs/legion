@@ -40,8 +40,8 @@ func Answer(ctx context.Context, q store.Queryer, key, person string) (model.Acc
 		cross join person
 		left join project_visibility_states s on s.project_key = p.key
 		where p.key = $1
-	`, key, login).Scan(append([]any{&answer.Project, &answer.Visibility, &answer.Owner, &answer.MemberKind, &answer.Visible,
-		&answer.SlackChannels, &answer.SlackChannelsChangedAt}, state.targets()...)...)
+	`, key, login).Scan(&answer.Project, &answer.Visibility, &answer.Owner, &answer.MemberKind, &answer.Visible,
+		&answer.SlackChannels, &answer.SlackChannelsChangedAt, &state.closing, &state.revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.AccessAnswer{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
