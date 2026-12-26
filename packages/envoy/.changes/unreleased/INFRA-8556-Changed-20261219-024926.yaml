@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A keyword search that excludes a word and requires others, such as `skipped tests -test.v` or
+  `split -n l/ empty part pytest` (a CLI flag with one dash reads as an exclusion), now reads the
+  items that hold its required words first, as a search with no exclusion does, instead of walking
+  each kind's ordered scan until enough rows pass. So does a search with a double-dash flag such as
+  `ctx open --kind meeting`, which negates twice and so requires the word. Its answer is the same:
+  each of those items is still tested for the whole question, the exclusion with it. On production,
+  the 8 such searches from 2026-12-18 20:00Z to 2026-12-19 01:31Z took 5.0 s at the median to read
+  their keyword candidates, and 12.7 s at most. A search with no word it must match, such as
+  `lantern or -harbour`, reads as before.
+time: 2026-12-19T02:49:26Z
+custom:
+  Issue: INFRA-8556
