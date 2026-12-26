@@ -3,6 +3,10 @@ set -euo pipefail
 
 skeleton=$1
 worker_drops=$2
+view=$TEST_TMPDIR/graph-proxy
+bash bazel/go/graph-proxy-view.sh "$LEGION_GO_PROXY" "$TEST_SRCDIR/$3" "$view"
+export GOPROXY="file://$view"
+
 root=$TEST_TMPDIR/workspace
 worker=$TEST_TMPDIR/worker-workspace
 mkdir -p "$root" "$worker"

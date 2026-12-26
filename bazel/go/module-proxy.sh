@@ -21,6 +21,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
 if [ "$mode" = graph ]; then
+  workspace_proxy=${9:?graph mode requires the declared workspace proxy}
   download_args=(all)
   if [ -n "$skeleton" ]; then
     mkdir "$work/pristine"
@@ -120,6 +121,36 @@ else
     done < "$work/unpinned"
     echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
   fi
+fi
+
+if [ "$mode" = graph ]; then
+  mkdir -p "$out/modules"
+  cd "$download"
+  # Compare the exported bytes, not the origin's .info metadata.
+  find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' -o -name '*.info' \) -print0 |
+    LC_ALL=C sort -z |
+    while IFS= read -r -d '' file; do
+      path=${file#./}
+      shared=$workspace_proxy/$path
+      if [[ $file = *.info ]]; then
+        version=$(sed -n 's/^{"Version":"\([^"]*\)".*/\1/p' "$file")
+        if [ -z "$version" ]; then
+          echo "$who: $file names no Version" >&2
+          exit 1
+        fi
+        if [ -f "$shared" ] && printf '{"Version":"%s"}\n' "$version" | cmp -s -- "$shared" -; then
+          printf '%s\0' "$path"
+        else
+          mkdir -p "$out/modules/${path%/*}"
+          printf '{"Version":"%s"}\n' "$version" > "$out/modules/$path"
+        fi
+      elif [ -f "$shared" ] && cmp -s -- "$file" "$shared"; then
+        printf '%s\0' "$path"
+      else
+        cp --parents -t "$out/modules" -- "$file"
+      fi
+    done > "$out/shared"
+  exit
 fi
 
 mkdir -p "$out"

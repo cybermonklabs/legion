@@ -128,6 +128,7 @@ harness_test(
     size = "small",
     src = "module-proxy.test.sh",
     data = [
+        "graph-proxy-view.sh",
         "module-proxy.sh",
         "//bazel/tools:go-module-pinned.sh",
     ],
@@ -233,10 +234,13 @@ tool_harness_test(
     args = [
         "$(rootpath :workspace_import_skeleton)",
         "$(rootpath :worker_workspace_drops)",
+        "$(rlocationpath @go_module_proxy//:proxy)",
     ],
     data = [
+        "graph-proxy-view.sh",
         ":worker_workspace_drops",
         ":workspace_import_skeleton",
+        "@go_module_proxy//:proxy",
     ],
     tags = ["block-network"],
     tools = [
