@@ -61,13 +61,13 @@ It reads that head through its GitHub App client, which the driver points at a G
 1. `a` appends a line to the first tracked file of the issue copy, then writes a tick each second inside its own turn.
 2. While `a` writes, the driver ends the processes of `t` and `r` (SIGTERM to their slot's `role-init`), and the daemon relaunches the same attempts.
    The driver records the ticks, the copy's `HEAD`, branch and edited file before and after, and the window of the attach.
-3. Once that window has closed, `r`, whose relaunch joined the issue copy `a` works in, makes its first CodeGraph read, in this order: it waits while `.codegraph/legion-warm.lock` is held, reads `codegraph status --json`, and runs one read query (`codegraph query`).
+3. The driver ends `a`'s turn; `a` starts a background writer and its turn ends.
+   The driver relaunches `t` again while the background writer writes, which is the last attach window.
+4. With every attach window closed, `r`, whose relaunch joined the issue copy `a` works in, makes its first CodeGraph read, in this order: it waits while `.codegraph/legion-warm.lock` is held, reads `codegraph status --json`, and runs one read query (`codegraph query`).
    It runs no `sync`, `init`, `index` or `unlock`, as every role is told ([`roles/pod.md`](../../../packages/daemon/internal/prompts/roles/pod.md), "The `codegraph` index is Legion's").
    The judge's `codegraph-read` check requires the index to read `complete`, the action to be a read, and its exit to be 0: the issue's first launch builds the index, and a joining launch has no warm-up of its own.
    The arm's evidence holds the status, the lease and the warm-up's build record as they stood at the query, every action the joiner ran, and what the last of them printed.
    The step writes each action in the copy before running it, so a joiner that built the index and then read it is judged on the build: the label of its last action alone would read as a read.
-4. The driver ends `a`'s turn; `a` starts a background writer and its turn ends.
-   The driver relaunches `t` again while the background writer writes.
 5. The driver selects a second plan generation that moves `b` to `issue`, ends `b`'s process, and records the relaunch of that attempt.
 6. The driver submits `b`'s report and `c`'s failing report of `b` through the daemon's Dispatch client, and records where `b`'s next attempt runs.
    The judge's `plan-change` check reads where that next attempt started; that `b`'s own launches stayed in `b`'s copy is `b-placement`'s, so an arm with no copy of `b`'s own fails that one alone.

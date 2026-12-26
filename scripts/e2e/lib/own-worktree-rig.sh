@@ -69,21 +69,28 @@ EOF
 
 ow_api() { curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$dispatch_base/api/v2/issues/$issue/$1"; }
 
-# ow_process TASK [ATTEMPT-NOT] prints the task's live launch: its attempt, launch, process directory and start.
+# ow_process TASK [ATTEMPT-NOT] prints the task's live launch: its attempt, launch, the placement
+# Dispatch bound to it, its process directory and its start. The judge reads where a process ran
+# against that binding, so place and place_key come from the same workflow the daemon launched
+# from, never from the directory being judged.
 ow_process() {
-  local id=$1 other=${2:-} key row pane pid child cwd started
-  key=$(ow_api workflow | jq -er --arg id "$id" '.plan.tasks[] | select(.id == $id) | .block_id // ("default/" + .id)') || return 1
+  local id=$1 other=${2:-} workflow key row pane pid child cwd started place
+  workflow=$(ow_api workflow) || return 1
+  key=$(jq -er --arg id "$id" '.plan.tasks[] | select(.id == $id) | .block_id // ("default/" + .id)' <<<"$workflow") || return 1
   row=$(counter_db "select coalesce(json_agg(json_build_object('attempt', attempt::text, 'launch', launch,
     'pane', process_locator->'tmux'->>'pane') order by launch), '[]') from task_agent_launches
     where issue = '$issue' and task_key = '$key' and ended_at is null and process_locator is not null") || return 1
   row=$(jq -ec --arg other "$other" '[.[] | select(.attempt != $other)] | last | select(. != null)' <<<"$row") || return 1
+  place=$(jq -ec --arg attempt "$(jq -r .attempt <<<"$row")" --argjson launch "$(jq -r .launch <<<"$row")" '
+    [.tasks[].attempts[] | select(.id == $attempt) | .launches[] | select(.number == $launch) | .placement | select(. != null)] | last
+    | {place: .workspace, place_key: .place_key} | select(.place != null and .place_key != null)' <<<"$workflow") || return 1
   pane=$(jq -r .pane <<<"$row")
   pid=$(TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" display -p -t "$pane" '#{pane_pid}') || return 1
   child=$(pgrep -P "$pid" | head -n1 || true)
   cwd=$(readlink "/proc/${child:-$pid}/cwd") || return 1
   started=$(date -u -d "$(ps -o lstart= -p "$pid")" +%FT%TZ) || return 1
-  jq -c --arg cwd "$cwd" --arg started "$started" --argjson pid "$pid" \
-    '{pod: "host", cwd: $cwd, alive: true, attempt, launch, started_at: $started, pid: $pid}' <<<"$row"
+  jq -c --arg cwd "$cwd" --arg started "$started" --argjson pid "$pid" --argjson place "$place" \
+    '{pod: "host", cwd: $cwd, alive: true, attempt, launch, started_at: $started, pid: $pid} + $place' <<<"$row"
 }
 
 ow_ticks() { [ -f "$1" ] && wc -l <"$1" | tr -d ' ' || echo 0; }

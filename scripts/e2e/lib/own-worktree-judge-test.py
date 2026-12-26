@@ -85,7 +85,8 @@ def placed(runtime='tmux'):
 
 def read_query():
     return {'task': 'r', 'status': '{"initialized": true, "index": {"state": "complete"}}', 'parsed': True,
-            'initialized': True, 'state': 'complete', 'action': 'query', 'actions': ['query'], 'exit': 0, 'lease_held': False,
+            'initialized': True, 'state': 'complete', 'action': 'query', 'actions': ['query'], 'exit': 0,
+            'lease_held': False, 'lease_still_held': False,
             'lease': '', 'build': '', 'log': '3 results',
             'output': 'CODEGRAPH\tlease\tno\nCODEGRAPH\taction\tquery\nCODEGRAPH\texit\t0\n'}
 
@@ -295,6 +296,17 @@ class CommandLineTest(unittest.TestCase):
                          'attaches, codegraph, foreground, git, issue_copy, runtime, tasks')
         nothing = self.run_judge({}, 'placed')
         self.assertTrue(nothing.stdout.strip().endswith('the observations hold nothing'), nothing.stdout)
+
+    def test_a_joiner_that_never_saw_the_lease_free_fails_and_says_so(self):
+        # The joiner makes no CodeGraph call while the warm-up holds its lease, so where the lease
+        # outlasts its wait it runs nothing: a failed check with its reason, not UNKNOWN.
+        row = placed('kubernetes')
+        row['codegraph'] = {**read_query(), 'lease_still_held': True, 'lease': '/w/.codegraph/legion-warm.lock 2026-12-26 00:10:00 0',
+                            'parsed': False, 'status': '', 'actions': [], 'action': 'none', 'exit': -1}
+        answer = self.run_judge(row, 'placed')
+        self.assertEqual(answer.returncode, 1)
+        self.assertIn("FAIL arm: observed ['codegraph-read']", answer.stdout)
+        self.assertIn('the warm-up still held its lease when the joiner stopped waiting, so it made no CodeGraph call', answer.stdout)
 
     def test_a_status_that_did_not_parse_is_unknown_not_a_failed_check(self):
         row = placed('kubernetes')

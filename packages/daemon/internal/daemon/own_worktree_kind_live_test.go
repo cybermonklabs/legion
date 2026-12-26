@@ -139,9 +139,12 @@ type ownWorktreeCodegraph struct {
 	// Whether the warm-up's lease was held when the joiner reached its query, and the lease and the
 	// warm-up's build record as they stood then: they say whether a build of the issue copy was in
 	// flight beside the joiner's read.
-	LeaseHeld bool   `json:"lease_held"`
-	Lease     string `json:"lease"`
-	Build     string `json:"build"`
+	LeaseHeld bool `json:"lease_held"`
+	// Whether it was still held when the wait gave up, in which case the joiner ran nothing: a
+	// CodeGraph call during a build fails with "database is locked".
+	LeaseStillHeld bool   `json:"lease_still_held"`
+	Lease          string `json:"lease"`
+	Build          string `json:"build"`
 	// What the action printed on both streams, which the driver reads from the copy: an exit that
 	// is not 0 says nothing by itself.
 	Log    string `json:"log"`
@@ -426,11 +429,17 @@ func ownWorktreeCodegraphStep(builds bool) issueCreateStep {
 		`c="$LEGION_WORKSPACE/.codegraph" && ` +
 		`timeout 3000 sh -c 'until [ -f "$1/codegraph-go" ]; do sleep 1; done' cg "$m" && ` +
 		`held=no; i=0; while [ "$i" -lt 600 ] && [ -n "$(find "$c/legion-warm.lock" -mmin -1 2>/dev/null)" ]; do held=yes; i=$((i+1)); sleep 1; done; ` +
-		`printf 'CODEGRAPH\tlease\t%s\n' "$held"; ` +
-		`find "$c/legion-warm.lock" -mmin -1 >"$m/` + ownWorktreeCodegraphLease + `" 2>/dev/null; ` +
+		`still=no; [ -n "$(find "$c/legion-warm.lock" -mmin -1 2>/dev/null)" ] && still=yes; ` +
+		`printf 'CODEGRAPH\tlease\t%s\n' "$held"; printf 'CODEGRAPH\tlease-still-held\t%s\n' "$still"; ` +
+		// The lease itself, not the path a find prints: what the warm-up wrote in it, with the
+		// moment it last did.
+		`{ if [ -f "$c/legion-warm.lock" ]; then stat -c '%n %y %s' "$c/legion-warm.lock"; cat "$c/legion-warm.lock"; fi; } >"$m/` + ownWorktreeCodegraphLease + `" 2>/dev/null; ` +
 		`if [ -f "$c/legion-warm.build" ]; then cat "$c/legion-warm.build" >"$m/` + ownWorktreeCodegraphBuild + `"; else : >"$m/` + ownWorktreeCodegraphBuild + `"; fi; ` +
-		`codegraph status --json >"$m/` + ownWorktreeCodegraphStatus + `" 2>&1; ` +
-		`: >"$m/` + ownWorktreeCodegraphActions + `"; ` + run + action +
+		`: >"$m/` + ownWorktreeCodegraphActions + `"; a=none; e=-1; ` +
+		// A role makes no CodeGraph call while the warm-up holds the lease, the status included: a
+		// read during a build fails with "database is locked", which is the whole reason for the
+		// wait. Where the lease outlasts it, the joiner runs nothing and says so.
+		`if [ "$still" = no ]; then codegraph status --json >"$m/` + ownWorktreeCodegraphStatus + `" 2>&1; ` + run + action + `; fi` +
 		`; printf 'CODEGRAPH\taction\t%s\n' "$a"; printf 'CODEGRAPH\texit\t%s\n' "$e"`,
 		accept: func(output string) bool { return strings.Contains(output, "CODEGRAPH\texit\t") }}
 }
@@ -783,8 +792,6 @@ func (p *ownWorktreeRun) run(out string) {
 	p.keep("revision", p.revision)
 	p.keep("foreground", foreground)
 	p.keep("attaches", attaches)
-	p.mark("codegraph-go")
-	p.keep("codegraph", p.codegraph(ownWorktreeJoiner))
 
 	p.mark("fg-stop")
 	r.await("a's background writer to start", 5*time.Minute, func() bool { _, ok := p.result("a", "bg"); return ok })
@@ -796,6 +803,11 @@ func (p *ownWorktreeRun) run(out string) {
 	// The trace and the copies are read here, where the last attach window has closed, so a stop
 	// after this point still leaves what the forbidden-trace and resources checks read.
 	p.keepPlace()
+	// The joining session reads the index only now, with every attach window closed: the owner's
+	// clause. Its step has waited on this mark since the foreground attach made it a joiner, and the
+	// trace above is read before the read's own Git commands, which the last keepPlace takes in.
+	p.mark("codegraph-go")
+	p.keep("codegraph", p.codegraph(ownWorktreeJoiner))
 
 	p.selectPlan(2, true)
 	r.await("Dispatch to select generation 2 of the plan", 3*time.Minute, func() bool {
@@ -942,6 +954,8 @@ func ownWorktreeCodegraphReading(id, output, status, actions string) ownWorktree
 		switch fields[1] {
 		case "lease":
 			q.LeaseHeld = fields[2] == "yes"
+		case "lease-still-held":
+			q.LeaseStillHeld = fields[2] == "yes"
 		case "action":
 			q.Action = fields[2]
 		case "exit":
@@ -1112,14 +1126,18 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 		name          string
 		builds        bool
 		indexExit     int
+		leaseHeld     bool
 		wantActions   []string
 		wantBuildExit int
 		wantTries     int
 		wantFailures  string
 	}{
-		{"a joiner that reads", false, 0, []string{"query"}, -1, 0, "[]"},
-		{"a joiner that builds and then reads", true, 0, []string{"index", "query"}, 0, 1, "['codegraph-read']"},
-		{"a joiner whose build fails every try", true, 17, []string{"index", "index", "index", "query"}, 17, 3, "['codegraph-read']"},
+		{"a joiner that reads", false, 0, false, []string{"query"}, -1, 0, "[]"},
+		{"a joiner that builds and then reads", true, 0, false, []string{"index", "query"}, 0, 1, "['codegraph-read']"},
+		{"a joiner whose build fails every try", true, 17, false, []string{"index", "index", "index", "query"}, 17, 3, "['codegraph-read']"},
+		// The warm-up never lets its lease go: the joiner runs nothing at all, not even the status,
+		// because a CodeGraph call during a build fails with "database is locked".
+		{"a joiner whose lease never frees", false, 0, true, nil, -1, 0, "['codegraph-read']"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1133,6 +1151,11 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 			if err := os.WriteFile(filepath.Join(marks, "codegraph-go"), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
+			if tc.leaseHeld {
+				if err := os.WriteFile(filepath.Join(workspace, ".codegraph", "legion-warm.lock"), []byte("the warm-up\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			stand := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\nstatus) printf '{\"initialized\": true, \"index\": {\"state\": \"complete\"}}\\n' ;;\n"+
 				"query) printf '3 results\\n' ;;\nindex) printf 'Indexed 12 files\\n'; exit %d ;;\nesac\n", tc.indexExit)
 			if err := os.WriteFile(filepath.Join(workspace, "bin", "codegraph"), []byte(stand), 0o755); err != nil {
@@ -1140,7 +1163,9 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 			}
 			// The planted build waits fifteen seconds between tries, so the failing case runs the
 			// three this test allows rather than the step's forty.
-			command := strings.NewReplacer(`"$i" -lt 40`, `"$i" -lt 3`, "sleep 15", "sleep 0").Replace(ownWorktreeCodegraphStep(tc.builds).command)
+			command := strings.NewReplacer(`"$i" -lt 40`, `"$i" -lt 3`, "sleep 15", "sleep 0",
+				// The lease wait is ten minutes in the case; this test gives it two turns.
+				`"$i" -lt 600`, `"$i" -lt 2`).Replace(ownWorktreeCodegraphStep(tc.builds).command)
 			shell := exec.Command("/bin/sh", "-c", command)
 			shell.Env = append(os.Environ(), "LEGION_WORKSPACE="+workspace, "PATH="+filepath.Join(workspace, "bin")+":"+os.Getenv("PATH"))
 			out, err := shell.Output()
@@ -1149,12 +1174,23 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 			}
 			read := func(name string) string {
 				body, err := os.ReadFile(filepath.Join(marks, name))
-				if err != nil {
+				if err != nil && !tc.leaseHeld {
 					t.Fatalf("the step wrote no %s: %v", name, err)
 				}
 				return strings.TrimSpace(string(body))
 			}
 			q := ownWorktreeCodegraphReading("r", string(out), read(ownWorktreeCodegraphStatus), read(ownWorktreeCodegraphActions))
+			if q.LeaseStillHeld != tc.leaseHeld {
+				t.Fatalf("the reading took the lease as still held %t, want %t", q.LeaseStillHeld, tc.leaseHeld)
+			}
+			if tc.leaseHeld {
+				if q.Action != "none" || q.Exit != -1 || len(q.Actions) != 0 {
+					t.Fatalf("the joiner ran %q (%v) and exited %d while the lease was held; it must run nothing", q.Action, q.Actions, q.Exit)
+				}
+				if lease := read(ownWorktreeCodegraphLease); !strings.Contains(lease, "the warm-up") {
+					t.Fatalf("the lease kept %q, want what the warm-up wrote in it", lease)
+				}
+			}
 			if !slices.Equal(q.Actions, tc.wantActions) {
 				t.Fatalf("the reading took actions %v, want %v, from what the step wrote: %q", q.Actions, tc.wantActions, read(ownWorktreeCodegraphActions))
 			}

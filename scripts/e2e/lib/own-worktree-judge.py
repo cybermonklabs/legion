@@ -189,17 +189,22 @@ def placed_failures(row):
         if issue_pod not in pods or len(pods) != 2:
             failures.add('resources')
         query = require(row, 'codegraph', dict)
-        if not require(query, 'parsed', bool):
-            raise Unknown('the CodeGraph status did not parse: ' + (query.get('unreadable') or 'no reason recorded'))
-        # The joiner reads the index the issue's first launch built: every action it ran is a read,
-        # and none is a build, which every role is told not to run. The actions are read as the
-        # whole sequence the joiner wrote before running each, not as the label of its last one: a
-        # joiner that built the index and then read it reports a read.
-        actions = listed(query, 'actions')
-        if (not actions or any(action not in READ_ACTIONS for action in actions)
-                or require(query, 'action') not in READ_ACTIONS or require(query, 'state') != 'complete'
-                or require(query, 'exit', int) != 0):
+        if require(query, 'lease_still_held', bool):
+            # The warm-up still held its lease when the joiner's wait gave up, so the joiner made no
+            # CodeGraph call at all: a read during a build fails with "database is locked".
             failures.add('codegraph-read')
+        elif not require(query, 'parsed', bool):
+            raise Unknown('the CodeGraph status did not parse: ' + (query.get('unreadable') or 'no reason recorded'))
+        else:
+            # The joiner reads the index the issue's first launch built: every action it ran is a
+            # read, and none is a build, which every role is told not to run. The actions are read
+            # as the whole sequence the joiner wrote before running each, not as the label of its
+            # last one: a joiner that built the index and then read it reports a read.
+            actions = listed(query, 'actions')
+            if (not actions or any(action not in READ_ACTIONS for action in actions)
+                    or require(query, 'action') not in READ_ACTIONS or require(query, 'state') != 'complete'
+                    or require(query, 'exit', int) != 0):
+                failures.add('codegraph-read')
     elif 'd' in tasks:
         failures.add('d-placement')
 
@@ -240,6 +245,9 @@ def codegraph_note(row):
     query = row.get('codegraph')
     if not isinstance(query, dict):
         return ''
+    if query.get('lease_still_held'):
+        return ('the warm-up still held its lease when the joiner stopped waiting, so it made no CodeGraph call: '
+                + (str(query.get('lease')).strip() or 'the lease recorded nothing'))
     action, state = query.get('action'), query.get('state')
     actions = query.get('actions') if isinstance(query.get('actions'), list) else []
     built = [name for name in actions if name in BUILD_ACTIONS] or ([action] if action in BUILD_ACTIONS else [])
