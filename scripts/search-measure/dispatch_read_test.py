@@ -265,8 +265,14 @@ class TheLocalCommandRoute(unittest.TestCase):
     def test_the_map_holds_every_code_the_server_answers_with_a_server_failure(self):
         """A code the server adds as a 5xx must be here, or this client would refuse it once and
         never try again. The server's own file is the list."""
-        codes = Path(__file__).resolve().parents[2] / (
-            "packages/envoy/internal/dispatch/api/apicode/codes.go")
+        here = Path(__file__).resolve()
+        roots = [parent for parent in here.parents]
+        codes = next((root / "packages/envoy/internal/dispatch/api/apicode/codes.go"
+                      for root in roots
+                      if (root / "packages/envoy/internal/dispatch/api/apicode/codes.go").exists()),
+                     None)
+        self.assertIsNotNone(codes, "the server's code list is not beside this test; it is data of "
+                                    "this target, so a missing file is a fault, not a skip")
         named = re.findall(r'both\("([A-Z_]+)", http\.Status(ServiceUnavailable|GatewayTimeout|'
                            r'InternalServerError|BadGateway|NotImplemented)\)', codes.read_text())
         missing = sorted({name for name, _ in named} - set(_CLI_STATUSES))
