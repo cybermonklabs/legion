@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "enum",
+    srcs = [
+        "compare.go",
+        "counts.go",
+        "enum.go",
+        "gate.go",
+        "stored.go",
+        "verdicts.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/reuse/proof/enum",
+    visibility = ["//visibility:public"],
+    deps = ["//tools/reuse"],
+)

@@ -20,9 +20,13 @@ go_test(
         "controls_test.go",
         "difference_controls_test.go",
         "difference_test.go",
+        "exhaustive_test.go",
         "proof_test.go",
     ],
     embed = [":proof"],
     tools = ["lean"],  # keep
-    deps = ["//tools/reuse"],
+    deps = [
+        "//tools/reuse",
+        "//tools/reuse/proof/enum",
+    ],
 )
