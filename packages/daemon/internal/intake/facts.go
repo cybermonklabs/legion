@@ -561,6 +561,7 @@ type DispatchCheckState struct {
 	Roles           []string
 	Results         []string
 	CICase          string
+	FailedCIRunIDs  []int64
 	Serial          int64
 }
 
