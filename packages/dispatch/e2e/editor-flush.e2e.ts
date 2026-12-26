@@ -7,11 +7,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
-import type { Artifact } from "../web/src/api/types";
 import { SAVE_BOUND_MS } from "../web/src/features/shell/save-before-reload";
 import { baseUrl, createIssue, createIssueArtifact, createProject, dashboardOrigin } from "./api";
 import { documentEditor, documentTransport, placeCaretAtEnd } from "./editor";
+import { untilRoutesSeeRequests } from "./held-press";
 import {
+  answerOf,
+  holdDocumentInventory,
   holdPersistence,
   holdTextReads,
   insertedText,
@@ -24,10 +26,10 @@ import {
   storedTree,
 } from "./kept-edits";
 import {
-  appendIssueEvent,
   type DocumentApi,
-  deleteDocument,
-  restoreAnnounced,
+  deleteWrittenDocument,
+  restoreWrittenDocument,
+  setDocumentDeleteFlag,
 } from "./safe-delete";
 import { pageAssetPath, tabReloads } from "./shell";
 import { expect, type Locator, type Page, test } from "./test";
@@ -37,8 +39,10 @@ const SHOWS = "Written before the input.";
 
 const stack: DocumentApi = { process: "a" };
 
+test.beforeEach(() => setDocumentDeleteFlag(stack.process, "on"));
+test.afterEach(() => setDocumentDeleteFlag(stack.process, "off"));
+
 interface FlushDocument extends SavedEditDocument {
-  readonly artifact: Artifact;
   readonly key: string;
 }
 
@@ -50,7 +54,6 @@ async function flushDocument(name: string): Promise<FlushDocument> {
     name,
   });
   return {
-    artifact,
     id: artifact.id,
     key: issue.key,
     path: `/issues/${issue.key}/artifacts/${artifact.slug}`,
@@ -284,8 +287,10 @@ for (const input of INPUTS) {
           window.__typeOnDocumentSocketClose = text;
         }, input.text);
       }
+      const inventory = await holdDocumentInventory(page, document);
       const reads = await holdTextReads(page, document.id);
-      await deleteDocument(stack, document.id);
+      await untilRoutesSeeRequests(page);
+      await deleteWrittenDocument(stack, document.id);
       await expect
         .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
         .toBe(DOCUMENT_DELETED_CLOSE_CODE);
@@ -293,8 +298,9 @@ for (const input of INPUTS) {
         .poll(reads.held, { message: "the page's read after the 4410 is held here" })
         .toBeGreaterThan(0);
       await expectSavedRow(page, document.id, input.text, input.saved);
-      await restoreAnnounced(stack, document);
+      await restoreWrittenDocument(stack, document.id);
       await reads.release();
+      await inventory.release();
       await page.getByTestId("kept-edits-link").click();
       const panel = keptEditsPanel(page);
       await expect(
@@ -324,15 +330,18 @@ for (const input of INPUTS) {
       if (input.kind === "composition") {
         await openComposition(page, document.id, "the switch");
       }
-      await deleteDocument(stack, document.id);
       if (input.kind === "character") {
         await page.evaluate((text) => {
           window.__typeOnDocumentRemovedEvent = text;
         }, input.text);
       }
-      await appendIssueEvent(document.key, "artifact.removed", { artifact: document.artifact });
+      await deleteWrittenDocument(stack, document.id);
       await expect(page.getByTestId("deleted-document")).toBeVisible();
       await expect(documentEditor(page)).toHaveCount(0);
+      const text = await page.request.get(`/api/v1/artifacts/${document.id}/text`);
+      expect((await answerOf(text)).code, "the deleted document's text read").toBe(
+        "410 ARTIFACT_DELETED"
+      );
       if (input.kind === "character") {
         expect(
           await page.evaluate(() => window.__typeOnDocumentRemovedEvent),
@@ -405,10 +414,12 @@ test("safe delete: flush: refused save: input IndexedDB refuses meets a 4410 clo
     });
     await page.keyboard.type(REFUSED);
     await expect(documentEditor(page)).toContainText(REFUSED);
-    await deleteDocument(stack, notes.id);
+    const inventory = await holdDocumentInventory(page, notes);
+    await deleteWrittenDocument(stack, notes.id);
     await expect
       .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
       .toBe(DOCUMENT_DELETED_CLOSE_CODE);
+    await inventory.release();
     expect(
       await page.evaluate(() => window.__refusedWrites ?? 0),
       "IndexedDB refused the row's write"
