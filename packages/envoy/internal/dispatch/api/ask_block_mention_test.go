@@ -76,20 +76,30 @@ func awaitAskQuestion(t *testing.T, handler http.Handler, askID, question string
 // no item owed a block index. That is what the server does on its own tick: a test that marked
 // them owed (refs.RebuildAll), or whose settlement opened an ask block, waits for that drain
 // rather than for a clock.
+//
+// It drives the reconciliation through the wake the service offers tests
+// (RunBlockIndexReconciliationOnWake) and wakes it on each look. The periodic form asks for
+// docs.BlockIndexReconcileInterval after any pass that left no batch full, so a drain that needs a
+// second pass waited out production's 30 s interval, which was most of each of these tests.
 func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
 	ctx, stop := context.WithCancel(context.Background())
+	wake := make(chan struct{}, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		service.RunBlockIndexReconciliation(ctx, leases)
+		service.RunBlockIndexReconciliationOnWake(ctx, leases, wake)
 	}()
 	defer func() {
 		stop()
 		<-done
 	}()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block index to owe nothing (scopes, documents and items owed)", func() (string, bool) {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
 		var scopes, documents, items int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from refs_grammar_owed where kind = 'scope'),
