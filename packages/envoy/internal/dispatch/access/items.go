@@ -12,8 +12,8 @@ func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
 }
 
-// IssueAndProjectSourcesVisible checks both the source identities and the actor's visibility in the same statement.
-func IssueAndProjectSourcesVisible(ctx context.Context, q store.Queryer, actor model.Actor, issues, projects []string) (bool, error) {
+// ReleasedSourcesVisible checks source identities and the actor's current visibility in one statement.
+func ReleasedSourcesVisible(ctx context.Context, q store.Queryer, actor model.Actor, issues, projects, people []string) (bool, error) {
 	credential, err := CredentialArgument(actor)
 	if err != nil {
 		return false, err
@@ -27,8 +27,11 @@ func IssueAndProjectSourcesVisible(ctx context.Context, q store.Queryer, actor m
 			union all
 			select from unnest($3::text[]) source(key), viewer
 			where not `+ProjectClause("source.key", "viewer.argument")+`
+			union all
+			select from unnest($4::text[]) source(email)
+			where not exists (select from people where people.email = source.email)
 		)
-	`, credential, issues, projects).Scan(&visible)
+	`, credential, issues, projects, people).Scan(&visible)
 	return visible, err
 }
 

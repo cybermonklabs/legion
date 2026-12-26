@@ -91,7 +91,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		}
 		if park != nil {
 			if refused := holdPlannerSignIn(ctx, tx, request.Run, caller); refused != nil {
-				return refused
+				return a.markDeniedPublication(refused)
 			}
 		}
 		body, err = json.Marshal(goingPlanCallAnswer(plan))

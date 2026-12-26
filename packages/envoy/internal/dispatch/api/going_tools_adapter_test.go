@@ -121,7 +121,7 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 			t.Fatalf("%s: %+v, %v", call.name, got, err)
 		}
 	}
-	got, err := (&server{}).goingPeopleCandidates(t.Context(), doer, "Ada", 2)
+	got, _, err := (&server{}).goingPeopleCandidates(t.Context(), doer, "Ada", 2)
 	if err != nil || got.Cut || !strings.Contains(string(got.Body), "ada@example.test") || !strings.Contains(string(got.Body), "byron@example.test") || strings.Contains(string(got.Body), "grace@example.test") || len(want) != 0 {
 		t.Fatalf("people candidates: %+v, %v; remaining reads %v", got, err, want)
 	}

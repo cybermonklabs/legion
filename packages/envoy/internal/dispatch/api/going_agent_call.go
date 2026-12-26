@@ -198,7 +198,7 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	}
 	answer := a.serveRead(ctx, caller, route)
 	if a.private != nil && answer.Status == http.StatusOK {
-		if refusal := a.recordReleasedSource(ctx, request.Run, request.Tool, route.path, request.Arguments); refusal != nil {
+		if refusal := a.recordReleasedSources(ctx, request.Run, request.Tool, []string{route.path}, request.Arguments); refusal != nil {
 			return agentwire.CallAnswer{}, refusal
 		}
 	}

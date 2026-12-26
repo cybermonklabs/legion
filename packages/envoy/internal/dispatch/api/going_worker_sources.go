@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -16,18 +17,18 @@ import (
 // evidence check bounds its own reads.
 const goingSourceLimit = 128
 
-// recordReleasedSource keeps what the server released to a worker. The worker's own steps are no
+// recordReleasedSources keeps what the server released to a worker. The worker's own steps are no
 // record of a read: it can receive an answer and never describe it, which is why a publication is
 // held to these rows and not to the history the worker chose to write.
-func (a *AgentListener) recordReleasedSource(ctx context.Context, run, tool, path string, args json.RawMessage) *agentwire.Error {
-	if run == "" || path == "" {
+func (a *AgentListener) recordReleasedSources(ctx context.Context, run, tool string, paths []string, args json.RawMessage) *agentwire.Error {
+	if run == "" || len(paths) == 0 {
 		return nil
 	}
 	if _, err := a.s.deps.Store.Pool.Exec(ctx, `
 		insert into going_run_sources (run_id, tool, arguments, path)
-		values ($1::uuid, $2, $3::jsonb, $4)
+		select $1::uuid, $2, $3::jsonb, path from unnest($4::text[]) source(path)
 		on conflict (run_id, tool, path) do nothing
-	`, run, tool, argumentsOrNull(args), path); err != nil {
+	`, run, tool, argumentsOrNull(args), paths); err != nil {
 		// A read whose source the server could not record would be a read no later publication
 		// is held to, so the answer is withheld rather than released without its record.
 		a.s.log().Error("dispatch: record the source released to the command worker", "run", run, "tool", tool, "error", err)
@@ -75,7 +76,7 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 	if len(sources) > goingSourceLimit {
 		return goingAgentRefusal(agentwire.CodeCallRefused, "too many released sources to recheck")
 	}
-	var issues, projects []string
+	var issues, projects, people []string
 	if savedIssue != "" {
 		issues = append(issues, savedIssue)
 	}
@@ -86,6 +87,20 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 			continue
 		case "dispatch_whoami", "dispatch_limits", "dispatch_priorities":
 			continue
+		case "dispatch_read":
+			path, _, _ := strings.Cut(source.path, "?")
+			if issue, ok := strings.CutPrefix(path, "/api/v2/issues/"); ok && text.IsIssueKey(issue) {
+				issues = append(issues, issue)
+				continue
+			}
+		case agentwire.KindPeopleCandidates:
+			path, _, _ := strings.Cut(source.path, "?")
+			if encoded, ok := strings.CutPrefix(path, "/api/v1/people/"); ok {
+				if email, err := url.PathUnescape(encoded); err == nil && email != "" {
+					people = append(people, email)
+					continue
+				}
+			}
 		case agentwire.ReadProgress, agentwire.ReadArchitecture:
 			if issue, ok := strings.CutPrefix(source.path, "/api/v2/issues/"); ok &&
 				source.tool == agentwire.ReadProgress && text.IsIssueKey(issue) {
@@ -105,10 +120,10 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 		}
 		return goingAgentRefusal(agentwire.CodeCallRefused, "a released source has no supported read target")
 	}
-	if len(issues)+len(projects) == 0 {
+	if len(issues)+len(projects)+len(people) == 0 {
 		return nil
 	}
-	visible, err := access.IssueAndProjectSourcesVisible(ctx, tx, goingReadCaller(caller).actor, issues, projects)
+	visible, err := access.ReleasedSourcesVisible(ctx, tx, goingReadCaller(caller).actor, issues, projects, people)
 	if err != nil {
 		return err
 	}

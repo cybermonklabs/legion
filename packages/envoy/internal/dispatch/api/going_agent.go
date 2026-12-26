@@ -511,14 +511,18 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 			return goingKeepLinkWords(ctx, tx, req.Run, goingReadCaller(caller).actor, frames)
 		}
 		if a.private != nil && isModelReply && prose.Clarification {
+			confirmSources := step.Confirm
 			step.Confirm = func(ctx context.Context, tx pgx.Tx) error {
+				if err := confirmSources(ctx, tx); err != nil {
+					return err
+				}
 				authority := agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}
 				current, refusal := a.authorizeCallOn(ctx, tx, authority, true)
 				if refusal != nil {
-					return refusal
+					return a.markDeniedPublication(refusal)
 				}
 				if refusal := holdPlannerSignIn(ctx, tx, req.Run, current); refusal != nil {
-					return refusal
+					return a.markDeniedPublication(refusal)
 				}
 				return nil
 			}

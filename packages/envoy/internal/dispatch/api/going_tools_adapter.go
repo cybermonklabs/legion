@@ -307,19 +307,21 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, parent string, v
 	return answer, err
 }
 
-func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
+func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, []string, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" || limit < 1 || limit > 50 {
-		return agentwire.CallAnswer{}, errors.New("people candidates need a query and a limit from 1 to 50")
+		return agentwire.CallAnswer{}, nil, errors.New("people candidates need a query and a limit from 1 to 50")
 	}
 	answer, err := goingGetCandidate(ctx, doer, goingtools.People, nil)
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
-		return answer, err
+		return answer, nil, err
 	}
 	var people []directoryPerson
 	if err := json.Unmarshal(answer.Body, &people); err != nil {
-		return agentwire.CallAnswer{}, err
+		return agentwire.CallAnswer{}, nil, err
 	}
+	selector := "?" + url.Values{"q": {query}, "limit": {strconv.Itoa(limit)}}.Encode()
+	var paths []string
 	matched := make([]directoryPerson, 0, min(limit, len(people)))
 	for _, person := range people {
 		if !strings.Contains(strings.ToLower(person.Email), query) && (person.Name == nil || !strings.Contains(strings.ToLower(*person.Name), query)) {
@@ -330,10 +332,11 @@ func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query 
 			break
 		}
 		matched = append(matched, person)
+		paths = append(paths, goingtools.People+"/"+url.PathEscape(person.Email)+selector)
 	}
 	answer.Body, err = json.Marshal(matched)
 	answer.ETag = ""
-	return answer, err
+	return answer, paths, err
 }
 
 func goingCandidatePath(pattern string, values map[string]string) string {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -45,6 +46,8 @@ func (a *AgentListener) plannerCandidates(ctx context.Context, request agentwire
 	doer := plannerReadDoer{server: a.s, caller: caller}
 	var answer agentwire.CallAnswer
 	var err error
+	var paths []string
+	sourceTool := request.Tool
 	switch request.Kind {
 	case agentwire.KindIssueCandidates:
 		if request.Tool != "dispatch_read" {
@@ -61,6 +64,9 @@ func (a *AgentListener) plannerCandidates(ctx context.Context, request agentwire
 				Children json.RawMessage `json:"children,omitempty"`
 			}
 			if err = json.Unmarshal(answer.Body, &evidence); err == nil {
+				paths, err = goingIssueCandidateSources(evidence.Key, evidence.Children)
+			}
+			if err == nil {
 				answer.Body, err = json.Marshal(evidence)
 				answer.ETag = ""
 			}
@@ -73,7 +79,8 @@ func (a *AgentListener) plannerCandidates(ctx context.Context, request agentwire
 		if json.Unmarshal(request.Arguments, &args) != nil {
 			return none, goingAgentRefusal(agentwire.CodeBadRequest, "a people candidate read needs a query and limit")
 		}
-		answer, err = a.s.goingPeopleCandidates(ctx, doer, args.Query, args.Limit)
+		sourceTool = agentwire.KindPeopleCandidates
+		answer, paths, err = a.s.goingPeopleCandidates(ctx, doer, args.Query, args.Limit)
 	}
 	if err != nil {
 		var invalid GoingArgumentError
@@ -82,7 +89,34 @@ func (a *AgentListener) plannerCandidates(ctx context.Context, request agentwire
 		}
 		return none, goingAgentFailed(agentwire.CallCall, err)
 	}
+	if refusal := a.recordReleasedSources(ctx, request.Run, sourceTool, paths, nil); refusal != nil {
+		return none, refusal
+	}
 	return answer, nil
+}
+
+func goingIssueCandidateSources(key string, children json.RawMessage) ([]string, error) {
+	if !text.IsIssueKey(key) {
+		return nil, errors.New("the candidate projection has no issue key")
+	}
+	parent := "/api/v2/issues/" + key
+	if len(children) == 0 {
+		return []string{parent}, nil
+	}
+	var listed []struct{ Key string }
+	if err := json.Unmarshal(children, &listed); err != nil {
+		return nil, err
+	}
+	selector := "?" + url.Values{"include": {"children"}, "parent": {key}}.Encode()
+	paths := make([]string, 1, len(listed)+1)
+	paths[0] = parent + selector
+	for _, child := range listed {
+		if !text.IsIssueKey(child.Key) {
+			return nil, errors.New("a projected child has no issue key")
+		}
+		paths = append(paths, "/api/v2/issues/"+child.Key+selector)
+	}
+	return paths, nil
 }
 
 // plannerReadDoer re-enters the existing facing handlers with the already
