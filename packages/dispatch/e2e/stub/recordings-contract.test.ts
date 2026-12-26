@@ -12,7 +12,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
-import { TREE_HOLDERS, TREE_PAIR_KINDS } from "../../web/src/__tests__/tree-pairs";
+import { TREE_HOLDERS, TREE_PAIR_KINDS, TREE_PAIRS } from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
@@ -45,7 +45,7 @@ function readDocument(file: string): OpenApiDocument {
 
 interface Contract {
   /** The id each Ajv instance below holds the document under. */
-  readonly id: string;
+  readonly id: keyof typeof TREE_PAIRS;
   /** Every path under this prefix is a route of `document`. */
   readonly prefix: string;
   readonly document: OpenApiDocument;
@@ -54,7 +54,7 @@ interface Contract {
   readonly eventRefs: ReadonlySet<string>;
 }
 
-function contractOf(id: string, prefix: string, document: OpenApiDocument): Contract {
+function contractOf(id: Contract["id"], prefix: string, document: OpenApiDocument): Contract {
   const routes = Object.keys(document.paths).map((route) => ({
     route,
     segments: route.split("/"),
@@ -116,6 +116,7 @@ function schemaPointer(root: string, route: string, method: string, code: string
 
 interface TreeChecks {
   readonly fieldsByPair: ReadonlyMap<string, string>;
+  readonly pairsByContract: ReadonlyMap<Contract["id"], readonly string[]>;
   readonly storedTextFields: ReadonlySet<string>;
   readonly withTrees: Ajv2020;
 }
@@ -178,12 +179,21 @@ function demandingTrees(node: unknown, name: string, demanded: Map<string, strin
 
 function treeChecksFor(active: readonly Contract[]): TreeChecks {
   const fieldsByPair = new Map<string, string>();
+  const pairsByContract = new Map<Contract["id"], readonly string[]>();
   const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
   for (const contract of active) {
-    const demanded = demandingTrees(contract.document, "", fieldsByPair);
+    const fields = new Map<string, string>();
+    const demanded = demandingTrees(contract.document, "", fields);
     withTrees.addSchema({ $id: `trees-${contract.id}`, ...(demanded as Record<string, unknown>) });
+    pairsByContract.set(contract.id, [...fields.keys()].sort());
+    for (const [pair, field] of fields) fieldsByPair.set(pair, field);
   }
-  return { fieldsByPair, storedTextFields: new Set(fieldsByPair.values()), withTrees };
+  return {
+    fieldsByPair,
+    pairsByContract,
+    storedTextFields: new Set(fieldsByPair.values()),
+    withTrees,
+  };
 }
 
 const treeChecks = treeChecksFor(contracts);
@@ -947,6 +957,12 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
 });
 
 describe("every committed recording answers the display tree of every stored text", () => {
+  for (const contract of contracts) {
+    test(`${contract.prefix} declares which stored texts carry a tree`, () => {
+      expect(treeChecks.pairsByContract.get(contract.id)).toEqual(TREE_PAIRS[contract.id]);
+    });
+  }
+
   test("every condition on a demand names a pair the contract declares", () => {
     expect(Object.keys(TREED_WHERE).filter((pair) => !treeChecks.fieldsByPair.has(pair))).toEqual(
       []
