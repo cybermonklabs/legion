@@ -83,4 +83,10 @@ exports_files(
     visibility = ["//visibility:private"],
 )
 
+# keep
+exports_files(
+    ["compose-refusal.sh"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 all_files()

@@ -1,44 +1,91 @@
 # dispatch-compose-credential.sh
 
-The live proof that Dispatch started from `packages/envoy/deploy/compose/dispatch.compose.yml` presents its NATS identity token to a hub behind the NATS auth service, which admits it, and that with `DISPATCH_NATS_TOKEN_DIR` unset the auth service refuses its connection.
-It is the credential part of check `c-compose-credential`: part (1), the compose render, and its compose negative control.
+The credential proof starts Dispatch from `packages/envoy/deploy/compose/dispatch.compose.yml` against a hub with the NATS auth service.
+With `DISPATCH_NATS_TOKEN_DIR` set, the broker verifies Dispatch's identity token and admits its connection.
+With the input unset, Dispatch still serves HTTP but the broker refuses its NATS connection with `no_credential`.
+A startup failure or disconnected NATS alone does not pass the refusal check.
 
-It needs a Docker daemon with Compose that builds images and binds the host's own directories, which a Legion issue pod lacks and CI's isolated test Docker does not give, so it runs on a Linux VM ([Running end-to-end proofs](running-proofs.md#proof-scripts)).
-On that host, with Docker, Go, bun (after `bun install`), psql, curl, jq and python3, run it from a checkout of the head it proves:
+## Sealed Bazel route
 
 ```sh
-LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  bash scripts/e2e/dispatch-compose-credential.sh     # → "dispatch-compose-credential: 4 of 4 checks passed", exit 0
+bazel test --config=ci //scripts:dispatch_compose_credential_live_test
 ```
 
-The PostgreSQL server needs the extensions Dispatch migrates with, `vector`, `pg_textsearch` and `btree_gin`, and preloads `pg_textsearch` (`shared_preload_libraries`) with `pg_textsearch.compress_segments=off`; `packages/envoy/scripts/dev-postgres.sh` starts such a server and prints its URL.
-The run creates one database of its own on it for the compose Dispatch, and `dev-stack.sh` two more, and drops all three, so the DSN must name a server on this host's loopback: before it starts anything, the run clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and refuses any other DSN with [`lib/loopback-dsn.sh`](lib/loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_env`.
-It gives `psql` the DSN through `lib/loopback-dsn.sh`'s `psql_env`, which passes its password in the environment, and Python the DSN in its environment to name the run's database in it, and it writes that URL to Dispatch's `DATABASE_URL` in the run's own compose env file, so no password reaches a process's arguments.
-`DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR` names the directory it writes its evidence to; unset, it makes one and prints its path.
+This small, short test uses declared binaries and loaded images; it builds or pulls nothing at test runtime.
+It starts its own PostgreSQL, real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
+The test uses the production entrypoint, image user and read-only token-directory bind.
+A staging helper copies the token onto the Docker daemon's host, since the sandbox's file paths are not paths on that host.
+The token directory holds only `token`, mode 0644, with mode 0755 on the directory and mode 0700 on its parent.
+The listener-identity token is staged outside that directory.
 
-## What it runs
+The live assertions require a new authenticated `dispatch/` connection and `/healthz` with `"nats": true` for the admitted start.
+The unset-directory start must have no `NATS_SERVICE_TOKEN_FILE` in PID 1's environment, remain running, serve `/healthz` with `"nats": false`, and cause a new broker `no_credential` refusal.
+The test also compares a synthetic dollar-bearing marker in Dispatch's actual database environment and checks Docker's effective limits: 2 CPUs and 2147483648 bytes of memory.
+Its overall deadline leaves time for teardown within Bazel's 60-second timeout.
+Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
+Teardown removes only the run's Compose service, helper containers, volumes and staged path.
 
-1. It starts `packages/envoy/scripts/dev-stack.sh --callout` from the checkout: the hub behind the NATS auth service in two brokers, with dev-oidc-issuer writing a token for Dispatch's account, which `BROKER_NATS_SERVICES` lists as `dispatch/dev-stack-dispatch`.
+The label runs in the normal affected pull-request CI placement, which provides the isolated Docker daemon described in [Tests that start containers](../../../docs/testing/bazel-test-containers.md).
+A Legion issue pod has no Docker and cannot run this live case.
+Read the label's result at the exact tested commit; guard or render tests do not prove live admission.
 
-2. It builds the Envoy image from the checkout with the compose file's own build (`docker compose build dispatch`).
+## Manual VM route
 
-3. It copies dev-stack's token for Dispatch as `token`, mode 0644, into a new directory of mode 0755 that holds nothing else, under a directory of mode 0700, and starts Dispatch within that token's lifetime.
+The manual proof uses the full `dev-stack.sh --callout` stack and builds the checkout's Envoy image.
+It needs a Linux host with Docker Compose, Go, Bun with the checkout's dependencies installed, psql, curl, jq and Python 3.
+Its directory binds require the Docker daemon to see that host's paths.
+Run it from a checkout of the head it proves:
 
-4. It creates a database for the compose Dispatch on the PostgreSQL server, and starts Dispatch from the compose file two times against dev-stack's hub, listener and that database, with `docker compose up -d`.
-   Before each start it runs the check that `scripts/up-dispatch.sh` and the auto-deployer run (`nats_token_dir_refusal`), which must take the run's settings.
+```sh
+LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
+  bash scripts/e2e/dispatch-compose-credential.sh
+```
 
-## Checks
+The PostgreSQL server must provide `vector`, `pg_textsearch` and `btree_gin` for Dispatch's migrations, with `pg_textsearch` in `shared_preload_libraries`.
+Set `pg_textsearch.compress_segments=off` for version 1.5.1: its compressed posting reader can read beyond a segment and fail reads or vacuum ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0).
+`packages/envoy/scripts/dev-postgres.sh` starts this configuration and prints its URL.
+These are proof prerequisites, not changes to production database settings.
 
-| check | what it holds |
+The proof creates and drops its own Compose Dispatch database; dev-stack creates and drops two more.
+Its DSN must name one loopback host.
+Before clients, builds or directory creation, the proof clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the DSN with `require_loopback_env --reject-sslpassword` from [lib/loopback-dsn.sh](lib/loopback-dsn.md#libloopback-dsnsh).
+A `service` key is refused even when empty, and these psql-backed paths also refuse any `sslpassword` key.
+Refusals identify the input and reason without printing connection-string values.
+
+`psql_env` passes the ordinary password through `PGPASSWORD`, not psql's arguments.
+Python receives the DSN in its environment for the existing database URL rewrite.
+The proof writes Dispatch's URL into a private Compose env file, protecting literal dollars from Compose interpolation.
+Supply database credentials through the environment: caller-supplied CLI arguments are not private.
+Both proof routes use the same environment and limits writers in `lib/dispatch-compose-credential.sh`.
+The proof-only override caps Dispatch at 2 CPUs and 2 GiB; production `dispatch.compose.yml` has no new resource default.
+Every proof Compose operation, cleanup included, uses that override.
+
+`DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR` selects the manual evidence directory; when unset the proof creates one and prints its path.
+The manual run retains its four credential checks:
+
+| Check | Required observation |
 | :--- | :--- |
-| `render-set` | `docker compose config`, with placeholder values and no settings file, and `DISPATCH_NATS_TOKEN_DIR` naming the token's directory, gives the `dispatch` service `NATS_SERVICE_TOKEN_FILE=/run/dispatch-nats/token` and binds that directory read-only at `/run/dispatch-nats`, and the render holds no token value |
-| `render-unset` | the same render with `DISPATCH_NATS_TOKEN_DIR` unset gives `NATS_SERVICE_TOKEN_FILE` empty, which the entrypoint removes, and binds `/dev/null` read-only at `/run/dispatch-nats` |
-| `admitted` | Dispatch started with `DISPATCH_NATS_TOKEN_DIR` set serves `/healthz` with `"nats": true` within 120 seconds, and the hub's `/connz?auth=true` lists more connections admitted as `dispatch/…` than before it started; its process's environment holds `NATS_SERVICE_TOKEN_FILE=/run/dispatch-nats/token` |
-| `refused` | Dispatch started with `DISPATCH_NATS_TOKEN_DIR` unset serves `/healthz` with `"nats": false`, and within 150 seconds its own container log names `authorization violation` and, after its start, a broker logs `natscallout: refused NATS connections` with `no_credential`, whose first detail names the refusal (`no credential this hub admits`); its process's environment holds no `NATS_SERVICE_TOKEN_FILE` |
+| `render-set` | The production Compose render passes `/run/dispatch-nats/token` and binds the supplied directory read-only, without a token value in the render. |
+| `render-unset` | The fallback bind is `/dev/null`; the entrypoint removes the empty token-file setting. |
+| `admitted` | Dispatch serves HTTP, reports `"nats": true`, has the token-file path in its process environment, and adds an authenticated `dispatch/` connection. |
+| `refused` | Dispatch remains running and HTTP-serving, reports `"nats": false`, has no token-file setting, and causes a new broker `no_credential` refusal. |
 
-The run fails, exit 1, where a check fails: where Dispatch with the token is not admitted, or Dispatch without it is.
-It refuses, exit 2, where Dispatch itself does not start or stops, where the image does not build, or where `dev-stack.sh` is not ready within 20 minutes.
+A failed check exits 1.
+A missing prerequisite, failed image build, stack readiness failure or Dispatch startup failure exits 2.
+The evidence directory retains the stack and image-build logs, renders, Compose startup and teardown logs, each start's health and process-setting records, and the connection and refusal evidence.
 
-## Evidence
+## Focused safety checks
 
-The evidence directory holds `dev-stack.log` and the stack's own logs (`stack-logs/`, the brokers' and natsd's among them), `image-build.log`, both renders (`render-set.json`, `render-unset.json`), each start's `compose-up-*.log`, `dispatch-container-*.log`, `healthz-*.json` and `process-env-*.txt`, Dispatch's `dispatch-refused.log` line, the hub's `connz-admitted.json`, the broker's `refusal.log` line, and the scripts' check output for each start (`scripts-check-*.txt`, empty where it takes the settings).
+```sh
+bazel test --config=ci //scripts/e2e/lib:loopback_dsn_test
+bazel test --config=ci //scripts:dispatch_credential_preflight_test
+bazel test --config=ci //scripts:dispatch_compose_credential_render_test
+bazel test --config=ci //packages/envoy/deploy/scripts:compose_nats_token_test
+```
+
+The guard label exercises real libpq parsing and the opt-in passphrase policy.
+The preflight label executes the three entries and checks that unsafe effective inputs reach no client or build.
+The no-daemon render label uses the shared writer and both pinned Compose versions to check dollar preservation and proof limits.
+Its mutation controls remove dollar escaping or either limit and must fail.
+`compose_nats_token_test` checks the unchanged production directory bind, `/dev/null` fallback and executed entrypoint on both Compose versions.
+None of these smaller labels substitutes for the live admitted/unset pair.

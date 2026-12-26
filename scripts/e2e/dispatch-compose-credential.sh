@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
-# The live proof of c-compose-credential's credential part: Dispatch started from
-# packages/envoy/deploy/compose/dispatch.compose.yml presents its NATS identity token, from the
-# directory DISPATCH_NATS_TOKEN_DIR names, to a hub behind the NATS auth service, which admits it;
-# with that setting unset, the auth service refuses its connection. scripts/e2e/docs/
-# dispatch-compose-credential.md says what each check holds and how to run it.
 set -Eeuo pipefail
+set +x
 
 pg_dsn=${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}
 evidence=${DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR:-}
@@ -22,6 +18,11 @@ refuse() {
 }
 [ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+# shellcheck source=scripts/e2e/lib/loopback-dsn.sh
+source "$root/scripts/e2e/lib/loopback-dsn.sh"
+db_host=''
+require_loopback_env db_host pg_dsn "this run creates and drops databases there, its own and dev-stack.sh's" --reject-sslpassword ||
+  refuse "LEGION_TEST_PG_DSN or DATABASE_URL: ${db_host#pg_dsn }"
 for tool in docker go psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
@@ -30,16 +31,14 @@ docker compose version >/dev/null 2>&1 || refuse "docker compose cannot run"
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
 # shellcheck source=packages/envoy/deploy/scripts/compose-refusal.sh
 source "$root/packages/envoy/deploy/scripts/compose-refusal.sh"
-# shellcheck source=scripts/e2e/lib/loopback-dsn.sh
-source "$root/scripts/e2e/lib/loopback-dsn.sh"
-db_host=''
-require_loopback_env db_host pg_dsn "this run creates and drops databases there, its own and dev-stack.sh's" ||
-  refuse "LEGION_TEST_PG_DSN or DATABASE_URL: ${db_host#pg_dsn }"
+# shellcheck source=scripts/e2e/lib/dispatch-compose-credential.sh
+source "$root/scripts/e2e/lib/dispatch-compose-credential.sh"
 
 [ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-compose-credential-evidence.XXXXXX")
 mkdir -p "$evidence"
 work=$(mktemp -d /tmp/dcc-work.XXXXXX)
 chmod 0700 "$work"
+dispatch_credential_write_limits "$work/limits.compose.yml"
 run=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 project=dcc-$run
 image_tag=dcc-$run
@@ -50,7 +49,7 @@ stack_pid=""
 database_made=false
 image_built=false
 compose() {
-  docker compose -p "$project" --env-file "$work/compose.env" -f "$compose_file" "$@"
+  docker compose -p "$project" --env-file "$work/compose.env" -f "$compose_file" -f "$work/limits.compose.yml" "$@"
 }
 teardown() {
   trap - EXIT
@@ -135,14 +134,19 @@ stamp "copied dev-stack's token for Dispatch as token, mode 0644, into a new 075
 
 psql_env pg_dsn -Xq -v ON_ERROR_STOP=1 -c "create database $database" >/dev/null || refuse "could not create the database $database"
 database_made=true
-database_url=$(PG_DSN=$pg_dsn DATABASE=$database python3 -c '
+application_name='dcc-'$run'-$NAME-${NAME}-$$'
+database_url=$(PG_DSN=$pg_dsn DATABASE=$database APPLICATION_NAME=$application_name python3 -c '
 import os, urllib.parse
 u = urllib.parse.urlsplit(os.environ["PG_DSN"])
-print(urllib.parse.urlunsplit(u._replace(path="/" + os.environ["DATABASE"])))
+query = urllib.parse.urlencode([(key, value) for key, value in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if key != "application_name"])
+query += ("&" if query else "") + "application_name=" + os.environ["APPLICATION_NAME"]
+print(urllib.parse.urlunsplit(u._replace(path="/" + os.environ["DATABASE"], query=query)))
 ')
+listen_host=127.0.0.1
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 
 ran=0 passed=0
+runtime_checks_hold=true
 pass() {
   ran=$((ran + 1)) passed=$((passed + 1))
   echo "PASS $1"
@@ -155,7 +159,7 @@ failed() {
 render() {
   env -i PATH="$PATH" HOME="$work" ${1:+DISPATCH_NATS_TOKEN_DIR=$1} ENVOY_IMAGE_TAG=placeholder DATABASE_URL=postgres://placeholder \
     DISPATCH_AGENT_TOKEN=placeholder DISPATCH_SERVER_URL=http://placeholder NATS_URLS=nats://placeholder:4222 \
-    docker compose --env-file /dev/null -f "$compose_file" config --format json
+    docker compose --env-file /dev/null -f "$compose_file" -f "$work/limits.compose.yml" config --format json
 }
 render_holds() {
   local name=$1 directory=$2 want_file=$3 want_source=$4 json=$evidence/render-$1.json
@@ -179,13 +183,9 @@ render_holds unset "" "" /dev/null
 
 dispatch_up() {
   local name=$1 directory=$2
-  {
-    printf '%s\n' "ENVOY_IMAGE_TAG=$image_tag" "DATABASE_URL=$database_url" \
-      "DISPATCH_AGENT_TOKEN=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" "DISPATCH_LISTEN_HOST=127.0.0.1" \
-      "DISPATCH_PORT=$port" "DISPATCH_SERVER_URL=http://127.0.0.1:$port" "NATS_URLS=$NATS_URLS" "ENVOY_URL=$ENVOY_URL" \
-      "ENVOY_TOKEN=$ENVOY_TOKEN" "ENVOY_ACCOUNT_TOKEN_FILE=$closed/listener-token"
-    [ -z "$directory" ] || printf '%s\n' "DISPATCH_NATS_TOKEN_DIR=$directory"
-  } >"$work/compose.env"
+  local agent_token listener_token_file=$closed/listener-token nats_token_dir=$directory
+  agent_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  dispatch_credential_write_env "$work/compose.env"
   compose config --format json | nats_token_dir_refusal >"$evidence/scripts-check-$name.txt"
   [ ! -s "$evidence/scripts-check-$name.txt" ] ||
     refuse "up-dispatch.sh's check refuses the $name start: $(<"$evidence/scripts-check-$name.txt")"
@@ -198,7 +198,7 @@ dispatch_down() {
   compose down -v >>"$evidence/compose-down.log" 2>&1
 }
 healthz() {
-  curl -s --max-time 5 "http://127.0.0.1:$port/healthz" >"$work/healthz" 2>/dev/null && jq -e 'has("nats")' "$work/healthz" >/dev/null
+  curl -s --max-time 5 "http://$listen_host:$port/healthz" >"$work/healthz" 2>/dev/null && jq -e 'has("nats")' "$work/healthz" >/dev/null
 }
 nats_is() { healthz && jq -e --argjson want "$1" '.nats == $want' "$work/healthz" >/dev/null; }
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$(compose ps -q dispatch)" 2>/dev/null)" = true ]; }
@@ -216,6 +216,39 @@ served() {
     refuse "Dispatch's /healthz answered nothing within 300 s ($1); see $evidence/dispatch-container-$1.log"
   }
   running || refuse "Dispatch's container stopped ($1)"
+  if ! runtime_holds "$1"; then
+    runtime_checks_hold=false
+  fi
+}
+runtime_holds() {
+  local name=$1 container status=0
+  container=$(compose ps -q dispatch) || return 1
+  if ! docker inspect --format '{"nano_cpus":{{.HostConfig.NanoCpus}},"cpu_quota":{{.HostConfig.CpuQuota}},"cpu_period":{{.HostConfig.CpuPeriod}},"memory":{{.HostConfig.Memory}}}' \
+    "$container" >"$evidence/resources-$name.json" ||
+    ! jq -e '.memory == 2147483648 and (.nano_cpus == 2000000000 or (.cpu_period > 0 and .cpu_quota / .cpu_period == 2))' \
+      "$evidence/resources-$name.json" >/dev/null; then
+    echo "FAIL runtime-$name: Docker did not apply 2 CPUs and 2147483648 memory bytes"
+    status=1
+  fi
+  if ! docker exec "$container" cat /proc/1/environ |
+    EXPECTED_DSN=$database_url EXPECTED_APPLICATION_NAME=$application_name python3 -c '
+import os, sys, urllib.parse
+values = dict(item.split(b"=", 1) for item in sys.stdin.buffer.read().split(b"\0") if b"=" in item)
+actual = values.get(b"DATABASE_URL", b"")
+matches = actual == os.environ["EXPECTED_DSN"].encode()
+try:
+    marker = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(actual.decode()).query)).get("application_name")
+    marker_matches = marker == os.environ["EXPECTED_APPLICATION_NAME"] and "$" in marker
+except (ValueError, UnicodeError):
+    marker_matches = False
+print("DATABASE_URL bytes: " + ("match" if matches else "mismatch"))
+print("dollar marker: " + ("match" if marker_matches else "mismatch"))
+sys.exit(0 if matches and marker_matches else 1)
+' >"$evidence/dsn-$name.txt"; then
+    echo "FAIL runtime-$name: Dispatch did not receive the original dollar-bearing DATABASE_URL"
+    status=1
+  fi
+  return "$status"
 }
 process_token_file() {
   docker exec "$(compose ps -q dispatch)" sh -c "tr '\\0' '\\n' </proc/1/environ | grep '^NATS_SERVICE_TOKEN_FILE=' || echo 'no NATS_SERVICE_TOKEN_FILE'"
@@ -267,4 +300,4 @@ dispatch_down refused
 
 stamp "done"
 echo "dispatch-compose-credential: $passed of $ran checks passed"
-[ "$passed" = "$ran" ]
+[ "$passed" = "$ran" ] && [ "$runtime_checks_hold" = true ]

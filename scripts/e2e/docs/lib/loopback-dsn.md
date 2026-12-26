@@ -19,6 +19,8 @@ The call sites are grouped by how they pass the DSN:
   [`composed-workflows.sh`](../composed-workflows.md#composed-workflowssh) reads `LEGION_TEST_PG_DSN` before it builds anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
   [`write-counts.sh`](../write-counts.md#write-countssh) reads `DATABASE_URL` before it makes a directory or builds anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
   [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh) reads `LEGION_TEST_PG_DSN`, or `DATABASE_URL`, before it starts `dev-stack.sh` or builds anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself, then creates and drops its compose Dispatch's database with `psql_env`.
+  [`nats-callout-sessions.sh`](../nats-callout-sessions.md#nats-callout-sessionssh) checks its effective database URL before host setup or stack startup: the final forwarded `--database-url` option is used when nonempty; otherwise it uses `LEGION_TEST_PG_DSN`, then `DATABASE_URL`.
+  `packages/envoy/scripts/dev-stack.sh` checks `ADMIN_URL` after the same option and environment selection, before creating a work directory or starting a client.
 
 - With the variable's name, through `run_database_url_env` alone, in the step that names the run's own database:
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh).
@@ -44,14 +46,12 @@ Both use the same guard, so an invalid DSN fails before that work starts.
 Find callers by searching for the four guard function names above.
 `require_loopback_env` takes the variable's name rather than its value and hands the value to `require_loopback_dsn` with the shell's xtrace off, so a run under `bash -x` traces no DSN, where a caller's own line that passed the DSN would trace it.
 `run_database_url_env` takes the variable's name in the same way.
-[`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) create and drop their database with `psql_env`, which takes the name in the same way too.
+[`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh), [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) and [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh) create and drop their database with `psql_env`, which takes the variable name in the same way too.
 Stage 1 also uses `psql_env` to create and drop its database.
 `envoy-session-delivery.sh` and `dispatch-session-settings.sh` pass the rebuilt connection string to Dispatch from a subshell.
 They turn xtrace off before that subshell expands the string, so `bash -x` traces no part of the DSN.
-This guard is the first of two frames for the whole-daemon proofs: it reads the caller's DSN with libpq in the shell, and the test binary each of them runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
-The rationale is written once, above `require_loopback_dsn` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh): the client the run then writes that server with must be libpq too, because libpq and a URL parser read different text as the host.
-That comment describes the clients and the libpq/pgx compatibility requirement for the raw-DSN proofs and the binary's rewrites.
-It names the URI and loopback cases to exercise when the pgx pin changes.
+This guard is the first of two checks for the whole-daemon proofs: it reads the caller's DSN with libpq in the shell, and the test binary each proof runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
+libpq and pgx can interpret a URI differently, so a pgx pin change must exercise URI userinfo, query overrides and the three accepted loopback hosts through both clients.
 `packages/envoy/go.mod` and `packages/daemon/go.mod` define the pinned pgx version.
 
 A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first connection, because this helper reads the DSN alone.
@@ -63,7 +63,7 @@ Each call site drops the three before its first connection: in the sweep of the 
 An entry script that checks the DSN before a shared harness must also unset them before that check.
 [`composed-workflows.sh`](../composed-workflows.md#composed-workflowssh) does this, and [`write-counts.sh`](../write-counts.md#write-countssh) and [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh) unset all three before their own calls.
 
-`loopback-dsn.py NAME WHAT` reads the DSN from the environment variable NAME, never from the command line, so no process list holds its password.
+`loopback-dsn.py NAME WHAT [--reject-sslpassword]` reads the DSN from the environment variable NAME, never from the command line, so no process list holds its password.
 WHAT is what the run does on that server, in a few words, and a refusal about the host ends with it.
 The helper prints the host and exits 0 when libpq reads one loopback host from the DSN: `127.0.0.1`, `localhost` or `::1`.
 Every other answer is a refusal: one line on stderr and exit 1.
@@ -83,26 +83,33 @@ A `?dbname=` or `&dbname=` appended to the DSN's own text takes its separator fr
 A join of the DSN's server, the database and the DSN's parameters is worse: a `?dbname=other` the caller's DSN carries outranks the path for libpq and for pgx, so the run migrates `other`.
 libpq reads the rebuilt string back before the helper prints it: libpq must read DATABASE as the database, the same host as the DSN names, and every other keyword as the DSN sets it.
 Every value reaches that string as libpq decoded it, so this mode also refuses a value that holds a character that does not print: a newline in a password is a line break in a string the caller writes into a file, and a byte that is no UTF-8 text is a surrogate (`U+DCFF` for the byte `0xFF`) that no file carries back to psql.
-A refusal names the database, the host, and every keyword libpq does not read back as the DSN sets it.
+A refusal names the failed field or rule, never a value from the DSN.
 
-The refusals are a character that does not print in the DSN (`str.isprintable()` is false for the C0 controls, DEL, the C1 controls, the bidirectional format characters and the surrogates), a host, `hostaddr` or `service` holding a character that does not print after libpq decodes it, a DSN libpq cannot parse, a DSN with no host, a host list of more than one (libpq connects to the next host when the first does not answer), a `hostaddr` parameter, a `service` parameter (whose entry in `~/.pg_service.conf` can set `hostaddr`, which sends the connection to another address), and a host that is none of the three loopback names.
-The `--dbname` mode refuses one more: any keyword whose value holds such a character, since it writes every value back.
-Each refusal names what libpq read — the host, the hostaddr or the service, or else the keyword alone — and prints no other part of the DSN, because the user name and the password are in it.
-It prints a value only where every character of the value prints, so a refusal is one line and writes no escape sequence to the terminal.
-Each value is decoded with `errors="surrogateescape"`, which round-trips every byte, so host mode takes the DSNs libpq takes, whatever bytes a password holds: it writes no value back.
+The common refusals are a character that does not print in the DSN (`str.isprintable()` is false for C0 controls, DEL, C1 controls, bidirectional format characters and surrogates), a host, `hostaddr` or `service` holding such a character after decoding, a DSN libpq cannot parse, no host, more than one host, a nonempty `hostaddr`, any `service` key, or a host outside the three loopback names.
+An empty `service` value is refused too: service-file lookup must not change the connection target.
+libpq decodes parameter names before this check, so percent-encoded names follow the same policy.
+`--dbname` also refuses a nonprinting value in any keyword because it writes every value back.
+Each value is decoded with `errors="surrogateescape"`, which round-trips every byte, so host mode takes the DSNs libpq takes, whatever bytes a password holds.
+Every refusal is one line and prints no host, address, service, password or passphrase value.
+
+`--reject-sslpassword` additionally refuses the presence of `sslpassword`, including empty values and percent-encoded URL keys.
+The compose credential proof, `dev-stack.sh` and `nats-callout-sessions.sh` opt in because they pass URLs through `pg-url.sh` to `psql`.
+That splitter removes the ordinary password into `PGPASSWORD`, but does not remove an SSL client key's passphrase from the arguments.
+Default calls to `host_and_keywords(dsn, what)` and `rewritten(dsn, what, database)`, and `--dbname` without the option, still preserve valid `sslpassword` values for direct-libpq consumers.
+
 Where `ctypes.util.find_library("pq")` finds no libpq, every DSN is refused and the refusal names libpq.
-There is no second, weaker check to fall back on.
+There is no second, weaker parser to fall back on.
 
 # lib/loopback-dsn.sh
 
-The two helpers a proof that writes a PostgreSQL server reads its caller's DSN with, and the one copy of why they ask libpq.
-Both answers come from [`lib/loopback-dsn.py`](#libloopback-dsnpy), which this file addresses beside itself, so it needs nothing of its caller's.
-A third helper, `empty_public_schema`, empties the database a run was given, so that a server migrates it from nothing, and a fourth, `psql_env`, runs `psql` on the DSN a variable holds.
+The shell helpers read their caller's DSN through [`lib/loopback-dsn.py`](#libloopback-dsnpy), which this file addresses beside itself.
+`empty_public_schema` empties the database a run was given and keeps its extensions.
+`psql_env` runs `psql` on the DSN a variable holds.
 Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this file in one of three ways:
 
 - Through [`lib/rig.sh`](./rig.md#librigsh), which sources it: `plan-pointer-drive.sh`, `verification-results.sh`, `typed-block-parity.sh`, `dispatch-claimant-delivery.sh`, `answers-cursor.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh`, `dispatch-live-stop.sh`, `check-states-publish.sh`, [`architecture-kinds.sh`](../architecture-kinds.md#architecture-kindssh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`.
 
-- On its own: [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), `dispatch-broker.sh`, `dispatch-served-addresses.sh`, `hook-prompt-two-builds.sh`, [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh), [`composed-workflows.sh`](../composed-workflows.md#composed-workflowssh), [`write-counts.sh`](../write-counts.md#write-countssh), [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh), [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) and [`lib/hnsw-freeze.sh`](./hnsw-freeze.md).
+- On its own: [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), `dispatch-broker.sh`, `dispatch-served-addresses.sh`, `hook-prompt-two-builds.sh`, [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh), [`composed-workflows.sh`](../composed-workflows.md#composed-workflowssh), [`write-counts.sh`](../write-counts.md#write-countssh), [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh), [`nats-callout-sessions.sh`](../nats-callout-sessions.md#nats-callout-sessionssh), `packages/envoy/scripts/dev-stack.sh`, [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) and [`lib/hnsw-freeze.sh`](./hnsw-freeze.md).
   `envoy-session-delivery.sh` keeps an `await_port_file` and a `keep_port` of its own and sources no rig.
   `lib/live-daemon-proof.sh` calls `require_loopback_env` in `prerequisites` for each proof that makes its run.
   `lib/hnsw-freeze.sh` calls `require_loopback_env` before directory creation or builds for both freeze proof entry scripts.
@@ -114,14 +121,13 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
 . "$root/scripts/e2e/lib/loopback-dsn.sh"     # sourced, never run
 ```
 
-- `require_loopback_dsn VAR NAME DSN WHAT`
+- `require_loopback_dsn VAR NAME DSN WHAT [--reject-sslpassword]`
 
   assigns VAR the host libpq reads from DSN, which is `127.0.0.1`, `localhost` or `::1`, and returns 0.
   For a DSN [`lib/loopback-dsn.py`](#libloopback-dsnpy) refuses it assigns VAR that refusal line and returns 1, so each caller ends the run in its own words (`|| fail "$db_host"`, and `|| refuse "$db_host"` in [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), whose `refuse` exits 2).
   NAME is the environment variable the caller read DSN from, and it starts the refusal, and WHAT is what the run does on that server, in a few words.
-  The comment above it is the one copy of why every proof asks libpq, which clients the proofs then write the server with, and what a raise of the pinned pgx moves
 
-- `require_loopback_env VAR NAME WHAT`
+- `require_loopback_env VAR NAME WHAT [--reject-sslpassword]`
 
   is `require_loopback_dsn` on the DSN the variable NAME holds, read inside the function rather than passed by its caller.
   A caller's own `require_loopback_dsn VAR NAME "$NAME" WHAT` line carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries the variable's name alone.
@@ -148,6 +154,7 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) create and drop their run's database through it.
   [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh) creates and drops each part's database through it.
   [`dispatch-record-events/run.sh`](../dispatch-record-events.md#dispatch-record-eventsrunsh) creates and drops its run's database through it.
+  [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh) creates and drops its compose Dispatch database through it.
 
 - `empty_public_schema URL`
 

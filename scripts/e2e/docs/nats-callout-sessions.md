@@ -62,7 +62,7 @@ A failed MCP handshake still refuses startup.
 
 | input | default | meaning |
 | :--- | :--- | :--- |
-| `LEGION_TEST_PG_DSN`, else `DATABASE_URL` | none: refused | the Postgres server dev-stack.sh creates its two databases on and drops on exit |
+| `--database-url`, else `LEGION_TEST_PG_DSN`, else `DATABASE_URL` | none: refused | the loopback Postgres server `dev-stack.sh` creates and drops its two databases on; the final forwarded `--database-url` option wins when nonempty, otherwise selection falls back to the environment. The effective value is checked with `require_loopback_env --reject-sslpassword` after clearing `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, before host setup or starting `dev-stack.sh`. Prefer an environment variable when the URL holds a password. |
 | `NATS_CALLOUT_SESSIONS_CONTROL` | unset | `seedless`, `withhold-ack`, `withhold-ack-codex` or `manifest-drops-nats-auth`, the negative controls |
 | `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `dev-stack.log`, `stack-logs/` (every server's log, each restarted one's earlier log beside it), `client-logs/` (each client's stdout and stderr and the channel server's stderr), `answers/` (each send's answer, each acking consumer's state and the probe's output) and, with `--real-hosts`, `sessions/` (each host's transcript and logs) |
 

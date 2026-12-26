@@ -448,6 +448,20 @@ What the broker's code has already done by the end of a wait is read once, so a 
 k47 sends its refused calls first for that: the broker logs a refusal before it answers it, and a call that it carried only after.
 `airlock-check.sh`, `judge-check.sh`, `proxy-chain-check.sh` and `github-profile-check.sh` print that line from the log of the stack they stopped.
 
+## dev-stack.sh
+
+`dev-stack.sh --callout` starts a development issuer, broker, NATS hub, listener and Dispatch on one machine.
+Its database input is the last `--database-url VALUE` or `--database-url=VALUE` option when nonempty, then `LEGION_TEST_PG_DSN`, then `DATABASE_URL`.
+Prefer an environment variable when the URL holds a password; a caller's CLI arguments are visible in the process list.
+Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
+It refuses any `service` or `sslpassword` key, including an empty or percent-encoded key, without printing connection-string values.
+The ordinary password reaches `psql` through `PGPASSWORD`; the SSL-key passphrase is refused because the URL splitter would leave it in psql's arguments.
+
+The server must provide `vector`, `pg_textsearch` and `btree_gin`, with `pg_textsearch` preloaded.
+For `pg_textsearch` 1.5.1, set `pg_textsearch.compress_segments=off`: the compressed posting reader can read beyond a segment and fail reads or vacuum ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0).
+`dev-postgres.sh` supplies these development settings.
+The stack creates and drops its own broker and Dispatch databases and checks that each derived URL selects the intended database.
+
 ## dev-airlock.sh
 
 Brings up the whole local surface the airlock's checks run on, with no container

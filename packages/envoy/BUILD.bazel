@@ -80,7 +80,10 @@ envoy_images()
 built_image_loader(
     name = "smoke_image",
     image = ":smoke_image",
-    visibility = ["//packages/envoy/internal/smoke:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/smoke:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 # keep
@@ -513,6 +516,12 @@ filegroup(
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/deploy/scripts:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["deploy/compose/dispatch.compose.yml"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # keep

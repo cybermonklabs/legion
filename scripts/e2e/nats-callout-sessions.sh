@@ -2,6 +2,7 @@
 
 
 set -Eeuo pipefail
+set +x
 
 pg_dsn=${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}
 evidence=${NATS_CALLOUT_SESSIONS_EVIDENCE_DIR:-}
@@ -14,6 +15,20 @@ fi
 for argument in "$@"; do
   if [ "$argument" = --real-hosts ]; then hosts=real; else stack_args+=("$argument"); fi
 done
+database_url_option=''
+for ((argument_index = 0; argument_index < ${#stack_args[@]}; argument_index++)); do
+  case ${stack_args[argument_index]} in
+    --database-url)
+      if ((argument_index + 1 < ${#stack_args[@]})); then
+        database_url_option=${stack_args[argument_index + 1]}
+      fi
+      argument_index=$((argument_index + 1))
+      ;;
+    --database-url=*) database_url_option=${stack_args[argument_index]#--database-url=} ;;
+    --binaries | --broker-bin | --dispatch-bin) argument_index=$((argument_index + 1)) ;;
+  esac
+done
+pg_dsn=${database_url_option:-$pg_dsn}
 for variable in $(compgen -e); do
   case $variable in
     AGENT_SECRETS_* | DISPATCH_* | ENVOY_* | NATS_* | OMP* | PI_* | ANTHROPIC_* | CLAUDE_* | CODEX_* | OPENAI_* | DATABASE_URL | LEGION_TEST_PG_DSN) unset "$variable" ;;
@@ -77,6 +92,12 @@ source "$root/packages/envoy/scripts/lib/rig-banner.sh"
 # shellcheck source=scripts/e2e/lib/host-tools.sh
 source "$root/scripts/e2e/lib/host-tools.sh"
 [ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+# shellcheck source=scripts/e2e/lib/loopback-dsn.sh
+source "$root/scripts/e2e/lib/loopback-dsn.sh"
+db_host=''
+require_loopback_env db_host pg_dsn "this run creates and drops databases there" --reject-sslpassword ||
+  refuse "effective --database-url, LEGION_TEST_PG_DSN or DATABASE_URL: ${db_host#pg_dsn }"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
