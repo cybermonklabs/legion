@@ -27,6 +27,7 @@ import {
   inboxIssue,
   mockIssueReads,
   narrowIssueOf,
+  openSelectionActions,
   PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
@@ -701,7 +702,7 @@ test("below the column's width, the bar's Snooze of the open row that may have b
     await user.click(within(view).getByTestId("inbox-pane-scroller"));
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    const picker = screen.getByLabelText("Snooze selected asks");
+    const picker = (await openSelectionActions(user)).getByLabelText("Snooze selected asks");
     act(() => picker.focus());
     await user.keyboard("{Enter}");
     await user.keyboard("tom");
