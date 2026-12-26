@@ -10,6 +10,14 @@ import (
 
 // Line renders the case the proved rule is given, `<world>` tab `<records>`, from the request the
 // shipped decision receives and from nothing else.
+//
+// The rendering is injective, so two requests the decision may answer differently cannot reach
+// the proved rule as one case. `<world>` and a record's reads are `<question>=<answer>` joined
+// by `,`; `<question>` is a question's kind and name joined by `_`; `<answer>` is the word
+// `absent`, or `#` and the answer's hash, so no hash is read as the absent answer. A record is
+// `<complete>:<result kind>~<result hash>:<reads>`, and records are joined by `;`. Every value a
+// request carries is escaped before it is written, so none can hold a character that separates
+// one field from the next: each such character becomes `%` and a letter of its own.
 func (w *Walker) Line(req reuse.Request) string {
 	var records []string
 	for _, rec := range w.presented(req) {
@@ -17,7 +25,7 @@ func (w *Walker) Line(req reuse.Request) string {
 		if rec.Complete {
 			complete = "1"
 		}
-		records = append(records, complete+":"+string(rec.Result.Kind)+"~"+rec.Result.Hash+":"+readsLine(rec.Reads))
+		records = append(records, complete+":"+resultToken(rec.Result)+":"+readsLine(rec.Reads))
 	}
 	return worldLine(req) + "\t" + strings.Join(records, ";")
 }
@@ -82,6 +90,13 @@ func sameRecord(a, b reuse.Record) bool {
 		a.Commit == b.Commit && a.Writer == b.Writer && a.Complete == b.Complete && slices.Equal(a.Reads, b.Reads)
 }
 
+func sameAnswer(a, b reuse.Answer) bool {
+	if a.Absent || b.Absent {
+		return a.Absent == b.Absent
+	}
+	return a.Hash == b.Hash
+}
+
 func trustedBy(trust reuse.Trust) []string {
 	switch trust := trust.(type) {
 	case nil:
@@ -140,13 +155,43 @@ func readsLine(reads []reuse.Read) string {
 	return strings.Join(pairs, ",")
 }
 
-func pair(q reuse.Question, a reuse.Answer) string { return q.Kind + "_" + q.Name + "=" + token(a) }
+const (
+	absentAnswer  = "absent"
+	presentAnswer = "#"
+	delimiters    = "%\t\n,=;:~_"
+	escapes       = "ptncesoru"
+)
+
+func pair(q reuse.Question, a reuse.Answer) string {
+	return escape(q.Kind) + "_" + escape(q.Name) + "=" + token(a)
+}
+
+func resultToken(result reuse.Result) string {
+	return escape(string(result.Kind)) + "~" + escape(result.Hash)
+}
 
 func token(a reuse.Answer) string {
 	if a.Absent {
-		return "absent"
+		return absentAnswer
 	}
-	return a.Hash
+	return presentAnswer + escape(a.Hash)
+}
+
+func escape(field string) string {
+	if !strings.ContainsAny(field, delimiters) {
+		return field
+	}
+	var escaped strings.Builder
+	escaped.Grow(2 * len(field))
+	for i := range len(field) {
+		if at := strings.IndexByte(delimiters, field[i]); at >= 0 {
+			escaped.WriteByte('%')
+			escaped.WriteByte(escapes[at])
+			continue
+		}
+		escaped.WriteByte(field[i])
+	}
+	return escaped.String()
 }
 
 // Describe renders a request for a reader, so a disagreement names the case that found it.

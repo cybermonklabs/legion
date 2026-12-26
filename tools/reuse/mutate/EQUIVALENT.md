@@ -76,9 +76,9 @@ sees. Fourteen of its mutants survive, each in a branch the bound never makes th
 
 ## Records that are only ever compared with themselves
 
-`gate:81:22:logic-swap`, `gate:81:50:logic-swap`, `gate:81:74:logic-swap`, `gate:81:92:logic-swap`,
-`gate:82:24:logic-swap`, `gate:82:48:logic-swap` and `gate:82:76:logic-swap` change an `&&` of
-`sameRecord` to an `||`, and `gate:44:16:logic-swap` changes the `&&` of `readable` the same way.
+`gate:89:22:logic-swap`, `gate:89:50:logic-swap`, `gate:89:74:logic-swap`, `gate:89:92:logic-swap`,
+`gate:90:24:logic-swap`, `gate:90:48:logic-swap` and `gate:90:76:logic-swap` change an `&&` of
+`sameRecord` to an `||`, and `gate:52:16:logic-swap` changes the `&&` of `readable` the same way.
 Every call `sameRecord` gets from the bound compares a record with itself, or with the record the
 refused list holds under its identity, which is that same record; and `readable` reaches
 `sameRecord` only for a record the refused list names. A conjunction of terms that all hold reads
@@ -90,16 +90,16 @@ tell two records of one identity apart.
 
 ## Branches for a request shape the bound does not build
 
-`gate:92:6:cond-false` and `gate:93:4:return-delete` drop the nil case of `trustedBy`'s
-`*reuse.TrustedWriters`, and `gate:104:51:logic-swap`, `gate:104:59:cmp-swap-eq` and
-`gate:106:3:return-delete` do the same to `restoreTrust`. No request of the bound carries a trust
+`gate:107:6:cond-false` and `gate:108:4:return-delete` drop the nil case of `trustedBy`'s
+`*reuse.TrustedWriters`, and `gate:119:51:logic-swap`, `gate:119:59:cmp-swap-eq` and
+`gate:121:3:return-delete` do the same to `restoreTrust`. No request of the bound carries a trust
 that is a nil `*reuse.TrustedWriters`, so no walk takes either branch; `restoreTrust` writes
 through the slice header `trustedBy` returns instead, which holds the same array. A request whose
 trust is a nil `*reuse.TrustedWriters` would kill all five.
 
 ## A freshness the bound does not name
 
-`gate:73:9:bool-flip` makes `insideLimit` answer true for a freshness the bound does not name,
+`gate:81:9:bool-flip` makes `insideLimit` answer true for a freshness the bound does not name,
 after it has already recorded the fault that fails the walk. Every freshness of the bound is
 named, so the line is never reached; a walk that did reach it would fail on the recorded fault
 whatever the answer is.

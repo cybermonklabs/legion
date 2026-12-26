@@ -107,5 +107,5 @@ func outcomeOf(decision reuse.Decision) Outcome {
 	if decision.Record == nil {
 		return Outcome{Reuse: decision.Reuse}
 	}
-	return Outcome{Reuse: decision.Reuse, Result: string(decision.Record.Result.Kind) + "~" + decision.Record.Result.Hash}
+	return Outcome{Reuse: decision.Reuse, Result: resultToken(decision.Record.Result)}
 }

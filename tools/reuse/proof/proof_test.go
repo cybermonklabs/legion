@@ -38,17 +38,17 @@ func TestProofAxioms(t *testing.T) {
 func TestOracleCases(t *testing.T) {
 	o := NewOracle(mustBuild(t))
 	cases := []string{
-		"no-record\ta=1\t",
-		"holds\ta=1\t1:ok:a=1",
-		"answer-differs\ta=2\t1:ok:a=1",
-		"incomplete-before-complete\ta=1\t0:stale:a=1;1:ok:a=1",
-		"second-question-differs\ta=1,b=2\t1:ok:a=1,b=3",
+		"no-record\tdecl_a=#1\t",
+		"holds\tdecl_a=#1\t1:value~ok:decl_a=#1",
+		"answer-differs\tdecl_a=#2\t1:value~ok:decl_a=#1",
+		"incomplete-before-complete\tdecl_a=#1\t0:value~stale:decl_a=#1;1:value~ok:decl_a=#1",
+		"second-question-differs\tdecl_a=#1,decl_b=#2\t1:value~ok:decl_a=#1,decl_b=#3",
 	}
 	want := []Answer{
 		{ID: "no-record", Reuse: false},
-		{ID: "holds", Reuse: true, Result: "ok"},
+		{ID: "holds", Reuse: true, Result: "value~ok"},
 		{ID: "answer-differs", Reuse: false},
-		{ID: "incomplete-before-complete", Reuse: true, Result: "ok"},
+		{ID: "incomplete-before-complete", Reuse: true, Result: "value~ok"},
 		{ID: "second-question-differs", Reuse: false},
 	}
 	got, err := o.Answer(t.Context(), cases)
@@ -65,6 +65,17 @@ func TestOracleCases(t *testing.T) {
 	}
 	t.Logf("oracle answered %d hand-written cases: %d reuse, %d run", len(got),
 		countReuse(got), len(got)-countReuse(got))
+	for _, adrift := range []string{
+		"untagged\tdecl_a=1\t",
+		"unescaped\tdecl_a=#1\t1:value~ok:decl_a=#1=2",
+		"no-kind\ta=#1\t",
+	} {
+		if _, err := o.Answer(t.Context(), []string{adrift}); err == nil {
+			t.Errorf("the oracle answered %q, a line that is not in the form it reads", adrift)
+		} else {
+			t.Logf("the oracle refuses %q: %s", adrift, firstLine(err.Error()))
+		}
+	}
 }
 
 func countReuse(answers []Answer) int {

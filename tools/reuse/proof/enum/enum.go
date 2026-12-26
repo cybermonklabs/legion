@@ -18,6 +18,11 @@
 // reading of it. A value marked stricter is one R12's words do not refuse and the decision does,
 // which no stored pass may rest on: a full run that has not happened yet, and a decision with no
 // clock to date one by.
+//
+// The harness reads a request by its own rules: it renders the line the proved rule is given,
+// tells one answer from another and classes a case from the request alone, calling no function
+// of the package under test, so the decision and the instrument that judges it cannot agree by
+// sharing one reading.
 package enum
 
 import (
@@ -35,7 +40,7 @@ const (
 	Kinds         = 4
 	Freshnesses   = 7
 	Stricter      = 2
-	Answers       = 4
+	Answers       = 5
 	Worlds        = Answers * Answers
 	ReadLists     = 1 + 2*Answers + 2*Answers*Answers
 	UnitShapes    = 4
@@ -90,7 +95,13 @@ var (
 
 	questions = []reuse.Question{{Kind: "decl", Name: "q0"}, {Kind: "decl", Name: "q1"}, {Kind: "decl", Name: "q2"}}
 
-	answers     = []reuse.Answer{{Absent: true}, {Hash: "h0"}, {Hash: "h1"}, {Hash: ""}}
+	answers = []reuse.Answer{
+		{Absent: true},
+		{Hash: "h0"},
+		{Hash: absentAnswer},
+		{Hash: ""},
+		{Hash: "h1" + delimiters},
+	}
 	pairAnswers = answers[:3]
 
 	results = []reuse.Result{

@@ -182,7 +182,7 @@ func (w *Walker) combos(req reuse.Request, class string, found map[string]bool) 
 		for _, read := range rec.Reads {
 			if read.Answer.Absent {
 				found["absent-answer"] = true
-				if token(answerNow(req, read.Question)) != "absent" {
+				if !answerNow(req, read.Question).Absent {
 					found["absent-read-now-answered"] = true
 				}
 			}
@@ -241,7 +241,7 @@ func winner(req reuse.Request, records []reuse.Record) int {
 
 func movedAt(req reuse.Request, rec reuse.Record) int {
 	return slices.IndexFunc(rec.Reads, func(read reuse.Read) bool {
-		return token(read.Answer) != token(answerNow(req, read.Question))
+		return !sameAnswer(read.Answer, answerNow(req, read.Question))
 	})
 }
 
