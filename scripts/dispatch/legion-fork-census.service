@@ -1,0 +1,14 @@
+[Unit]
+Description=Post the daily count of approved pull requests from forks
+
+[Service]
+Type=oneshot
+StateDirectory=legion-fork-census
+RuntimeDirectory=legion-fork-census
+RuntimeDirectoryMode=0700
+Environment=DISPATCH_STATE_DIR=%S/legion-fork-census
+Environment=DISPATCH_TOKEN_BROKER=1
+Environment=GH_PROMPT_DISABLED=1
+EnvironmentFile=%h/.config/legion/fork-census.env
+ExecStart=/usr/bin/env dispatch proxy --socket %t/legion-fork-census/dispatch.sock -- /usr/bin/env bun %h/.local/libexec/legion-fork-census.ts ${FORK_CENSUS_REPO} ${FORK_CENSUS_ISSUE}
+TimeoutStartSec=5min

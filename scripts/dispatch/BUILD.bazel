@@ -1,6 +1,10 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
+_FORK_CENSUS_TEST = "__tests__/fork-census.test.ts"
+
+_FORK_CENSUS_SCRIPT = "fork-census.ts"
+
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
@@ -13,11 +17,25 @@ _DATA = glob(
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = glob(["**/*.test.ts"]),
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = [_FORK_CENSUS_TEST],
+    ),
     bun_args = ["scripts/dispatch"],
-    data = _DATA,
+    data = [path for path in _DATA if path != _FORK_CENSUS_SCRIPT],
     directory = "",
     overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_fork_census",
+    size = "small",
+    srcs = [_FORK_CENSUS_TEST],
+    bun_args = ["scripts/dispatch/" + _FORK_CENSUS_TEST],
+    data = [_FORK_CENSUS_SCRIPT],
+    directory = "",
+    install = False,
     script = None,
 )
 
