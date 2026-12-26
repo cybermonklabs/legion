@@ -44,11 +44,12 @@ def _tracked():
 
 
 def _unreadable(path):
-    """What the gatherer could not read, one item a line. Its notes are written before this
-    step; without them a judgement over the saved files reads a gathering that reported UNKNOWN
-    as one that found everything."""
+    """What the gatherer could not read, one item a line, or None where no file names them. Its
+    notes are written before this step; without them a judgement over the saved files reads a
+    gathering that reported UNKNOWN as one that found everything, which is why a document built
+    without them says so rather than carrying an empty list."""
     if not path:
-        return []
+        return None
     try:
         return [line.strip() for line in pathlib.Path(path).read_text().splitlines()
                 if line.strip()]
@@ -73,25 +74,26 @@ def run_build(args):
     cases = [json.loads(line) for line in pathlib.Path(args.cases).read_text().splitlines() if line.strip()]
     bun_rows = json.loads(pathlib.Path(args.bun_rows).read_text()) if args.bun_rows else {}
     unreadable = _unreadable(args.unreadable)
+    unread = []
     skips = None
     if args.skips:
         try:
             skips = evidence.read_declared_skips(args.skips)
         except (evidence.Incomplete, OSError) as error:
-            unreadable.append(f"the declared skips could not be read: {error}")
+            unread.append(f"the declared skips could not be read: {error}")
     hand = []
     if args.hand:
         try:
             hand = build.read_hand(args.hand)
         except (build.HandList, OSError) as error:
-            unreadable.append(f"the hand-written list could not be read: {error}")
+            unread.append(f"the hand-written list could not be read: {error}")
     document = build.build(
         plan_doc, root=pathlib.Path(args.root), census=census, cases=cases, bun_rows=bun_rows,
         lists_dir=_directory(args.lists), shard_lists_dir=_directory(args.shard_lists),
         run_lists_dir=_directory(args.run_lists), testlogs_dir=_directory(args.testlogs),
         skips=skips, skips_path=args.skips or "packages/envoy/scripts/database-skips.sh",
-        hand=hand, commit=args.commit, labels=args.labels, unreadable=unreadable,
-        bep=args.bep and pathlib.Path(args.bep))
+        hand=hand, commit=args.commit, labels=args.labels, unreadable=unreadable, unread=unread,
+        bep=pathlib.Path(args.bep) if args.bep else None)
     write_json(args.out, document)
     if document["status"] == "complete":
         return 0

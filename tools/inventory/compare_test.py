@@ -11,8 +11,9 @@ CONFIGURATION = "bazel test --config=ci --nocache_test_results"
 
 def inventory(conditional=False, restricted=(), evidence_run="reference-run-invocation"):
     """The inventory as `build` writes it. `restricted` is what a target selection left out of
-    it, empty here; `evidence_run` is the run its names were derived from, which by design is a
-    reference run, never the run under test."""
+    it, empty here; `unreadable` is what the gatherer of its evidence could not read, none here;
+    `evidence_run` is the run its names were derived from, which by design is a reference run,
+    never the run under test."""
     shard = {"label": "//p:api_test_shard_7", "runner": "go", "status": "complete", "tests": [
         {"name": "TestC", "kind": "top", "evidence": ["list", "run", "source"]},
         {"name": "TestC/sub1", "kind": "sub", "evidence": ["run", "source"]},
@@ -23,7 +24,7 @@ def inventory(conditional=False, restricted=(), evidence_run="reference-run-invo
             "evidence": ["declared:s.sh:7"]}
     return {
         "schema": "legion.inventory.v1", "commit": "c0ffee", "status": "complete", "unknown": [],
-        "restricted": list(restricted), "excluded": [],
+        "restricted": list(restricted), "excluded": [], "unreadable": [],
         "evidence_run": {"invocation": evidence_run, "options": [], "option_words": 48},
         "targets": [
             shard,
@@ -875,6 +876,116 @@ class EvidenceRunTests(unittest.TestCase):
         self.assertEqual(document["verdict"], "incomplete")
         self.assertTrue([row for row in named(document, "inventory-unknown")
                          if "which run its evidence came from" in row["detail"]])
+
+
+class GathererNotesTests(unittest.TestCase):
+    """What the gatherer of the evidence could not read is part of the inventory, so a document
+    that carries no account of it is refused. Without the rule, a gathering that reported UNKNOWN
+    and one that nobody asked are the same file."""
+
+    def test_an_inventory_that_says_nothing_of_its_gatherer_is_unknown(self):
+        for held in (None, "none"):
+            with self.subTest(unreadable=held):
+                document = inventory()
+                if held is None:
+                    del document["unreadable"]
+                else:
+                    document["unreadable"] = held
+                verdict = compare.compare(document, [full()], references=[reference()])
+                self.assertEqual(verdict["verdict"], "incomplete")
+                self.assertTrue([row for row in named(verdict, "inventory-unknown")
+                                 if "the gatherer of its evidence" in row["detail"]])
+
+    def test_an_inventory_whose_gatherer_reported_nothing_passes(self):
+        document = compare.compare(inventory(), [full()], references=[reference()])
+        self.assertEqual(document["verdict"], "pass")
+
+
+class ObservationRowTests(unittest.TestCase):
+    """What a run's own document does not say about a result it reports. A row is read with no
+    result rather than refused there, so that one unreadable row cannot hide the rest of the
+    target; this is the rule that names it, and a test that counts toward the total and toward
+    neither the runs nor the skips would otherwise pass without a word."""
+
+    def test_a_row_that_carries_no_result_is_named(self):
+        observed = full()
+        del observed["targets"][0]["tests"][0]["result"]
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = [row for row in named(document, "observation-unknown")
+                    if "which is none of" in row["detail"]]
+        self.assertEqual(finding["label"], "//p:api_test_shard_7")
+        self.assertIn("TestC", finding["detail"])
+
+    def test_a_result_that_is_no_result_is_named(self):
+        observed = full()
+        observed["targets"][0]["tests"][0]["result"] = "PASSED"
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = [row for row in named(document, "observation-unknown")
+                    if "which is none of" in row["detail"]]
+        self.assertIn("'PASSED'", finding["detail"])
+
+    def test_a_target_that_does_not_say_whether_its_result_was_served_from_a_cache_is_named(self):
+        observed = full()
+        del observed["targets"][0]["cached"]
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = [row for row in named(document, "observation-unknown")
+                    if "came from a cache" in row["detail"]]
+        self.assertEqual(finding["label"], "//p:api_test_shard_7")
+
+
+class UnexpectedTargetTests(unittest.TestCase):
+    """A label the run reports that the inventory accounts for nowhere. The comparison walks the
+    inventory's targets, so nothing else reads the run's own list of them, and a target that is
+    in the run and in no account of the inventory is a list that moved under the check."""
+
+    def test_a_target_the_inventory_accounts_for_nowhere_is_a_finding(self):
+        observed = full()
+        observed["targets"].append(target("//p:ghost_test", [("TestG", "pass")]))
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "unexpected-target")
+        self.assertEqual((finding["run"], finding["label"]), ("inv-1", "//p:ghost_test"))
+
+    def test_a_target_a_selection_left_out_or_no_full_run_selects_is_accounted_for(self):
+        """`restricted` and `excluded` are the inventory's account of the targets it holds no
+        list for, so a run that reports one of them reports no target nobody expects."""
+        held = inventory(restricted=["//x:restricted_test"])
+        held["excluded"] = [{"label": "//x:manual_test", "reason": "tagged manual"}]
+        observed = full()
+        observed["targets"].append(target("//x:restricted_test", [("TestR", "pass")]))
+        observed["targets"].append(target("//x:manual_test", [("TestM", "pass")]))
+        document = compare.compare(held, [observed], references=[reference()], subset=True)
+        self.assertEqual(named(document, "unexpected-target"), [])
+        self.assertEqual(document["verdict"], "pass")
+
+
+class UnreadTargetTests(unittest.TestCase):
+    """A target of the inventory that names an item it could not read is never read as whole,
+    whatever its status says: both are written by one producer, and a status alone would let a
+    document whose list is short read as a complete one."""
+
+    def held(self):
+        document = inventory()
+        document["targets"][0]["unknown"] = [
+            "//p:api_test_shard_7: p/other_test.go: the source was not read"]
+        return document
+
+    def test_an_item_a_target_could_not_read_is_a_finding_of_that_target(self):
+        document = compare.compare(self.held(), [full()], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = [row for row in named(document, "inventory-unknown")
+                    if "p/other_test.go" in row["detail"]]
+        self.assertEqual(finding["label"], "//p:api_test_shard_7")
+
+    def test_a_target_that_names_an_unread_item_is_never_whole(self):
+        document = compare.compare(self.held(), [full()], references=[reference()])
+        self.assertEqual(document["summary"]["unknown"], 1)
+        self.assertEqual(document["summary"]["targets"], 2)
+        self.assertTrue([row for row in named(document, "inventory-unknown")
+                         if "the target is UNKNOWN" in row["detail"]])
 
 
 if __name__ == "__main__":

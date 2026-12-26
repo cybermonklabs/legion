@@ -528,7 +528,11 @@ python3 tools/inventory/cli.py "${observe_args[@]}" || observe_status=$?
 
 : > "$scratch/summary"
 if [[ -f $out/inventory.json ]]; then
-  read_plan summary "$out/inventory.json" > "$scratch/summary" || : > "$scratch/summary"
+  # Both saved documents have read $unknown by this point, so this step reports its own failure
+  # and adds nothing there: an item appended now would reach neither document, and the exit code
+  # covers it through the test count below.
+  python3 -c "$READ_PLAN" summary "$out/inventory.json" > "$scratch/summary" \
+    || : > "$scratch/summary"
 fi
 tests=$(awk -F'\t' '{total += $2} END {print total + 0}' "$scratch/summary")
 

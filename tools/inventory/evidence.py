@@ -190,8 +190,15 @@ def _normalise_label(label):
 def filters(words):
     """The by-name filters these words hold. Each word is split at every space and every `=`, so
     a filter passed through `--test_arg` or `--test_env`, or inside a `--run_under` command, is a
-    word of its own, and `-t` matches the flag alone rather than the inside of `--test_arg`."""
-    parts = {part for word in words for field in word.split() for part in field.split("=")}
+    word of its own, and `-t` matches the flag alone rather than the inside of `--test_arg`.
+
+    A `--repo_env` reaches repository rules alone and never a test action, so the variable it
+    sets leaves the tests of a target alone whatever it is called."""
+    parts = {part
+             for word in words
+             for field in word.split()
+             if not field.startswith("--repo_env=")
+             for part in field.split("=")}
     return [spelling for spelling in BY_NAME if spelling in parts]
 
 
@@ -263,11 +270,24 @@ def read_bep(path):
     unread = []
     results = []
     summaries = {}
-    with open(path, "rb") as handle:
+    try:
+        handle = open(path, "rb")
+    except OSError as error:
+        return {"invocation": None, "commit": None, "options": None, "option_words": None,
+                "unread": [f"the build event file could not be read: {error}"],
+                "results": [], "summaries": {}}
+    with handle:
         for line in handle:
             if not line.strip():
                 continue
-            event = json.loads(line)
+            try:
+                event = json.loads(line)
+            except ValueError:
+                # A run the machine killed leaves its last line half written.
+                held = "a line of the build event file is no event, so what it held is unread"
+                if held not in unread:
+                    unread.append(held)
+                continue
             if not isinstance(event, dict):
                 continue
             ids = event.get("id")
@@ -319,11 +339,14 @@ def read_bep(path):
                     "xml_uri": outputs.get("test.xml"),
                 })
     options = option_words = None
-    if parsed_words:
+    if parsed_words or canonical_words:
         words = [*parsed_words, *(word for word in canonical_words if word not in parsed_words)]
         options, unknown = read_options(words)
         option_words = len(words)
         unread.extend(unknown)
+        if not parsed_words:
+            unread.append("the events record no parsed command line, so what the run was given "
+                          "is read from the canonical one alone")
         if not canonical_words:
             unread.append("the events hold no canonical command line, so the build settings that "
                           "decide which test files compile are unread")
@@ -451,7 +474,7 @@ def _name_attempt(identity):
 INVOCATION = "INVOCATION"
 
 
-def gathered_invocation(testlogs):
+def _gathered_invocation(testlogs):
     """The run the gatherer says wrote the reports of this tree, or None where it says none or
     where there is no tree."""
     if testlogs is None:
@@ -466,8 +489,6 @@ def run_problems(bep_path, bep, testlogs):
     """What is unread about the run a tree of reports came from: what its own events could not
     say, which run it was, and whether that run wrote these reports. `observe` asks it of the
     run it reads, and `build` of the run the inventory is made from."""
-    if testlogs is None:
-        return [f"{bep_path}: no tree of reports was given, so nothing ties this run to any"]
     lines = [f"{bep_path}: {line}" for line in bep["unread"]]
     if bep["options"] is None:
         lines.append(f"{bep_path}: the events record no parsed options, so nothing says "
@@ -475,7 +496,10 @@ def run_problems(bep_path, bep, testlogs):
     if not bep["invocation"]:
         lines.append(f"{bep_path}: the events name no invocation, so nothing ties the reports "
                      "of this tree to this run")
-    gathered = gathered_invocation(testlogs)
+    if testlogs is None:
+        lines.append(f"{bep_path}: no tree of reports was given, so nothing ties this run to any")
+        return lines
+    gathered = _gathered_invocation(testlogs)
     if gathered is None:
         lines.append(f"{testlogs}: the test-logs tree names no run, so nothing ties its reports "
                      "to the events of this one")
@@ -486,7 +510,7 @@ def run_problems(bep_path, bep, testlogs):
 
 
 def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
-            configuration=None, role=None, unreadable=()):
+            configuration=None, role=None, unreadable=None):
     """The observations of one run: for each test target the build event file names, its overall
     status, whether its result was a cache hit, how many runs it had and the result of each test
     the reports of that target hold, each with the test action that reported it.
@@ -504,7 +528,9 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     the gatherer leaves `INVOCATION` beside the reports, and a tree that names another run, or
     none, is UNKNOWN rather than read as this run's.
 
-    `unreadable` names what the gatherer of this run could not read or did not finish."""
+    `unreadable` names what the gatherer of this run could not read or did not finish, and is
+    None where nobody asked the gatherer: a run whose gathering reported UNKNOWN and one whose
+    gatherer was never read are otherwise one document."""
     bep = read_bep(bep_path)
     run = run_id or bep["invocation"] or str(bep_path)
     directories = bun_directories or {}
@@ -513,7 +539,10 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
         by_label.setdefault(result["label"], []).append(result)
     labels = sorted(set(by_label) | set(bep["summaries"]))
     targets = []
-    unknown = [*unreadable, *run_problems(bep_path, bep, testlogs)]
+    unknown = [*(unreadable or ()), *run_problems(bep_path, bep, testlogs)]
+    if unreadable is None:
+        unknown.append(f"{bep_path}: nothing says what the gatherer of this run could not read, "
+                       "so a gathering that reported UNKNOWN reads as one that found everything")
     if not labels:
         unknown.append(f"{bep_path}: the build event file names no test action")
     if role not in ROLES:

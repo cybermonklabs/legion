@@ -28,7 +28,7 @@ CASES = {"Label": LABEL, "Files": ["p/a_test.go"], "Subtests": [], "Computed": [
          "Unknown": []}
 
 INVENTORY = {"schema": "legion.inventory.v1", "commit": "c0ffee", "status": "complete",
-             "restricted": [], "excluded": [], "unknown": [],
+             "restricted": [], "excluded": [], "unknown": [], "unreadable": [],
              "evidence_run": {"invocation": "gather-1", "options": [], "option_words": 2},
              "targets": [
                  {"label": LABEL, "runner": "go", "status": "complete", "unknown": [],
@@ -94,6 +94,9 @@ class Scene:
         self.write("hand.tsv", "# target\tcase\treason\n")
         self.write("bep.json", "".join(json.dumps(event) + "\n" for event in bep_events(LABEL)))
         self.write(f"testlogs/{evidence.INVOCATION}", "inv-1\n")
+        # `collect.sh` passes `--unreadable` to both documents of every run, so the scene does
+        # too, and a case that asks what a document without it says passes `unreadable=None`.
+        self.write("unknown.txt", "")
 
     def write(self, name, text):
         path = self.root / name
@@ -106,17 +109,21 @@ class Scene:
     def read(self, name):
         return json.loads((self.root / name).read_text())
 
-    def build(self, *extra):
+    def build(self, *extra, unreadable="unknown.txt"):
+        gathered = ["--unreadable", self.path(unreadable)] if unreadable else []
         return cli.main(["build", "--plan", self.path("plan.json"), "--root", str(self.root),
                          "--census", self.path("census.jsonl"), "--cases", self.path("cases.jsonl"),
                          "--lists", self.path("lists"), "--testlogs", self.path("testlogs"),
-                         "--bep", self.path("bep.json"),
+                         "--bep", self.path("bep.json"), *gathered,
                          "--out", self.path("inventory.json"), *extra])
 
-    def observe(self, *extra, commit="c0ffee", configuration=CONFIGURATION, role="under-test"):
+    def observe(self, *extra, commit="c0ffee", configuration=CONFIGURATION, role="under-test",
+                unreadable="unknown.txt"):
         words = ["observe", "--bep", self.path("bep.json"),
                  "--testlogs", self.path("testlogs"), "--plan", self.path("plan.json"),
                  "--out", self.path("observations.json")]
+        if unreadable:
+            words += ["--unreadable", self.path(unreadable)]
         for flag, value in (("--commit", commit), ("--configuration", configuration),
                             ("--role", role)):
             if value is not None:
@@ -211,28 +218,66 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_what_the_gatherer_could_not_read_makes_the_inventory_unknown(self):
-        """`collect.sh` writes every item it could not read to `unknown.txt`. Without
-        `--unreadable` the inventory it builds says nothing of them, and a comparison over the
-        saved files reads that gathering as one that found everything."""
+        """`collect.sh` writes every item it could not read to `unknown.txt`. Without the items
+        the inventory says nothing of them, and a comparison over the saved files reads that
+        gathering as one that found everything. The empty file is the control: the item makes
+        the difference, not the flag."""
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
+            self.assertEqual(scene.build(), 0)
             scene.write("unknown.txt",
                         "//p:other_test: -test.list failed, so its tests could not be named\n")
-            self.assertEqual(scene.build(), 0)
-            code = scene.build("--unreadable", scene.path("unknown.txt"))
+            code = scene.build()
             document = scene.read("inventory.json")
         self.assertEqual(code, 2)
         self.assertEqual(document["status"], "unknown")
         self.assertIn("//p:other_test: -test.list failed, so its tests could not be named",
                       document["unknown"])
+        self.assertIn("//p:other_test: -test.list failed, so its tests could not be named",
+                      document["unreadable"])
+
+    def test_an_inventory_built_without_the_gatherers_notes_says_so(self):
+        """A gathering that reported UNKNOWN and a gatherer nobody asked would otherwise be one
+        document, so the file records which it is."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.build(unreadable=None)
+            document = scene.read("inventory.json")
+        self.assertEqual(code, 2)
+        self.assertIsNone(document["unreadable"])
+        self.assertTrue(any("the gatherer of this evidence" in line
+                            for line in document["unknown"]), document["unknown"])
 
     def test_a_file_of_unknown_items_that_cannot_be_read_is_itself_unknown(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            code = scene.build("--unreadable", scene.path("gone-unknown.txt"))
+            code = scene.build(unreadable="gone-unknown.txt")
             document = scene.read("inventory.json")
         self.assertEqual(code, 2)
         self.assertTrue(any("gone-unknown.txt" in line for line in document["unknown"]))
+
+    def test_a_build_event_file_the_command_cannot_read_is_named(self):
+        """`--bep ""` and a path that holds nothing are the holes `--skips`, `--hand` and
+        `--unreadable` each make an UNKNOWN line of, rather than an exception out of the
+        command, which no exit code of the contract describes."""
+        for given in ("", "gone-bep.json"):
+            with self.subTest(bep=given):
+                with TemporaryDirectory() as temp:
+                    scene = Scene(temp)
+                    code = cli.main(["build", "--plan", scene.path("plan.json"),
+                                     "--root", str(scene.root),
+                                     "--census", scene.path("census.jsonl"),
+                                     "--cases", scene.path("cases.jsonl"),
+                                     "--lists", scene.path("lists"),
+                                     "--testlogs", scene.path("testlogs"),
+                                     "--unreadable", scene.path("unknown.txt"),
+                                     "--bep", scene.path(given) if given else "",
+                                     "--out", scene.path("inventory.json")])
+                    document = scene.read("inventory.json")
+                self.assertEqual(code, 2)
+                self.assertEqual(document["status"], "unknown")
+                self.assertTrue(any("build event file" in line
+                                    for line in document["unknown"]), document["unknown"])
 
 
 class ObserveTests(unittest.TestCase):
@@ -284,6 +329,26 @@ class ObserveTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual([test["name"] for test in document["targets"][0]["tests"]],
                          ['["packages/contracts/x.test.ts","adds"]'])
+
+    def test_what_the_gatherer_could_not_read_reaches_the_observations(self):
+        """The run's own document carries the gatherer's items as the inventory does: one
+        gathering, one account of what it could not read, in both files it wrote."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.write("unknown.txt", "//p:other_test: the run left no test report\n")
+            code = scene.observe()
+            document = scene.read("observations.json")
+        self.assertEqual(code, 2)
+        self.assertIn("//p:other_test: the run left no test report", document["unknown"])
+
+    def test_an_observation_built_without_the_gatherers_notes_says_so(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.observe(unreadable=None)
+            document = scene.read("observations.json")
+        self.assertEqual(code, 2)
+        self.assertTrue(any("the gatherer of this run" in line
+                            for line in document["unknown"]), document["unknown"])
 
 
 class CompareTests(unittest.TestCase):
@@ -339,6 +404,24 @@ class CompareTests(unittest.TestCase):
             code = scene.compare(INVENTORY, [observations(LABEL, [("TestA", "pass")])],
                                  references=[])
         self.assertEqual(code, 2)
+
+    def test_a_selection_of_the_targets_passes_only_where_the_caller_says_it_judges_one(self):
+        """The flag is the caller's statement, so the command must carry it: without it the
+        inventory a `--target` selection narrowed is refused, and nothing on the command line
+        would say that the statement was dropped."""
+        held = json.loads(json.dumps(INVENTORY))
+        held["restricted"] = ["//x:a_test"]
+        observed = [observations(LABEL, [("TestA", "pass")])]
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            refused = scene.compare(held, observed, "--out", scene.path("refused.json"))
+            allowed = scene.compare(held, observed, "--subset", "--out", scene.path("allowed.json"))
+            named = scene.read("refused.json")
+            verdict = scene.read("allowed.json")
+        self.assertEqual(refused, 2)
+        self.assertEqual([row["kind"] for row in named["findings"]], ["inventory-restricted"])
+        self.assertEqual(allowed, 0)
+        self.assertEqual(verdict["waived"]["restricted"], ["//x:a_test"])
 
 
 class RoleTests(unittest.TestCase):

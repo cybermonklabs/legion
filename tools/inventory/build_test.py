@@ -226,9 +226,10 @@ class Scene:
 
     def build(self, plan_doc, *, census, cases, bun_rows=None, skips=None, skips_path="skips.sh",
               hand=(), commit="c0ffee", labels=None, unreadable=()):
-        # A plan the planner wrote always says what a target selection narrowed it by; the plan
-        # that says nothing has its own control in NarrowedPlanTests.
-        plan_doc = {"restricted": [], **plan_doc}
+        # A plan the planner wrote always says what a target selection narrowed it by and which
+        # tests no full run selects; the plan that says neither has its own control in
+        # WholeInventoryTests.
+        plan_doc = {"restricted": [], "excluded": [], **plan_doc}
         return build.build(
             plan_doc, root=self.root, census=list(census), cases=list(cases),
             bun_rows=bun_rows or {}, lists_dir=self.lists, shard_lists_dir=self.shard_lists,
@@ -385,6 +386,81 @@ class ComputedTests(unittest.TestCase):
         self.assertEqual(target["computed"], [
             {"site": "p/a_test.go:42", "test": "TestC", "expression": "row.name", "listed": True}])
         self.assertEqual(tests_by_name(target)["TestC/dynamic"]["evidence"], ["hand"])
+
+
+class HandListTests(unittest.TestCase):
+    """The hand-written list names what the enumeration cannot. A row is still held to the
+    binary's own listing: a top-level name that listing does not hold is a row of another
+    target, or of a test that is gone, and an expected test nothing but the row itself names."""
+
+    def plan_doc(self):
+        return {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                             "variant": variant(Run="^TestC$"), "unknown": []}]}
+
+    def built(self, case):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", DECLARED)
+            scene.report("//p:api_test", go_xml([("TestC", "pass")]))
+            return scene.build(
+                self.plan_doc(), census=[census_answer("//p:api_test", ["TestC"])],
+                cases=[cases_answer("//p:api_test")],
+                hand=[{"target": "//p:api_test", "case": case, "reason": "a computed name"}])
+
+    def test_a_row_naming_a_test_the_binary_does_not_list_is_unknown(self):
+        document = self.built("TestGone")
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["status"], "unknown")
+        line, = [line for line in target["unknown"] if "TestGone" in line]
+        self.assertIn("no test this target runs by its binary's own listing", line)
+
+    def test_a_row_of_a_subtest_of_a_listed_test_is_no_finding(self):
+        document = self.built("TestC/dynamic")
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["unknown"], [])
+        self.assertEqual(tests_by_name(target)["TestC/dynamic"]["evidence"], ["hand"])
+
+
+class CasesAnswerTests(unittest.TestCase):
+    """The static scan of the sources says what it could not read, item by item, and the target
+    it is of carries those items: a scan that read nothing of a file and a scan that found no
+    case in it write the same empty list of subtests."""
+
+    def test_what_the_case_scan_could_not_read_reaches_the_target(self):
+        plan_doc = {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                                 "variant": variant(Run="^TestC$"), "unknown": []}]}
+        answer = {**cases_answer("//p:api_test"),
+                  "Unknown": ["//p:api_test: p/a_test.go: the file could not be parsed"]}
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", DECLARED)
+            scene.report("//p:api_test", go_xml([("TestC", "pass")]))
+            document = scene.build(plan_doc, census=[census_answer("//p:api_test", ["TestC"])],
+                                   cases=[answer])
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["status"], "unknown")
+        self.assertIn("//p:api_test: p/a_test.go: the file could not be parsed",
+                      target["unknown"])
+
+
+class ListFileTests(unittest.TestCase):
+    """A list file that is there and holds no name is not an absent one: something wrote it and
+    enumerated nothing, which is the empty answer that reads as a clean one."""
+
+    def test_a_list_file_that_holds_no_name_is_named(self):
+        plan_doc = {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                                 "variant": variant(), "unknown": []}]}
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            write(scene.lists / f"{evidence.mangle('//p:api_test')}.txt", "\n  \n")
+            scene.run_list_of("//p:api_test", DECLARED)
+            scene.report("//p:api_test", go_xml([("TestA", "pass")]))
+            document = scene.build(plan_doc, census=[census_answer("//p:api_test", DECLARED)],
+                                   cases=[cases_answer("//p:api_test")])
+        target = targets_by_label(document)["//p:api_test"]
+        self.assertEqual(target["status"], "unknown")
+        line, = [line for line in target["unknown"] if "-test.list" in line and "names no" in line]
+        self.assertIn("__p_api_test.txt", line)
 
 
 class ConditionalTests(unittest.TestCase):
@@ -1100,16 +1176,46 @@ class WholeInventoryTests(unittest.TestCase):
             scene.list_of("//p:api_test", DECLARED)
             scene.report("//p:api_test", go_xml([(name, "pass") for name in DECLARED]))
             document = build.build(
-                self.plan_doc(), root=scene.root,
+                self.plan_doc(excluded=[]), root=scene.root,
                 census=[census_answer("//p:api_test", DECLARED)],
                 cases=[cases_answer("//p:api_test")], bun_rows={}, lists_dir=scene.lists,
                 shard_lists_dir=scene.shard_lists, run_lists_dir=scene.run_lists,
                 testlogs_dir=scene.testlogs, skips=None, skips_path="s.sh", hand=[],
-                commit="c0ffee", bep=scene.bep)
+                commit="c0ffee", unreadable=[], bep=scene.bep)
         self.assertEqual(document["status"], "unknown")
         self.assertIsNone(document["restricted"])
         self.assertTrue(any("selection of them" in line for line in document["unknown"]),
                         document["unknown"])
+
+    def test_a_plan_that_does_not_say_which_tests_no_full_run_selects_is_unknown(self):
+        """The exclusions are the inventory's account of the targets it holds no list for, so a
+        plan that names none leaves a target the comparison cannot place."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", DECLARED)
+            scene.report("//p:api_test", go_xml([(name, "pass") for name in DECLARED]))
+            document = build.build(
+                self.plan_doc(restricted=[]), root=scene.root,
+                census=[census_answer("//p:api_test", DECLARED)],
+                cases=[cases_answer("//p:api_test")], bun_rows={}, lists_dir=scene.lists,
+                shard_lists_dir=scene.shard_lists, run_lists_dir=scene.run_lists,
+                testlogs_dir=scene.testlogs, skips=None, skips_path="s.sh", hand=[],
+                commit="c0ffee", unreadable=[], bep=scene.bep)
+        self.assertEqual(document["status"], "unknown")
+        self.assertEqual(document["excluded"], [])
+        self.assertTrue(any("no full run selects" in line for line in document["unknown"]),
+                        document["unknown"])
+
+    def test_an_inventory_built_without_the_gatherers_notes_says_so(self):
+        """A gathering that reported UNKNOWN and a gatherer nobody asked are otherwise one
+        document, so the file records which of the two it is."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            document = self.built(scene, self.plan_doc(restricted=[]), unreadable=None)
+        self.assertEqual(document["status"], "unknown")
+        self.assertIsNone(document["unreadable"])
+        self.assertTrue(any("the gatherer of this evidence" in line
+                            for line in document["unknown"]), document["unknown"])
 
     def test_the_inventory_names_the_run_its_evidence_came_from(self):
         with TemporaryDirectory() as temp:

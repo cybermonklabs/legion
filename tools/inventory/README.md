@@ -39,7 +39,8 @@ python3 tools/inventory/cli.py build --plan out/plan.json --root . --census out/
 It needs everything `collect.sh` gathers: the lists the test binaries declare, the reports of the run, the constant case names of the sources, the Bun rows, the configured skips the repository already declares and the hand-written list of computed names.
 
 Some of the expected tests exist only because a run reported them, so the inventory records in `evidence_run` the run whose events `--bep` names, with the options that run was given: an inventory made from the run under test expects of that run what it did, and `compare` refuses it for that.
-It carries over the `restricted` list of the plan, and `--unreadable` brings in what the gatherer itself could not read, so a judgement over the saved files reads a gathering that reported UNKNOWN as one, not as a gathering that found everything.
+It carries over the `restricted` and `excluded` lists of the plan, and `--unreadable` brings in what the gatherer itself could not read, so a judgement over the saved files reads a gathering that reported UNKNOWN as one, not as a gathering that found everything.
+The inventory records those items in `unreadable`, and records `null` there where no `--unreadable` file named them: a gathering that reported UNKNOWN and a gatherer nobody asked are otherwise one document, and `compare` refuses the second.
 Both routes to a Go target's declared tests are read: the unchanged binary's own `-test.list` and the lists the run left. Where the runner's lists are the only route, nothing confirms what the runner under test wrote, and the target is UNKNOWN.
 The inventory to judge a run by is the one a **reference** gather wrote, never the one gathered in the run under test: `collect.sh` builds both documents of a run from that run's own events, so an inventory from the run under test records it as its evidence run, and `compare` refuses it for that. A filtered evidence run is refused as well: the names only a run can give are in the list because that run reported them.
 
@@ -61,8 +62,8 @@ A report is matched to its action by the path the run wrote it to, which ties by
 The observations also hold the invocation the run's events carry and what its own command line says about the tests it ran, read from the parsed command line and from the canonical one, since a Starlark setting such as `--@rules_go//go/config:tags`, which decides which test files compile at all, is in the canonical one alone.
 Every word of that line is judged by one rule: it is an option this reader knows to leave the tests of a target alone, or an option a later reader needs, or it is UNKNOWN and named. A reader that keeps the options it knows and drops the rest is blind to every option nobody thought of, which is how `--action_env=TESTBRIDGE_TEST_ONLY=…`, a filter that reaches a test action, left no trace at all.
 The value of a `--test_env` is dropped, since the name is what selects and a value is where a credential would sit, and no UNKNOWN ever shows a value.
-The count of words the line held is recorded beside the options: a list of no option says nothing unless a reader knows how many words it is out of.
-Where the events record no command line at all, the run says nothing about whether it left tests out by name, and that is UNKNOWN.
+The count of words the line held is recorded beside the options: a list of no option says nothing unless a reader knows how many words it is out of. The count is of both lines together, the parsed one and the words the canonical one adds to it, so it exceeds either.
+Where the events hold neither line, the run says nothing about whether it left tests out by name, and that is UNKNOWN; where they hold one of the two, the options are read from it and the line that is missing is named.
 
 ### `compare`
 

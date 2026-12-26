@@ -238,6 +238,10 @@ def main():
         save(flags["out"][0], plan(fault))
         return 0
     if command == "build":
+        if fault == "unreadable-inventory":
+            with open(flags["out"][0], "w") as handle:
+                handle.write("{ this is no inventory\n")
+            return 2
         document = inventory(flags, fault)
         save(flags["out"][0], document)
         return 0 if document["status"] == "complete" else 2
@@ -372,6 +376,14 @@ check "listing-fails: the inventory is still built" \
 collect nothing 2 //demo:alpha_test
 check "nothing: the run says it gathered nothing" \
   "$(contains "$(cat "$work/nothing.log")" 'gathered nothing')"
+
+collect unreadable-inventory 2 //demo:alpha_test
+check "unreadable-inventory: the summary step reports what it could not read" \
+  "$(contains "$(cat "$work/unreadable-inventory.log")" 'summary')"
+check "unreadable-inventory: the summary step adds nothing to the items both documents read" \
+  "$(is "$(grep -c summary "$work/out-unreadable-inventory/unknown.txt" || true)" 0)"
+check "unreadable-inventory: the run says it gathered nothing" \
+  "$(contains "$(cat "$work/unreadable-inventory.log")" 'gathered nothing')"
 
 collect bun 2 //demo:alpha_test //demo:beta_test //demo:gamma_test
 check "bun: the unreadable bun scan is named" \

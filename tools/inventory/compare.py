@@ -273,6 +273,10 @@ def _inventory_problems(findings, inventory, observed, *, subset):
                  f"a target selection left {len(restricted)} public test targets out of the "
                  f"inventory, the first of them {sorted(restricted)[0]}, so it is no list of what "
                  "a full run must run")
+    if not isinstance(inventory.get("unreadable"), list):
+        _finding(findings, "inventory-unknown",
+                 "the inventory does not say what the gatherer of its evidence could not read, so "
+                 "a gathering that reported UNKNOWN reads as one that found everything")
     # The subtests a run names at run time are in the inventory because its evidence run reported
     # them. By design that run is a reference: an inventory made from the run under test expects
     # of it what it did, and one made from a run that left tests out by name holds a list that
@@ -338,7 +342,6 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
                      "compared and what it could not read stays named", label=label)
         compared.append((target, whole))
 
-
     if not references:
         _finding(findings, "reference-missing",
                  "no reference run was given, so a name taken out of the inventory by hand "
@@ -354,7 +357,7 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
     # Each target the inventory accounts for: the ones it holds, the ones a selection left out,
     # which it names, and the ones no full run selects, each with its reason.
     known = {target["label"] for target in inventory_targets} | set(restricted)
-    known |= {row["label"] for row in inventory.get("excluded", ())}
+    known |= {row["label"] for row in inventory.get("excluded") or ()}
     for reference in references:
         _against_reference(findings, expected, known, reference)
 

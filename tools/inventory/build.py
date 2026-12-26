@@ -544,12 +544,16 @@ def label_collisions(labels, mapping):
 
 
 def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir, run_lists_dir,
-          testlogs_dir, skips, skips_path, hand, commit, labels=None, unreadable=(), bep=None):
+          testlogs_dir, skips, skips_path, hand, commit, labels=None, unreadable=None, unread=(),
+          bep=None):
     """The inventory: one target for each plan entry, merging the static census and the run's
     evidence. The file is complete only when every target is complete and it names a target.
 
-    `unreadable` names each input the caller could not read, so a list the inventory was to be
-    built from and was not makes the file UNKNOWN rather than silently leaving its rows out.
+    `unreadable` names what the gatherer of this evidence could not read, so a list the inventory
+    was to be built from and was not makes the file UNKNOWN rather than silently leaving its rows
+    out. It is None where nobody asked the gatherer, which the file records and names: a
+    gathering that reported UNKNOWN and a gatherer nobody read are otherwise one document.
+    `unread` names what the caller itself could not read while assembling this build.
 
     `bep` is the build event file of the run that wrote the reports. The subtests and the skips
     of the inventory come from that run, so the file records it as `evidence_run`, and a run that
@@ -558,11 +562,19 @@ def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir
 
     `restricted` and `excluded` are the public test targets the plan's target selection left out
     and the tests no full run selects, so that the file accounts for every test target."""
-    unknown = [*unreadable, *plan_doc.get("unknown", ())]
+    unknown = [*(unreadable or ()), *unread, *plan_doc.get("unknown", ())]
+    if unreadable is None:
+        unknown.append("nothing says what the gatherer of this evidence could not read, so a "
+                       "gathering that reported UNKNOWN reads as one that found everything")
     restricted = plan_doc.get("restricted")
     if restricted is None:
         unknown.append("the plan does not say whether it holds every public test target or a "
                        "selection of them")
+    excluded = plan_doc.get("excluded")
+    if excluded is None:
+        unknown.append("the plan does not say which tests no full run selects, so nothing "
+                       "accounts for a target the inventory holds no list for")
+        excluded = []
     evidence_run = None
     if bep is None:
         unknown.append("no build event file of the run that wrote the reports was given, so "
@@ -626,7 +638,8 @@ def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir
         "commit": commit,
         "status": "complete" if complete else "unknown",
         "restricted": restricted,
-        "excluded": plan_doc.get("excluded", []),
+        "excluded": excluded,
+        "unreadable": None if unreadable is None else list(unreadable),
         "evidence_run": evidence_run,
         "targets": targets,
         "unknown": sorted(unknown),

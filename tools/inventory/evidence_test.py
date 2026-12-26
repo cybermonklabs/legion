@@ -205,11 +205,11 @@ def staged(root, label, text, where="test.xml"):
 
 
 def one_target_inventory(label, name, evidence_run="gather-invocation"):
-    """The inventory as `build` writes it: it says that no target selection narrowed it and
-    which run its evidence came from, which by design is a reference run and not the run under
-    test."""
+    """The inventory as `build` writes it: it says that no target selection narrowed it, what
+    the gatherer of its evidence could not read, and which run that evidence came from, which by
+    design is a reference run and not the run under test."""
     return {"schema": "legion.inventory.v1", "commit": "c0ffee", "status": "complete",
-            "restricted": [], "excluded": [], "unknown": [],
+            "restricted": [], "excluded": [], "unknown": [], "unreadable": [],
             "evidence_run": {"invocation": evidence_run, "options": [], "option_words": 1},
             "targets": [
                 {"label": label, "runner": "go", "status": "complete", "unknown": [],
@@ -425,6 +425,70 @@ class OptionTests(unittest.TestCase):
         self.assertEqual((read["options"], read["option_words"], read["unread"]), ([], 1, []))
         self.assertEqual((unread["options"], unread["option_words"]), (None, None))
 
+    def test_a_canonical_command_line_is_read_where_the_parsed_one_is_empty(self):
+        """Bazel writes both, and a file that holds an empty parsed line still holds what the
+        run was given in the canonical one. Dropping it would leave a filter that is in the file
+        named nowhere, and say that the events record no command line when they do."""
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(), options(),
+                          canonical("--config=ci", "--test_filter=TestA"),
+                          result("//p:one"), summary("//p:one"))
+            read = evidence.read_bep(path)
+        self.assertEqual(read["options"], ["--test_filter=TestA"])
+        self.assertEqual(read["option_words"], 2)
+        self.assertEqual(evidence.filters(read["options"]), ["--test_filter"])
+        self.assertTrue([line for line in read["unread"] if "no parsed command line" in line])
+
+    def test_a_build_event_file_that_cannot_be_read_names_itself_and_reads_nothing(self):
+        """The command's neighbours each make an UNKNOWN line of a file they cannot read; a
+        reader that raised instead would leave the command with no exit code of its contract."""
+        with TemporaryDirectory() as temp:
+            read = evidence.read_bep(Path(temp) / "gone.json")
+        self.assertEqual((read["options"], read["invocation"], read["results"]), (None, None, []))
+        line, = read["unread"]
+        self.assertIn("could not be read", line)
+
+    def test_a_line_that_is_no_event_is_named_and_the_rest_is_read(self):
+        """A run the machine killed leaves its last line half written."""
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(), options(*RAN_WITH),
+                          canonical(*RAN_WITH), result("//p:one"), summary("//p:one"))
+            with open(path, "a") as handle:
+                handle.write('{"id": {"testResu\n')
+            read = evidence.read_bep(path)
+        self.assertEqual(read["invocation"], "inv-1")
+        self.assertEqual([row["label"] for row in read["results"]], ["//p:one"])
+        line, = [line for line in read["unread"] if "no event" in line]
+        self.assertIn("a line of the build event file", line)
+
+    def test_a_variable_a_repository_rule_reads_leaves_the_tests_of_a_target_alone(self):
+        """`--repo_env` reaches repository rules and no test action, so the variable it sets is
+        no filter even where it is spelled like one. `--test_env` and `--action_env` do reach
+        the test action, and the same variable there is a filter."""
+        self.assertEqual(evidence.filters(["--repo_env=TESTBRIDGE_TEST_ONLY"]), [])
+        self.assertEqual(evidence.filters(["--repo_env=TESTBRIDGE_TEST_ONLY=^TestA$"]), [])
+        self.assertEqual(evidence.filters(["--test_env=TESTBRIDGE_TEST_ONLY"]),
+                         ["TESTBRIDGE_TEST_ONLY"])
+        self.assertEqual(evidence.filters(["--action_env=TESTBRIDGE_TEST_ONLY"]),
+                         ["TESTBRIDGE_TEST_ONLY"])
+
+
+class RunProblemTests(unittest.TestCase):
+    """What `build` and `observe` are told about the run a tree of reports came from. Each hole
+    is named on its own: a reader of the document sees every reason it is UNKNOWN, not the
+    first one a reader stopped at."""
+
+    def test_a_run_with_no_tree_of_reports_still_names_what_its_events_left_unread(self):
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(),
+                          options("--an_option_nobody_thought_of=1"),
+                          canonical("--an_option_nobody_thought_of=1"),
+                          result("//p:one"), summary("//p:one"))
+            read = evidence.read_bep(path)
+            lines = evidence.run_problems(path, read, None)
+        self.assertTrue([line for line in lines if "--an_option_nobody_thought_of" in line])
+        self.assertTrue([line for line in lines if "no tree of reports" in line])
+
 
 class ObserveTests(unittest.TestCase):
     def scene(self, temp, *given, invocation="inv-1", parsed=RAN_WITH):
@@ -444,10 +508,12 @@ class ObserveTests(unittest.TestCase):
         return events(path, started(), *parsed, *given)
 
     def observe(self, path, testlogs, **named):
-        """The run as the collector observes it: its commit, its configuration and its role."""
+        """The run as the collector observes it: its commit, its configuration, its role and
+        what its gatherer could not read, which `collect.sh` passes for every run it gathers."""
         named.setdefault("commit", "c0ffee")
         named.setdefault("configuration", CONFIGURATION)
         named.setdefault("role", "under-test")
+        named.setdefault("unreadable", [])
         return evidence.observe(path, testlogs, **named)
 
     def separate_reference(self, document):
@@ -735,6 +801,21 @@ class ObserveTests(unittest.TestCase):
         self.assertEqual(verdict["verdict"], "incomplete")
         finding, = [row for row in verdict["findings"] if row["kind"] == "reference-filtered"]
         self.assertIn("-test.skip", finding["detail"])
+
+    def test_what_the_gatherer_could_not_read_reaches_the_observations(self):
+        """`collect.sh` writes every item it could not read to one file and gives it to both
+        documents of the run. Without the items the observations read as a gathering that found
+        everything; with no file at all the document says that nobody asked the gatherer."""
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"))
+            carried = self.observe(path, testlogs,
+                                   unreadable=["//p:other: the run left no test report"])
+            silent = self.observe(path, testlogs, unreadable=None)
+        self.assertIn("//p:other: the run left no test report", carried["unknown"])
+        self.assertTrue([line for line in silent["unknown"]
+                         if "the gatherer of this run" in line])
 
 
 if __name__ == "__main__":
