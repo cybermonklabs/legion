@@ -364,18 +364,21 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		}
 		spent := run.spend(c.Now().Sub(began))
 		bound := l.timeoutSetting()
+		logged := []any{key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget}
 		var lockTimeout *LockTimeoutError
 		if errors.As(err, &lockTimeout) {
 			bound = millisecondsSetting(lockTimeout.Timeout)
+			logged = append(logged, "phase", lockTimeout.Phase())
 		}
+		logged = append(logged, "lock_timeout", bound, "reason", err.Error())
 		giveUp := func(why string) error {
-			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
+			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; "+why+", so the runner fails", logged...)
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
 		}
 		if !triesAgain(spent, pause, budget) {
 			return giveUp("the next pause would take the run's timed-out attempts and pauses past its retry budget")
 		}
-		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "pause", pause, "reason", err.Error())
+		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget", append(logged, "pause", pause)...)
 		paused := c.Now()
 		if c.Sleep(ctx, pause) != nil {
 			return fmt.Errorf("after %s: %w", attemptsMade(n), err)
@@ -677,10 +680,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 			if outlives {
 				ctx = context.WithoutCancel(ctx)
 			}
-			if observation.hook != nil {
-				return diagnoseHolders(ctx, c, d, dial, holders, observation)
-			}
-			return diagnoseHolders(ctx, c, d, dial, holders)
+			return diagnoseHolders(ctx, c, d, dial, holders, observation)
 		}
 	}
 	return timedOut
@@ -703,17 +703,13 @@ func DiagnoseLockTimeout(ctx context.Context, err error) {
 
 const notCollected = " not collected: "
 
-func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, func(), error), holders []Session, observations ...watchDialObservation) []string {
+func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, func(), error), holders []Session, observation watchDialObservation) []string {
 	if len(holders) == 0 {
 		return nil
 	}
 	lifetime := ctx
 	ctx, cancel := d.WithTimeout(c, ctx, LockTimeout)
 	defer cancel()
-	var observation watchDialObservation
-	if len(observations) != 0 {
-		observation = observations[0]
-	}
 	conn, release, err := observation.connect(lifetime, ctx, dial)
 	if err != nil {
 		return []string{"diagnosis" + notCollected + err.Error()}
@@ -906,6 +902,21 @@ type LockTimeoutError struct {
 	Diagnoses        []string
 	Err              error
 	diagnose         func(context.Context) []string
+}
+
+// Phase returns the lock-wait phase that timed out: "first-lock", "concurrent-drop",
+// "index-build", or "migration-SQL".
+func (e *LockTimeoutError) Phase() string {
+	switch {
+	case e.FirstLock:
+		return "first-lock"
+	case e.NonTransactional && e.Drop:
+		return "concurrent-drop"
+	case e.NonTransactional:
+		return "index-build"
+	default:
+		return "migration-SQL"
+	}
 }
 
 func (e *LockTimeoutError) Error() string {

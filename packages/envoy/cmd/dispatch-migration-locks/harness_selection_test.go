@@ -38,12 +38,11 @@ func selectRelations(statements []pgmigrate.StatementLock, observed map[string]b
 	touched := map[string][]string{}
 	outside := map[string]bool{}
 	add := func(name, source string) {
-		if created[name] {
-			return
-		}
 		owner, ok := cat.ownerByName(name)
 		if !ok {
-			outside[name] = true
+			if !created[name] {
+				outside[name] = true
+			}
 			return
 		}
 		if !slices.Contains(touched[owner.Name], source) {
@@ -58,7 +57,9 @@ func selectRelations(statements []pgmigrate.StatementLock, observed map[string]b
 			}
 		}
 		for _, name := range slices.Concat(s.Reads, s.Writes, s.RowLocks) {
-			add(name, "typed reader")
+			if statementTargetsExisting(s, name) {
+				add(name, "typed reader")
+			}
 		}
 		for _, reason := range s.Reasons {
 			reasons[reason] = true
@@ -82,10 +83,28 @@ func selectRelations(statements []pgmigrate.StatementLock, observed map[string]b
 		s.Lines = append(s.Lines, fmt.Sprintf("sessions on %s: a %s (touched: %s)", name, info.kindName(), sources))
 	}
 	for _, name := range s.Created {
-		s.Lines = append(s.Lines, fmt.Sprintf("no sessions on %s: the migration creates it", name))
+		if len(touched[name]) > 0 {
+			s.Lines = append(s.Lines, fmt.Sprintf("no sessions on the new %s: it replaces an existing relation judged separately", name))
+		} else {
+			s.Lines = append(s.Lines, fmt.Sprintf("no sessions on %s: the migration creates it", name))
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(outside)) {
 		s.Lines = append(s.Lines, fmt.Sprintf("no sessions on %s: no relation of the schema's own before the migration", name))
 	}
 	return s
+}
+
+func statementTargetsExisting(statement pgmigrate.StatementLock, name string) bool {
+	found := false
+	for _, request := range statement.Requests {
+		if request.Relation != name {
+			continue
+		}
+		found = true
+		if !request.Created {
+			return true
+		}
+	}
+	return !found
 }

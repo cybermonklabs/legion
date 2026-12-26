@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -173,6 +174,160 @@ func TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs(t *testing.T) {
 			t.Errorf("the second migration has no %s run on the table that the first creates:\n%s", run, output)
 		}
 	}
+}
+
+// A migration's own effect on an unowned sequence (nextval) or on a materialized view of a
+// constant (a read of it) can wait: a session whose transaction stays open, and may roll back,
+// can hold a lock on that relation that conflicts with the effect's. So the runner's bounded retry
+// is proven on that exact relation, never on a table, which a constant's materialized view does not
+// read: a holder on it keeps every budget-permitted attempt waiting for the effect's own lock there
+// until each times out, the child exits non-zero, and once the holder is released a fresh child on
+// that same database completes. Every safety rule passes, and the progressing schema records the
+// version once, with the sequence or materialized view still in place.
+//
+//   - transactional_sequence, transactional_matview: the migration's SQL calls nextval on the
+//     sequence or selects from the materialized view, so the attempts time out in the
+//     migration-SQL phase under the runner's own 5 s, which the migration does not replace.
+//   - absent_drop_sequence, absent_drop_matview: a marked DROP INDEX CONCURRENTLY IF EXISTS of an
+//     index that does not exist fires a DROP INDEX event trigger with that same effect, so the
+//     attempts time out in the concurrent-drop phase under the failed child's one-second bound.
+func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
+	const (
+		sequence = "retry_effect_sequence"
+		view     = "retry_effect_view"
+		missing  = "missing_effect_target"
+	)
+	createSequence := "create sequence " + sequence + ";\n"
+	createView := "create materialized view " + view + " as select 1 as one;\n"
+	sequenceEffect := "nextval('" + sequence + "')"
+	viewEffect := "one from " + view
+	onDrop := func(effect string) string {
+		return `create function retry_effect_on_drop() returns event_trigger language plpgsql as $effect$
+			begin
+				perform ` + effect + `;
+			end $effect$;
+			create event trigger retry_effect_on_drop on ddl_command_start when tag in ('DROP INDEX')
+				execute function retry_effect_on_drop();`
+	}
+	absentDrop := "-- pgmigrate:non-transactional\ndrop index concurrently if exists " + missing + ";\n"
+	sqlLogged := fmt.Sprintf("%dms", pgmigrate.LockTimeout.Milliseconds())
+	dropLogged := fmt.Sprintf("%dms", proofIndexBuildTimeout.Milliseconds())
+	for _, row := range []struct {
+		name, file, setup, sql string
+		effect, kind, mode     string
+		phase                  string
+		bound                  time.Duration
+		logged                 string
+		indexBuildTimeout      time.Duration
+		drop                   bool
+	}{
+		{
+			name:   "transactional_sequence",
+			file:   "20261207200000_sequence_effect.up.sql",
+			setup:  createSequence,
+			sql:    "select " + sequenceEffect + ";\n",
+			effect: sequence,
+			kind:   "S",
+			mode:   "RowExclusiveLock",
+			phase:  phaseSQL,
+			bound:  pgmigrate.LockTimeout,
+			logged: sqlLogged,
+		},
+		{
+			name:   "transactional_matview",
+			file:   "20261207210000_matview_effect.up.sql",
+			setup:  createView,
+			sql:    "select " + viewEffect + ";\n",
+			effect: view,
+			kind:   "m",
+			mode:   "AccessShareLock",
+			phase:  phaseSQL,
+			bound:  pgmigrate.LockTimeout,
+			logged: sqlLogged,
+		},
+		{
+			name:              "absent_drop_sequence",
+			file:              "20261207220000_absent_drop_sequence_effect.up.sql",
+			setup:             createSequence + onDrop(sequenceEffect),
+			sql:               absentDrop,
+			effect:            sequence,
+			kind:              "S",
+			mode:              "RowExclusiveLock",
+			phase:             phaseConcurrentDrop,
+			bound:             proofIndexBuildTimeout,
+			logged:            dropLogged,
+			indexBuildTimeout: proofIndexBuildTimeout,
+			drop:              true,
+		},
+		{
+			name:              "absent_drop_matview",
+			file:              "20261207230000_absent_drop_matview_effect.up.sql",
+			setup:             createView + onDrop(viewEffect),
+			sql:               absentDrop,
+			effect:            view,
+			kind:              "m",
+			mode:              "AccessShareLock",
+			phase:             phaseConcurrentDrop,
+			bound:             proofIndexBuildTimeout,
+			logged:            dropLogged,
+			indexBuildTimeout: proofIndexBuildTimeout,
+			drop:              true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			judging := startAdded(t, row.file, row.sql, row.setup)
+			t.Parallel()
+			ctx := judgingContext(t)
+			effectKind := relationInfo{Kind: row.kind}.kindName()
+			result, c, applied, added := judging.finish(t)
+			if !result.Report.passed() {
+				t.Fatalf("the migration whose effect locks the %s %s does not pass: %+v", effectKind, row.effect, result.Report)
+			}
+			proof := provenRetry(t, result, wantProof{relation: row.effect, kind: row.kind, holders: []string{holdAccessExclusive}, phase: row.phase, bound: row.bound,
+				logged: row.logged, indexBuildTimeout: row.indexBuildTimeout})
+			if waited := waitedFor(proof, row.effect, row.mode); waited < proof.Retry.Attempts {
+				t.Errorf("%d of the proof's transactions were seen waiting for %s on %s, want one for each of the %d distinct attempts: %+v", waited, modeName(row.mode), row.effect, proof.Retry.Attempts, proof.Transactions)
+			}
+			commit := versionCommit(t, proof, added)
+			if !row.drop && !holdsAt(commit, proof.Options.Relation, row.mode) {
+				t.Errorf("the fresh child's version transaction holds no %s on %s, the migration's own effect's: %+v", modeName(row.mode), row.effect, commit)
+			}
+
+			conn, err := c.server.connect(ctx, applied)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(ctx)
+			recorded := added.RecordedIdentity()
+			var oid int64
+			var kind string
+			var targetAbsent bool
+			var complete int
+			if err := conn.QueryRow(ctx, `select coalesce(to_regclass($1)::oid::bigint, 0),
+				coalesce((select relkind::text from pg_class where oid = to_regclass($1)), ''),
+				to_regclass($2) is null,
+				(select count(*) from `+versionTable+` where version = $3 and name = $4 and checksum = $5
+					and applied_checksum = $6 and applied_at is not null)`,
+				row.effect, missing, added.Version, recorded.Name, recorded.Checksum, added.Checksum).Scan(&oid, &kind, &targetAbsent, &complete); err != nil {
+				t.Fatal(err)
+			}
+			if oid != int64(proof.Options.Relation.OID) || kind != row.kind || complete != 1 || row.drop && !targetAbsent {
+				t.Errorf("the progressing schema holds %s as oid %d of kind %q, %d complete version rows, absent target %s %t; want the proof's oid %d of kind %q, one complete row and, for the drop, no target",
+					row.effect, oid, kind, complete, missing, targetAbsent, proof.Options.Relation.OID, row.kind)
+			}
+			if kind == "S" {
+				var last int64
+				var called bool
+				if err := conn.QueryRow(ctx, "select last_value, is_called from "+sequence).Scan(&last, &called); err != nil {
+					t.Fatal(err)
+				}
+				if last != 1 || !called {
+					t.Errorf("%s holds last_value %d, is_called %t; want the progressing schema's one nextval: 1, true", sequence, last, called)
+				}
+			}
+		})
+	}
+	t.Parallel()
 }
 
 func TestAnAddedMigrationThatFailsStopsTheOnesAfterIt(t *testing.T) {

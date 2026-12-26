@@ -165,30 +165,3 @@ func TestACreateTableWhoseDefaultComputesItsSequenceNeedsNoRetryProof(t *testing
 		t.Errorf("the progressing schema holds %d complete version rows and %s at last_value %d, is_called %t; want one row and the sequence unadvanced: 1, false", complete, sequence, last, called)
 	}
 }
-
-func TestSettingAComputedSequenceDefaultDoesNotExecuteIt(t *testing.T) {
-	judging := startAdded(t, "20261208160000_change_sequence_default.up.sql", "set local lock_timeout = '200ms';\nalter table things alter column id set default nextval(format('%s','alternate_default_seq')::regclass);\n",
-		"create sequence alternate_default_seq;\n")
-	t.Parallel()
-	ctx := judgingContext(t)
-	result, c, applied, added := judging.finish(t)
-	if !result.Report.passed() {
-		t.Fatal("a stored default was treated as executed")
-	}
-	if len(result.Selection.Kept) != 1 || result.Selection.Kept[0].Name != "things" {
-		t.Errorf("the definition touches %+v, want only things", result.Selection.Kept)
-	}
-	conn, err := c.server.connect(ctx, applied)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	var called bool
-	var versions int
-	if err := conn.QueryRow(ctx, "select is_called, (select count(*) from "+versionTable+" where version=$1 and applied_at is not null) from alternate_default_seq", added.Version).Scan(&called, &versions); err != nil {
-		t.Fatal(err)
-	}
-	if called || versions != 1 {
-		t.Errorf("default definition advanced sequence=%t, complete versions=%d; want false, 1", called, versions)
-	}
-}

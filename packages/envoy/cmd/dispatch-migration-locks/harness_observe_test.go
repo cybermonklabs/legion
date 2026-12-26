@@ -27,13 +27,13 @@ type observerScope struct {
 
 func intArraySQL(values []int32) string {
 	if len(values) == 0 {
-		return "'{}'::int[]"
+		return "'{}'::pg_catalog.int4[]"
 	}
 	texts := make([]string, len(values))
 	for i, value := range values {
 		texts[i] = strconv.Itoa(int(value))
 	}
-	return "array[" + strings.Join(texts, ",") + "]::int[]"
+	return "array[" + strings.Join(texts, ",") + "]::pg_catalog.int4[]"
 }
 
 func observerSQL(scope observerScope, probes []int32, droppedOID uint32) string {
@@ -41,37 +41,37 @@ func observerSQL(scope observerScope, probes []int32, droppedOID uint32) string 
 	targetState := ""
 	if droppedOID != 0 {
 		targetState = fmt.Sprintf(`, 'drop_target_state',
-			case when l.locktype = 'relation' and l.relation = %d::oid and l.mode = 'AccessExclusiveLock'
-				then coalesce((select case when i.indislive then 'live' else 'dead' end
-					from pg_index i where i.indexrelid = l.relation), 'absent') end`, droppedOID)
+			case when l.locktype OPERATOR(pg_catalog.=) 'relation'::pg_catalog.text and l.relation OPERATOR(pg_catalog.=) %d::pg_catalog.oid and l.mode OPERATOR(pg_catalog.=) 'AccessExclusiveLock'::pg_catalog.text
+				then coalesce((select case when i.indislive then 'live'::pg_catalog.text else 'dead'::pg_catalog.text end
+					from pg_catalog.pg_index i where i.indexrelid OPERATOR(pg_catalog.=) l.relation), 'absent'::pg_catalog.text) end`, droppedOID)
 	}
 	return fmt.Sprintf(`with locks as materialized (
 	select l.pid, l.locktype, l.database, l.relation, l.classid, l.objid, l.objsubid, l.virtualxid,
 		l.virtualtransaction, l.mode, l.granted, l.waitstart
-	from pg_locks l
+	from pg_catalog.pg_locks l
 ),
 migration as (
-	select a.pid, a.xact_start, a.query_start, left(a.query, %d) as query, a.state
-	from pg_stat_activity a
-	where a.datid = (select oid from pg_database where datname = current_database())
-		and a.backend_type = 'client backend'
-		and a.pid <> pg_backend_pid()
-		and not (a.pid = any(%s))
-		and not (a.pid = any(%s))
+	select a.pid, a.xact_start, a.query_start, pg_catalog.left(a.query, %d) as query, a.state
+	from pg_catalog.pg_stat_activity a
+	where a.datid OPERATOR(pg_catalog.=) (select d.oid from pg_catalog.pg_database d where d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database())
+		and a.backend_type OPERATOR(pg_catalog.=) 'client backend'::pg_catalog.text
+		and a.pid OPERATOR(pg_catalog.<>) pg_catalog.pg_backend_pid()
+		and not (a.pid OPERATOR(pg_catalog.=) any(%s))
+		and not (a.pid OPERATOR(pg_catalog.=) any(%s))
 )
-select statement_timestamp(),
-	coalesce((select json_agg(m order by m.pid) from migration m), '[]'),
-	coalesce((select json_agg(json_build_object('pid', l.pid, 'transaction', l.virtualtransaction,
+select pg_catalog.statement_timestamp(),
+	coalesce((select pg_catalog.json_agg(m order by m.pid) from migration m), '[]'::pg_catalog.json),
+	coalesce((select pg_catalog.json_agg(pg_catalog.json_build_object('pid', l.pid, 'transaction', l.virtualtransaction,
 			'virtualxid', l.virtualxid,
-			'locktype', l.locktype, 'relation', l.relation::bigint, 'mode', l.mode, 'granted', l.granted,
+			'locktype', l.locktype, 'relation', l.relation::pg_catalog.int8, 'mode', l.mode, 'granted', l.granted,
 			'waitstart', l.waitstart%s) order by l.pid, l.virtualtransaction, l.locktype, l.relation, l.mode, l.virtualxid)
-		from locks l join migration m on m.pid = l.pid
-		where (l.locktype = 'virtualxid' and l.granted)
-			or (l.locktype = 'relation' and l.relation >= 16384
-				and l.database = (select oid from pg_database where datname = current_database()))
-			or not l.granted), '[]'),
-	coalesce((select json_agg(distinct l.pid) from locks l where l.pid = any(%s) and not l.granted), '[]'),
-	clock_timestamp()`,
+		from locks l join migration m on m.pid OPERATOR(pg_catalog.=) l.pid
+		where (l.locktype OPERATOR(pg_catalog.=) 'virtualxid'::pg_catalog.text and l.granted)
+			or (l.locktype OPERATOR(pg_catalog.=) 'relation'::pg_catalog.text and l.relation OPERATOR(pg_catalog.>=) 16384::pg_catalog.oid
+				and l.database OPERATOR(pg_catalog.=) (select d.oid from pg_catalog.pg_database d where d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()))
+			or not l.granted), '[]'::pg_catalog.json),
+	coalesce((select pg_catalog.json_agg(distinct l.pid) from locks l where l.pid OPERATOR(pg_catalog.=) any(%s) and not l.granted), '[]'::pg_catalog.json),
+	pg_catalog.clock_timestamp()`,
 		queryPrefixLength, intArraySQL(scope.Excluded), pids, targetState, pids)
 }
 
@@ -441,7 +441,7 @@ type lockKey struct {
 	mode     string
 }
 
-func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix string) []reducedTransaction {
+func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix string, obligations ...obligationRecord) []reducedTransaction {
 	polls := slices.Clone(observations)
 	slices.SortStableFunc(polls, func(a, b qualifiedRead) int { return a.raw.Start.Compare(b.raw.Start) })
 	sampled := sampledApplyingIncarnations(polls)
@@ -481,10 +481,7 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 			seen[key][lockKey{row.Relation, row.LockType, row.Mode}] = row
 		}
 		keys := slices.SortedFunc(maps.Keys(seen), func(a, b applyingTxKey) int {
-			return cmp.Or(strings.Compare(a.incarnation.Run, b.incarnation.Run), strings.Compare(a.incarnation.Child, b.incarnation.Child),
-				cmp.Compare(a.incarnation.ServerStartMicros, b.incarnation.ServerStartMicros), cmp.Compare(a.incarnation.DatabaseOID, b.incarnation.DatabaseOID),
-				cmp.Compare(a.incarnation.PID, b.incarnation.PID), cmp.Compare(a.incarnation.BackendStartMicros, b.incarnation.BackendStartMicros),
-				strings.Compare(a.transaction, b.transaction))
+			return cmp.Or(compareIncarnations(a.incarnation, b.incarnation), strings.Compare(a.transaction, b.transaction))
 		})
 		for _, key := range keys {
 			rows := seen[key]
@@ -564,26 +561,34 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 			}
 		}
 	}
+	settled := map[applyingTxKey][]obligationRecord{}
+	for _, record := range obligations {
+		if record.Settlement == nil {
+			continue
+		}
+		key := record.Key.transaction
+		if tracks[key] == nil && settled[key] == nil {
+			order = append(order, key)
+		}
+		settled[key] = append(settled[key], record)
+	}
+	hasFixture := slices.ContainsFunc(polls, func(read qualifiedRead) bool { return read.fixture })
+	sampledByIdentity := make(map[backendIdentity][]incarnationKey, len(sampled))
+	for key := range sampled {
+		sampledByIdentity[key.backendIdentity] = append(sampledByIdentity[key.backendIdentity], key)
+	}
 	auditKey := func(row auditRow) applyingTxKey {
-		incarnation := incarnationKey{backendIdentity: row.identity()}
-		var candidates map[incarnationKey]bool
-		for _, read := range polls {
-			if read.fixture {
-				return applyingTxKey{incarnation: incarnationKey{backendIdentity: backendIdentity{PID: row.PID}}, transaction: row.Transaction}
-			}
-			for key := range sampled {
-				if key.backendIdentity == row.identity() {
-					if candidates == nil {
-						candidates = map[incarnationKey]bool{}
-					}
-					candidates[key] = true
-				}
+		if hasFixture {
+			return applyingTxKey{incarnation: incarnationKey{backendIdentity: backendIdentity{PID: row.PID}}, transaction: row.Transaction}
+		}
+		for key := range settled {
+			if key.incarnation.backendIdentity == row.identity() && key.transaction == row.Transaction {
+				return key
 			}
 		}
-		if len(candidates) == 1 {
-			for key := range candidates {
-				incarnation = key
-			}
+		incarnation := incarnationKey{backendIdentity: row.identity()}
+		if matches := sampledByIdentity[row.identity()]; len(matches) == 1 {
+			incarnation = matches[0]
 		}
 		return applyingTxKey{incarnation: incarnation, transaction: row.Transaction}
 	}
@@ -601,7 +606,7 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 		}
 		switch row.LockType {
 		case "relation":
-			if audited[key] == nil && tracks[key] == nil {
+			if audited[key] == nil && tracks[key] == nil && settled[key] == nil {
 				order = append(order, key)
 			}
 			audited[key] = append(audited[key], row)
@@ -649,6 +654,25 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 				}
 			}
 		}
+		for _, record := range settled[key] {
+			if record.Settlement.TransactionEnded && record.Settlement.Upper.After(r.End) {
+				r.End, r.EndObserved, r.EndState = record.Settlement.Upper, true, resolvedAbsent
+			}
+			if r.UnresolvedReasons == nil {
+				r.UnresolvedReasons = map[int]unresolvedReason{}
+			}
+			for _, id := range record.Obligation.ReadIDs {
+				if !slices.Contains(r.UnresolvedReads, id) {
+					r.UnresolvedReads = append(r.UnresolvedReads, id)
+					r.UnresolvedReasons[id] = reasonTransactionAfterReadStart
+				}
+			}
+		}
+		dropAudited := func(lk lockKey) bool {
+			return slices.ContainsFunc(witnessed[key], func(row auditRow) bool {
+				return row.Granted && lockKey{row.Relation, "relation", row.Mode} == lk
+			})
+		}
 		lowerBefore := func(g int, at time.Time) time.Time {
 			var lower time.Time
 			if tx != nil {
@@ -673,9 +697,7 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 			for _, lk := range tx.order {
 				l := tx.locks[lk]
 				reduced := reducedLock{Relation: lk.relation, LockType: lk.locktype, Mode: lk.mode, WaitStart: l.waitStart, WaitSeenEnd: l.waitSeenEnd, Source: "observations", Unresolved: !r.EndObserved && !polls[0].fixture}
-				reduced.DropHoldConfirmed = (l.sampledDead && !l.unconfirmedClearedSample) || slices.ContainsFunc(witnessed[key], func(row auditRow) bool {
-					return row.Granted && lockKey{row.Relation, "relation", row.Mode} == lk
-				})
+				reduced.DropHoldConfirmed = (l.sampledDead && !l.unconfirmedClearedSample) || dropAudited(lk)
 				if l.firstGranted >= 0 {
 					reduced.Granted = true
 					reduced.GrantBy = polls[l.firstGranted].raw.End
@@ -715,6 +737,29 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 				}
 			}
 			r.Locks = append(r.Locks, reduced)
+		}
+		for _, record := range settled[key] {
+			lk, bounds := record.Key.lock, record.Settlement
+			i := slices.IndexFunc(r.Locks, func(l reducedLock) bool { return lockKey{l.Relation, l.LockType, l.Mode} == lk })
+			if i < 0 {
+				i = len(r.Locks)
+				r.Locks = append(r.Locks, reducedLock{Relation: lk.relation, LockType: lk.locktype, Mode: lk.mode, Source: "withheld read"})
+			} else {
+				r.Locks[i].Source += " and withheld read"
+			}
+			lock := &r.Locks[i]
+			lock.DropHoldConfirmed = lock.DropHoldConfirmed || dropAudited(lk)
+			if !record.Key.granted {
+				lock.WaitStart, lock.WaitSeenEnd = bounds.WaitStart, &bounds.Upper
+				continue
+			}
+			if !lock.Granted || bounds.Lower.Before(lock.GrantAfter) {
+				lock.GrantAfter = bounds.Lower
+			}
+			if !lock.Granted || bounds.FirstEnd.Before(lock.GrantBy) {
+				lock.GrantBy = bounds.FirstEnd
+			}
+			lock.Granted, lock.Hold = true, r.End.Sub(lock.GrantAfter)
 		}
 		if tx != nil && tx.startConflict {
 			for i := range r.Locks {

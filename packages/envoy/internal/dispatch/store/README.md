@@ -298,7 +298,9 @@ Stored definitions and excluded foreign-key paths remain in the holder inventory
 An ordinary view contributes its physical row targets; a materialized view reads its stored rows unless it is refreshed.
 SQL that the reader cannot resolve, such as a dynamic `execute`, touches every table and leaves its lock bound unknown, so it fails.
 A table that the migration creates gets no session.
-Each table gets two runs, each a fresh process of the runner on its own copy of the starting schema:
+Each table gets two runs, each a fresh process of the runner on a PostgreSQL server of its own, started from a stopped copy of the whole cluster that holds the starting schema.
+Roles and their settings belong to a cluster and not to one of its databases, so a copy of the database alone would let one migration's `alter role` reach the runs of another.
+The two runs of a table differ in what holds it:
 in the holder run, a reader holds `ACCESS SHARE` and a writer `ROW EXCLUSIVE` on it until the first attempt is over or its wait and the probes behind it are recorded, and in the unheld run nothing holds it.
 A materialized view gets a reader holder only.
 In both runs, the job starts a reader probe, and a writer probe unless the table is a materialized view, when it first observes a transaction waiting for a lock, and probes repeatedly while it observes that transaction holding `SHARE` or stronger on that table.
@@ -327,19 +329,25 @@ That sample starts no clock or probe, proves no transaction, lock or hold, and c
 Backend identity coverage does not require coherent transaction evidence and gives no transaction endpoint, hold or retry credit; the reducer still requires a transaction-coherent sample to associate an audit row with its child.
 One observation reads locks and activity from two views, so an activity row whose transaction began after that observation started leaves its transaction unresolved there; a later observation can identify the transaction only on its own evidence.
 Two admitted start times for one transaction ID, or a commit-audit row whose start differs from the admitted one, fail the run as an observation conflict that no later read clears: an observed end stays in the record but qualifies no wait, hold or drop.
+A material lock or wait seen only in a read withheld for its transaction's start may be settled when every recorded read passes the other admission checks and independent reads bound the interval within 500 ms.
+For a granted SHARE-or-stronger relation lock or a wait for one, the upper bound must include the transaction's end; for another wait, its independently observed end is enough.
+The original row stays unresolved and starts no clock, probe or holder release; the capture retains the obligation, its bounds and each withheld action.
+Settled locks still reach every verdict and merge with the same transaction's other locks, without shortening an established hold.
+Contention, conflicting identities and a wait that never established the required holder-release clock cannot be settled this way.
 The reported child-process duration includes completion coordination, not only migration work; the runner's retry-spending records determine budget exhaustion.
 
 Each migration gets five verdicts for the four rules, since the read bound has two:
 
 - `one-table`: no transaction holds or waits for `SHARE` or a stronger lock on more than one existing table, or writes or locks rows of more than one, by its triggers and foreign keys included.
 
-- `every-page-list`: no `ACCESS EXCLUSIVE` on a table of `../../../cmd/dispatch-migration-locks/every_page_tables.json`, the tables that every page reads.
+- `every-page-list`: no `ACCESS EXCLUSIVE` on a table of `../../../cmd/dispatch-migration-locks/every_page_tables.json`, which holds the tables every page reads and conservatively retained auxiliary `/api/v1/inbox` and identity/fallback entries.
+  An unqualified name in that list means the schema `public`, so a system relation is listed as `pg_catalog.<name>`; the job uses those system entries for this verdict alone.
   `//packages/dispatch:e2e_every_page_tables` replays every request that the web shell makes on every page, and fails, naming the request and the table, where one reads a table that the list lacks.
 
 - `read-probe`: no reader waits longer than the request's lock bound plus 500 ms.
   If the observations cannot distinguish requests on the same table with different bounds, a reader wait above 500 ms fails with unresolved attribution rather than borrowing one request's bound.
 
-- `hold-timer`: no lock that blocks a release's reads or writes is held more than 500 ms from its grant to the end of its transaction, each batch of a fill on its own.
+- `hold-timer`: no `SHARE`-or-stronger relation lock on a non-system relation is held more than 500 ms from its grant to the observed end of its transaction, each batch of a fill on its own.
   The job reads `pg_locks` every 10 ms and brackets a grant between the latest earlier observation, or a later send of the migration's SQL, and the first granted observation or commit audit.
   With no earlier observation, the bracket starts at the SQL's send or the transaction's start.
   The hold's upper bound runs from that bracket's start to the observed transaction end.
@@ -362,7 +370,10 @@ Every other reading stays on the table, so a compliant drop can in a rare case b
 **Each migration that touches an existing table proves its retry.**
 A holder blocks the migration through at least three attempts and every further one that the run's retry budget allows, until the runner refuses another, exits non-zero and leaves no row of the version.
 Each timed-out attempt needs an independently observed wait behind that holder; a migration-raised lock error alone is no proof.
-The attempt's lock bound is that of the request for the observed relation and mode, and the proof fails where the requests that could explain the wait have different or unknown bounds.
+For `first-lock` (2 s), `index-build` (1 s) and `concurrent-drop` (1 s), the attempt's lock bound comes from the runner's log (`attempt.LockTimeout`).
+For `migration-SQL`, the bound comes from exactly one independently observed request whose timeout can escape both `55P03` and `57014` handlers without recovery or replacement.
+An irrelevant handler or an immediate bare `RAISE` preserves that proof; a caught request cannot supply it.
+Multiple matching bounds, a same-shape unproved request or opaque code that may take a lock leave attribution incomplete and give no retry credit.
 If no blocking request on the selected table is established, the required retry proof fails, naming the migration and table.
 Where that table is referenced only by a branch that never runs, delete that branch.
 A transactional migration leaves its schema unchanged; a concurrent build can leave a partial index for the fresh process to repair, and a concurrent drop of an existing index keeps its original target present, possibly INVALID.

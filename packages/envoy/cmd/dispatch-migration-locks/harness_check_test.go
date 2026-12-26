@@ -41,29 +41,40 @@ type checker struct {
 	out io.Writer
 }
 
-func (c *checker) say(format string, args ...any) {
+func (c *checker) on(s *server) *checker {
+	return &checker{applyBinary: c.applyBinary, runnerTimeout: c.runnerTimeout, productionBudget: c.productionBudget, list: c.list,
+		server: s, scratch: c.scratch, share: c.share, shares: c.shares, out: c}
+}
+
+func (c *checker) Write(text []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	fmt.Fprintf(c.out, format+"\n", args...)
+	return c.out.Write(text)
+}
+
+func (c *checker) say(format string, args ...any) {
+	fmt.Fprintf(c, format+"\n", args...)
 }
 
 func (c *checker) sayReport(r report) {
 	var text bytes.Buffer
 	r.write(&text)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, _ = text.WriteTo(c.out)
+	_, _ = text.WriteTo(c)
 }
 
 func (c *checker) timedRun(ctx context.Context, t *target, o runOptions) runResult {
+	if c.runnerTimeout != pgmigrate.LockTimeout {
+		o.LockingTimeoutForTest = c.runnerTimeout
+	}
+	prefix, err := c.prefixOf(ctx, t)
+	if err != nil {
+		return unstartedRun(o, err)
+	}
 	waiting := time.Now()
 	timedRuns.Lock()
 	defer timedRuns.Unlock()
 	waited := time.Since(waiting)
-	if c.runnerTimeout != pgmigrate.LockTimeout {
-		o.LockingTimeoutForTest = c.runnerTimeout
-	}
-	result := c.run(ctx, t, o)
+	result := c.runFrom(ctx, t, prefix, o)
 	result.Stages = append(result.Stages, "timed-run queue "+waited.Round(time.Millisecond).String())
 	return result
 }
@@ -123,6 +134,9 @@ func (c *checker) judgeChange(ctx context.Context, ch change) (passed bool, err 
 			unjudged[t.Migration.Name] = false
 		}
 	}
+	if _, err := c.server.freeze(ctx); err != nil {
+		return false, fmt.Errorf("stop the setup's cluster before judging: %w", err)
+	}
 	var finishing sync.WaitGroup
 	for _, t := range targets {
 		if t.Migration.Baseline != nil {
@@ -146,20 +160,14 @@ func (c *checker) judgeChange(ctx context.Context, ch change) (passed bool, err 
 	return passed, nil
 }
 
-func (c *checker) startingSchemas(ctx context.Context, base string, ch change, last int) (targets []*target, unapplied string, err error) {
+func (c *checker) startingSchemas(ctx context.Context, database string, ch change, last int) (targets []*target, unapplied string, err error) {
 	started := time.Now()
-	var copies, prefixes, batches time.Duration
+	var stops, prefixes, batches time.Duration
 	defer func() {
-		c.say("starting-schema stages: FILE_COPY %s; prefix files %s; setup children %s",
-			copies.Round(time.Millisecond), prefixes.Round(time.Millisecond), batches.Round(time.Millisecond))
+		c.say("starting-schema stages: clean cluster stops %s; prefix files %s; cluster starts and setup children %s",
+			stops.Round(time.Millisecond), prefixes.Round(time.Millisecond), batches.Round(time.Millisecond))
 	}()
 	stageAt := time.Now()
-	progress := c.server.nextName("progress")
-	if err := c.server.create(ctx, progress, base); err != nil {
-		return nil, "", err
-	}
-	copies += time.Since(stageAt)
-	stageAt = time.Now()
 	set := maps.Clone(ch.Base)
 	progressSet, err := writeSet(c.scratch, "progress", set)
 	if err != nil {
@@ -174,7 +182,7 @@ func (c *checker) startingSchemas(ctx context.Context, base string, ch change, l
 		assigned := i%max(c.shares, 1) == c.share
 		if assigned || m.Baseline != nil {
 			stageAt = time.Now()
-			first, err := c.applySetupBatch(ctx, progress, progressSet, ch, pending, i)
+			first, err := c.applySetupBatch(ctx, database, progressSet, ch, pending, i)
 			batches += time.Since(stageAt)
 			if err != nil {
 				return targets, first, err
@@ -196,12 +204,13 @@ func (c *checker) startingSchemas(ctx context.Context, base string, ch change, l
 				return targets, "", err
 			}
 			prefixes += time.Since(stageAt)
-			t := &target{Migration: m, Set: dir, Template: c.server.nextName("start")}
+			t := &target{Migration: m, Set: dir, Template: database}
+			t.Unreadable = c.readTarget(ctx, t)
 			stageAt = time.Now()
-			if err := c.server.create(ctx, t.Template, progress); err != nil {
+			if t.Prefix, err = c.server.freeze(ctx); err != nil {
 				return targets, "", err
 			}
-			copies += time.Since(stageAt)
+			stops += time.Since(stageAt)
 			targets = append(targets, t)
 			if i == last {
 				break
@@ -209,7 +218,7 @@ func (c *checker) startingSchemas(ctx context.Context, base string, ch change, l
 		}
 		if m.Baseline != nil {
 			stageAt = time.Now()
-			if _, err := c.applySetupBatch(ctx, progress, progressSet, ch, i, i+1); err != nil {
+			if _, err := c.applySetupBatch(ctx, database, progressSet, ch, i, i+1); err != nil {
 				return nil, "", fmt.Errorf("the added baseline %s was not recorded: %w", m.Name, err)
 			}
 			batches += time.Since(stageAt)
@@ -391,11 +400,11 @@ func (g *judging) finish() migrationResult {
 
 func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 	g := &judging{target: t, facts: judgement{Migration: t.Migration.Name, RunnerTimeout: c.runnerTimeout, List: c.list}}
-	reading := time.Now()
-	err := c.readTarget(ctx, t)
-	c.say("read target %s: statements and catalog in %s; error %v", t.Migration.Name, time.Since(reading).Round(time.Millisecond), err)
-	if err != nil {
-		return g.fail(err)
+	if t.Prefix == nil {
+		t.Unreadable = c.readTarget(ctx, t)
+	}
+	if t.Unreadable != nil {
+		return g.fail(t.Unreadable)
 	}
 	g.facts.Statements = t.Statements
 	g.facts.Catalog = t.Catalog
@@ -405,6 +414,10 @@ func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 		g.facts.Kept = g.result.Selection.names()
 		g.facts.Evidence = append(g.facts.Evidence, g.result.Selection.Lines...)
 		return g
+	}
+	var err error
+	if t.Prefix, err = c.prefixOf(ctx, t); err != nil {
+		return g.fail(err)
 	}
 	g.record(c.timedRun(ctx, t, runOptions{Kind: "discovery"}))
 	if len(g.facts.Failures) > 0 {
@@ -445,8 +458,17 @@ func (c *checker) runTables(ctx context.Context, g *judging) {
 	}
 }
 
-func (c *checker) readTarget(ctx context.Context, t *target) error {
-	conn, err := c.server.connect(ctx, t.Template, "application_name="+c.server.prefix+"_reader")
+func (c *checker) readTarget(ctx context.Context, t *target) (err error) {
+	reading := time.Now()
+	defer func() {
+		c.say("read target %s: statements and catalog in %s; error %v", t.Migration.Name, time.Since(reading).Round(time.Millisecond), err)
+	}()
+	release, err := c.server.hold(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	conn, err := c.server.dial(ctx, t.Template, "application_name="+c.server.prefix+"_reader")
 	if err != nil {
 		return err
 	}

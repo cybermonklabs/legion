@@ -14,16 +14,23 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "LandingOf", function: "LandingOf", statement: "landingQuery"},
 	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", statement: "newestQuery"},
 	{read: "sharedHeadRepoQuery", function: "SharedHeadRepo", statement: "sharedHeadRepoQuery"},
+	{read: "RepeatedName", function: "RepeatedName", statement: "repeatedNameQuery"},
+	{read: "RepeatedName", function: "SecondRepeatedName", statement: "secondRepeatedNameQuery"}, // want `^headsreads: resultsHeadsReads names the read RepeatedName in more than one row\. A read has one function and one statement, so give it one row$`
+	{read: "RepeatedStoredAt", function: "SecondRepeatedStoredAt", statement: "secondRepeatedStoredRead"},
+	{read: "RepeatedStoredAt", function: "RepeatedStoredAt", statement: "repeatedStoredAtQuery"}, // want `^headsreads: resultsHeadsReads names the read RepeatedStoredAt in more than one row\.` `^headsreads: the read RepeatedStoredAt runs repeatedStoredAtWriterRead, whose SQL is byte for byte that of secondRepeatedStoredRead, which the read RepeatedStoredAt runs\. Register one read of the statement, and run it through that read's one function$`
+	{read: "IdenticalStoredAt", function: "IdenticalStoredAt", statement: "identicalStoredAtQuery"},
+	{read: "identicalStoredAtRead", function: "SecondIdenticalStoredAt", statement: "identicalStoredAtRead"}, // want `^headsreads: the read identicalStoredAtRead runs identicalStoredAtRead, whose SQL is byte for byte that of identicalStoredAtWriterRead, which the read IdenticalStoredAt runs\.`
+	{read: "distinctStoredAtRead", function: "DistinctStoredAt", statement: "distinctStoredAtRead"},
 	{read: "directCompositionQuery", function: "CompositionDirect", statement: "directCompositionQuery"},
 	{read: "localAliasCompositionQuery", function: "CompositionLocalAlias", statement: "localAliasCompositionQuery"},
 	{read: "globalAliasCompositionQuery", function: "CompositionGlobalAlias", statement: "globalAliasCompositionQuery"},
 	{read: "helperCompositionQuery", function: "CompositionHelper", statement: "helperCompositionQuery"},
 	{read: "functionAliasCompositionQuery", function: "CompositionFunctionAlias", statement: "functionAliasCompositionQuery"},
 	{read: "registeredStatementAlias", function: "RegisteredStatementAlias", statement: "registeredStatementAlias"},                      // want `^headsreads: the read registeredStatementAlias registers registeredStatementAlias, which reaches another inventoried statement without a distinct SQL composition$`
-	{read: "registeredParenthesizedAlias", function: "RegisteredParenthesizedAlias", statement: "registeredParenthesizedAlias"},          // want `^headsreads: the read registeredParenthesizedAlias registers registeredParenthesizedAlias, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredParenthesizedAlias", function: "RegisteredParenthesizedAlias", statement: "registeredParenthesizedAlias"},          // want `^headsreads: the read registeredParenthesizedAlias registers registeredParenthesizedAlias, which reaches another inventoried statement without a distinct SQL composition$` `^headsreads: the read registeredParenthesizedAlias runs registeredParenthesizedAlias, whose SQL is byte for byte that of registeredStatementAlias, which the read registeredStatementAlias runs\.`
 	{read: "registeredFunctionAlias", function: "RegisteredFunctionAlias", statement: "registeredFunctionAlias"},                         // want `^headsreads: the read registeredFunctionAlias registers registeredFunctionAlias, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "registeredFunctionCallAlias", function: "RegisteredFunctionCallAlias", statement: "registeredFunctionCallAlias"},             // want `^headsreads: the read registeredFunctionCallAlias registers registeredFunctionCallAlias, which reaches another inventoried statement without a distinct SQL composition$`
-	{read: "registeredEmptyComposition", function: "RegisteredEmptyComposition", statement: "registeredEmptyComposition"},                // want `^headsreads: the read registeredEmptyComposition registers registeredEmptyComposition, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredEmptyComposition", function: "RegisteredEmptyComposition", statement: "registeredEmptyComposition"},                // want `^headsreads: the read registeredEmptyComposition registers registeredEmptyComposition, which reaches another inventoried statement without a distinct SQL composition$` `^headsreads: the read registeredEmptyComposition runs registeredEmptyComposition, whose SQL is byte for byte that of headStoredAtQuery, which the read HeadStoredAt runs\.`
 	{read: "registeredWhitespaceComposition", function: "RegisteredWhitespaceComposition", statement: "registeredWhitespaceComposition"}, // want `^headsreads: the read registeredWhitespaceComposition registers registeredWhitespaceComposition, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "registeredCommentComposition", function: "RegisteredCommentComposition", statement: "registeredCommentComposition"},          // want `^headsreads: the read registeredCommentComposition registers registeredCommentComposition, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "registeredTerminatedComposition", function: "RegisteredTerminatedComposition", statement: "registeredTerminatedComposition"}, // want `^headsreads: the read registeredTerminatedComposition registers registeredTerminatedComposition, which reaches another inventoried statement without a distinct SQL composition$`
@@ -41,7 +48,7 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "mixedOwnerDerivedQuery", function: "mixedCompositionOwner", statement: "mixedOwnerDerivedQuery"},
 	{read: "privateCanonicalQuery", function: "privateCanonicalOwner", statement: "privateCanonicalQuery"},
 	{read: "PrivateAliasCanonical", function: "PrivateAliasCanonical", statement: "privateAliasCanonicalQuery"},
-	{read: "privateAliasQuery", function: "privateAliasOwner", statement: "privateAliasQuery"}, // want `^headsreads: the read privateAliasQuery registers privateAliasQuery, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "privateAliasQuery", function: "privateAliasOwner", statement: "privateAliasQuery"}, // want `^headsreads: the read privateAliasQuery registers privateAliasQuery, which reaches another inventoried statement without a distinct SQL composition$` `^headsreads: the read privateAliasQuery runs privateAliasQuery, whose SQL is byte for byte that of privateAliasCanonicalQuery, which the read PrivateAliasCanonical runs\.`
 	{read: "PrivateDerivedCanonical", function: "PrivateDerivedCanonical", statement: "privateDerivedCanonicalQuery"},
 	{read: "privateDerivedQuery", function: "privateDerivedOwner", statement: "privateDerivedQuery"},
 	{read: "pairedVarDerivedQuery", function: "PairedVarDerived", statement: "pairedVarDerivedQuery"},
@@ -70,9 +77,9 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "omittedPlainCanonicalQuery", function: "omittedPlainCanonicalOwner", statement: "omittedPlainCanonicalQuery"},
 	{read: "MixedInheritedCanonical", function: "MixedInheritedCanonical", statement: "mixedInheritedCanonicalQuery"},
 	{read: "mixedInheritedDerivedQuery", function: "mixedInheritedOwner", statement: "mixedInheritedDerivedQuery"},
-	{read: "NoSuchRead", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery"}, // want `^headsreads: resultsHeadsReads names the read NoSuchRead, which the package does not declare$`
-	{read: "landingQuery", function: "NoSuchFunction", statement: "landingQuery"},                     // want `^headsreads: the read landingQuery names its function NoSuchFunction, which is no function of the package$`
-	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "noStatement"},                        // want `^headsreads: the read HeadStoredAt names its statement "noStatement", which is no constant or variable of the package$`
+	{read: "NoSuchRead", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery"}, // want `^headsreads: resultsHeadsReads names the read NoSuchRead, which the package does not declare$` `^headsreads: the read NoSuchRead runs headsAttributedQuery, whose SQL is byte for byte that of headsAttributedQuery, which the read headsAttributedQuery runs\.`
+	{read: "landingQuery", function: "NoSuchFunction", statement: "landingQuery"},                     // want `^headsreads: the read landingQuery names its function NoSuchFunction, which is no function of the package$` `^headsreads: the read landingQuery runs landingQuery, whose SQL is byte for byte that of landingQuery, which the read LandingOf runs\.`
+	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "noStatement"},                        // want `^headsreads: the read HeadStoredAt names its statement "noStatement", which is no constant or variable of the package$` `^headsreads: resultsHeadsReads names the read HeadStoredAt in more than one row\.`
 	{read: plannedRead, function: "HeadStoredAt", statement: "headStoredAtQuery"},                     // want `^headsreads: a row of resultsHeadsReads whose read field the rule cannot read as a string constant$`
 }
 

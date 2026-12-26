@@ -886,7 +886,9 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	const bound = 3 * time.Second
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	done := make(chan []string, 1)
-	go func() { done <- diagnoseHolders(ctx, fake, clock.Deadline{}, dial, []Session{{PID: pid}}) }()
+	go func() {
+		done <- diagnoseHolders(ctx, fake, clock.Deadline{}, dial, []Session{{PID: pid}}, watchDialObservation{})
+	}()
 	testwait.Until(t, "the forwarder to hold the bytes of the diagnosis's cleanup", func() (bool, bool) {
 		held := forwarder.holding()
 		if !held {

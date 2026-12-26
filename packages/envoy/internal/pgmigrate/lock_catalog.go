@@ -30,8 +30,8 @@ func canonicalRelationName(name string) string {
 	if !ok {
 		return name
 	}
-	if len(parts) == 2 && parts[0] == "public" {
-		parts = parts[1:]
+	if len(parts) == 2 {
+		return CanonicalRelationName(parts[0], parts[1])
 	}
 	return identifierName(parts)
 }
@@ -92,6 +92,97 @@ func relationIdentifier(name string) (pgx.Identifier, bool) {
 	return nil, false
 }
 
+func (w *relationWalk) relationAt(name string) (key string, vacant bool) {
+	key, moved := w.currentRelations[name]
+	if !moved {
+		key = name
+	}
+	return key, key == "" || w.dropped[key]
+}
+
+func (w *relationWalk) relationKey(name string) string {
+	if key, _ := w.relationAt(name); key != "" {
+		return key
+	}
+	return name
+}
+
+func (w *relationWalk) relationRef(relation *pg_query.RangeVar) string {
+	if key, bound := w.relationBindings[relation]; bound {
+		return key
+	}
+	return w.relationKey(relationName(relation))
+}
+
+func (w *relationWalk) relationLabel(key string) string {
+	if label := w.relationLabels[key]; label != "" {
+		return label
+	}
+	return key
+}
+
+func (w *relationWalk) requestRelation(key string) string {
+	if w.created[key] {
+		return w.relationLabel(key)
+	}
+	return key
+}
+
+func (w *relationWalk) createRelation(name string) {
+	w.relationSequence++
+	key := fmt.Sprintf("%s#%d", name, w.relationSequence)
+	w.currentRelations[name], w.relationLabels[key], w.created[key] = key, name, true
+}
+
+func (w *relationWalk) rememberRelationRename(s statement) {
+	rename := s.tree.GetRenameStmt()
+	if rename == nil || rename.GetRenameType() != pg_query.ObjectType_OBJECT_TABLE {
+		return
+	}
+	old := relationName(rename.GetRelation())
+	parts, ok := relationIdentifier(old)
+	if !ok || len(parts) != 2 {
+		return
+	}
+	key, next := w.relationKey(old), identifierName(pgx.Identifier{parts[0], rename.GetNewname()})
+	w.currentRelations[old] = ""
+	w.currentRelations[next], w.relationLabels[key] = key, next
+	if w.temporary[parts[1]] == old {
+		delete(w.temporary, parts[1])
+		w.temporary[rename.GetNewname()] = next
+	}
+}
+
+func (w *relationWalk) catalogSchema(name string) (string, error) {
+	schema, cached := w.relationNames[name]
+	if cached || w.q == nil {
+		return schema, nil
+	}
+	if err := w.q.QueryRow(w.ctx, `select coalesce((select n.nspname::pg_catalog.text from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid OPERATOR(pg_catalog.=) c.relnamespace where c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1)::pg_catalog.oid),'')`, name).Scan(&schema); err != nil {
+		return "", err
+	}
+	w.relationNames[name] = schema
+	return schema, nil
+}
+
+func (w *relationWalk) qualifyCatalogName(name string) (string, error) {
+	parts, ok := relationIdentifier(name)
+	if !ok || len(parts) != 1 {
+		return canonicalRelationIdentity(name), nil
+	}
+	schema, err := w.catalogSchema(name)
+	if err != nil {
+		return "", err
+	}
+	if schema == "" {
+		schema = w.defaultSchema
+	}
+	if schema == "" {
+		return name, nil
+	}
+	return identifierName(pgx.Identifier{schema, parts[0]}), nil
+}
+
 func (w *relationWalk) qualifyName(name string) (string, error) {
 	parts, ok := relationIdentifier(name)
 	if !ok || len(parts) != 1 {
@@ -100,24 +191,59 @@ func (w *relationWalk) qualifyName(name string) (string, error) {
 	if temporary := w.temporary[parts[0]]; temporary != "" {
 		return temporary, nil
 	}
-	if schema, ok := w.relationNames[name]; ok {
-		return identifierName(pgx.Identifier{schema, parts[0]}), nil
+	found, err := w.catalogSchema(name)
+	if err != nil {
+		return "", err
 	}
-	schema := w.defaultSchema
-	if w.q != nil {
-		var found *string
-		if err := w.q.QueryRow(w.ctx, `select (select n.nspname::pg_catalog.text from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid OPERATOR(pg_catalog.=) c.relnamespace where c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1)::pg_catalog.oid)`, name).Scan(&found); err != nil {
-			return "", err
-		}
-		if found != nil {
-			schema = *found
+	for _, schema := range w.searchPath {
+		candidate := identifierName(pgx.Identifier{schema, parts[0]})
+		if key, vacant := w.relationAt(candidate); !vacant && (schema == found || key != candidate || w.created[key]) {
+			return candidate, nil
 		}
 	}
-	w.relationNames[name] = schema
-	if schema == "" {
-		return name, nil
+	return w.qualifyCatalogName(name)
+}
+
+func (w *relationWalk) resolveRelation(name string) (string, error) {
+	qualified, err := w.qualifyName(name)
+	if err != nil {
+		return "", err
 	}
-	return identifierName(pgx.Identifier{schema, parts[0]}), nil
+	return w.relationKey(qualified), nil
+}
+
+func (w *relationWalk) bindRelations(root protoreflect.Message, catalog bool) error {
+	qualify := w.qualifyName
+	if catalog {
+		qualify = w.qualifyCatalogName
+	}
+	ctes := cteRangeVars(root)
+	var failure error
+	walk(root, func(message protoreflect.Message) {
+		relation, ok := message.Interface().(*pg_query.RangeVar)
+		if !ok || ctes[relation] || failure != nil || relation.GetCatalogname() != "" {
+			return
+		}
+		if _, bound := w.relationBindings[relation]; bound {
+			return
+		}
+		name, err := qualify(relationName(relation))
+		if err != nil {
+			failure = err
+			return
+		}
+		if parts, ok := relationIdentifier(name); ok && len(parts) == 2 {
+			relation.Schemaname = parts[0]
+		}
+		if !catalog {
+			name = w.relationKey(name)
+		}
+		w.relationBindings[relation] = name
+	})
+	if failure != nil {
+		return fmt.Errorf("resolve stored relations: %w", failure)
+	}
+	return nil
 }
 
 func (w *relationWalk) qualifyRelations(s statement) error {
@@ -143,6 +269,9 @@ func (w *relationWalk) qualifyRelations(s statement) error {
 	walk(root, func(message protoreflect.Message) {
 		relation, ok := message.Interface().(*pg_query.RangeVar)
 		if !ok || ctes[relation] || failure != nil || relation.GetCatalogname() != "" {
+			return
+		}
+		if _, bound := w.relationBindings[relation]; bound {
 			return
 		}
 		if relation.GetRelpersistence() == "t" || creating[relation] && relation.GetSchemaname() == "pg_temp" {

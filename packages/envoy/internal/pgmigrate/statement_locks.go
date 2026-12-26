@@ -25,15 +25,21 @@ type EffectiveLockTimeout struct {
 }
 
 // RelationLockRequest is a possible request, not a claim that a branch ran or a row existed.
-// Mode uses pg_locks spelling. Created relations have no old-build holder.
+// Mode uses pg_locks spelling. Relation is the pre-migration name of a relation the migration
+// did not create, also after it renames the relation. Created relations have no old-build holder.
+// RelationOnly is true where only an explicit LOCK TABLE makes the request.
+// TimeoutEscapes proves both 55P03 and 57014 escape without recovery or replacement.
+// It is false for opaque executable code anywhere in the migration and conflicting bounds.
 type RelationLockRequest struct {
-	Relation string
-	Mode     string
-	Timeout  EffectiveLockTimeout
-	Created  bool
-	Through  string
-	Inactive bool
-	Direct   bool
+	Relation       string
+	Mode           string
+	Timeout        EffectiveLockTimeout
+	Created        bool
+	Through        string
+	Inactive       bool
+	Direct         bool
+	RelationOnly   bool
+	TimeoutEscapes bool
 }
 
 // ConcurrentIndexDrop identifies the one index of an admitted DROP INDEX CONCURRENTLY IF EXISTS.
@@ -69,6 +75,11 @@ type StatementLock struct {
 	TimeoutChanges   []EffectiveLockTimeout
 	Reasons          []string
 	ConcurrentDrop   ConcurrentIndexDrop
+	visited          []visitedRelation
+}
+
+type visitedRelation struct {
+	key, through string
 }
 
 func unknownLockTimeout(reason string) EffectiveLockTimeout {
@@ -107,10 +118,18 @@ func StatementLocks(ctx context.Context, q Querier, sql string, runnerTimeout ti
 		normalizeStatementLock(&entry)
 		result = append(result, entry)
 	}
+	if state.opaqueRequests {
+		for i := range result {
+			for j := range result[i].Requests {
+				result[i].Requests[j].TimeoutEscapes = false
+			}
+		}
+	}
 	return result, nil
 }
 
 func normalizeStatementLock(s *StatementLock) {
+	s.visited = nil
 	for _, list := range []*[]string{&s.Reads, &s.Writes, &s.RowLocks, &s.RowEffects.Writes, &s.RowEffects.RowLocks, &s.CreatedRelations} {
 		for i := range *list {
 			(*list)[i] = canonicalRelationName((*list)[i])
@@ -131,21 +150,33 @@ func normalizeStatementLock(s *StatementLock) {
 		if n := strings.Compare(a.Relation, b.Relation); n != 0 {
 			return n
 		}
-		return strings.Compare(a.Mode, b.Mode)
+		if n := strings.Compare(a.Mode, b.Mode); n != 0 || a.Created == b.Created {
+			return n
+		}
+		if a.Created {
+			return 1
+		}
+		return -1
 	})
 	out := s.Requests[:0]
 	for _, request := range s.Requests {
-		if len(out) == 0 || out[len(out)-1].Relation != request.Relation || out[len(out)-1].Mode != request.Mode {
+		if len(out) == 0 || out[len(out)-1].Relation != request.Relation || out[len(out)-1].Mode != request.Mode || out[len(out)-1].Created != request.Created {
 			out = append(out, request)
 			continue
 		}
 		last := &out[len(out)-1]
 		last.Direct = last.Direct || request.Direct
+		last.RelationOnly = last.RelationOnly && request.RelationOnly
 		if last.Inactive && !request.Inactive {
 			last.Inactive = false
 			last.Timeout = request.Timeout
-		} else if last.Inactive == request.Inactive && (!request.Timeout.Known || (last.Timeout.Known && last.Timeout.Duration != 0 && (request.Timeout.Duration == 0 || request.Timeout.Duration > last.Timeout.Duration))) {
-			last.Timeout = request.Timeout
+			last.TimeoutEscapes = request.TimeoutEscapes
+		} else if last.Inactive == request.Inactive {
+			last.TimeoutEscapes = last.TimeoutEscapes && request.TimeoutEscapes &&
+				last.Timeout.Known && request.Timeout.Known && last.Timeout.Duration == request.Timeout.Duration
+			if !request.Timeout.Known || (last.Timeout.Known && last.Timeout.Duration != 0 && (request.Timeout.Duration == 0 || request.Timeout.Duration > last.Timeout.Duration)) {
+				last.Timeout = request.Timeout
+			}
 		}
 	}
 	s.Requests = out
@@ -170,12 +201,15 @@ const (
 
 type rawRelationRequest struct {
 	name                 string
+	key                  string
+	source               *pg_query.RangeVar
 	mode                 string
 	write                rowOps
 	read, rowLock, index bool
 	children             childReach
 	moves                bool
 	direct, inactive     bool
+	relationOnly         bool
 	updatedColumns       []string
 	triggerColumns       []string
 	defaults             defaultUse
@@ -205,6 +239,15 @@ func relationName(v *pg_query.RangeVar) string {
 		return identifierName(pgx.Identifier{v.GetSchemaname(), v.GetRelname()})
 	}
 	return identifierName(pgx.Identifier{v.GetRelname()})
+}
+
+// CanonicalRelationName formats schema and relation with PostgreSQL identifier
+// quoting rules, omitting the "public" schema prefix.
+func CanonicalRelationName(schema, relation string) string {
+	if schema == "" || schema == "public" {
+		return identifierName(pgx.Identifier{relation})
+	}
+	return identifierName(pgx.Identifier{schema, relation})
 }
 
 func identifierName(parts pgx.Identifier) string {
@@ -301,7 +344,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 		if !v.GetInh() {
 			children = noChildren
 		}
-		out.requests = append(out.requests, rawRelationRequest{name: relationName(v), mode: mode, write: write, read: read, rowLock: rowLock, index: index, children: children})
+		out.requests = append(out.requests, rawRelationRequest{name: relationName(v), source: v, mode: mode, write: write, read: read, rowLock: rowLock, index: index, children: children})
 	}
 	var lockFrom func(*pg_query.Node, []*pg_query.Node)
 	lockFrom = func(from *pg_query.Node, locked []*pg_query.Node) {
@@ -496,7 +539,11 @@ func rawStatementLocks(s statement) rawLockEffects {
 			}
 		case *pg_query.LockStmt:
 			for _, v := range n.GetRelations() {
+				before := len(out.requests)
 				add(v.GetRangeVar(), lockModeName(n.GetMode()), 0, false, false, false, allChildren)
+				if len(out.requests) > before {
+					out.requests[len(out.requests)-1].relationOnly = true
+				}
 			}
 		case *pg_query.RefreshMatViewStmt:
 			mode := "AccessExclusiveLock"

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
@@ -26,8 +25,9 @@ type relationInfo struct {
 }
 
 type catalog struct {
-	byOID  map[uint32]relationInfo
-	byName map[string]relationInfo
+	byOID        map[uint32]relationInfo
+	byName       map[string]relationInfo
+	systemByName map[string]relationInfo
 }
 
 const catalogQuery = `
@@ -44,7 +44,8 @@ const catalogQuery = `
 		end, 0),
 		case when c.relkind operator(pg_catalog.=) 'S' then pg_catalog.pg_get_userbyid(c.relowner) else '' end
 	from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
-	where not (n.nspname operator(pg_catalog.=) any(array['pg_catalog', 'information_schema']::pg_catalog.name[]))
+	where n.nspname operator(pg_catalog.<>) 'information_schema'
+		and (n.nspname operator(pg_catalog.<>) 'pg_catalog' or c.relkind operator(pg_catalog.=) any(array['r', 'v']::pg_catalog."char"[]))
 		and n.nspname operator(pg_catalog.!~) '^pg_temp' and n.nspname operator(pg_catalog.!~) '^pg_toast_temp'`
 
 func readCatalog(ctx context.Context, q pgmigrate.Querier) (catalog, error) {
@@ -55,14 +56,18 @@ func readCatalog(ctx context.Context, q pgmigrate.Querier) (catalog, error) {
 	relations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (relationInfo, error) {
 		var r relationInfo
 		err := row.Scan(&r.OID, &r.Schema, &r.Relname, &r.Kind, &r.Parent, &r.OwnerRole)
-		r.Name = canonicalRelationName(r.Schema, r.Relname)
+		r.Name = pgmigrate.CanonicalRelationName(r.Schema, r.Relname)
 		return r, err
 	})
 	if err != nil {
 		return catalog{}, fmt.Errorf("read the catalog's relations: %w", err)
 	}
-	c := catalog{byOID: map[uint32]relationInfo{}, byName: map[string]relationInfo{}}
+	c := catalog{byOID: map[uint32]relationInfo{}, byName: map[string]relationInfo{}, systemByName: map[string]relationInfo{}}
 	for _, r := range relations {
+		if r.Schema == "pg_catalog" {
+			c.systemByName[r.Name] = r
+			continue
+		}
 		c.byOID[r.OID] = r
 		c.byName[r.Name] = r
 	}
@@ -93,23 +98,10 @@ func (c catalog) relation(name string) (relationInfo, bool) {
 			return r, true
 		}
 	}
-	tree, err := pgquery.Parse("select from " + name)
-	if err != nil || len(tree.GetStmts()) != 1 {
+	canonical, ok := catalogRelationName(name)
+	if !ok {
 		return relationInfo{}, false
 	}
-	selectStmt := tree.GetStmts()[0].GetStmt().GetSelectStmt()
-	if selectStmt == nil || len(selectStmt.GetFromClause()) != 1 {
-		return relationInfo{}, false
-	}
-	relation := selectStmt.GetFromClause()[0].GetRangeVar()
-	if relation == nil || relation.GetCatalogname() != "" {
-		return relationInfo{}, false
-	}
-	schema := relation.GetSchemaname()
-	if schema == "" {
-		schema = "public"
-	}
-	canonical := canonicalRelationName(schema, relation.GetRelname())
 	if r, ok := c.byName[canonical]; ok {
 		return r, true
 	}
@@ -121,37 +113,32 @@ func (c catalog) relation(name string) (relationInfo, bool) {
 	return relationInfo{}, false
 }
 
+func catalogRelationName(name string) (string, bool) {
+	tree, err := pgquery.Parse("select from " + name)
+	if err != nil || len(tree.GetStmts()) != 1 {
+		return "", false
+	}
+	selectStmt := tree.GetStmts()[0].GetStmt().GetSelectStmt()
+	if selectStmt == nil || len(selectStmt.GetFromClause()) != 1 {
+		return "", false
+	}
+	relation := selectStmt.GetFromClause()[0].GetRangeVar()
+	if relation == nil || relation.GetCatalogname() != "" {
+		return "", false
+	}
+	schema := relation.GetSchemaname()
+	if schema == "" {
+		schema = "public"
+	}
+	return pgmigrate.CanonicalRelationName(schema, relation.GetRelname()), true
+}
+
 func (c catalog) ownerByName(name string) (relationInfo, bool) {
 	r, ok := c.relation(name)
 	if !ok {
 		return relationInfo{}, false
 	}
 	return c.owner(r.OID)
-}
-
-func canonicalRelationName(schema, relation string) string {
-	parts := pgx.Identifier{relation}
-	if schema != "public" {
-		parts = pgx.Identifier{schema, relation}
-	}
-	for i, part := range parts {
-		bare := len(part) > 0 && (part[0] >= 'a' && part[0] <= 'z' || part[0] == '_') &&
-			strings.IndexFunc(part, func(c rune) bool {
-				return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_')
-			}) < 0
-		if bare {
-			scan, err := pgquery.Scan(part)
-			bare = err == nil && len(scan.GetTokens()) == 1
-			if bare {
-				kind := scan.GetTokens()[0].GetKeywordKind()
-				bare = kind == pg_query.KeywordKind_NO_KEYWORD || kind == pg_query.KeywordKind_UNRESERVED_KEYWORD
-			}
-		}
-		if !bare {
-			parts[i] = pgx.Identifier{part}.Sanitize()
-		}
-	}
-	return strings.Join(parts, ".")
 }
 
 func (r relationInfo) sqlName() string {
@@ -167,16 +154,30 @@ func (r relationInfo) isVersionTable() bool {
 }
 
 func (c catalog) pageEntry(name string, list everyPageList) (everyPageEntry, bool) {
-	relation, ok := c.relation(name)
+	resolve := func(name string) (relationInfo, bool) {
+		if r, ok := c.systemByName[name]; ok {
+			return r, true
+		}
+		if r, ok := c.relation(name); ok {
+			return r, true
+		}
+		canonical, ok := catalogRelationName(name)
+		if !ok {
+			return relationInfo{}, false
+		}
+		r, ok := c.systemByName[canonical]
+		return r, ok
+	}
+	relation, ok := resolve(name)
 	if !ok {
-		if len(c.byOID) == 0 && len(c.byName) == 0 {
+		if len(c.byOID) == 0 && len(c.byName) == 0 && len(c.systemByName) == 0 {
 			entry, listed := list[name]
 			return entry, listed
 		}
 		return everyPageEntry{}, false
 	}
 	for _, entry := range list {
-		listed, found := c.relation(entry.Relation)
+		listed, found := resolve(entry.Relation)
 		if found && listed.OID == relation.OID {
 			return entry, true
 		}

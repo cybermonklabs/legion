@@ -64,17 +64,20 @@ func TestSetupBatchesKeepExactBeforeSchemasAcrossVersionGaps(t *testing.T) {
 		if target.Migration.Name != row.name {
 			t.Fatalf("target %d is %s, want %s", i, target.Migration.Name, row.name)
 		}
-		assertSetupSteps(t, c, target.Template, row.before)
-		database := c.server.nextName("prefix")
-		if err := c.server.create(ctx, database, target.Template); err != nil {
-			t.Fatal(err)
-		}
-		run, err := c.applyOnce(ctx, database, target.Set, "apply immutable prefix")
-		if err != nil || run.Exit != 0 {
-			t.Fatalf("apply %s's immutable prefix: %v %s", row.name, err, run.Error)
-		}
-		assertSetupSteps(t, c, database, row.after)
-		assertSetupSteps(t, c, target.Template, row.before)
+		t.Run(row.name, func(t *testing.T) {
+			prefix := prefixChecker(t, c, target)
+			assertSetupSteps(t, prefix, target.Template, row.before)
+			database := prefix.server.nextName("prefix")
+			if err := prefix.server.create(ctx, database, target.Template); err != nil {
+				t.Fatal(err)
+			}
+			run, err := prefix.applyOnce(ctx, database, target.Set, "apply immutable prefix")
+			if err != nil || run.Exit != 0 {
+				t.Fatalf("apply %s's immutable prefix: %v %s", row.name, err, run.Error)
+			}
+			assertSetupSteps(t, prefix, database, row.after)
+			assertSetupSteps(t, prefix, target.Template, row.before)
+		})
 	}
 }
 
@@ -113,17 +116,18 @@ func TestSetupBatchesIsolateBaselinesAndRecordTheLastAssignedBaseline(t *testing
 	if targets[0].Migration.Name != "6_second.up.sql" || targets[1].Migration.Name != "15_baseline.up.sql" || targets[2].Migration.Name != "40_last_baseline.up.sql" {
 		t.Fatalf("assigned migrations: %s, %s, %s", targets[0].Migration.Name, targets[1].Migration.Name, targets[2].Migration.Name)
 	}
-	assertSetupSteps(t, c, targets[0].Template, []int{4})
-	database := c.server.nextName("baselineprefix")
-	if err := c.server.create(ctx, database, targets[0].Template); err != nil {
+	prefix := prefixChecker(t, c, targets[0])
+	assertSetupSteps(t, prefix, targets[0].Template, []int{4})
+	database := prefix.server.nextName("baselineprefix")
+	if err := prefix.server.create(ctx, database, targets[0].Template); err != nil {
 		t.Fatal(err)
 	}
-	run, err := c.applyOnce(ctx, database, targets[0].Set, "ordinary prefix before baselines")
+	run, err := prefix.applyOnce(ctx, database, targets[0].Set, "ordinary prefix before baselines")
 	if err != nil || run.Exit != 0 {
 		t.Fatalf("apply the prefix before either baseline: %v %s", err, run.Error)
 	}
-	assertSetupSteps(t, c, database, []int{4, 6})
-	conn, err := c.server.connect(ctx, database)
+	assertSetupSteps(t, prefix, database, []int{4, 6})
+	conn, err := prefix.server.connect(ctx, database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,16 +183,17 @@ func TestSetupBatchFailureBetweenAssignedSnapshotsKeepsEarlierTargets(t *testing
 		t.Errorf("the batch lost PostgreSQL's original error: %v", err)
 	}
 	assertSetupSteps(t, c, c.scratchProgressDatabase(t), []int{4, 6})
-	assertSetupSteps(t, c, targets[0].Template, []int{4})
-	database := c.server.nextName("earlier")
-	if err := c.server.create(ctx, database, targets[0].Template); err != nil {
+	prefix := prefixChecker(t, c, targets[0])
+	assertSetupSteps(t, prefix, targets[0].Template, []int{4})
+	database := prefix.server.nextName("earlier")
+	if err := prefix.server.create(ctx, database, targets[0].Template); err != nil {
 		t.Fatal(err)
 	}
-	run, err := c.applyOnce(ctx, database, targets[0].Set, "earlier target after batch failure")
+	run, err := prefix.applyOnce(ctx, database, targets[0].Set, "earlier target after batch failure")
 	if err != nil || run.Exit != 0 {
 		t.Fatalf("the earlier target could not apply: %v %s", err, run.Error)
 	}
-	assertSetupSteps(t, c, database, []int{4, 6})
+	assertSetupSteps(t, prefix, database, []int{4, 6})
 }
 
 func TestSetupBatchFailureKeepsEarlierVerdictsAndLaterWorkUnjudged(t *testing.T) {
@@ -262,6 +267,7 @@ func TestSetupBatchCancellationMakesNoLaterSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	progress := c.scratchProgressDatabase(t)
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	type answer struct {
@@ -274,20 +280,19 @@ func TestSetupBatchCancellationMakesNoLaterSnapshot(t *testing.T) {
 		targets, first, err := c.startingSchemas(runCtx, base, ch, 4)
 		answered <- answer{targets, first, err}
 	}()
-	testwait.UntilBeforeAnswer(t, "the setup child executing the cancellable migration", "starting schemas", answered, func() (bool, bool) {
-		var executing bool
-		if err := c.server.admin.QueryRow(ctx, `select exists (select from pg_stat_activity
-			where datname like $1 and state = 'active' and query like '%setup_batch_cancel_wait%')`, c.server.prefix+"_progress%").Scan(&executing); err != nil {
+	testwait.UntilBeforeAnswer(t, "the setup child executing the cancellable migration", "starting schemas", answered, func() (int, bool) {
+		executing, err := c.server.sessionsIfRunning(ctx, `select count(*) from pg_stat_activity
+			where datname = $1 and state = 'active' and query like '%setup_batch_cancel_wait%'`, progress)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return executing, executing
+		return executing, executing > 0
 	})
 	cancel(errors.New("the starting-schema context ended"))
 	got := testwait.Receive(t, "the interrupted setup child", answered)
 	if !errors.Is(got.err, context.Canceled) || got.first != "" || len(got.targets) != 1 {
 		t.Fatalf("cancelled setup: %d targets, first unrecorded %q, error %v; want one earlier target and context cancellation without an inferred migration", len(got.targets), got.first, got.err)
 	}
-	progress := c.scratchProgressDatabase(t)
 	if _, err := c.server.admin.Exec(ctx, "select pg_cancel_backend(pid) from pg_stat_activity where datname = $1", progress); err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +304,7 @@ func TestSetupBatchCancellationMakesNoLaterSnapshot(t *testing.T) {
 		return !active
 	})
 	assertSetupSteps(t, c, progress, []int{4, 6})
-	assertSetupSteps(t, c, got.targets[0].Template, []int{4})
+	assertSetupSteps(t, prefixChecker(t, c, got.targets[0]), got.targets[0].Template, []int{4})
 }
 
 func TestSetupBatchCleanupFailureKeepsRecordedVersionsFailed(t *testing.T) {
@@ -377,7 +382,7 @@ func (c *checker) scratchProgressDatabase(t *testing.T) string {
 	c.server.mu.Lock()
 	defer c.server.mu.Unlock()
 	for _, name := range c.server.created {
-		if strings.HasPrefix(name, c.server.prefix+"_progress") {
+		if strings.HasPrefix(name, c.server.prefix+"_base") {
 			return name
 		}
 	}

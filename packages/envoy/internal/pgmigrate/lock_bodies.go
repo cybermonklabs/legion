@@ -16,6 +16,7 @@ type lockBody struct {
 	statements     []statement
 	dynamic        bool
 	timeoutUnknown bool
+	timeoutCaught  []bool
 }
 
 func parseLockBody(definition string) (lockBody, error) {
@@ -142,6 +143,7 @@ type lockBodyReader struct {
 	result    lockBody
 	variables map[string]string
 	blocks    map[int][]bodyDeclaration
+	catches   bool
 }
 
 func lockBodyTree(data []byte) (any, error) {
@@ -153,14 +155,6 @@ func lockBodyTree(data []byte) (any, error) {
 		return nil, fmt.Errorf("PL/pgSQL output is not an array of functions")
 	}
 	return tree, nil
-}
-
-func readLockBodyJSON(data []byte) (lockBody, error) {
-	tree, err := lockBodyTree(data)
-	if err != nil {
-		return lockBody{}, err
-	}
-	return readLockBodyTree(tree)
 }
 
 func readLockBodyTree(tree any) (lockBody, error) {
@@ -271,11 +265,15 @@ func (r *lockBodyReader) block(block map[string]any) error {
 				r.result.statements[i].target = declaration.variable.datatype
 			}
 			r.variable(label, declaration.variable)
-			if err := r.visit(declaration.definition["cursor_explicit_expr"]); err != nil {
+			if err := r.underHandlers(true, func() error {
+				return r.visit(declaration.definition["cursor_explicit_expr"])
+			}); err != nil {
 				return err
 			}
 		}
-		if err := r.visit(block["body"]); err != nil {
+		if err := r.underHandlers(!timeoutsEscape(block["exceptions"]), func() error {
+			return r.visit(block["body"])
+		}); err != nil {
 			return err
 		}
 		return r.visit(block["exceptions"])
@@ -315,6 +313,9 @@ func (r *lockBodyReader) visit(value any) error {
 		}
 		if loop, ok := node["PLpgSQL_stmt_fori"].(map[string]any); ok {
 			return r.integerLoop(loop)
+		}
+		if open, ok := node["PLpgSQL_stmt_open"].(map[string]any); ok {
+			return r.underHandlers(true, func() error { return r.visit(open) })
 		}
 		if _, _, ok := bodyVariableOf(node); ok {
 			return nil
@@ -378,6 +379,9 @@ func (r *lockBodyReader) expression(value any) error {
 			r.result.timeoutUnknown = true
 		}
 	}
+	for range statements {
+		r.result.timeoutCaught = append(r.result.timeoutCaught, r.catches)
+	}
 	r.result.statements = append(r.result.statements, statements...)
 	return nil
 }
@@ -421,7 +425,7 @@ func (w *relationWalk) bodyType(datatype string) (uint32, error) {
 		if !ok || len(parts) < 2 {
 			return 0, nil
 		}
-		relation, err := w.qualifyName(identifierName(parts[:len(parts)-1]))
+		relation, err := w.resolveRelation(identifierName(parts[:len(parts)-1]))
 		if err != nil {
 			return 0, err
 		}
@@ -456,10 +460,11 @@ func (w *relationWalk) plpgsql(definition string, entry *StatementLock, bound *E
 	if body.timeoutUnknown {
 		*bound = unknownLockTimeout("lock_timeout can change in " + source)
 	}
-	parameters := w.expressionBindings
-	defer func() { w.expressionBindings = parameters }()
+	parameters, caught := w.expressionBindings, w.timeoutCaught
+	defer func() { w.expressionBindings, w.timeoutCaught = parameters, caught }()
 	types := map[string]uint32{}
-	for _, s := range body.statements {
+	for i, s := range body.statements {
+		w.timeoutCaught = caught || body.timeoutCaught[i]
 		w.expressionBindings = make(map[string]uint32, len(parameters)+len(s.locals))
 		maps.Copy(w.expressionBindings, parameters)
 		for name, datatype := range s.locals {

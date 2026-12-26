@@ -40,7 +40,7 @@ func (w *relationWalk) skipColumnNoops(s statement) error {
 		if cmd.GetSubtype() != pg_query.AlterTableType_AT_AddColumn || !cmd.GetMissingOk() {
 			continue
 		}
-		columns, err := w.relationColumns(relationName(alter.GetRelation()))
+		columns, err := w.relationColumns(w.relationRef(alter.GetRelation()))
 		if err != nil {
 			return fmt.Errorf("read existing columns: %w", err)
 		}
@@ -146,6 +146,12 @@ func (w *relationWalk) effectiveColumnExpression(expression *pg_query.Node) *pg_
 }
 
 func (w *relationWalk) rewriteColumnReferences(source, target protoreflect.Message) {
+	if relation, ok := source.Interface().(*pg_query.RangeVar); ok {
+		if key, bound := w.relationBindings[relation]; bound {
+			w.relationBindings[target.Interface().(*pg_query.RangeVar)] = key
+		}
+		return
+	}
 	if ref, ok := source.Interface().(*pg_query.ColumnRef); ok {
 		fields := target.Interface().(*pg_query.ColumnRef).GetFields()
 		if name := w.columnName(w.columnReferences[ref]); name != "" && len(fields) != 0 {
@@ -187,8 +193,7 @@ func (w *relationWalk) bindStoredExpression(name string, expression *pg_query.No
 		columns = w.catalogColumns[name]
 	}
 	scope := newExpressionScope(w, nil, nil)
-	parts, _ := relationIdentifier(name)
-	scope.bind(parts[len(parts)-1], columns)
+	scope.bindRelation(name, columns)
 	return scope.bindStoredFields(expression.ProtoReflect(), catalog)
 }
 
@@ -241,12 +246,8 @@ func (s *expressionScope) bindStoredQuery(node *pg_query.Node, catalog bool) ([]
 		target := item.GetResTarget()
 		fields := target.GetVal().GetColumnRef().GetFields()
 		if len(fields) != 0 && fields[len(fields)-1].GetAStar() != nil {
-			for _, alias := range s.order {
-				if len(fields) == 1 || fields[len(fields)-2].GetString_().GetSval() == alias {
-					for _, column := range s.bindings[alias].columns {
-						columns = append(columns, expressionColumn{name: column.name, typeID: column.typeID})
-					}
-				}
+			for _, column := range s.starColumns(fields) {
+				columns = append(columns, expressionColumn{name: column.name, typeID: column.typeID})
 			}
 			continue
 		}
@@ -266,7 +267,7 @@ func (s *expressionScope) bindStoredFrom(node *pg_query.Node, catalog bool) erro
 		relation := node.GetRangeVar()
 		columns, cte := s.cte(relation.GetRelname())
 		if !cte || relation.GetSchemaname() != "" {
-			name := relationName(relation)
+			name := s.walk.relationRef(relation)
 			var err error
 			columns, err = s.walk.relationColumns(name)
 			if err != nil {
@@ -301,16 +302,15 @@ func (s *expressionScope) bindStoredFrom(node *pg_query.Node, catalog bool) erro
 		if err := s.bindStoredFrom(join.GetLarg(), catalog); err != nil {
 			return err
 		}
+		middle := len(s.order)
 		if err := s.bindStoredFrom(join.GetRarg(), catalog); err != nil {
 			return err
 		}
-		if join.GetAlias() != nil {
-			var columns []expressionColumn
-			for _, alias := range s.order[start:] {
-				columns = append(columns, s.bindings[alias].columns...)
-			}
-			s.bind(join.GetAlias().GetAliasname(), renameExpressionColumns(columns, join.GetAlias().GetColnames()))
+		columns, err := s.joinColumns(join, s.order[start:middle], s.order[middle:], false)
+		if err != nil {
+			return err
 		}
+		s.bindJoin(join, start, columns)
 	}
 	return nil
 }
@@ -328,10 +328,11 @@ func (s *expressionScope) bindStoredFields(message protoreflect.Message, catalog
 		for scope := s; scope != nil; scope = scope.parent {
 			var identity columnIdentity
 			matches := 0
-			for _, alias := range scope.order {
-				if len(fields) > 1 && fields[len(fields)-2].GetString_().GetSval() != alias {
-					continue
-				}
+			aliases := scope.order
+			if len(fields) > 1 {
+				aliases = []string{fields[len(fields)-2].GetString_().GetSval()}
+			}
+			for _, alias := range aliases {
 				for _, column := range scope.bindings[alias].columns {
 					if column.name == name {
 						identity = column.attribute
@@ -470,7 +471,7 @@ func (w *relationWalk) dropColumnViews(name string, dropped map[columnIdentity]b
 	for changed {
 		changed = false
 		for view, query := range w.views {
-			dependent := w.dropped[singleViewTarget(query)] || expressionUsesColumns(query, w.columnReferences, dropped)
+			dependent := w.dropped[w.singleViewTarget(query)] || expressionUsesColumns(query, w.columnReferences, dropped)
 			if !dependent {
 				for _, column := range w.columns[view] {
 					if dropped[column.source] {

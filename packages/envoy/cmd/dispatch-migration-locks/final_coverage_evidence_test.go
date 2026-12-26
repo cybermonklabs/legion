@@ -91,23 +91,28 @@ func TestFinalCoverageKeepsFaultsAndUnusedPoolCandidatesSeparate(t *testing.T) {
 	audit := []auditRow{{At: at(30), PID: identity.PID, ServerStartMicros: identity.ServerStartMicros, DatabaseOID: identity.DatabaseOID,
 		BackendStartMicros: identity.BackendStartMicros, Transaction: "3/20", Version: 23, LockType: "relation"}}
 	for _, tc := range []struct {
-		name string
-		edit func(*childRun)
+		name  string
+		edit  func(*childRun)
+		audit []auditRow
 	}{
-		{"failed", func(child *childRun) { child.Exit = 1 }},
-		{"interrupted", func(child *childRun) { child.Interrupted = "cancelled" }},
-		{"observation_fault", func(child *childRun) { child.ObservationError = "publication failed" }},
-		{"completion_fault", func(child *childRun) { child.CompletionError = "completion EOF" }},
+		{"failed", func(child *childRun) { child.Exit = 1 }, nil},
+		{"interrupted", func(child *childRun) { child.Interrupted = "cancelled" }, audit},
+		{"observation_fault", func(child *childRun) { child.ObservationError = "publication failed" }, audit},
+		{"completion_fault", func(child *childRun) { child.CompletionError = "completion EOF" }, audit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := runResult{Reads: []qualifiedRead{read}, Children: []childRun{{Label: "run", Application: "child"}}}
 			tc.edit(&run.Children[0])
-			run.completeCoverage(23, nil, candidates, true)
+			run.completeCoverage(23, tc.audit, candidates, true)
 			if run.Retried || len(run.Children[0].Backends) != 0 {
 				t.Fatalf("a failed child gained candidate completion credit: %+v", run)
 			}
-			if tc.name == "failed" && len(run.Failures) != 0 {
-				t.Fatalf("an exhausted child gained a version-commit obligation: %+v", run)
+			if tc.name == "failed" {
+				if len(run.Failures) != 0 {
+					t.Fatalf("an exhausted child gained a version-commit obligation: %+v", run)
+				}
+			} else if len(run.Failures) == 0 {
+				t.Fatalf("a %s child completed without a coverage failure: %+v", tc.name, run)
 			}
 		})
 	}

@@ -84,7 +84,7 @@ func passingJudgement() judgement {
 func statementOf(text, relation, mode string, bound time.Duration) pgmigrate.StatementLock {
 	timeout := pgmigrate.EffectiveLockTimeout{Known: true, Duration: bound}
 	return pgmigrate.StatementLock{Text: text, Timeout: timeout,
-		Requests: []pgmigrate.RelationLockRequest{{Relation: relation, Mode: mode, Timeout: timeout}}}
+		Requests: []pgmigrate.RelationLockRequest{{Relation: relation, Mode: mode, Timeout: timeout, TimeoutEscapes: true}}}
 }
 
 func grantedLock(relation, mode string, hold time.Duration) observedLock {

@@ -40,17 +40,26 @@ func (w *relationWalk) relationRules(name string) ([]localLockRule, error) {
 		rule.node = statements[0].tree.GetRuleStmt()
 		return rule, nil
 	})
-	if err == nil {
-		w.rules[name] = rules
+	if err != nil {
+		return nil, err
 	}
-	return rules, err
+	for _, rule := range rules {
+		if err := w.bindRelations(rule.node.ProtoReflect(), true); err != nil {
+			return nil, err
+		}
+	}
+	w.rules[name] = rules
+	return rules, nil
 }
 
 func (w *relationWalk) rememberRules(s statement) error {
 	if node := s.tree.GetRuleStmt(); node != nil {
-		name := relationName(node.GetRelation())
+		name := w.relationRef(node.GetRelation())
 		rules, err := w.relationRules(name)
 		if err != nil {
+			return err
+		}
+		if err := w.bindRelations(node.ProtoReflect(), false); err != nil {
 			return err
 		}
 		rules = slices.DeleteFunc(rules, func(rule localLockRule) bool { return rule.name == node.GetRulename() })
@@ -62,7 +71,7 @@ func (w *relationWalk) rememberRules(s statement) error {
 			if len(parts) < 2 {
 				continue
 			}
-			name, resolveErr := w.qualifyName(identifierName(names(parts[:len(parts)-1])))
+			name, resolveErr := w.resolveRelation(identifierName(names(parts[:len(parts)-1])))
 			if resolveErr != nil {
 				return resolveErr
 			}
@@ -75,7 +84,7 @@ func (w *relationWalk) rememberRules(s statement) error {
 		}
 	}
 	if alter := s.tree.GetAlterTableStmt(); alter != nil {
-		name := relationName(alter.GetRelation())
+		name := w.relationRef(alter.GetRelation())
 		for _, item := range alter.GetCmds() {
 			command := item.GetAlterTableCmd()
 			mode := ""
@@ -231,6 +240,9 @@ func (w *relationWalk) catalogExpression(name, expression, source string, entry 
 		return w.fallback(entry, bound, "cannot parse "+source)
 	}
 	for _, s := range statements {
+		if err := w.bindRelations(s.tree.ProtoReflect(), true); err != nil {
+			return err
+		}
 		if err := w.bindStoredExpression(name, s.tree, true); err != nil {
 			return err
 		}

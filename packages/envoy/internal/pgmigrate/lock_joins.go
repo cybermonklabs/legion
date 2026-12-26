@@ -1,6 +1,7 @@
 package pgmigrate
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -14,47 +15,74 @@ func expressionReference(alias, column string) *pg_query.Node {
 	}}}}
 }
 
-func (s *expressionScope) joinComparisons(join *pg_query.JoinExpr, left, right []string) error {
+func (s *expressionScope) joinColumns(join *pg_query.JoinExpr, left, right []string, execute bool) ([]expressionColumn, error) {
+	var leftColumns, rightColumns []expressionColumn
+	for _, alias := range left {
+		leftColumns = append(leftColumns, s.bindings[alias].columns...)
+	}
+	for _, alias := range right {
+		rightColumns = append(rightColumns, s.bindings[alias].columns...)
+	}
 	using := []string(names(join.GetUsingClause()))
 	if join.GetIsNatural() {
-		for _, a := range left {
-			for _, column := range s.bindings[a].columns {
-				for _, b := range right {
-					if slices.ContainsFunc(s.bindings[b].columns, func(candidate expressionColumn) bool { return candidate.name == column.name }) && !slices.Contains(using, column.name) {
-						using = append(using, column.name)
-					}
-				}
+		for _, column := range leftColumns {
+			if slices.ContainsFunc(rightColumns, func(candidate expressionColumn) bool { return candidate.name == column.name }) && !slices.Contains(using, column.name) {
+				using = append(using, column.name)
 			}
 		}
 	}
-	for _, column := range using {
-		leftAlias, rightAlias := "", ""
-		for _, alias := range left {
-			if slices.ContainsFunc(s.bindings[alias].columns, func(candidate expressionColumn) bool { return candidate.name == column }) {
-				leftAlias = alias
-				break
-			}
-		}
-		for _, alias := range right {
-			if slices.ContainsFunc(s.bindings[alias].columns, func(candidate expressionColumn) bool { return candidate.name == column }) {
-				rightAlias = alias
-				break
-			}
-		}
-		if leftAlias == "" || rightAlias == "" {
+	var columns []expressionColumn
+	for _, name := range using {
+		a := slices.IndexFunc(leftColumns, func(column expressionColumn) bool { return column.name == name })
+		b := slices.IndexFunc(rightColumns, func(column expressionColumn) bool { return column.name == name })
+		if a < 0 || b < 0 {
 			continue
 		}
-		if err := s.operatorTypes(pgx.Identifier{"="}, expressionReference(leftAlias, column), expressionReference(rightAlias, column), 0); err != nil {
-			return err
-		}
-		merged := s.bindings["\x00using"]
-		for _, candidate := range s.bindings[leftAlias].columns {
-			if candidate.name == column {
-				merged.columns = append(merged.columns, candidate)
-				break
+		typeID, other := leftColumns[a].typeID, rightColumns[b].typeID
+		if execute {
+			holds := func(alias string) bool {
+				return slices.ContainsFunc(s.bindings[alias].columns, func(column expressionColumn) bool { return column.name == name })
+			}
+			leftReference := expressionReference(left[slices.IndexFunc(left, holds)], name)
+			rightReference := expressionReference(right[slices.IndexFunc(right, holds)], name)
+			if err := s.operatorTypes(pgx.Identifier{"="}, leftReference, rightReference, 0); err != nil {
+				return nil, err
 			}
 		}
-		s.bindings["\x00using"] = merged
+		if typeID != other {
+			common := s.commonTypeID
+			if execute {
+				common = s.commonTypes
+			}
+			var err error
+			if typeID, err = common([]uint32{typeID, other}); err != nil {
+				return nil, err
+			}
+		}
+		column := leftColumns[a]
+		if join.GetJointype() == pg_query.JoinType_JOIN_RIGHT {
+			column = rightColumns[b]
+		} else if join.GetJointype() == pg_query.JoinType_JOIN_FULL {
+			column.attribute = columnIdentity{}
+		}
+		column.typeID = typeID
+		columns = append(columns, column)
 	}
-	return nil
+	for _, input := range [][]expressionColumn{leftColumns, rightColumns} {
+		for _, column := range input {
+			if !slices.Contains(using, column.name) {
+				columns = append(columns, column)
+			}
+		}
+	}
+	return columns, nil
+}
+
+func (s *expressionScope) bindJoin(join *pg_query.JoinExpr, start int, columns []expressionColumn) {
+	s.order = s.order[:start]
+	if alias := join.GetAlias(); alias != nil {
+		s.bind(alias.GetAliasname(), renameExpressionColumns(columns, alias.GetColnames()))
+		return
+	}
+	s.bind(fmt.Sprintf("\x00join%d", len(s.bindings)), columns)
 }

@@ -72,8 +72,8 @@ func provenRetry(t *testing.T, result migrationResult, want wantProof) *runResul
 		!slices.Equal(retry.Phases, []string{want.phase}) || retry.Terminal.Budget != cmp.Or(budget, pgmigrate.LockTimeoutRetryBudget) {
 		t.Fatalf("the first child's retry evidence is %+v; want at least three distinct attempts in its %s phase to the refusal of the proof's own budget, and a non-zero exit", retry, want.phase)
 	}
-	if len(retry.Contention) != retry.Attempts {
-		t.Fatalf("independent holder contention covered %d of %d attempts: %+v", len(retry.Contention), retry.Attempts, retry.Contention)
+	if retry.contendedAttempts() != retry.Attempts {
+		t.Fatalf("independent holder contention covered %d of %d attempts: %+v", retry.contendedAttempts(), retry.Attempts, retry.Contention)
 	}
 	for _, attempt := range retry.Distinct {
 		if !slices.ContainsFunc(retry.Contention, func(wait attemptContention) bool {
@@ -299,6 +299,7 @@ func retryBudgetRecords(overshoot bool) []map[string]any {
 			"msg": retryPauseMessage, "migration": name, "attempt": number,
 			"lock_timeout": "1000ms", "reason": reason, "spent": spent,
 			"budget": pgmigrate.LockTimeoutRetryBudget,
+			"phase":  phaseIndexBuild,
 		}
 		if spent+pause > pgmigrate.LockTimeoutRetryBudget {
 			if overshoot {
@@ -362,6 +363,7 @@ func TestRetryBudgetExhaustionCountsDistinctAttempts(t *testing.T) {
 			if row.transactional {
 				for i := range len(records) - 1 {
 					records[i]["reason"] = "execute migration: " + records[i]["reason"].(string)
+					records[i]["phase"] = phaseSQL
 				}
 				if row.runDeadline {
 					cutReason := "execute migration: " + (&pgmigrate.LockTimeoutError{

@@ -363,7 +363,7 @@ func (p *probes) connect() (*probeConnection, error) {
 	rawURL := p.server.databaseURL(p.database, "application_name="+p.server.prefix+"_probe")
 	config, err := pgx.ParseConfig(rawURL)
 	if err != nil {
-		return nil, pgdsn.ConnectError("DISPATCH_TEST_DATABASE_URL", rawURL, err)
+		return nil, pgdsn.ConnectError(serverURLName, rawURL, err)
 	}
 	if p.configForTest != nil {
 		p.configForTest(config)
@@ -374,7 +374,7 @@ func (p *probes) connect() (*probeConnection, error) {
 	if err != nil {
 		cleanupErr := owner.finish()
 		p.retainCleanup(cleanupErr)
-		return nil, errors.Join(pgdsn.ConnectError("DISPATCH_TEST_DATABASE_URL", rawURL, err), cleanupErr)
+		return nil, errors.Join(pgdsn.ConnectError(serverURLName, rawURL, err), cleanupErr)
 	}
 	established := &probeConnection{Conn: conn, owner: owner}
 	owner.established()

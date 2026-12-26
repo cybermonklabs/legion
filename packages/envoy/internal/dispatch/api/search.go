@@ -1799,12 +1799,10 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			}
 			keywordCtx, cancel := clock.WithDeadline(keywordRead, deadline)
 			cancelKeyword = cancel
-			followed := replayFollowUp(keywordCtx)
-			go func() {
-				defer followed()
+			s.goFollowed(keywordCtx, nil, func() {
 				response, err := s.runKeywordSearch(withSearchTrace(keywordCtx, nil), parameters, bound)
 				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err)}
-			}()
+			})
 		})
 	}
 	hedge := clock.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)

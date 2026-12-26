@@ -39,6 +39,10 @@ func (state relationState) clone() relationState {
 	state.dropped = maps.Clone(state.dropped)
 	state.unresolvedOperators = maps.Clone(state.unresolvedOperators)
 	state.routineSecurity = maps.Clone(state.routineSecurity)
+	state.droppedFunctions = maps.Clone(state.droppedFunctions)
+	state.currentRelations = maps.Clone(state.currentRelations)
+	state.relationLabels = maps.Clone(state.relationLabels)
+	state.relationBindings = maps.Clone(state.relationBindings)
 	return state
 }
 
@@ -56,6 +60,16 @@ func cloneBoolLists(source map[string]map[string]bool) map[string]map[string]boo
 		out[key] = maps.Clone(value)
 	}
 	return out
+}
+
+func (w *relationWalk) restoreRelationState(entry *StatementLock, bound *EffectiveLockTimeout) func() {
+	state, timeout, entryTimeout, changes := w.relationState.clone(), *bound, entry.Timeout, len(entry.TimeoutChanges)
+	return func() {
+		w.relationState = state
+		*bound = timeout
+		entry.Timeout = entryTimeout
+		entry.TimeoutChanges = entry.TimeoutChanges[:changes]
+	}
 }
 
 func (w *relationWalk) transaction(s statement, entry *StatementLock, bound *EffectiveLockTimeout, called bool) (bool, error) {

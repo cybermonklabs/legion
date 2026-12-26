@@ -2,6 +2,7 @@ package pgmigrate
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,13 +80,12 @@ func (w *relationWalk) implicitExpressions(statement statement, calls []function
 		if err != nil {
 			return err
 		}
-		parts, _ := relationIdentifier(statement.expressionRelation)
-		scope.bind(parts[len(parts)-1], columns)
+		scope.bindRelation(statement.expressionRelation, columns)
 	}
 	if err := scope.visit(statement.tree); err != nil {
 		return err
 	}
-	if statement.assignment || statement.target != "" {
+	if statement.assignment || statement.target != "" || statement.targetType != 0 {
 		targets := statement.tree.GetSelectStmt().GetTargetList()
 		index := 0
 		if statement.assignment {
@@ -101,10 +101,10 @@ func (w *relationWalk) implicitExpressions(statement statement, calls []function
 		if err != nil {
 			return err
 		}
-		var target uint32
+		target := statement.targetType
 		if statement.assignment {
 			target, err = scope.typeOf(targets[0].GetResTarget().GetVal())
-		} else {
+		} else if statement.target != "" {
 			target, err = w.bodyType(statement.target)
 		}
 		if err != nil {
@@ -137,7 +137,7 @@ func (s *expressionScope) insert(insert *pg_query.InsertStmt) error {
 	}
 	targets := targetColumns(insert.GetCols())
 	if len(targets) == 0 {
-		stored, err := s.relationColumns(relationName(insert.GetRelation()))
+		stored, err := s.relationColumns(s.walk.relationRef(insert.GetRelation()))
 		if err != nil {
 			return err
 		}
@@ -146,10 +146,16 @@ func (s *expressionScope) insert(insert *pg_query.InsertStmt) error {
 		}
 	}
 	for i, column := range columns {
+		if rows := insert.GetSelectStmt().GetSelectStmt().GetValuesLists(); len(rows) != 0 && !slices.ContainsFunc(rows, func(row *pg_query.Node) bool {
+			values := row.GetList().GetItems()
+			return i < len(values) && values[i].GetSetToDefault() == nil
+		}) {
+			continue
+		}
 		if i >= len(targets) {
 			break
 		}
-		target, err := s.columnType(relationName(insert.GetRelation()), targets[i])
+		target, err := s.columnType(s.walk.relationRef(insert.GetRelation()), targets[i])
 		if err != nil {
 			return err
 		}
@@ -161,14 +167,14 @@ func (s *expressionScope) insert(insert *pg_query.InsertStmt) error {
 		return err
 	}
 	if conflict := insert.GetOnConflictClause(); conflict != nil {
-		stored, err := s.relationColumns(relationName(insert.GetRelation()))
+		stored, err := s.relationColumns(s.walk.relationRef(insert.GetRelation()))
 		if err != nil {
 			return err
 		}
 		s.bindings["excluded"] = expressionRelation{columns: stored}
 		for _, target := range conflict.GetTargetList() {
 			set := target.GetResTarget()
-			if err := s.assignment(relationName(insert.GetRelation()), set.GetName(), set.GetVal()); err != nil {
+			if err := s.assignment(s.walk.relationRef(insert.GetRelation()), set.GetName(), set.GetVal()); err != nil {
 				return err
 			}
 		}
@@ -333,6 +339,19 @@ func (s *expressionScope) commonType(nodes []*pg_query.Node) (uint32, error) {
 }
 
 func (s *expressionScope) commonTypes(types []uint32) (uint32, error) {
+	result, err := s.commonTypeID(types)
+	if err != nil {
+		return 0, err
+	}
+	for _, typeID := range types {
+		if err := s.coerce(typeID, result, 'i'); err != nil {
+			return 0, err
+		}
+	}
+	return result, nil
+}
+
+func (s *expressionScope) commonTypeID(types []uint32) (uint32, error) {
 	var result uint32
 	unresolved := false
 	for _, typeID := range types {
@@ -363,11 +382,6 @@ func (s *expressionScope) commonTypes(types []uint32) (uint32, error) {
 	}
 	if result == 0 && !unresolved {
 		result = 25
-	}
-	for _, typeID := range types {
-		if err := s.coerce(typeID, result, 'i'); err != nil {
-			return 0, err
-		}
 	}
 	return result, nil
 }
@@ -1069,10 +1083,28 @@ func (s *expressionScope) domainConstraints(oid uint32) error {
 	if err != nil {
 		return err
 	}
+	bindings := s.walk.expressionBindings
+	s.walk.expressionBindings = maps.Clone(bindings)
+	s.walk.expressionBindings["value"] = info.base
+	defer func() { s.walk.expressionBindings = bindings }()
 	for _, expression := range expressions {
 		if err := s.walk.sqlBody("select "+expression, s.entry, s.bound, "domain constraint"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (s *expressionScope) nullDomainConstraints(oid uint32) error {
+	for oid != 0 {
+		info, err := s.typeInfo(oid)
+		if err != nil {
+			return err
+		}
+		if err := s.domainConstraints(oid); err != nil {
+			return err
+		}
+		oid = info.base
 	}
 	return nil
 }

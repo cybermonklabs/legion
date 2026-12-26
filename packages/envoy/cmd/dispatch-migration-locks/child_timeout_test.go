@@ -19,17 +19,7 @@ func TestTheApplyChildUsesItsTestLockTimeoutOnlyWhenRequested(t *testing.T) {
 	rows := controlRows("", "", "")
 	row := rows[slices.IndexFunc(rows, func(row controlRow) bool { return row.name == "trigger_timeout_off" })]
 	migration, set := addedSet(t, c, "timeout", shared.set, row.file, row.sql)
-	template, ordinary := c.server.nextName("timeout"), c.server.nextName("timeout")
-	t.Cleanup(func() {
-		for _, database := range []string{template, ordinary} {
-			if err := c.server.drop(context.WithoutCancel(ctx), database); err != nil {
-				t.Errorf("drop the timeout witness database: %v", err)
-			}
-		}
-	})
-	if err := c.server.create(ctx, template, shared.template); err != nil {
-		t.Fatal(err)
-	}
+	template, ordinary := shared.template, c.server.nextName("timeout")
 	execOn(t, c, template, row.pre)
 	target := &target{Migration: migration, Set: set, Template: template}
 	if err := c.readTarget(ctx, target); err != nil {

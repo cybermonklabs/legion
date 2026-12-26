@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"slices"
 	"testing"
@@ -15,20 +14,11 @@ func runtimeTarget(t *testing.T, name, sql string, setup ...string) (*checker, *
 	ctx := judgingContext(t)
 	shared := fixtureBase.of(t, func() fstest.MapFS { return setOf(baseFiles) })
 	c := checkerOn(t, shared.server, io.Discard)
-	template := c.server.nextName("runtime")
-	if err := c.server.create(ctx, template, shared.template); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := c.server.drop(context.WithoutCancel(ctx), template); err != nil {
-			t.Errorf("drop the runtime regression's template: %v", err)
-		}
-	})
 	for _, statement := range setup {
-		execOn(t, c, template, statement)
+		execOn(t, c, shared.template, statement)
 	}
 	m, set := addedSet(t, c, name, shared.set, "20261225010000_runtime.up.sql", sql)
-	target := &target{Migration: m, Set: set, Template: template}
+	target := &target{Migration: m, Set: set, Template: shared.template}
 	if err := c.readTarget(ctx, target); err != nil {
 		t.Fatal(err)
 	}

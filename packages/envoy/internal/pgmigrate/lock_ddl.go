@@ -1,7 +1,6 @@
 package pgmigrate
 
 import (
-	"errors"
 	"slices"
 	"strings"
 
@@ -27,47 +26,29 @@ func (w *relationWalk) rememberExpressionDDL(s statement, entry *StatementLock, 
 
 func (w *relationWalk) routineBySignature(object *pg_query.ObjectWithArgs) (lockFunction, bool, error) {
 	parts := names(object.GetObjname())
-	name, local := identifierName(parts), identifierName(parts)
-	if len(parts) == 1 {
-		local = identifierName(pgx.Identifier{w.defaultSchema, parts[0]})
-	}
-	types := make([]string, len(object.GetObjargs()))
-	for i, node := range object.GetObjargs() {
-		types[i] = identifierName(names(node.GetTypeName().GetNames()))
-		if len(node.GetTypeName().GetArrayBounds()) != 0 {
-			types[i] += "[]"
+	scope := newExpressionScope(w, &StatementLock{}, &EffectiveLockTimeout{})
+	var types []uint32
+	for _, node := range object.GetObjargs() {
+		typeID, err := scope.namedType(node.GetTypeName())
+		if err != nil {
+			return lockFunction{}, false, err
 		}
+		types = append(types, typeID)
 	}
-	signature := "(" + strings.Join(types, ",") + ")"
-	if functions := w.functions[local]; object.GetArgsUnspecified() && len(functions) == 1 {
-		return functions[0], true, nil
-	}
-	for _, f := range w.functions[local] {
-		if f.id == "local:"+local+signature {
-			return f, true, nil
-		}
-	}
-	if w.q == nil {
-		return lockFunction{}, false, nil
-	}
-	query := `select oid::pg_catalog.text,coalesce(proconfig,'{}'::pg_catalog.text[]) from pg_catalog.pg_proc where oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure($1)::pg_catalog.oid`
-	target := name + signature
+	argc := len(types)
 	if object.GetArgsUnspecified() {
-		query = `select oid::pg_catalog.text,coalesce(proconfig,'{}'::pg_catalog.text[]) from pg_catalog.pg_proc where oid OPERATOR(pg_catalog.=) pg_catalog.to_regproc($1)::pg_catalog.oid`
-		target = name
+		argc = anyArgumentCount
 	}
-	f := lockFunction{name: name}
-	err := w.q.QueryRow(w.ctx, query, target).Scan(&f.id, &f.config)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return lockFunction{}, false, nil
-	}
+	functions, err := scope.functionCandidates(functionCall{name: parts, argc: argc})
 	if err != nil {
 		return lockFunction{}, false, err
 	}
-	if replacement, ok := w.replacements[f.id]; ok {
-		return replacement, true, nil
+	for _, f := range functions {
+		if object.GetArgsUnspecified() || slices.Equal(types, f.argTypes) {
+			return f, true, nil
+		}
 	}
-	return f, true, nil
+	return lockFunction{}, false, nil
 }
 
 func (w *relationWalk) rememberCast(node *pg_query.CreateCastStmt) error {
@@ -227,13 +208,21 @@ func routineSetting(setting *pg_query.VariableSetStmt, text string) string {
 func (w *relationWalk) rememberDroppedObjects(drop *pg_query.DropStmt) error {
 	for _, object := range drop.GetObjects() {
 		switch drop.GetRemoveType() {
+		case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
+			f, found, err := w.routineBySignature(object.GetObjectWithArgs())
+			if err != nil {
+				return err
+			}
+			if found {
+				w.droppedFunctions[f.id] = true
+			}
 		case pg_query.ObjectType_OBJECT_TABLE:
 			parts := names(object.GetList().GetItems())
 			name, err := w.qualifyName(identifierName(parts))
 			if err != nil {
 				return err
 			}
-			w.dropped[name] = true
+			w.dropped[w.relationKey(name)] = true
 			if relation := parts[len(parts)-1]; w.temporary[relation] == name {
 				delete(w.temporary, relation)
 			}

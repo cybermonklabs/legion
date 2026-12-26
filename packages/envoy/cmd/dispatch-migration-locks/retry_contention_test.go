@@ -63,12 +63,12 @@ func TestTrustedObserverAndCatalogIgnoreDatabaseSearchPath(t *testing.T) {
 		t.Fatalf("trusted catalog lost things: %+v error=%v", cat.byName["things"], err)
 	}
 	watched := c.watch(ctx, target, target.Template, "trusted observer", nil, nil, runOptions{})
-	if watched.observe != nil || watched.child.Exit != 0 || !slices.ContainsFunc(watched.polls, func(sample observation) bool {
-		return slices.ContainsFunc(sample.Locks, func(lock lockRow) bool {
+	if watched.observe != nil || watched.child.Exit != 0 || !slices.ContainsFunc(watched.reads, func(sample qualifiedRead) bool {
+		return slices.ContainsFunc(sample.raw.Locks, func(lock lockRow) bool {
 			return lock.Relation == target.Catalog.byName["things"].OID && lock.Mode == "ShareLock" && lock.Granted
 		})
 	}) {
-		t.Fatalf("trusted observer lost a masked SHARE: error=%v child=%+v polls=%+v", watched.observe, watched.child, watched.polls)
+		t.Fatalf("trusted observer lost a masked SHARE: error=%v child=%+v reads=%+v", watched.observe, watched.child, watched.reads)
 	}
 }
 

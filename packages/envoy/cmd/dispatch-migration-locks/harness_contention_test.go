@@ -31,22 +31,30 @@ func observeContention(ctx context.Context, conn *pgx.Conn, scope observerScope,
 		pids[i] = int32(pid)
 	}
 	at := time.Now()
-	rows, err := conn.Query(ctx, `with recursive waiting as materialized (
-		select l.pid, l.virtualtransaction, l.locktype, coalesce(l.relation, 0) as relation, l.mode
-		from pg_catalog.pg_locks l join pg_catalog.pg_stat_activity a on a.pid = l.pid
+	rows, err := conn.Query(ctx, `with waiting as materialized (
+		select l.* from pg_catalog.pg_locks l join pg_catalog.pg_stat_activity a on a.pid = l.pid
 		where not l.granted and a.datid = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database())
 			and a.backend_type = 'client backend' and not (l.pid = any($1::int[]))
 			and not (l.pid = any(coalesce($3::int[], '{}'::int[])))
-	), blockers(waiter, pid, path) as (
-		select w.pid, b.pid, array[w.pid, b.pid] from waiting w
-			cross join lateral pg_catalog.unnest(pg_catalog.pg_blocking_pids(w.pid)) b(pid)
-		union all
-		select b.waiter, n.pid, pg_catalog.array_append(b.path, n.pid) from blockers b
-			cross join lateral pg_catalog.unnest(pg_catalog.pg_blocking_pids(b.pid)) n(pid)
-		where not (n.pid = any(b.path))
 	)
-	select distinct w.pid, w.virtualtransaction, w.locktype, w.relation, w.mode, b.pid
-	from waiting w join blockers b on b.waiter = w.pid where b.pid = any($2::int[])`, scope.Excluded, pids, probes)
+	select distinct w.pid,w.virtualtransaction,w.locktype,coalesce(w.relation,0),w.mode,h.pid
+	from waiting w join pg_catalog.pg_locks h on h.pid = any($2::int[]) and h.granted
+		and h.pid = any(pg_catalog.pg_blocking_pids(w.pid)) and h.locktype = w.locktype
+		and h.database is not distinct from w.database and h.relation is not distinct from w.relation
+		and h.page is not distinct from w.page and h.tuple is not distinct from w.tuple
+		and h.virtualxid is not distinct from w.virtualxid and h.transactionid is not distinct from w.transactionid
+		and h.classid is not distinct from w.classid and h.objid is not distinct from w.objid
+		and h.objsubid is not distinct from w.objsubid
+	where w.mode = any(case h.mode
+		when 'AccessShareLock' then array['AccessExclusiveLock']
+		when 'RowShareLock' then array['ExclusiveLock','AccessExclusiveLock']
+		when 'RowExclusiveLock' then array['ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock']
+		when 'ShareUpdateExclusiveLock' then array['ShareUpdateExclusiveLock','ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock']
+		when 'ShareLock' then array['RowExclusiveLock','ShareUpdateExclusiveLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock']
+		when 'ShareRowExclusiveLock' then array['RowExclusiveLock','ShareUpdateExclusiveLock','ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock']
+		when 'ExclusiveLock' then array['RowShareLock','RowExclusiveLock','ShareUpdateExclusiveLock','ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock']
+		when 'AccessExclusiveLock' then array['AccessShareLock','RowShareLock','RowExclusiveLock','ShareUpdateExclusiveLock','ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock']
+		else array[]::text[] end)`, scope.Excluded, pids, probes)
 	if err != nil {
 		return nil, fmt.Errorf("observe holder-induced contention: %w", err)
 	}
@@ -72,23 +80,42 @@ func contentionAttempts(attempts []childAttempt, waits []retryContention, holder
 		pid         int32
 		transaction string
 	}
+	type waitKey struct {
+		locktype string
+		relation uint32
+		mode     string
+	}
 	used := map[contentionKey]bool{}
 	var previous time.Time
 	for _, attempt := range attempts {
 		if attempt.At.IsZero() || !attempt.At.After(previous) {
 			continue
 		}
+		txs := map[contentionKey]bool{}
+		shapes := map[waitKey]bool{}
+		var candidates []retryContention
 		for _, wait := range waits {
 			key := contentionKey{wait.Incarnation, wait.PID, wait.Transaction}
 			if wait.PID == 0 || clearedTransaction(wait.Transaction) || used[key] || !slices.Contains(holders, wait.Holder) ||
 				!wait.At.After(previous) || wait.End.Before(wait.At) || wait.End.After(attempt.At) {
 				continue
 			}
-			result = append(result, attemptContention{Attempt: attempt.Attempt, retryContention: wait})
-			used[key] = true
-			break
+			txs[key] = true
+			shape := waitKey{wait.LockType, wait.Relation, wait.Mode}
+			if !shapes[shape] {
+				shapes[shape] = true
+				candidates = append(candidates, wait)
+			}
 		}
 		previous = attempt.At
+		for key := range txs {
+			used[key] = true
+		}
+		if len(txs) == 1 {
+			for _, wait := range candidates {
+				result = append(result, attemptContention{Attempt: attempt.Attempt, retryContention: wait})
+			}
+		}
 	}
 	return result
 }

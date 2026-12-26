@@ -119,7 +119,7 @@ func (c childRun) exhaustedAttempts(name string) bool {
 			}
 			previous := c.Attempts[i-1]
 			if previous.Message != retryPauseMessage || a.Reason != previous.Reason ||
-				a.LockTimeout != previous.LockTimeout || a.Spent < a.Budget {
+				a.LockTimeout != previous.LockTimeout || a.Phase != previous.Phase || a.Spent < a.Budget {
 				return false
 			}
 		} else {
@@ -201,6 +201,16 @@ func (c *child) completedAttempt(name string) bool {
 }
 
 func (c *checker) startChild(ctx context.Context, label, database, application, set string, o runOptions) (*child, error) {
+	release, err := c.server.hold(ctx)
+	if err != nil {
+		return nil, err
+	}
+	running := false
+	defer func() {
+		if !running {
+			release()
+		}
+	}()
 	cmd := exec.CommandContext(ctx, c.applyBinary, "--set", set,
 		"--index-build-timeout", o.IndexBuildTimeout.String(), "--retry-budget", o.RetryBudget.String())
 	if o.LockingTimeoutForTest != 0 {
@@ -259,6 +269,7 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 		}
 		return nil, fmt.Errorf("start the apply child %s: %w", label, err)
 	}
+	running = true
 	if ledgerWriter != nil {
 		_ = ledgerWriter.Close()
 	}
@@ -290,6 +301,7 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 		if ch.run.Exit != 0 && ch.run.Error == "" && ch.run.ObservationError == "" {
 			ch.run.Error = fmt.Sprintf("the child exited %d (%v) and logged no error", ch.run.Exit, err)
 		}
+		release()
 		close(ch.done)
 	}()
 	return ch, nil
@@ -310,6 +322,7 @@ func readChildLog(output string) ([]childAttempt, string, string) {
 			Attempt     int             `json:"attempt"`
 			LockTimeout string          `json:"lock_timeout"`
 			Reason      string          `json:"reason"`
+			Phase       string          `json:"phase"`
 			Spent       json.RawMessage `json:"spent"`
 			Budget      json.RawMessage `json:"budget"`
 			Pause       json.RawMessage `json:"pause"`
@@ -332,7 +345,7 @@ func readChildLog(output string) ([]childAttempt, string, string) {
 			continue
 		}
 		a := childAttempt{At: line.At, Attempt: line.Attempt, LockTimeout: line.LockTimeout, Reason: line.Reason,
-			Phase: attemptPhase(line.Reason), Message: line.Message}
+			Phase: line.Phase, Message: line.Message}
 		if line.Migration != "" {
 			a.Key, a.Name = "migration", line.Migration
 		} else if line.Table != "" {

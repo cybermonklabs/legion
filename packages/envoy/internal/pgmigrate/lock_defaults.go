@@ -152,14 +152,22 @@ func (w *relationWalk) columnDefaults(name string, request rawRelationRequest, e
 	if err != nil {
 		return fmt.Errorf("read column defaults of %s: %w", name, err)
 	}
+	scope := newExpressionScope(w, entry, bound)
 	for position, column := range columns {
-		if column.defaultUnknown && request.defaults.invokes(column.name, position, column.generated) {
+		if !request.defaults.invokes(column.name, position, column.generated) {
+			continue
+		}
+		if column.defaultUnknown {
 			return w.fallback(entry, bound, "unreadable column default of "+name+"."+column.name)
 		}
-		if column.defaultExpr != nil && request.defaults.invokes(column.name, position, column.generated) {
-			if err := w.columnExpression(name, column.defaultExpr, entry, bound); err != nil {
+		if column.defaultExpr == nil {
+			if err := scope.nullDomainConstraints(column.typeID); err != nil {
 				return err
 			}
+			continue
+		}
+		if err := w.columnExpression(name, column.defaultExpr, column.typeID, entry, bound); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -175,10 +183,10 @@ func (w *relationWalk) expression(node *pg_query.Node, entry *StatementLock, bou
 	return w.typedBody(query, entry, bound, source)
 }
 
-func (w *relationWalk) columnExpression(name string, expression *pg_query.Node, entry *StatementLock, bound *EffectiveLockTimeout) error {
+func (w *relationWalk) columnExpression(name string, expression *pg_query.Node, target uint32, entry *StatementLock, bound *EffectiveLockTimeout) error {
 	query := &pg_query.Node{Node: &pg_query.Node_SelectStmt{SelectStmt: &pg_query.SelectStmt{
 		TargetList: []*pg_query.Node{{Node: &pg_query.Node_ResTarget{ResTarget: &pg_query.ResTarget{Val: w.effectiveColumnExpression(expression)}}}},
 	}}}
 	n, ok := treeNamesOf(query)
-	return w.statement(statement{node: "SelectStmt", tree: query, text: "column default of " + name, names: n, namesOK: ok, expressionRelation: name}, entry, bound, true)
+	return w.statement(statement{node: "SelectStmt", tree: query, text: "column default of " + name, names: n, namesOK: ok, expressionRelation: name, targetType: target}, entry, bound, true)
 }

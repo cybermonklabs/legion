@@ -1252,22 +1252,7 @@ func detachedFrom(ctx context.Context) context.Context {
 }
 
 func (s *server) goReadWorker(ctx context.Context, work func()) {
-	var followed func()
-	if followUps, _ := ctx.Value(replayFollowUpsKey{}).(*duty.Work); followUps != nil {
-		followed = replayFollowUp(ctx)
-		run := work
-		work = func() {
-			defer followed()
-			run()
-		}
-	}
-	if workers := s.readWorkers; workers != nil {
-		if !workers.Go(work) && followed != nil {
-			followed()
-		}
-		return
-	}
-	go work()
+	s.goFollowed(ctx, s.readWorkers, work)
 }
 
 const meaningSearchLimit = 4
@@ -2038,9 +2023,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				closeConnection(nil)
 			}
 		}
-		followed := replayFollowUp(ctx)
-		go func() {
-			defer followed()
+		s.goFollowed(ctx, nil, func() {
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
 			if recorded := socketAdmissionRecorded(check); recorded != nil {
@@ -2122,7 +2105,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					wakeAtKeptEnd()
 				}
 			}
-		}()
+		})
 		handler(w, r.WithContext(ctx))
 	}
 }
@@ -2140,11 +2123,9 @@ func (s *server) boundedCheck(r *http.Request, check func(*http.Request) error) 
 	ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.socketCheckBound, defaultSocketCheckBound), errCheckPastBound)
 	defer cancel()
 	answer := make(chan error, 1)
-	followed := replayFollowUp(ctx)
-	go func() {
-		defer followed()
+	s.goFollowed(ctx, nil, func() {
 		answer <- check(r.WithContext(ctx))
-	}()
+	})
 	select {
 	case err := <-answer:
 		if err != nil && errors.Is(context.Cause(ctx), errCheckPastBound) {

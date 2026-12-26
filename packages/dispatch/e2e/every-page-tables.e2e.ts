@@ -3,7 +3,11 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { DISPATCH_WEB_BUILD_HEADER, INBOX_THREAD_KINDS } from "@legion/contracts";
+import {
+  DISPATCH_WEB_BUILD_HEADER,
+  DISPATCH_WEB_CAPABILITIES_HEADER,
+  INBOX_THREAD_KINDS,
+} from "@legion/contracts";
 
 import type { LiveSubscribe } from "../web/src/api/types";
 import { listedSession, seedUnreadReply, setLiveSessions } from "./agents";
@@ -72,7 +76,7 @@ async function relationIdentities(observed: readonly string[]): Promise<{
     `with entries as (select name, listed, pg_catalog.parse_ident(name) as parts ` +
       `from pg_catalog.jsonb_to_recordset(${sqlLiteral(JSON.stringify(entries))}::pg_catalog.jsonb) ` +
       `as entry(name pg_catalog.text, listed pg_catalog.bool)), resolved as (` +
-      `select name, listed, pg_catalog.to_regclass(case when not listed and pg_catalog.cardinality(parts)=1 ` +
+      `select name, listed, pg_catalog.to_regclass(case when pg_catalog.cardinality(parts)=1 ` +
       `then pg_catalog.format('public.%I',parts[1]) else name end)::pg_catalog.oid::pg_catalog.int8 as oid from entries) ` +
       `select pg_catalog.jsonb_build_object(` +
       `'listed',coalesce(pg_catalog.jsonb_agg(oid) filter(where listed and oid is not null),'[]'::pg_catalog.jsonb),` +
@@ -98,6 +102,8 @@ const NAMED_RELATIONS = [
   "user_agent_reply_read",
   "people",
   "user_sessions",
+  "browser_principals",
+  "github_connections",
   "text_trees",
   "event_horizon",
   "issue_resolved",
@@ -125,7 +131,11 @@ const NO_PAGE: PageAddress = {
   heading: "Page not found",
 };
 
-const REPLAYED_HEADERS = ["dispatch-trees", DISPATCH_WEB_BUILD_HEADER.toLowerCase()];
+const REPLAYED_HEADERS = [
+  "dispatch-trees",
+  DISPATCH_WEB_BUILD_HEADER.toLowerCase(),
+  DISPATCH_WEB_CAPABILITIES_HEADER.toLowerCase(),
+];
 
 interface SentRequest {
   readonly method: string;

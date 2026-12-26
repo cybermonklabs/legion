@@ -732,13 +732,29 @@ func TestOnlyAnUnconfirmedDropHoldReadingAsksForAnotherObservation(t *testing.T)
 	}
 }
 
-// Cleanup can clear a transaction's local xid before its last granted locks disappear.
-// The watch and reducer continue only locks that transaction already held, keeping unmatched
-// cleanup evidence separate without shortening holds, losing waits or combining real transactions.
 func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
 	t.Parallel()
 	const pid = 7
 	const file = "lock table things in share mode"
+	identity := evidenceIdentity(pid, 2000000)
+	incarnation := incarnationKey{Run: "run", Child: "child", backendIdentity: identity}
+	census := evidenceCensus(identity)
+	idlePoll := func(start, end float64) observation {
+		o := syntheticPoll(start, end)
+		o.Backends = []backendState{{PID: pid, State: "idle"}}
+		return o
+	}
+	reconcilePolls := func(t *testing.T, polls []observation) (*ownershipCollector, []qualifiedRead) {
+		t.Helper()
+		ledger, reader := evidenceLedger(t)
+		appendEvidenceRecord(t, ledger, evidenceRecord(1, 1, identity))
+		collector := newOwnershipCollector(reader, "run", "child")
+		reads := make([]qualifiedRead, len(polls))
+		for i, poll := range polls {
+			reads[i] = evidenceRead(t, collector, census, census, poll)
+		}
+		return collector, reads
+	}
 	first := syntheticPoll(0, 1, open(pid, "3/19"), relationRow(pid, "3/19", thingsOID, "ShareLock", true),
 		waitingRow(pid, "3/19", thingsOID, "AccessExclusiveLock", -5))
 	first.Backends = []backendState{{PID: pid, XactStart: atPointer(-20), QueryStart: atPointer(-10), Query: file}}
@@ -749,7 +765,7 @@ func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
 	lastCleanup.Backends = first.Backends
 	next := syntheticPoll(700, 701, open(pid, "3/20"), relationRow(pid, "3/20", thingsOID, "ShareLock", true))
 	next.Backends = []backendState{{PID: pid, XactStart: atPointer(695)}}
-	polls := []observation{first, cleanup, lastCleanup, syntheticPoll(620, 621), next, syntheticPoll(710, 711)}
+	polls := []observation{first, cleanup, lastCleanup, idlePoll(620, 621), next, idlePoll(710, 711)}
 
 	identities := transactionIdentities{}
 	identities.read(first)
@@ -766,14 +782,21 @@ func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
 			}
 		}
 	}
-	reduced := reduceTimeline(fixtureObservations([]observation{polls[5], polls[2], polls[0], polls[4], polls[1], polls[3]}), nil, file)
-	if len(reduced) != 3 {
-		t.Fatalf("want two real attempts and one unmatched cleanup track: %+v", reduced)
+	collector, reads := reconcilePolls(t, polls)
+	if _, assigned := reads[1].rowKeys[1]; assigned {
+		t.Fatalf("unaliased cleared cleanup row gained a positive row key: %+v", reads[1].rowKeys)
+	}
+	if obligations := collector.unresolvedObligations(); len(obligations) != 1 ||
+		!strings.Contains(obligations[0], "transaction 3/0 lock 17002/relation/ShareRowExclusiveLock") {
+		t.Fatalf("unaliased cleared cleanup lock obligations = %v, want one refusal for 3/0 on 17002", obligations)
+	}
+	reduced := reduceTimeline([]qualifiedRead{reads[5], reads[2], reads[0], reads[4], reads[1], reads[3]}, nil, file)
+	if len(reduced) != 2 {
+		t.Fatalf("want the two qualified real attempts without a synthetic cleared track: %+v", reduced)
 	}
 	tx := transactionOf(t, reduced, "3/19")
 	held := lockOf(t, reduced, "3/19", thingsOID, "ShareLock")
 	waited := lockOf(t, reduced, "3/19", thingsOID, "AccessExclusiveLock")
-	extra := lockOf(t, reduced, "3/0", 17002, "ShareRowExclusiveLock")
 	if tx.Committed || !tx.EndObserved || !tx.End.Equal(at(621)) ||
 		!held.GrantAfter.Equal(at(-10)) || !held.GrantBy.Equal(at(1)) || held.Hold != 631*time.Millisecond {
 		t.Errorf("cleanup shortened or restarted the hold: transaction %+v, lock %+v", tx, held)
@@ -781,10 +804,6 @@ func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
 	if waited.Granted || waited.WaitStart == nil || !waited.WaitStart.Equal(at(-5)) ||
 		waited.WaitSeenEnd == nil || !waited.WaitSeenEnd.Equal(at(601)) {
 		t.Errorf("cleanup lost the failed acquisition wait: %+v", waited)
-	}
-	if raw := transactionOf(t, reduced, "3/0"); !raw.EndObserved || !raw.End.Equal(at(611)) ||
-		!extra.Granted || !extra.GrantAfter.Equal(at(-10)) || !extra.GrantBy.Equal(at(601)) || extra.Hold != 621*time.Millisecond {
-		t.Errorf("a lock first seen during cleanup lost its raw identity or conservative bracket: transaction %+v, lock %+v", raw, extra)
 	}
 	later := transactionOf(t, reduced, "3/20")
 	laterLock := lockOf(t, reduced, "3/20", thingsOID, "ShareLock")
@@ -833,9 +852,13 @@ func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
 				polls = append(polls, tail)
 				end = 31
 			}
-			polls = append(polls, syntheticPoll(end-1, end))
-			reduced := reduceTimeline(fixtureObservations(polls), nil, "")
-			if len(reduced) != 1 {
+			polls = append(polls, idlePoll(end-1, end))
+			collector, reads := reconcilePolls(t, polls)
+			if obligations := collector.unresolvedObligations(); len(obligations) != 0 {
+				t.Fatalf("aliased mixed cleanup left unresolved obligations: %v", obligations)
+			}
+			reduced := reduceTimeline(reads, nil, "")
+			if len(reduced) != 1 || reduced[0].Incarnation != incarnation {
 				t.Fatalf("mixed cleanup produced more than one transaction: %+v", reduced)
 			}
 			tx := transactionOf(t, reduced, "3/19")
@@ -855,65 +878,70 @@ func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
 
 func TestClearedTransactionIdentityNeedsContinuousEvidence(t *testing.T) {
 	t.Parallel()
+	idlePoll := func(start, end float64) observation {
+		o := syntheticPoll(start, end)
+		o.Backends = []backendState{{PID: 7, State: "idle"}}
+		return o
+	}
 	for _, row := range []struct {
 		name    string
 		edit    func(*observation, *observation)
 		between []observation
-		tracks  int
+		aliased bool
 	}{
-		{"same_transaction", nil, nil, 1},
+		{"same_transaction", nil, nil, true},
 		{"same_transaction_mixed", func(_, tail *observation) {
 			tail.Locks = append(tail.Locks, open(7, "3/19"))
-		}, nil, 1},
+		}, nil, true},
 		{"missing_previous_start", func(first, _ *observation) {
 			first.Backends = nil
-		}, nil, 2},
+		}, nil, false},
 		{"missing_previous_start_mixed", func(first, tail *observation) {
 			first.Backends = nil
 			tail.Locks = append(tail.Locks, open(7, "3/19"))
-		}, nil, 2},
+		}, nil, false},
 		{"missing_cleanup_start", func(_, tail *observation) {
 			tail.Backends = nil
-		}, nil, 2},
+		}, nil, false},
 		{"changed_start", func(_, tail *observation) {
 			tail.Backends[0].XactStart = atPointer(5)
-		}, nil, 2},
+		}, nil, false},
 		{"changed_start_mixed", func(_, tail *observation) {
 			tail.Backends[0].XactStart = atPointer(5)
 			tail.Locks = append(tail.Locks, open(7, "3/19"))
-		}, nil, 2},
+		}, nil, false},
 		{"different_pid", func(_, tail *observation) {
 			tail.Locks[0].PID = 8
-		}, nil, 2},
+		}, nil, false},
 		{"different_slot", func(_, tail *observation) {
 			tail.Locks[0].Transaction = "4/0"
-		}, nil, 2},
+		}, nil, false},
 		{"empty_identity", func(_, tail *observation) {
 			tail.Locks[0].Transaction = ""
-		}, nil, 2},
-		{"observation_gap", nil, []observation{syntheticPoll(5, 6)}, 2},
+		}, nil, false},
+		{"observation_gap", nil, []observation{idlePoll(5, 6)}, false},
 		{"current_real_transaction", func(_, tail *observation) {
 			tail.Locks = append(tail.Locks, open(7, "3/20"))
-		}, nil, 3},
+		}, nil, false},
 		{"conflicting_previous_identities", func(first, _ *observation) {
 			first.Locks = append(first.Locks, open(7, "3/20"))
-		}, nil, 3},
+		}, nil, false},
 		{"conflicting_current_identities", func(_, tail *observation) {
 			tail.Locks = append(tail.Locks, open(7, "3/19"), open(7, "3/20"))
-		}, nil, 3},
+		}, nil, false},
 		{"unheld_relation", func(_, tail *observation) {
 			tail.Locks[0].Relation = 17002
-		}, nil, 2},
+		}, nil, false},
 		{"unheld_mode", func(_, tail *observation) {
 			tail.Locks[0].Mode = "ShareRowExclusiveLock"
-		}, nil, 2},
+		}, nil, false},
 		{"unheld_locktype", func(_, tail *observation) {
 			tail.Locks[0].LockType = "extend"
-		}, nil, 2},
+		}, nil, false},
 		{"waiting_cleanup", func(_, tail *observation) {
 			tail.Locks[0].Granted = false
 			tail.Locks[0].WaitStart = atPointer(8)
-		}, nil, 2},
+		}, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -925,26 +953,51 @@ func TestClearedTransactionIdentityNeedsContinuousEvidence(t *testing.T) {
 				row.edit(&first, &tail)
 			}
 			polls := append([]observation{first}, row.between...)
-			polls = append(polls, tail, syntheticPoll(20, 21))
+			polls = append(polls, tail, idlePoll(20, 21))
 			identities := transactionIdentities{}
 			for _, sample := range polls[:len(polls)-2] {
 				identities.read(sample)
 			}
 			aliases := identities.read(tail)
-			if got, aliased := aliases[0]; aliased != (row.tracks == 1) || aliased && got != (transactionKey{7, "3/19"}) {
-				t.Errorf("cleanup alias = %+v, present %t; want alias %t to 3/19", got, aliased, row.tracks == 1)
+			if got, aliased := aliases[0]; aliased != row.aliased || aliased && got != (transactionKey{7, "3/19"}) {
+				t.Errorf("cleanup alias = %+v, present %t; want alias %t to 3/19", got, aliased, row.aliased)
 			}
-			reduced := reduceTimeline(fixtureObservations(polls), nil, "")
-			if len(reduced) != row.tracks {
-				t.Fatalf("reduced %d tracks, want %d: %+v", len(reduced), row.tracks, reduced)
+			id7 := evidenceIdentity(7, 2000000)
+			ledger, reader := evidenceLedger(t)
+			appendEvidenceRecord(t, ledger, evidenceRecord(1, 1, id7))
+			census := evidenceCensus(id7)
+			if row.name == "different_pid" {
+				id8 := evidenceIdentity(8, 2000001)
+				appendEvidenceRecord(t, ledger, evidenceRecord(2, 2, id8))
+				census = evidenceCensus(id7, id8)
 			}
-			if row.tracks > 1 {
-				raw := tail.Locks[0]
-				held := lockOf(t, reduced, raw.Transaction, raw.Relation, raw.Mode)
-				if held.Granted != raw.Granted || held.LockType != raw.LockType || held.WaitStart != raw.WaitStart ||
-					raw.Granted && held.Hold == 0 || !raw.Granted && (held.Hold != 0 || held.WaitSeenEnd == nil || !held.WaitSeenEnd.Equal(at(21))) {
-					t.Errorf("unmatched cleanup evidence was discarded or changed: %+v", reduced)
+			collector := newOwnershipCollector(reader, "run", "child")
+			reads := make([]qualifiedRead, len(polls))
+			for i, poll := range polls {
+				reads[i] = evidenceRead(t, collector, census, census, poll)
+			}
+			tailRead := reads[len(reads)-2]
+			reduced := reduceTimeline(reads, nil, "")
+			if row.aliased {
+				if key, ok := tailRead.rowKeys[0]; !ok || key.transaction != "3/19" {
+					t.Fatalf("aliased cleanup row key = %+v (%t), want 3/19", key, ok)
 				}
+				if obligations := collector.unresolvedObligations(); len(obligations) != 0 {
+					t.Fatalf("aliased cleanup left unresolved obligations: %v", obligations)
+				}
+				if len(reduced) != 1 || !transactionOf(t, reduced, "3/19").End.Equal(at(21)) {
+					t.Fatalf("aliased cleanup reduced to %+v, want one track ending at 21 ms", reduced)
+				}
+				return
+			}
+			if _, ok := tailRead.rowKeys[0]; ok {
+				t.Fatalf("unaliased cleared row gained a positive row key: %+v", tailRead.rowKeys)
+			}
+			if obligations := collector.unresolvedObligations(); len(obligations) == 0 {
+				t.Fatalf("unaliased cleared row produced no unresolved obligation: %+v", tailRead)
+			}
+			if slices.ContainsFunc(reduced, func(r reducedTransaction) bool { return clearedTransaction(r.Transaction) }) {
+				t.Fatalf("unaliased cleared row created a synthetic cleared track: %+v", reduced)
 			}
 		})
 	}
@@ -956,7 +1009,20 @@ func TestClearedTransactionIdentityNeedsContinuousEvidence(t *testing.T) {
 		for _, poll := range []*observation{&first, &second, &tail} {
 			poll.Backends = []backendState{{PID: 7, XactStart: atPointer(-10)}}
 		}
-		reduced := reduceTimeline(fixtureObservations([]observation{first, second, tail, syntheticPoll(30, 31)}), nil, "")
+		id7 := evidenceIdentity(7, 2000000)
+		ledger, reader := evidenceLedger(t)
+		appendEvidenceRecord(t, ledger, evidenceRecord(1, 1, id7))
+		census := evidenceCensus(id7)
+		collector := newOwnershipCollector(reader, "run", "child")
+		polls := []observation{first, second, tail, idlePoll(30, 31)}
+		reads := make([]qualifiedRead, len(polls))
+		for i, poll := range polls {
+			reads[i] = evidenceRead(t, collector, census, census, poll)
+		}
+		if obligations := collector.unresolvedObligations(); len(obligations) != 0 {
+			t.Fatalf("aliased tail left unresolved obligations: %v", obligations)
+		}
+		reduced := reduceTimeline(reads, nil, "")
 		if len(reduced) != 2 || !transactionOf(t, reduced, "3/19").End.Equal(at(11)) ||
 			!transactionOf(t, reduced, "3/20").End.Equal(at(31)) {
 			t.Errorf("cleanup combined two real virtual transactions: %+v", reduced)

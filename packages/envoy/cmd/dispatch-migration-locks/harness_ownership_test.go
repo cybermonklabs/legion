@@ -270,6 +270,7 @@ type qualifiedRead struct {
 	activity               map[incarnationKey]backendState
 	rawTransactions        map[incarnationKey]rawTransactionState
 	startConflicts         map[applyingTxKey]stateEvidence
+	readError              string
 }
 
 type qualifiedLockRow struct {
@@ -279,6 +280,9 @@ type qualifiedLockRow struct {
 }
 
 func (read qualifiedRead) applyingRows() []qualifiedLockRow {
+	if read.readError != "" {
+		return nil
+	}
 	var result []qualifiedLockRow
 	for i, row := range read.raw.Locks {
 		key, ok := read.rowKeys[i]
@@ -300,6 +304,7 @@ type rawTransactionState struct {
 	endedActivity bool
 	xactStart     *time.Time
 	reason        unresolvedReason
+	hidden        unresolvedReason
 }
 
 func stateForTransaction(read qualifiedRead, key applyingTxKey) stateEvidence {
@@ -366,6 +371,7 @@ func stateForLock(read qualifiedRead, key applyingTxKey, lock lockKey) stateEvid
 type evidenceObligation struct {
 	ReadIDs []int
 	Reason  unresolvedReason
+	Reads   []obligationRead
 }
 
 type obligationKey struct {
@@ -388,13 +394,14 @@ type ownershipCollector struct {
 	obligations       map[obligationKey]evidenceObligation
 	witnessed         map[obligationKey]bool
 	startConflicts    map[applyingTxKey]evidenceObligation
+	settled           map[obligationKey]bool
 	err               error
 	censusForTest     func(context.Context, *pgx.Conn) (identityCensus, error)
 	contentionForTest func(context.Context, *pgx.Conn, observerScope, []int32, []uint32) ([]retryContention, error)
 }
 
 func newOwnershipCollector(reader *ownershipReader, run, child string) *ownershipCollector {
-	return &ownershipCollector{reader: reader, run: run, child: child, tracked: map[applyingTxKey]map[lockKey]bool{}, starts: map[applyingTxKey]time.Time{}, identities: map[incarnationKey]transactionIdentities{}, known: map[incarnationKey]bool{}, obligations: map[obligationKey]evidenceObligation{}, witnessed: map[obligationKey]bool{}, startConflicts: map[applyingTxKey]evidenceObligation{}}
+	return &ownershipCollector{reader: reader, run: run, child: child, tracked: map[applyingTxKey]map[lockKey]bool{}, starts: map[applyingTxKey]time.Time{}, identities: map[incarnationKey]transactionIdentities{}, known: map[incarnationKey]bool{}, obligations: map[obligationKey]evidenceObligation{}, witnessed: map[obligationKey]bool{}, startConflicts: map[applyingTxKey]evidenceObligation{}, settled: map[obligationKey]bool{}}
 }
 
 func (collector *ownershipCollector) census(ctx context.Context, conn *pgx.Conn) (identityCensus, error) {
@@ -466,7 +473,7 @@ func (collector *ownershipCollector) read(ctx context.Context, conn *pgx.Conn, s
 	readObservation func(context.Context, *pgx.Conn, observerScope, []int32, uint32) (observation, error)) (read qualifiedRead, err error) {
 	defer func() {
 		if err != nil {
-			collector.err = err
+			collector.err, read.readError = err, err.Error()
 		}
 	}()
 	read, err = collector.begin(ctx, conn)
@@ -515,6 +522,7 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 	}
 	activity := map[int32][]backendState{}
 	rows := map[int32][]int{}
+	rowTx := map[int]applyingTxKey{}
 	for _, backend := range read.raw.Backends {
 		activity[backend.PID] = append(activity[backend.PID], backend)
 	}
@@ -591,6 +599,19 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 		if !contention && len(local.Locks) > 0 && backend.XactStart == nil {
 			ambiguous = true
 		}
+		type rawLockKey struct {
+			transaction string
+			lock        lockKey
+		}
+		seenRawLocks := map[rawLockKey]lockRow{}
+		for i, row := range local.Locks {
+			lk := rawLockKey{txIDs[i], lockKey{row.Relation, row.LockType, row.Mode}}
+			if prior, exists := seenRawLocks[lk]; exists && !sameLockEvidence(prior, row) {
+				ambiguous = true
+				break
+			}
+			seenRawLocks[lk] = row
+		}
 		eligibility := collector.positiveReason(*read, key)
 		transactionReason := reasonNone
 		if !contention {
@@ -602,25 +623,23 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 				transactionReason = reasonAdmittedStartConflict
 			} else if previous, known := collector.starts[txKey]; transactionReason == reasonNone && !ambiguous && eligibility == reasonNone &&
 				current != "" && backend.XactStart != nil && known && !previous.Equal(*backend.XactStart) {
-				coherentLocks := true
-				sampled := map[lockKey]lockRow{}
-				for i, row := range local.Locks {
-					if txIDs[i] != current {
-						continue
-					}
-					lock := lockKey{row.Relation, row.LockType, row.Mode}
-					if prior, exists := sampled[lock]; exists && !sameLockEvidence(prior, row) {
-						coherentLocks = false
-					}
-					sampled[lock] = row
-				}
-				if coherentLocks {
-					transactionReason = reasonAdmittedStartConflict
-					collector.startConflicts[txKey] = evidenceObligation{ReadIDs: []int{read.readID}, Reason: reasonAdmittedStartConflict}
+				transactionReason = reasonAdmittedStartConflict
+				collector.startConflicts[txKey] = evidenceObligation{ReadIDs: []int{read.readID}, Reason: reasonAdmittedStartConflict}
+			}
+			hidden := reasonNone
+			if transactionReason == reasonTransactionAfterReadStart {
+				previous, known := collector.starts[txKey]
+				switch {
+				case eligibility != reasonNone:
+					hidden = eligibility
+				case ambiguous || current == "" || !noClearedRows(txIDs):
+					hidden = reasonAmbiguousTransaction
+				case known && !previous.Equal(*backend.XactStart):
+					hidden = reasonAdmittedStartConflict
 				}
 			}
 			read.rawTransactions[key] = rawTransactionState{coherent: !ambiguous && transactionReason == reasonNone, empty: len(local.Locks) == 0, current: current, noCleared: noClearedRows(txIDs),
-				endedActivity: backend.XactStart == nil || backend.State == "idle in transaction (aborted)", xactStart: backend.XactStart, reason: transactionReason}
+				endedActivity: backend.XactStart == nil || backend.State == "idle in transaction (aborted)", xactStart: backend.XactStart, reason: transactionReason, hidden: hidden}
 		}
 		var aliases map[int]transactionKey
 		if !ambiguous && eligibility == reasonNone && transactionReason == reasonNone && !contention {
@@ -630,6 +649,23 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 				collector.identities[key] = previous
 			}
 			aliases = previous.readResolved(local, txIDs)
+			if len(aliases) > 0 {
+				seenResolved := map[rawLockKey]lockRow{}
+				for i, row := range local.Locks {
+					tx := resolvedTransactionKey(row, txIDs[i], aliases, i)
+					lk := rawLockKey{tx.transaction, lockKey{row.Relation, row.LockType, row.Mode}}
+					if prior, exists := seenResolved[lk]; exists && !sameLockEvidence(prior, row) {
+						ambiguous = true
+						aliases = nil
+						raw := read.rawTransactions[key]
+						raw.coherent = false
+						read.rawTransactions[key] = raw
+						collector.breakContinuity(key)
+						break
+					}
+					seenResolved[lk] = row
+				}
+			}
 		} else if !contention {
 			collector.breakContinuity(key)
 		}
@@ -638,6 +674,7 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 		for i, index := range rows[key.PID] {
 			tx := resolvedTransactionKey(local.Locks[i], txIDs[i], aliases, i)
 			txKey := applyingTxKey{incarnation: key, transaction: tx.transaction}
+			rowTx[index] = txKey
 			rowEvidence := stateEvidence{state: resolvedPresent, readID: read.readID, rowIndexes: []int{index}}
 			switch {
 			case transactionReason != reasonNone:
@@ -647,7 +684,6 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 			case eligibility != reasonNone:
 				rowEvidence.state, rowEvidence.reason = unresolved, eligibility
 			}
-			read.rows = append(read.rows, rawRowAttribution{RowIndex: index, PID: key.PID, Incarnation: key, State: rowEvidence.state, Reason: rowEvidence.reason})
 			resolvedRows[txKey] = append(resolvedRows[txKey], index)
 			if collector.tracked[txKey] == nil {
 				collector.tracked[txKey] = map[lockKey]bool{}
@@ -667,6 +703,7 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 			}
 			sampledLocks[txKey][lock] = row
 			read.locks[txKey][lock] = rowEvidence
+			read.rows = append(read.rows, rawRowAttribution{RowIndex: index, PID: key.PID, Incarnation: key, State: rowEvidence.state, Reason: rowEvidence.reason})
 			if rowEvidence.state == resolvedPresent {
 				read.rowKeys[index] = txKey
 			}
@@ -782,11 +819,22 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 	}
 	for i := range read.rows {
 		attribution := &read.rows[i]
-		if key, ok := read.rowKeys[attribution.RowIndex]; ok {
-			evidence := stateForTransaction(*read, key)
-			if evidence.state != resolvedPresent {
-				attribution.State, attribution.Reason = evidence.state, evidence.reason
-			}
+		key, ok := read.rowKeys[attribution.RowIndex]
+		if !ok {
+			key, ok = rowTx[attribution.RowIndex]
+		}
+		if !ok {
+			continue
+		}
+		evidence := stateForTransaction(*read, key)
+		if evidence.state != resolvedPresent {
+			attribution.State, attribution.Reason = evidence.state, evidence.reason
+			continue
+		}
+		row := read.raw.Locks[attribution.RowIndex]
+		lockEvidence := stateForLock(*read, key, lockKey{row.Relation, row.LockType, row.Mode})
+		if lockEvidence.state != resolvedPresent {
+			attribution.State, attribution.Reason = lockEvidence.state, lockEvidence.reason
 		}
 	}
 	if !contention {
@@ -858,7 +906,7 @@ func (collector *ownershipCollector) recordObligations(read qualifiedRead, conte
 			continue
 		}
 		row := read.raw.Locks[attribution.RowIndex]
-		if row.LockType == "virtualxid" || row.Granted && !shareOrStronger(row.Mode) && !contention {
+		if row.Granted && (row.LockType == "virtualxid" || !shareOrStronger(row.Mode) && !contention) {
 			continue
 		}
 		txKey := applyingTxKey{incarnation: key, transaction: row.Transaction}
@@ -868,6 +916,7 @@ func (collector *ownershipCollector) recordObligations(read qualifiedRead, conte
 		}
 		obligation := collector.obligations[obligationKey]
 		obligation.ReadIDs = append(obligation.ReadIDs, read.readID)
+		obligation.Reads = append(obligation.Reads, obligationRead{ReadID: read.readID, RowIndex: attribution.RowIndex, Reason: attribution.Reason, Hidden: read.rawTransactions[key].hidden})
 		obligation.Reason = attribution.Reason
 		collector.obligations[obligationKey] = obligation
 	}
@@ -880,9 +929,10 @@ func (collector *ownershipCollector) unresolvedObligations() []string {
 			key.incarnation.Child, key.incarnation.PID, key.incarnation.BackendStartMicros, key.transaction, conflict.ReadIDs))
 	}
 	for key, obligation := range collector.obligations {
-		tx := key.transaction
-		failures = append(failures, fmt.Sprintf("unresolved applying evidence for child %s backend %d/%d transaction %s lock %d/%s/%s contention=%t granted=%t at reads %v: %s",
-			tx.incarnation.Child, tx.incarnation.PID, tx.incarnation.BackendStartMicros, tx.transaction, key.lock.relation, key.lock.locktype, key.lock.mode, key.contention, key.granted, obligation.ReadIDs, obligation.Reason))
+		if collector.settled[key] {
+			continue
+		}
+		failures = append(failures, fmt.Sprintf("unresolved applying evidence for %s at reads %v: %s", key, obligation.ReadIDs, obligation.Reason))
 	}
 	slices.Sort(failures)
 	return failures
@@ -896,7 +946,7 @@ type qualifiedContention struct {
 func (collector *ownershipCollector) contention(ctx context.Context, conn *pgx.Conn, scope observerScope, probes []backendIdentity, holders []uint32) (contention qualifiedContention, err error) {
 	defer func() {
 		if err != nil {
-			collector.err = err
+			collector.err, contention.readError = err, err.Error()
 		}
 	}()
 	contention.qualifiedRead, err = collector.begin(ctx, conn)
@@ -931,7 +981,7 @@ func (contention qualifiedContention) applyingRows() []retryContention {
 func sampledApplyingIncarnations(reads []qualifiedRead) map[incarnationKey]bool {
 	result := map[incarnationKey]bool{}
 	for _, read := range reads {
-		if read.fixture {
+		if read.fixture || read.readError != "" {
 			continue
 		}
 		for key, evidence := range read.incarnation {
@@ -952,7 +1002,7 @@ func sampledApplyingIncarnations(reads []qualifiedRead) map[incarnationKey]bool 
 func sampledApplyingBackends(reads []qualifiedRead) map[incarnationKey]bool {
 	result := map[incarnationKey]bool{}
 	for _, read := range reads {
-		if read.fixture {
+		if read.fixture || read.readError != "" {
 			continue
 		}
 		for key, evidence := range read.incarnation {
@@ -1210,6 +1260,7 @@ func (read qualifiedRead) MarshalJSON() ([]byte, error) {
 		Format       string              `json:"format"`
 		Fixture      bool                `json:"fixture"`
 		ReadID       int                 `json:"read_id"`
+		ReadError    string              `json:"read_error,omitempty"`
 		Raw          observation         `json:"raw"`
 		RawClient    time.Time           `json:"raw_client"`
 		Before       identityCensus      `json:"before"`
@@ -1219,7 +1270,7 @@ func (read qualifiedRead) MarshalJSON() ([]byte, error) {
 		Incarnations []backendEntry      `json:"incarnations"`
 		Transactions []transactionEntry  `json:"transactions"`
 		Rows         []rawRowAttribution `json:"rows"`
-	}{"dispatch-migration-locks-ownership-evidence-v1", read.fixture, read.readID, read.raw, read.raw.Client, read.before, read.after,
+	}{"dispatch-migration-locks-ownership-evidence-v1", read.fixture, read.readID, read.readError, read.raw, read.raw.Client, read.before, read.after,
 		read.ledgerStart, read.ledgerEnd, backends, transactions, read.rows})
 }
 

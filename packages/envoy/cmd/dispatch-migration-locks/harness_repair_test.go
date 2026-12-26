@@ -242,6 +242,79 @@ func TestObserverRefusesMissingBackendCoverage(t *testing.T) {
 	t.Parallel()
 	c, target := runtimeTarget(t, "missing_coverage", "update things set kind='committed' where id=1;",
 		"insert into things(id,kind) values(1,'before');")
+	for _, failure := range []string{"acknowledgment_eof", "invalid_acknowledgment", "cancelled_before_acknowledgment"} {
+		t.Run(failure, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(judgingContext(t))
+			database := c.server.nextName("handshake")
+			if err := c.server.create(ctx, database, target.Template); err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := c.server.drop(context.WithoutCancel(ctx), database); err != nil {
+					t.Errorf("drop the handshake database: %v", err)
+				}
+			})
+			ch, err := c.startChild(ctx, failure, database, c.server.nextName("a"), target.Set, runOptions{watchCompletion: true})
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			defer func() {
+				cancel()
+				testwait.Receive(t, "the handshake child's cleanup", ch.done)
+			}()
+			if err := testwait.Receive(t, "the child to finish migration work", ch.completed); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-ch.done:
+				t.Fatalf("the child closed its pool before acknowledgment: %+v", ch.run)
+			default:
+			}
+			switch failure {
+			case "acknowledgment_eof":
+				err = ch.acknowledge.Close()
+			case "invalid_acknowledgment":
+				_, err = ch.acknowledge.Write([]byte{2})
+			case "cancelled_before_acknowledgment":
+				cancel()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the unacknowledged child to fail", ch.done)
+			if ch.run.Exit == 0 || ch.run.exhaustedAttempts(target.Migration.Name) {
+				t.Fatalf("an unacknowledged completion succeeded or proved retry exhaustion: %+v", ch.run)
+			}
+			if failure == "cancelled_before_acknowledgment" {
+				if ch.run.Interrupted != context.Canceled.Error() {
+					t.Errorf("cancelled handshake interruption=%q; want context cancellation", ch.run.Interrupted)
+				}
+			} else if ch.run.Error == "" || ch.run.CompletionError == "" || ch.run.Interrupted != "" {
+				t.Errorf("handshake I/O failure lost its logged completion error or became cancellation: %+v", ch.run)
+			}
+		})
+	}
+	t.Run("early_apply_error", func(t *testing.T) {
+		launcher := filepath.Join(t.TempDir(), "early-apply-error")
+		quotedBinary := "'" + strings.ReplaceAll(c.applyBinary, "'", "'\\''") + "'"
+		script := "#!/bin/sh\n" + databaseURLVariable + "='postgres://127.0.0.1/refused?pool_max_conns=1'\nexport " + databaseURLVariable + "\nexec " + quotedBinary + " \"$@\"\n"
+		syscall.ForkLock.RLock()
+		err := os.WriteFile(launcher, []byte(script), 0o755)
+		syscall.ForkLock.RUnlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		original := c.applyBinary
+		c.applyBinary = launcher
+		defer func() { c.applyBinary = original }()
+		watched := c.watch(judgingContext(t), target, target.Template, "early apply error", nil, nil, runOptions{})
+		if watched.observe == nil || watched.child.Exit == 0 || watched.child.Interrupted != "" ||
+			!strings.Contains(watched.child.Error, "sets pool_max_conns") {
+			t.Fatalf("an early apply error lost its original refusal or passed without a completion signal: observer=%v child=%+v", watched.observe, watched.child)
+		}
+	})
 	for _, coverage := range []string{"committing_backend", "no_backend", "unrelated_backend", "observer_error", "cancelled"} {
 		t.Run(coverage, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(judgingContext(t))
@@ -354,79 +427,6 @@ func TestObserverRefusesMissingBackendCoverage(t *testing.T) {
 			}
 		})
 	}
-	for _, failure := range []string{"acknowledgment_eof", "invalid_acknowledgment", "cancelled_before_acknowledgment"} {
-		t.Run(failure, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(judgingContext(t))
-			database := c.server.nextName("handshake")
-			if err := c.server.create(ctx, database, target.Template); err != nil {
-				cancel()
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := c.server.drop(context.WithoutCancel(ctx), database); err != nil {
-					t.Errorf("drop the handshake database: %v", err)
-				}
-			})
-			ch, err := c.startChild(ctx, failure, database, c.server.nextName("a"), target.Set, runOptions{watchCompletion: true})
-			if err != nil {
-				cancel()
-				t.Fatal(err)
-			}
-			defer func() {
-				cancel()
-				testwait.Receive(t, "the handshake child's cleanup", ch.done)
-			}()
-			if err := testwait.Receive(t, "the child to finish migration work", ch.completed); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-ch.done:
-				t.Fatalf("the child closed its pool before acknowledgment: %+v", ch.run)
-			default:
-			}
-			switch failure {
-			case "acknowledgment_eof":
-				err = ch.acknowledge.Close()
-			case "invalid_acknowledgment":
-				_, err = ch.acknowledge.Write([]byte{2})
-			case "cancelled_before_acknowledgment":
-				cancel()
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			testwait.Receive(t, "the unacknowledged child to fail", ch.done)
-			if ch.run.Exit == 0 || ch.run.exhaustedAttempts(target.Migration.Name) {
-				t.Fatalf("an unacknowledged completion succeeded or proved retry exhaustion: %+v", ch.run)
-			}
-			if failure == "cancelled_before_acknowledgment" {
-				if ch.run.Interrupted != context.Canceled.Error() {
-					t.Errorf("cancelled handshake interruption=%q; want context cancellation", ch.run.Interrupted)
-				}
-			} else if ch.run.Error == "" || ch.run.CompletionError == "" || ch.run.Interrupted != "" {
-				t.Errorf("handshake I/O failure lost its logged completion error or became cancellation: %+v", ch.run)
-			}
-		})
-	}
-	t.Run("early_apply_error", func(t *testing.T) {
-		launcher := filepath.Join(t.TempDir(), "early-apply-error")
-		quotedBinary := "'" + strings.ReplaceAll(c.applyBinary, "'", "'\\''") + "'"
-		script := "#!/bin/sh\n" + databaseURLVariable + "='postgres://127.0.0.1/refused?pool_max_conns=1'\nexport " + databaseURLVariable + "\nexec " + quotedBinary + " \"$@\"\n"
-		syscall.ForkLock.RLock()
-		err := os.WriteFile(launcher, []byte(script), 0o755)
-		syscall.ForkLock.RUnlock()
-		if err != nil {
-			t.Fatal(err)
-		}
-		original := c.applyBinary
-		c.applyBinary = launcher
-		defer func() { c.applyBinary = original }()
-		watched := c.watch(judgingContext(t), target, target.Template, "early apply error", nil, nil, runOptions{})
-		if watched.observe == nil || watched.child.Exit == 0 || watched.child.Interrupted != "" ||
-			!strings.Contains(watched.child.Error, "sets pool_max_conns") {
-			t.Fatalf("an early apply error lost its original refusal or passed without a completion signal: observer=%v child=%+v", watched.observe, watched.child)
-		}
-	})
 }
 
 func TestConcurrentIndexOnMaterializedViewGetsAConflictingHolder(t *testing.T) {

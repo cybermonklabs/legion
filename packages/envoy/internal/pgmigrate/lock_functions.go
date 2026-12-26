@@ -26,6 +26,10 @@ func (w *relationWalk) rememberFunction(node *pg_query.CreateFunctionStmt, text 
 	if len(node.GetFuncname()) == 1 {
 		f.name = identifierName(pgx.Identifier{w.defaultSchema, names(node.GetFuncname())[0]})
 	}
+	f.schema = w.defaultSchema
+	if parts, ok := relationIdentifier(f.name); ok && len(parts) > 1 {
+		f.schema = parts[len(parts)-2]
+	}
 	f.parameters = functionParameters(node)
 	types := make([]string, len(f.parameters))
 	for i, parameter := range f.parameters {
@@ -41,6 +45,11 @@ func (w *relationWalk) rememberFunction(node *pg_query.CreateFunctionStmt, text 
 		return metadataErr
 	}
 	f.id = "local:" + signature
+	if f.sqlBody = node.GetSqlBody(); f.sqlBody != nil {
+		if err := w.bindRelations(f.sqlBody.ProtoReflect(), false); err != nil {
+			return err
+		}
+	}
 	if w.q != nil {
 		var id *string
 		if err := w.q.QueryRow(w.ctx, `select pg_catalog.to_regprocedure($1)::pg_catalog.oid::pg_catalog.text`, signature).Scan(&id); err != nil {
@@ -54,6 +63,7 @@ func (w *relationWalk) rememberFunction(node *pg_query.CreateFunctionStmt, text 
 			w.replacements[f.id] = f
 		}
 	}
+	delete(w.droppedFunctions, f.id)
 	delete(w.routineConfig, f.id)
 	delete(w.routineSecurity, f.id)
 	list := w.functions[f.name]
@@ -182,20 +192,13 @@ func functionPositions(f lockFunction, call functionCall) ([]int, bool) {
 	return positions, true
 }
 
+const anyArgumentCount = -1
+
 func (s *expressionScope) functionCandidates(call functionCall) ([]lockFunction, error) {
 	name := identifierName(call.name)
-	local := slices.Clone(s.walk.functions[name])
-	if len(call.name) == 1 {
-		for key, list := range s.walk.functions {
-			parts, ok := relationIdentifier(key)
-			if ok && len(parts) == 2 && parts[1] == call.name[0] && slices.Contains(s.walk.searchPath, parts[0]) {
-				local = append(local, list...)
-			}
-		}
-	}
-	functions := slices.Clone(local)
+	var functions []lockFunction
 	if s.walk.q != nil {
-		key := name + "/" + fmt.Sprint(call.argc)
+		key := fmt.Sprintf("%s/%d/%q", name, call.argc, s.walk.searchPath)
 		catalog, cached := s.catalog.functions[key]
 		if !cached {
 			var schema *string
@@ -207,19 +210,19 @@ func (s *expressionScope) functionCandidates(call functionCall) ([]lockFunction,
 				p.prosrc,coalesce(p.proconfig,'{}'::pg_catalog.text[]),n.nspname OPERATOR(pg_catalog.=) 'pg_catalog',p.proowner,p.prosecdef,
 				p.proargtypes::pg_catalog.oid[],coalesce(array(select coalesce(p.proargnames[a.i],'') from pg_catalog.generate_series(1,coalesce(pg_catalog.array_length(p.proallargtypes,1),p.pronargs::pg_catalog.int4)) a(i)
 					where p.proargmodes is null or p.proargmodes[a.i] OPERATOR(pg_catalog.=) any(array['i','b','v']::pg_catalog."char"[]) order by a.i),'{}'::pg_catalog.text[]),
-				p.prorettype,p.provariadic,p.pronargs::pg_catalog.int4,(p.pronargs OPERATOR(pg_catalog.-) p.pronargdefaults OPERATOR(pg_catalog.-) case when p.provariadic OPERATOR(pg_catalog.<>) 0 then 1 else 0 end)::pg_catalog.int4
+				p.prorettype,p.provariadic,p.pronargs::pg_catalog.int4,(p.pronargs OPERATOR(pg_catalog.-) p.pronargdefaults OPERATOR(pg_catalog.-) case when p.provariadic OPERATOR(pg_catalog.<>) 0 then 1 else 0 end)::pg_catalog.int4,n.nspname::pg_catalog.text
 				from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid OPERATOR(pg_catalog.=) p.pronamespace join pg_catalog.pg_language l on l.oid OPERATOR(pg_catalog.=) p.prolang
 				where p.proname OPERATOR(pg_catalog.=) $1::pg_catalog.name and p.prokind OPERATOR(pg_catalog.=) any(array['f','p','a','w']::pg_catalog."char"[])
-				and (($2::pg_catalog.text is null and pg_catalog.pg_function_is_visible(p.oid)) or n.nspname::pg_catalog.text OPERATOR(pg_catalog.=) $2)
-				and $3::pg_catalog.int4 OPERATOR(pg_catalog.>=) (p.pronargs OPERATOR(pg_catalog.-) p.pronargdefaults OPERATOR(pg_catalog.-) case when p.provariadic OPERATOR(pg_catalog.<>) 0 then 1 else 0 end)
-				and ($3::pg_catalog.int4 OPERATOR(pg_catalog.<=) p.pronargs or p.provariadic OPERATOR(pg_catalog.<>) 0) order by p.oid`, call.name[len(call.name)-1], schema, call.argc)
+				and (($2::pg_catalog.text is null and n.nspname::pg_catalog.text OPERATOR(pg_catalog.=) any($4::pg_catalog.text[])) or n.nspname::pg_catalog.text OPERATOR(pg_catalog.=) $2)
+				and ($3::pg_catalog.int4 OPERATOR(pg_catalog.<) 0 or $3 OPERATOR(pg_catalog.>=) (p.pronargs OPERATOR(pg_catalog.-) p.pronargdefaults OPERATOR(pg_catalog.-) case when p.provariadic OPERATOR(pg_catalog.<>) 0 then 1 else 0 end)
+				and ($3 OPERATOR(pg_catalog.<=) p.pronargs or p.provariadic OPERATOR(pg_catalog.<>) 0)) order by p.oid`, call.name[len(call.name)-1], schema, call.argc, s.walk.searchPath)
 			if err != nil {
 				return nil, fmt.Errorf("resolve function %s: %w", name, err)
 			}
 			catalog, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (lockFunction, error) {
 				var f lockFunction
 				err := row.Scan(&f.id, &f.name, &f.kind, &f.language, &f.definition, &f.body, &f.config, &f.builtin, &f.owner, &f.definer,
-					&f.argTypes, &f.argNames, &f.result, &f.variadicType, &f.argc, &f.minimum)
+					&f.argTypes, &f.argNames, &f.result, &f.variadicType, &f.argc, &f.minimum, &f.schema)
 				f.metadata, f.variadic = true, f.variadicType != 0
 				return f, err
 			})
@@ -228,20 +231,45 @@ func (s *expressionScope) functionCandidates(call functionCall) ([]lockFunction,
 			}
 			s.catalog.functions[key] = catalog
 		}
-		for _, f := range catalog {
-			if !slices.ContainsFunc(local, func(local lockFunction) bool { return local.id == f.id }) {
-				functions = append(functions, f)
+		functions = slices.Clone(catalog)
+	}
+	for key, local := range s.walk.functions {
+		parts, ok := relationIdentifier(key)
+		if !ok || parts[len(parts)-1] != call.name[len(call.name)-1] {
+			continue
+		}
+		for _, f := range local {
+			if len(call.name) > 1 && f.schema != call.name[len(call.name)-2] || len(call.name) == 1 && !slices.Contains(s.walk.searchPath, f.schema) {
+				continue
 			}
+			functions = slices.DeleteFunc(functions, func(prior lockFunction) bool { return prior.id == f.id })
+			functions = append(functions, f)
 		}
 	}
-	for i, f := range functions {
+	effective := functions[:0]
+	for _, f := range functions {
+		if s.walk.droppedFunctions[f.id] {
+			continue
+		}
 		var err error
-		functions[i], err = s.functionMetadata(f)
+		f, err = s.functionMetadata(f)
 		if err != nil {
 			return nil, err
 		}
+		if len(call.name) > 1 {
+			effective = append(effective, f)
+			continue
+		}
+		prior := slices.IndexFunc(effective, func(other lockFunction) bool {
+			return slices.Equal(other.argTypes, f.argTypes)
+		})
+		if prior < 0 {
+			effective = append(effective, f)
+		} else if slices.Index(s.walk.searchPath, f.schema) < slices.Index(s.walk.searchPath, effective[prior].schema) {
+			effective[prior] = f
+		}
 	}
-	return functions, nil
+	return effective, nil
 }
 
 func (s *expressionScope) resolveFunctions(call functionCall, typed, variadic bool) ([]resolvedFunction, error) {
@@ -493,7 +521,7 @@ func (s *expressionScope) functionEffects(call functionCall, candidates []resolv
 }
 
 func (s *expressionScope) functionDefaults(candidate resolvedFunction) error {
-	visit := effectVisit{name: "defaults:" + candidate.function.id, inactive: s.walk.rowEffectsInactive, principal: s.walk.principal}
+	visit := effectVisit{name: "defaults:" + candidate.function.id, inactive: s.walk.rowEffectsInactive, principal: s.walk.principal, timeoutCaught: s.walk.timeoutCaught}
 	if s.walk.activeFunctions[visit] {
 		return nil
 	}

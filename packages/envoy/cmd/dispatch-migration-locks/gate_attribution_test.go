@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net/url"
 	"slices"
@@ -285,24 +287,16 @@ func TestEarlierRoleDefaultCannotHideLaterProtectedLock(t *testing.T) {
 	t.Cleanup(cancel)
 	role := c.server.nextName("role")
 	identifier := pgx.Identifier{role}.Sanitize()
-	if _, err := c.server.admin.Exec(ctx, "create role "+identifier+" login superuser password 'migration-display-test'"); err != nil {
+	var secret [16]byte
+	if _, err := rand.Read(secret[:]); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		c.server.mu.Lock()
-		created := slices.Clone(c.server.created)
-		c.server.mu.Unlock()
-		for _, database := range created {
-			if err := c.server.drop(context.WithoutCancel(ctx), database); err != nil {
-				t.Errorf("remove isolated role's database: %v", err)
-			}
-		}
-		if _, err := c.server.admin.Exec(context.WithoutCancel(ctx), "drop role "+identifier); err != nil {
-			t.Errorf("remove isolated migration role: %v", err)
-		}
-	})
+	password := hex.EncodeToString(secret[:])
+	if _, err := c.server.admin.Exec(ctx, "create role "+identifier+" login superuser password '"+password+"'"); err != nil {
+		t.Fatal(err)
+	}
 	loginURL := *c.server.url
-	loginURL.User = url.UserPassword(role, "migration-display-test")
+	loginURL.User = url.UserPassword(role, password)
 	c.server.url = &loginURL
 	const defaults = "20261226130000_display_default.up.sql"
 	const protected = "20261226130001_protected_lock.up.sql"

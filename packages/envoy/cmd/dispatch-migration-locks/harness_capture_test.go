@@ -51,11 +51,12 @@ func (c *checker) captureOwnership(database string, ch *child, w watched) (path 
 		ObservationError string                `json:"observation_error,omitempty"`
 		Reads            []qualifiedRead       `json:"reads"`
 		Contention       []qualifiedContention `json:"contention"`
+		Obligations      []obligationRecord    `json:"obligations"`
 	}{
 		Format: "dispatch-migration-locks/ownership-v1", Origin: "live independently bracketed reads",
 		Database: database, PostgreSQL: c.server.version, Run: ch.run.Label, Child: ch.run.Application,
 		Ledger: filepath.Base(ledgerPath), LedgerBytes: info.Size(), ObservationError: observationError,
-		Reads: w.reads, Contention: w.contentionReads,
+		Reads: w.reads, Contention: w.contentionReads, Obligations: w.obligations,
 	})
 	if err := errors.Join(encodeErr, file.Close()); err != nil {
 		return path, fmt.Errorf("retain the live ownership evidence: %w", err)

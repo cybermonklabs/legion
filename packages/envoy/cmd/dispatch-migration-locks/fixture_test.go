@@ -38,6 +38,10 @@ func TestMain(m *testing.M) {
 				code = cmp.Or(code, 1)
 			}
 		}
+		if err := closeOwnedPostgres(); err != nil {
+			fmt.Fprintf(os.Stderr, "dispatch-migration-locks tests: end the checker's PostgreSQL: %v\n", err)
+			code = cmp.Or(code, 1)
+		}
 		return code
 	}))
 }
@@ -148,7 +152,11 @@ func (b *sharedBase) build(t *testing.T, set fstest.MapFS) error {
 	if err != nil {
 		return err
 	}
-	if b.server, err = openServer(ctx, serverURL(t)); err != nil {
+	postgres, err := ownedPostgres(ctx)
+	if err != nil {
+		return err
+	}
+	if b.server, err = postgres.server(postgres.seed); err != nil {
 		return err
 	}
 	if b.scratch, err = os.MkdirTemp("", "dispatch-migration-locks-shared-"); err != nil {
@@ -159,6 +167,10 @@ func (b *sharedBase) build(t *testing.T, set fstest.MapFS) error {
 	if b.template, err = c.buildBase(ctx, set, migrations); err != nil {
 		return fmt.Errorf("%w\n%s", err, out.String())
 	}
+	if _, err := b.server.freeze(ctx); err != nil {
+		return err
+	}
+	b.server.shared = true
 	return nil
 }
 
@@ -191,11 +203,28 @@ func applyBinary(t *testing.T) string {
 
 const productionBudgetVariable = "DISPATCH_MIGRATION_LOCKS_PRODUCTION_BUDGET"
 
+func closedAtEnd(t *testing.T, s *server, err error) *server {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.close(); err != nil {
+			t.Errorf("stop and delete the checker's cluster: %v", err)
+		}
+	})
+	return s
+}
+
 func checkerOn(t *testing.T, s *server, out io.Writer) *checker {
 	t.Helper()
 	list, err := readEveryPageList(everyPageTablesJSON)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if s.shared {
+		forked, err := s.fork(s.resting)
+		s = closedAtEnd(t, forked, err)
 	}
 	return &checker{applyBinary: applyBinary(t), runnerTimeout: pgmigrate.LockTimeout, productionBudget: os.Getenv(productionBudgetVariable) == "1",
 		out: out, list: list, server: s, scratch: t.TempDir()}
@@ -203,16 +232,22 @@ func checkerOn(t *testing.T, s *server, out io.Writer) *checker {
 
 func testChecker(t *testing.T, out io.Writer) *checker {
 	t.Helper()
-	s, err := openServer(judgingContext(t), serverURL(t))
+	serverURL(t)
+	postgres, err := ownedPostgres(judgingContext(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if err := s.close(); err != nil {
-			t.Errorf("drop the check's databases: %v", err)
-		}
-	})
-	return checkerOn(t, s, out)
+	s, err := postgres.server(postgres.seed)
+	return checkerOn(t, closedAtEnd(t, s, err), out)
+}
+
+func prefixChecker(t *testing.T, c *checker, tg *target) *checker {
+	t.Helper()
+	if _, err := c.server.freeze(judgingContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.server.fork(tg.Prefix)
+	return c.on(closedAtEnd(t, s, err))
 }
 
 type addedJudging struct {
@@ -220,7 +255,6 @@ type addedJudging struct {
 	cancel  context.CancelFunc
 	checker *checker
 	judging *judging
-	applied string
 	out     logtest.Buffer
 }
 
@@ -236,27 +270,10 @@ func startAdded(t *testing.T, file, sql, setupSQL string) *addedJudging {
 	shared := fixtureBase.of(t, func() fstest.MapFS { return setOf(baseFiles) })
 	a := &addedJudging{ctx: ctx, cancel: cancel}
 	c := checkerOn(t, shared.server, &a.out)
-	template, applied := shared.server.nextName("t"), shared.server.nextName("t")
 	m, dir := addedSet(t, c, "set", shared.set, file, sql)
-	t.Cleanup(func() {
-		for _, name := range []string{template, applied} {
-			if err := shared.server.drop(context.WithoutCancel(ctx), name); err != nil {
-				t.Errorf("drop the test's database: %v", err)
-			}
-		}
-	})
-	if err := shared.server.create(ctx, template, shared.template); err != nil {
-		t.Fatal(err)
-	}
-	execOn(t, c, template, setupSQL)
-	if err := shared.server.create(ctx, applied, template); err != nil {
-		t.Fatal(err)
-	}
-	if run, err := c.applyOnce(ctx, applied, dir, "apply"); err != nil || run.Exit != 0 {
-		t.Fatalf("apply %s once: %v %s", file, err, run.Error)
-	}
-	tg := &target{Migration: m, Set: dir, Template: template}
-	a.checker, a.judging, a.applied = c, c.startJudging(ctx, tg), applied
+	execOn(t, c, shared.template, setupSQL)
+	tg := &target{Migration: m, Set: dir, Template: shared.template}
+	a.checker, a.judging = c, c.startJudging(ctx, tg)
 	t.Cleanup(func() {
 		cancel()
 		a.judging.proving.Wait()
@@ -284,7 +301,7 @@ func (a *addedJudging) awaitProof(t *testing.T, relation string) {
 
 func awaitRetryProof(t *testing.T, out *logtest.Buffer, relation string, done <-chan struct{}) {
 	t.Helper()
-	want := "run stages retry proof " + relation + ": FILE_COPY "
+	want := "run stages retry proof " + relation + ": cluster copy "
 	output := testwait.UntilChanged(t, "the retry proof on "+relation+" to acquire its slot", func() (string, bool, <-chan struct{}) {
 		output, changed := out.Snapshot()
 		select {
@@ -301,12 +318,20 @@ func awaitRetryProof(t *testing.T, out *logtest.Buffer, relation string, done <-
 
 func (a *addedJudging) finish(t *testing.T) (migrationResult, *checker, string, pgmigrate.Migration) {
 	t.Helper()
-	a.checker.runTables(a.ctx, a.judging)
+	c, tg := a.checker, a.judging.target
+	c.runTables(a.ctx, a.judging)
 	result := a.judging.finish()
 	var report bytes.Buffer
 	result.Report.write(&report)
 	t.Logf("report:\n%s", report.String())
-	return result, a.checker, a.applied, a.judging.target.Migration
+	applied := c.server.nextName("t")
+	if err := c.server.create(a.ctx, applied, tg.Template); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := c.applyOnce(a.ctx, applied, tg.Set, "apply"); err != nil || run.Exit != 0 {
+		t.Fatalf("apply %s once: %v %s", tg.Migration.Name, err, run.Error)
+	}
+	return result, c, applied, tg.Migration
 }
 
 func execOn(t *testing.T, c *checker, database, sql string) {

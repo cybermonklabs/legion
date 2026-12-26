@@ -430,6 +430,16 @@
 // every other schema remains qualified, independently of search_path and identifier-printing
 // settings. Stored definitions and inactive foreign-key paths retain dependency inventory
 // without changing executable row evidence or timeout state.
+// Requests distinguish newly created replacements from pre-migration catalog relations.
+// A transactional table rename retains the original catalog identity in requests and row
+// effects. A stored view, rule, policy or SQL-standard function body keeps the relation it was
+// bound to when another takes that name; SQL text resolves the name when it runs. Rolling back
+// to a savepoint restores the names, the bindings and the modeled definitions.
+// RelationOnly marks explicit LOCK TABLE requests, not row-locking or writing statements.
+// Retry attribution needs more than possible effects: TimeoutEscapes is proved only when both
+// native lock timeout and runner cancellation pass every handler without recovery or replacement.
+// Same-shaped active requests retain an unproved candidate or conflicting bound through
+// normalization. Opaque executable code leaves every request of that migration unproved.
 //
 // TimeoutChanges records explicit value assignments separately from RESET, DEFAULT and
 // DISCARD. A literal set_config value can be known there while the effective request bound

@@ -114,6 +114,13 @@ func (s *expressionScope) bind(name string, columns []expressionColumn) {
 	s.order = append(s.order, name)
 }
 
+func (s *expressionScope) bindRelation(key string, columns []expressionColumn) {
+	stored, _ := relationIdentifier(s.walk.requestRelation(key))
+	s.bind(stored[len(stored)-1], columns)
+	current, _ := relationIdentifier(s.walk.relationLabel(key))
+	s.bindings[current[len(current)-1]] = expressionRelation{columns: columns}
+}
+
 func renameExpressionColumns(columns []expressionColumn, names []*pg_query.Node) []expressionColumn {
 	if len(names) == 0 {
 		return columns
@@ -156,13 +163,6 @@ func (s *expressionScope) column(parts pgx.Identifier) (uint32, error) {
 		return 0, nil
 	}
 	for scope := s; scope != nil; scope = scope.parent {
-		if merged, ok := scope.bindings["\x00using"]; ok {
-			for _, candidate := range merged.columns {
-				if candidate.name == column {
-					return candidate.typeID, nil
-				}
-			}
-		}
 		var found uint32
 		matches := 0
 		for _, alias := range scope.order {
@@ -232,7 +232,7 @@ func (s *expressionScope) systemColumn(relation, column string) (uint32, error) 
 }
 
 func (s *expressionScope) physicalFrom(relation *pg_query.RangeVar) error {
-	columns, err := s.relationColumns(relationName(relation))
+	columns, err := s.relationColumns(s.walk.relationRef(relation))
 	if err != nil {
 		return err
 	}
@@ -243,7 +243,7 @@ func (s *expressionScope) physicalFrom(relation *pg_query.RangeVar) error {
 	}
 	s.bind(name, columns)
 	binding := s.bindings[name]
-	binding.source = relationName(relation)
+	binding.source = s.walk.relationRef(relation)
 	s.bindings[name] = binding
 	return nil
 }
@@ -260,11 +260,11 @@ func (s *expressionScope) from(node *pg_query.Node) error {
 		columns, cte := s.cte(name)
 		if !cte || relation.GetSchemaname() != "" {
 			var err error
-			columns, err = s.relationColumns(relationName(relation))
+			source = s.walk.relationRef(relation)
+			columns, err = s.relationColumns(source)
 			if err != nil {
 				return err
 			}
-			source = relationName(relation)
 		}
 		if alias := relation.GetAlias(); alias != nil {
 			name = alias.GetAliasname()
@@ -291,19 +291,14 @@ func (s *expressionScope) from(node *pg_query.Node) error {
 		if err := s.from(join.GetRarg()); err != nil {
 			return err
 		}
-		if err := s.joinComparisons(join, s.order[start:middle], s.order[middle:]); err != nil {
+		columns, err := s.joinColumns(join, s.order[start:middle], s.order[middle:], true)
+		if err != nil {
 			return err
 		}
 		if err := s.visit(join.GetQuals()); err != nil {
 			return err
 		}
-		if join.GetAlias() != nil {
-			var columns []expressionColumn
-			for _, name := range s.order {
-				columns = append(columns, s.bindings[name].columns...)
-			}
-			s.bind(join.GetAlias().GetAliasname(), renameExpressionColumns(columns, join.GetAlias().GetColnames()))
-		}
+		s.bindJoin(join, start, columns)
 	case node.GetRangeFunction() != nil:
 		function := node.GetRangeFunction()
 		var columns []expressionColumn
@@ -451,11 +446,7 @@ func (s *expressionScope) query(node *pg_query.Node) ([]expressionColumn, error)
 	for _, item := range query.GetTargetList() {
 		target := item.GetResTarget()
 		if fields := target.GetVal().GetColumnRef().GetFields(); len(fields) != 0 && fields[len(fields)-1].GetAStar() != nil {
-			for _, name := range s.order {
-				if len(fields) == 1 || fields[len(fields)-2].GetString_().GetSval() == name {
-					columns = append(columns, s.bindings[name].columns...)
-				}
-			}
+			columns = append(columns, s.starColumns(fields)...)
 			continue
 		}
 		typeID, err := s.typeOf(target.GetVal())
@@ -473,6 +464,18 @@ func (s *expressionScope) query(node *pg_query.Node) ([]expressionColumn, error)
 	}
 	s.catalog.outputs[node] = columns
 	return columns, nil
+}
+
+func (s *expressionScope) starColumns(fields []*pg_query.Node) []expressionColumn {
+	if len(fields) > 1 {
+		name := fields[len(fields)-2].GetString_().GetSval()
+		return s.bindings[name].columns
+	}
+	var columns []expressionColumn
+	for _, name := range s.order {
+		columns = append(columns, s.bindings[name].columns...)
+	}
+	return columns
 }
 
 func expressionOutputName(node *pg_query.Node) string {
@@ -530,6 +533,44 @@ func (s *expressionScope) visit(node *pg_query.Node) error {
 	}
 	if command := node.GetAlterTableCmd(); command != nil && command.GetSubtype() == pg_query.AlterTableType_AT_ColumnDefault {
 		return nil
+	}
+	if command := node.GetAlterTableCmd(); command != nil && command.GetSubtype() == pg_query.AlterTableType_AT_AddColumn {
+		column := command.GetDef().GetColumnDef()
+		if column == nil {
+			return nil
+		}
+		if command.GetMissingOk() {
+			for _, alias := range s.order {
+				if slices.ContainsFunc(s.bindings[alias].columns, func(existing expressionColumn) bool { return existing.name == column.GetColname() }) {
+					return nil
+				}
+			}
+		}
+		target, err := s.namedType(column.GetTypeName())
+		if err != nil {
+			return err
+		}
+		value := expressionColumn{typeID: target}
+		value.setDefault(column)
+		if err := s.walk.typeDefault(&value); err != nil {
+			return err
+		}
+		if err := s.visit(value.defaultExpr); err != nil {
+			return err
+		}
+		source, err := s.typeOf(value.defaultExpr)
+		if err != nil {
+			return err
+		}
+		if value.defaultExpr == nil {
+			err = s.nullDomainConstraints(target)
+		} else {
+			err = s.cast(source, target, false)
+		}
+		if err != nil {
+			return err
+		}
+		return s.visitQueryFields(column.ProtoReflect())
 	}
 	if node.GetSelectStmt() != nil {
 		_, err := s.child().query(node)
@@ -628,7 +669,7 @@ func (s *expressionScope) visit(node *pg_query.Node) error {
 		}
 		for _, target := range update.GetTargetList() {
 			set := target.GetResTarget()
-			if err := s.assignment(relationName(update.GetRelation()), set.GetName(), set.GetVal()); err != nil {
+			if err := s.assignment(s.walk.relationRef(update.GetRelation()), set.GetName(), set.GetVal()); err != nil {
 				return err
 			}
 		}
@@ -682,7 +723,7 @@ func (s *expressionScope) merge(merge *pg_query.MergeStmt) error {
 	if err := s.visit(merge.GetJoinCondition()); err != nil {
 		return err
 	}
-	target := relationName(merge.GetRelation())
+	target := s.walk.relationRef(merge.GetRelation())
 	for _, action := range merge.GetMergeWhenClauses() {
 		clause := action.GetMergeWhenClause()
 		if err := s.visit(clause.GetCondition()); err != nil {

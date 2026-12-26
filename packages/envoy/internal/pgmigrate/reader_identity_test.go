@@ -21,6 +21,7 @@ func TestReadersKeepCanonicalSchemaComponents(t *testing.T) {
 		{`select * from other.same`, []string{"other.same"}},
 		{`select * from public.same`, []string{"same"}},
 		{`select * from pg_catalog.pg_database`, []string{"pg_catalog.pg_database"}},
+		{`select * from pg_database`, []string{"pg_catalog.pg_database"}},
 	} {
 		reading, err := RelationsRead(ctx, conn, tc.sql)
 		if err != nil {

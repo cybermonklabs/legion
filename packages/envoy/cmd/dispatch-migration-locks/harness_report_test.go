@@ -257,16 +257,10 @@ func judge(j judgement) report {
 }
 
 func (j judgement) staticRowTables() []string {
-	created := map[string]bool{}
-	for _, s := range j.Statements {
-		for _, name := range s.CreatedRelations {
-			created[name] = true
-		}
-	}
 	rows := map[string]bool{}
 	for _, s := range j.Statements {
 		for _, name := range slices.Concat(s.RowEffects.Writes, s.RowEffects.RowLocks) {
-			if j.Kept[name] && !created[name] {
+			if j.Kept[name] && statementTargetsExisting(s, name) {
 				rows[name] = true
 			}
 		}
@@ -298,7 +292,7 @@ func (j judgement) oneTable() verdict {
 			if shareOrStronger(lock.Mode) {
 				strong[lock.Relation] = append(strong[lock.Relation], modeName(lock.Mode)+" "+state)
 			}
-			if lock.Granted && locksRows(lock.Mode) && j.Catalog.byName[lock.Relation].Kind != "v" {
+			if lock.Granted && locksRows(lock.Mode) && j.Catalog.byName[lock.Relation].Kind != "v" && !j.relationOnlyLock(lock.Relation, lock.Mode) {
 				rows[lock.Relation] = append(rows[lock.Relation], modeName(lock.Mode))
 			}
 		}
@@ -332,6 +326,25 @@ func (j judgement) oneTable() verdict {
 		}
 	}
 	return v
+}
+
+func (j judgement) relationOnlyLock(relation, mode string) bool {
+	explained := false
+	for _, statement := range j.Statements {
+		if len(statement.Reasons) != 0 || slices.Contains(statement.RowEffects.Writes, relation) || slices.Contains(statement.RowEffects.RowLocks, relation) {
+			return false
+		}
+		for _, request := range statement.Requests {
+			if request.Relation != relation || request.Mode != mode || request.Created {
+				continue
+			}
+			if !request.RelationOnly {
+				return false
+			}
+			explained = true
+		}
+	}
+	return explained
 }
 
 func distinctModes(tables map[string][]string) []string {
@@ -401,7 +414,7 @@ func readerBound(statements []pgmigrate.StatementLock, relation string) (time.Du
 	unresolved := false
 	for _, statement := range statements {
 		for _, request := range statement.Requests {
-			if request.Inactive || request.Relation != strings.TrimPrefix(relation, "public.") || request.Mode != "AccessExclusiveLock" {
+			if request.Created || request.Inactive || request.Relation != strings.TrimPrefix(relation, "public.") || request.Mode != "AccessExclusiveLock" {
 				continue
 			}
 			setting := request.Timeout.Duration.String()
@@ -433,7 +446,7 @@ func largestKnownBound(statements []pgmigrate.StatementLock, relation string, ru
 	var largest time.Duration
 	for _, s := range statements {
 		for _, request := range s.Requests {
-			if !request.Inactive && request.Relation == relation && request.Timeout.Known && request.Timeout.Duration > largest {
+			if !request.Created && !request.Inactive && request.Relation == relation && request.Timeout.Known && request.Timeout.Duration > largest {
 				largest = request.Timeout.Duration
 			}
 		}
@@ -448,7 +461,7 @@ func readerProbeTimeout(statements []pgmigrate.StatementLock, relation string, r
 	var largest time.Duration
 	for _, statement := range statements {
 		for _, request := range statement.Requests {
-			if !request.Inactive && request.Relation == strings.TrimPrefix(relation, "public.") && request.Mode == "AccessExclusiveLock" && request.Timeout.Known {
+			if !request.Created && !request.Inactive && request.Relation == strings.TrimPrefix(relation, "public.") && request.Mode == "AccessExclusiveLock" && request.Timeout.Known {
 				largest = max(largest, request.Timeout.Duration)
 			}
 		}

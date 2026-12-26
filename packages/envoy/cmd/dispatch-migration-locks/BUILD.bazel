@@ -21,6 +21,14 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+alias(
+    name = "pinned_locale",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:locale",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:locale",
+    }),
+)
+
 # keep
 ALONE = {
     "controls_test": [
@@ -92,6 +100,9 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":dispatch-migration-locks",  # keep
+        ":pinned_locale",  # keep
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "@dispatch_migrations_base//:base",  # keep
     ],
@@ -100,6 +111,7 @@ go_test(
     embedsrcs = ["every_page_tables.json"],
     env = {
         "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
+        "DISPATCH_MIGRATION_LOCKS_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
         "ENVOY_TEST_BINARIES": json.encode({
             "command": "dispatch-migration-locks",
             "binaries": [{
@@ -115,7 +127,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/pgdsn",

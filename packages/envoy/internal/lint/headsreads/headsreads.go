@@ -2,6 +2,7 @@ package headsreads
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
@@ -17,7 +18,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "headsreads",
-	Doc:  "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, and a heads read whose statement its one function does not reach or another exported function reaches",
+	Doc:  "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, a read resultsHeadsReads names in more than one row, two reads whose SQL is byte for byte the same, and a heads read whose statement its one function does not reach or another exported function reaches",
 	Run:  run,
 }
 
@@ -83,7 +84,7 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 
-	source := readSource(files)
+	source := readSource(pass, files)
 	keeping := source.keepingTypes(shapes)
 	for _, name := range slices.Sorted(maps.Keys(keeping)) {
 		report.Reportf(pass, source.types[name].Pos(), "the type %s holds %s, so it keeps answers past the request that read them. "+
@@ -146,6 +147,8 @@ func run(pass *analysis.Pass) (any, error) {
 				function.key, takes, readsCensus, answeredCensus)
 		}
 	}
+
+	source.reportRepeats(pass, reads)
 
 	compositions := map[string]map[string]bool{}
 	for _, read := range reads {
@@ -318,6 +321,7 @@ func readRows(pass *analysis.Pass, value ast.Expr) ([]headsRead, bool) {
 type source struct {
 	functions []packageFunction
 	values    map[string]bool
+	texts     map[string]string
 	composed  map[string]bool
 	types     map[string]*ast.TypeSpec
 	refers    map[string]map[string]bool
@@ -329,7 +333,7 @@ type packageFunction struct {
 	decl *ast.FuncDecl
 }
 
-func readSource(files []*ast.File) *source {
+func readSource(pass *analysis.Pass, files []*ast.File) *source {
 	s := &source{
 		values:   map[string]bool{},
 		composed: map[string]bool{},
@@ -389,7 +393,117 @@ func readSource(files []*ast.File) *source {
 			}
 		}
 	}
+	s.texts = valueTexts(pass, files, s.values)
 	return s
+}
+
+func valueTexts(pass *analysis.Pass, files []*ast.File, values map[string]bool) map[string]string {
+	initializers := map[types.Object]ast.Expr{}
+	for name, value := range astread.Vars(files) {
+		initializers[pass.TypesInfo.Defs[name]] = value
+	}
+	var textOf func(ast.Expr) (string, bool)
+	textOf = func(expr ast.Expr) (string, bool) {
+		if text, ok := astread.StringValue(pass, expr); ok {
+			return text, true
+		}
+		switch expr := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			if initializer, ok := initializers[pass.TypesInfo.Uses[expr]]; ok {
+				return textOf(initializer)
+			}
+		case *ast.BinaryExpr:
+			if expr.Op != token.ADD {
+				return "", false
+			}
+			left, leftOK := textOf(expr.X)
+			right, rightOK := textOf(expr.Y)
+			return left + right, leftOK && rightOK
+		}
+		return "", false
+	}
+	texts := map[string]string{}
+	for name := range values {
+		object := pass.Pkg.Scope().Lookup(name)
+		if declared, ok := object.(*types.Const); ok {
+			if declared.Val().Kind() == constant.String {
+				texts[name] = constant.StringVal(declared.Val())
+			}
+			continue
+		}
+		if initializer, ok := initializers[object]; ok {
+			if text, ok := textOf(initializer); ok {
+				texts[name] = text
+			}
+		}
+	}
+	return texts
+}
+
+func (s *source) reportRepeats(pass *analysis.Pass, reads []headsRead) {
+	type sqlRun struct {
+		row   int
+		value string
+	}
+	names := map[string]bool{}
+	runs := map[string]sqlRun{}
+	for row, read := range reads {
+		if names[read.read] {
+			report.Reportf(pass, read.readAt, "%s names the read %s in more than one row. "+
+				"A read has one function and one statement, so give it one row", readsCensus, read.read)
+		}
+		names[read.read] = true
+		repeated := false
+		for _, value := range s.forms(read, reads) {
+			text, ok := s.texts[value]
+			if !ok {
+				continue
+			}
+			earlier, held := runs[text]
+			if !held {
+				runs[text] = sqlRun{row: row, value: value}
+				continue
+			}
+			if earlier.row == row || repeated {
+				continue
+			}
+			repeated = true
+			report.Reportf(pass, read.statementAt, "the read %s runs %s, whose SQL is byte for byte that of %s, which the read %s runs. "+
+				"Register one read of the statement, and run it through that read's one function",
+				read.read, value, earlier.value, reads[earlier.row].read)
+		}
+	}
+}
+
+func (s *source) forms(read headsRead, reads []headsRead) []string {
+	seen := map[string]bool{read.function: true}
+	for _, other := range reads {
+		if other.function == read.function {
+			seen[other.statement] = true
+		} else {
+			seen[other.function] = true
+		}
+	}
+	var composed []string
+	next := []string{read.function}
+	for len(next) > 0 {
+		key := next[0]
+		next = next[1:]
+		for name := range s.refers[key] {
+			for _, referred := range s.declared[name] {
+				if seen[referred] {
+					continue
+				}
+				seen[referred] = true
+				next = append(next, referred)
+				if _, ok := s.texts[referred]; ok && s.reaches(referred, read.statement, "", nil) {
+					composed = append(composed, referred)
+				}
+			}
+		}
+	}
+	slices.Sort(composed)
+	return append([]string{read.statement}, composed...)
 }
 
 func hasSQLText(expr ast.Expr) bool {

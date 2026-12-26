@@ -53,13 +53,24 @@ func (s *server) keepReplayRouter(router http.Handler) {
 
 type replayFollowUpsKey struct{}
 
-func replayFollowUp(ctx context.Context) (returned func()) {
-	followUps, _ := ctx.Value(replayFollowUpsKey{}).(*duty.Work)
-	if followUps == nil {
-		return func() {}
+func (s *server) goFollowed(ctx context.Context, workers *duty.Work, work func()) {
+	var followed func()
+	if followUps, _ := ctx.Value(replayFollowUpsKey{}).(*duty.Work); followUps != nil {
+		followUps.Begin(1)
+		followed = followUps.Done
+		run := work
+		work = func() {
+			defer followed()
+			run()
+		}
 	}
-	followUps.Begin(1)
-	return followUps.Done
+	if workers != nil {
+		if !workers.Go(work) && followed != nil {
+			followed()
+		}
+		return
+	}
+	go work()
 }
 
 type statementsReplay struct {
@@ -157,6 +168,7 @@ func replayBase(hook, lifetime context.Context) (ctx context.Context, end func()
 var replayedHeaders = []string{
 	"Cookie", "Authorization", identity.UserHeader, identity.IAPAssertionHeader, "Origin",
 	"X-Forwarded-For", displayTreesHeader, contracts.DispatchWebBuildHeader,
+	contracts.DispatchWebCapabilitiesHeader,
 }
 
 func replayedHeader(hook http.Header) http.Header {

@@ -44,7 +44,7 @@ func (w *relationWalk) rememberTriggerModes(s statement) {
 	if alter == nil {
 		return
 	}
-	name := relationName(alter.GetRelation())
+	name := w.relationRef(alter.GetRelation())
 	for _, node := range alter.GetCmds() {
 		cmd := node.GetAlterTableCmd()
 		mode, trigger := "", cmd.GetName()
@@ -81,7 +81,7 @@ func (w *relationWalk) rememberDroppedTriggers(s statement) error {
 		if len(parts) < 2 {
 			continue
 		}
-		name, err := w.qualifyName(identifierName(names(parts[:len(parts)-1])))
+		name, err := w.resolveRelation(identifierName(names(parts[:len(parts)-1])))
 		if err != nil {
 			return err
 		}

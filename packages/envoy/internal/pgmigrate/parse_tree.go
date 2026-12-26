@@ -98,6 +98,7 @@ type statement struct {
 	assignment         bool
 	target             string
 	expressionRelation string
+	targetType         uint32
 }
 
 func parsedStatementsOf(sql string, tree *pg_query.ParseResult) ([]statement, bool) {
