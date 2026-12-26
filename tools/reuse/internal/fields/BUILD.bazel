@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fields",
+    srcs = ["fields.go"],
+    importpath = "github.com/sjawhar/legion/tools/reuse/internal/fields",
+    visibility = ["//tools/reuse:__subpackages__"],
+)
+
+go_test(
+    name = "fields_test",
+    size = "small",  # keep
+    srcs = ["fields_test.go"],
+    deps = [":fields"],
+)

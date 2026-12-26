@@ -6,22 +6,33 @@ go_library(
         "compare.go",
         "counts.go",
         "enum.go",
+        "fields.go",
         "gate.go",
+        "lines.go",
         "stored.go",
         "verdicts.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/reuse/proof/enum",
     visibility = ["//visibility:public"],
-    deps = ["//tools/reuse"],
+    deps = [
+        "//tools/reuse",
+        "//tools/reuse/internal/fields",
+    ],
 )
 
 go_test(
     name = "enum_test",
     size = "small",  # keep
-    srcs = ["counts_test.go"],
-    shards = 10,  # keep
+    srcs = [
+        "controls_test.go",
+        "counts_test.go",
+        "fields_test.go",
+        "lines_test.go",
+    ],
+    embed = [":enum"],
+    shards = 17,  # keep
     deps = [
-        ":enum",
         "//tools/reuse",
+        "//tools/reuse/internal/fields",
     ],
 )

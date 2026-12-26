@@ -19,10 +19,12 @@ go_test(
     size = "small",  # keep
     srcs = [
         "audit_test.go",
+        "coverage_test.go",
         "decide_test.go",
         "record_test.go",
         "report_test.go",
         "store_test.go",
     ],
     embed = [":reuse"],
+    deps = ["//tools/reuse/internal/fields"],
 )
