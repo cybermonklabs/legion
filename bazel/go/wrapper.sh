@@ -228,6 +228,8 @@ write_records() {
   fi
   [ -n "$record_commit" ] && [ -n "$record_run" ] ||
     case_error "$target recorded its run: give it --test_arg=--legion-record-commit=<commit> and --test_arg=--legion-record-run=<run>"
+  # The records are undeclared outputs, which a reader of the log would otherwise have to guess at.
+  echo "wrapper.sh: $target recorded $# raw files; its records are under $record_store" >&2
   mkdir -p "$record_store"
   set -- -store "$record_store" -target "$LEGION_RECORD_TARGET" -exit "$inner_exit" \
     -run "$record_run" -commit "$record_commit" -writer "$record_writer"
