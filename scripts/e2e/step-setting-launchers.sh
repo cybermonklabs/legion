@@ -7,7 +7,7 @@ usage() {
   cat <<'EOF'
 Usage: bash scripts/e2e/step-setting-launchers.sh
 Reads every launcher of Dispatch's server in this checkout against
-scripts/e2e/testdata/compose-step-setting/launchers.tsv: each listed file sets
+scripts/e2e/testdata/step-setting-launchers/launchers.tsv: each listed file sets
 DISPATCH_NATIVE_REMOVAL_STEP itself, starts the server through a named file that sets it, or starts
 no server, for a reason the table gives. Needs git and bash 4 or newer.
 EOF
@@ -25,7 +25,7 @@ case ${1:-} in
 esac
 
 step=DISPATCH_NATIVE_REMOVAL_STEP
-table=$root/scripts/e2e/testdata/compose-step-setting/launchers.tsv
+table=$root/scripts/e2e/testdata/step-setting-launchers/launchers.tsv
 
 fail() {
   echo "launcher list read: FAIL: $*" >&2

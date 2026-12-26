@@ -38,6 +38,7 @@ packages/envoy/cmd/dispatch/checkout-builds.sh	none	builds test binaries of the 
 packages/envoy/deploy/compose/dispatch.acceptance.compose.yml	sets	
 packages/envoy/deploy/compose/dispatch.compose.yml	sets	
 packages/envoy/deploy/scripts/autodeploy.sh	via	packages/envoy/deploy/compose/dispatch.compose.yml
+packages/envoy/deploy/scripts/compose-nats-token_test.sh	none	renders Compose and tests its entrypoint with a stand-in and deployment commands with a recording harness; starts no real server
 packages/envoy/internal/dispatch/legion/legionbench/r7.sh	sets	
 packages/envoy/internal/dispatch/legion/legionbench/r8.sh	sets	
 packages/envoy/loadtest/cievents/load.sh	sets	
@@ -90,7 +91,6 @@ scripts/e2e/dispatch-record-events/run.sh	sets
 scripts/e2e/dispatch-served-addresses.sh	via	packages/envoy/cmd/dispatch/shutdown_test.go
 scripts/e2e/dispatch-session-settings.sh	sets	
 scripts/e2e/dispatch-task-form-rows.sh	via	packages/dispatch/e2e/run-server.sh
-scripts/e2e/dispatch-witness-classes.sh	via	packages/dispatch/e2e/run-server.sh
 scripts/e2e/envoy-session-delivery.sh	sets	
 scripts/e2e/envoy-session-states.sh	sets	
 scripts/e2e/issue-create-clients.sh	via	packages/envoy/cmd/dispatch/shutdown_test.go
