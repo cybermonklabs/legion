@@ -45,16 +45,4 @@ func Split(task string) (body, sentence string, named bool) {
 	return task[:at], task[at:], true
 }
 
-func IsHead(commit string) bool {
-	if len(commit) != 40 {
-		return false
-	}
-	for _, c := range []byte(commit) {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 const MovedHeadFix = "its architect assigns the head GitHub answers (assign_review), which retries the reviewer's claim"

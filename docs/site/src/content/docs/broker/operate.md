@@ -4629,7 +4629,11 @@ sizes, since a `LISTEN` ends when a pooled connection is recycled. Count one ext
 pod against the database's connection limit, and give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
 backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the connection still
-boots and still serves; its listener redials for as long as it runs.
+boots and still serves; its listener redials for as long as it runs. Every connection the broker
+opens sends `default_transaction_isolation = 'read committed'` in its startup message, so a pooler on
+that path must pass that parameter: PgBouncer refuses a startup parameter it does not track unless
+`track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it, which leaves
+the broker at the database's default isolation.
 
 **A reread that reaches every pod, draining ones included.** `POST /v1/secrets/{name}/reread`
 rereads the secret on the pod the load balancer picked and then, once that pod has put the tags it

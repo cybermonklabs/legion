@@ -13,11 +13,17 @@ bazel/test-inventory.sh                                            # check every
 
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
+For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launcher's API test command](gos-package-deadline.md).
+
 The GitHub `ci` job runs only on pull requests.
 It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
+On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
+Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
+This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
+
 A test runs under its own `HOME`.
 A cacheable test under `--config=ci` starts with a fixed `PATH` and declares the managed programs it runs in `tools`.
 The launcher reserves managed program names so that a missing declaration fails even when the runner has that program installed.
@@ -118,6 +124,17 @@ When lowering or removing an exception, update the public test's `case_caps` fra
 If its last row is gone, remove the fragment and the declaration.
 The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
 A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
+The exception's `from` field records where its cap came from, not where the case runs now.
+For a target configured with `shards`, ask its checker for the case's exact name using the same Bazel configuration as the test:
+
+```sh
+bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderItsOwnKind \
+  //packages/envoy/cmd/dispatch:dispatch_test_shards_test
+```
+
+The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
+Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+
 Remove stale rows when deleting statically enumerated cases.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
 
