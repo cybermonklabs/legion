@@ -102,6 +102,21 @@ reference)
 	done
 	wait_all "${pids[@]}"
 	;;
+gotest)
+	# The two programs of packages/envoy that no Bazel test target runs (alerts/check and
+	# infra/frontdoor-tailscale/servetest), from `go test -v` at each commit. One Job for every
+	# commit: it makes a worktree each, as the arms do, so the Go build cache is shared.
+	ref=${1:?$usage}
+	work=${2:?$usage}
+	shift 2
+	(($#)) || { echo "FATAL: no commit given" >&2; exit 64; }
+	mkdir -p "$work" || exit 70
+	log=$logs/gotest-${ref:0:12}.log
+	"$runner" "${common[@]}" --ref "$ref" --cpus 8 --mem 16Gi --work-disk 64Gi \
+		--deadline 21600 --expect-secs 10800 --out "$log" --tail 120 \
+		--script tools/testkeys/check/storedfresh/gotestref.sh "$@" || failed=1
+	python3 "$here/gotestcollect.py" "$log" "$work" || failed=$((failed + 1))
+	;;
 *)
 	echo "$usage" >&2
 	exit 64

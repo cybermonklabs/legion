@@ -23,15 +23,23 @@ tool does not write.
 
 | file | what it is |
 | --- | --- |
-| `launch.sh` | starts the Jobs: `controls`, `arms`, `reference` |
+| `launch.sh` | starts the Jobs: `controls`, `arms`, `collect`, `reference`, `gotest` |
 | `run.sh` | one shard inside a Job: `run.sh <shard> <shards> [in-pod\|bazel]` |
 | `bazelref.sh` | the executed reference of one commit, from that commit's own test targets |
+| `scriptref.py` | the part of a script target's log that belongs to one program, by import path |
+| `gotestref.sh` | inside a Job: `go test -v` at each commit for the two programs no target runs |
+| `gotestcollect.py` | those events, out of that Job's log and into the workdir |
 | `controls.sh` | the five negative controls the check names |
 | `compare.py` | the judge: `compare.py <workdir> <commits> <programs> [window.tsv]` |
 | `compare_selftest.sh` | breaks the judge on purpose, ten cases, and watches each fire |
 | `measure.sh` | what a build Job without PostgreSQL and NATS gives for a program |
 | `commits.txt`, `window.tsv` | the ten commits and their classification |
 | `programs.tsv`, `labels.tsv` | every test program of packages/envoy, its variants and its targets |
+
+A row of `labels/<commit>.labels.tsv` has five fields: the program's directory, its variant, the
+targets that run it at that commit, its Go import path, and how its targets take their arguments
+(`go` or `script`). The last two are what ties a name to its own program where one target runs
+several, and what keeps `-test.v` away from a target that would read it as a package.
 
 ## The two readings of the window
 
@@ -78,16 +86,20 @@ $H/launch.sh controls "$RUN" \
   f2129c8d5a47abdca7008ca3f919157ad9c0ad33 91fc06795e922adecf7af82c96afa1c066fe5e2a \
   ./packages/envoy/internal/dispatch/push plain
 
-# 2. The two runs of testkeys at every commit, 445 programs over 12 shards.
+# 2. The two runs of testkeys at every commit, 444 programs over 12 shards.
 $H/launch.sh arms "$RUN" 12
 
 # 3. Every finished program, out of the shards' stores and into one tree.
 $H/launch.sh collect "$RUN" 12 "$W"
 
-# 4. The executed reference: each commit's own test targets, run at that commit.
+# 4. The executed reference: each commit's own test targets, run at that commit. Two Jobs a
+#    commit, since a script target reads `-test.v` as one of its own positional arguments.
 $H/launch.sh reference "$H/labels" "$W" $(grep -v '^#' $H/commits.txt)
 
-# 5. The verdict.
+# 5. The two programs no test target runs, from `go test -v` at each commit, in one Job.
+$H/launch.sh gotest "$RUN" "$W" $(grep -v '^#' $H/commits.txt)
+
+# 6. The verdict.
 python3 $H/compare.py "$W" $H/commits.txt $H/programs.tsv $H/window.tsv
 ```
 
@@ -111,9 +123,30 @@ window among them. Other branches add the file back and do get the servers; that
 here, because the reference must run **at each window commit**, which has none.
 `measure.sh` reports what such a pod does give. Bazel's rules bring each
 target's services, so the reference is `bazel test` **at each commit**, with the runner's own
-`--nocache_test_results` and `--test_arg=-test.v`; `bazelref.sh` turns each target's `test.log` into
-the same `run.jsonl` the judge already reads. A program split into parts names every part, since a
-part selects its tests with `-test.run` and only the union over its parts is the whole list.
+`--nocache_test_results`; `bazelref.sh` turns each target's `test.log` into the same `run.jsonl`
+the judge already reads. A program split into parts names every part, since a part selects its
+tests with `-test.run` and only the union over its parts is the whole list.
+
+Two Jobs a commit, by the fifth column of the label list. A `go` target runs its test binary
+through `bazel/go/wrapper.sh`, which passes its arguments on, so that Job runs with
+`--test-arg -test.v`. A `script` target (`with_tools_test`, `dispatch_build_test`) runs a script
+that reads its own positional arguments — `forced-order-run.sh` takes five and then its packages,
+and `forced-order.sh` ends with usage on any `-*` it does not know — so that Job passes none.
+Their logs are read by `scriptref.py`, which keeps the part each program wrote: one script target
+runs several programs (`forced_order_linked_test` runs five, over eight shards), and a name counts
+only where it is tied to its own program.
+
+The runner refuses a label that is no test rule, and refuses the whole Job before any test runs:
+the Job of 39ea9d3668e9 exited 2 at `//packages/envoy/cmd/dispatch:dispatch_basebuild`, which is
+the name of a `go_tagged_inner` binary and of no target. `bazelref.sh` drops each refused label,
+writes it to `refused.<kind>`, and starts the Job again.
+
+Two programs have no test target at all, and `bazel/test-inventory.sh` excludes both by name:
+`packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, each a
+module of its own outside `go.work`. `gotestref.sh` runs `go test -v` for them in a build Job at
+each commit, building the patched `tailscaled` that `servetest` needs first, as the front-door
+image build does. It counts as a reference only where every test ended in a pass or a failure: a
+skip leaves that name without evidence, and the program is reported incomplete and named.
 
 ## What makes each verdict
 
