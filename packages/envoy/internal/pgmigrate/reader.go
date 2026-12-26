@@ -10,6 +10,8 @@ type statementReader struct {
 	statements    []Statement
 	calls         []RelationName
 	executedCalls []RelationName
+	retainedCalls []RelationName
+	retained      map[*sqlToken]bool
 	declarations  map[*sqlToken]int
 	functionDepth int
 	dormant       []statementRange
@@ -496,13 +498,17 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[i
 		}
 		n := r.nameAt(sql, tokens, i)
 		if punctAt(sql, tokens, n.to, "(") && !skip[i] {
-			executed := r.functionDepth == 0 && i >= dormantUntil
+			live := r.functionDepth == 0 && i >= dormantUntil
+			retained := r.retained[&tokens[i]]
+			executed := live && !retained
 			switch {
 			case n.name.Placeholder != "":
 				if !relationWords[wordAt(sql, tokens, i-1)] {
 					r.calls = append(r.calls, n.name)
 					if executed {
 						r.executedCalls = append(r.executedCalls, n.name)
+					} else if live && retained {
+						r.retainedCalls = append(r.retainedCalls, n.name)
 					}
 				}
 			case len(n.parts) == 1 && tokens[i].kind == sqlWord && reservedKeywords[n.parts[0]]:
@@ -510,6 +516,8 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[i
 				r.calls = append(r.calls, n.name)
 				if executed {
 					r.executedCalls = append(r.executedCalls, n.name)
+				} else if live && retained {
+					r.retainedCalls = append(r.retainedCalls, n.name)
 				}
 			}
 		}
@@ -531,8 +539,10 @@ func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[i
 					setting = strings.ToLower(value)
 				}
 			}
-			if refusal := settingRefusal("a set_config", setting); refusal.why != "" {
-				r.statements = append(r.statements, NoTable{Head: "set_config", refusal: refusal})
+			refusal := settingRefusal("a set_config", setting)
+			changesRole := setting == "role" || setting == "session_authorization"
+			if refusal.why != "" || changesRole {
+				r.statements = append(r.statements, NoTable{Head: "set_config", ChangesRole: changesRole, refusal: refusal})
 			}
 		}
 		i = n.to

@@ -524,8 +524,8 @@ func TestReadPiecesReadsEachPieceAsItsTextAlone(t *testing.T) {
 				t.Fatalf("%s piece %d: ReadPieces of %q alone gives %d pieces, %v; want one", name, i, text, len(alone.Pieces), err)
 			}
 			want := alone.Pieces[0]
-			if got.Text != text || sql[got.Start:got.End] != text || fmt.Sprint(got.Err) != fmt.Sprint(want.Err) || !reflect.DeepEqual(got.Placed, want.Placed) || !reflect.DeepEqual(got.Calls, want.Calls) || !reflect.DeepEqual(got.ExecutedCalls, want.ExecutedCalls) {
-				t.Errorf("%s piece %d: ReadPieces reads %q as %+v, %v, %v, %v; alone as %+v, %v, %v, %v", name, i, text, got.Placed, got.Calls, got.ExecutedCalls, got.Err, want.Placed, want.Calls, want.ExecutedCalls, want.Err)
+			if got.Text != text || sql[got.Start:got.End] != text || fmt.Sprint(got.Err) != fmt.Sprint(want.Err) || !reflect.DeepEqual(got.Placed, want.Placed) || !reflect.DeepEqual(got.Calls, want.Calls) || !reflect.DeepEqual(got.ExecutedCalls, want.ExecutedCalls) || !reflect.DeepEqual(got.RetainedCalls, want.RetainedCalls) {
+				t.Errorf("%s piece %d: ReadPieces reads %q as %+v, %v, %v, %v, %v; alone as %+v, %v, %v, %v, %v", name, i, text, got.Placed, got.Calls, got.ExecutedCalls, got.RetainedCalls, got.Err, want.Placed, want.Calls, want.ExecutedCalls, want.RetainedCalls, want.Err)
 			}
 		}
 	}
@@ -611,6 +611,66 @@ func TestFollowExecutedCallsKeepsNestedDefinitionsDormant(t *testing.T) {
 		return ok && s.Table.Name == "ib_hidden"
 	}) {
 		t.Error("the complete traversal lost the dormant definition's call")
+	}
+}
+
+func TestReadPiecesRetainsTriggerCallsWithoutExecutingThem(t *testing.T) {
+	t.Parallel()
+	for _, sql := range []string{
+		"create trigger ib_trigger before insert on things for each row execute function ib_future()",
+		"create constraint trigger ib_trigger after insert on things deferrable for each row execute procedure public.ib_future()",
+		"do $$ begin create trigger ib_trigger before insert on things for each row execute function ib_future(); end $$",
+	} {
+		reading, err := ReadPieces(sql)
+		if err != nil || len(reading.Pieces) != 1 || reading.Pieces[0].Err != nil {
+			t.Fatalf("ReadPieces(%q) = %+v, %v", sql, reading, err)
+		}
+		piece, call := reading.Pieces[0], (RelationName{Name: "ib_future"})
+		if !slices.Contains(piece.Calls, call) || !slices.Contains(piece.RetainedCalls, call) || slices.Contains(piece.ExecutedCalls, call) {
+			t.Errorf("%q: all=%v retained=%v executed=%v", sql, piece.Calls, piece.RetainedCalls, piece.ExecutedCalls)
+		}
+	}
+}
+
+func TestFollowExecutedCallsResolvesExecutingNestedDefinitions(t *testing.T) {
+	t.Parallel()
+	for _, callInner := range []bool{false, true} {
+		body := "begin create function ib_inner() returns void language sql as $i$ truncate ib_changed $i$;"
+		if callInner {
+			body += " perform ib_inner();"
+		}
+		body += " end"
+		outer := CreateFunction{Name: RelationName{Name: "ib_outer"}, Language: "plpgsql", Body: body}
+		var bodies FunctionBodies
+		followed, err := bodies.FollowExecutedCalls([]RelationName{{Name: "ib_outer"}, {Name: "ib_unknown_external"}}, func(call RelationName) []CreateFunction {
+			if call.Name == "ib_outer" {
+				return []CreateFunction{outer}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := slices.ContainsFunc(followed, func(f FollowedStatement) bool {
+			s, ok := f.Statement.(Truncate)
+			return ok && s.Table.Name == "ib_changed" && !f.Retained
+		})
+		if changed != callInner {
+			t.Errorf("callInner=%t: truncate followed=%t, statements=%+v", callInner, changed, followed)
+		}
+	}
+}
+
+func TestReadPiecesMarksRoleSelectingSetConfig(t *testing.T) {
+	t.Parallel()
+	for _, setting := range []string{"role", "session_authorization", "ROLE"} {
+		placed := placedOf(t, "select set_config('"+setting+"', 'pg_database_owner', true)")
+		if !slices.ContainsFunc(placed, func(p Placed) bool {
+			st, ok := p.Statement.(NoTable)
+			return ok && st.Head == "set_config" && st.ChangesRole
+		}) {
+			t.Errorf("set_config(%q) has no role-changing statement: %+v", setting, placed)
+		}
 	}
 }
 
@@ -804,4 +864,42 @@ func TestReadStatementsReadsEachAdmittedVariantAsLibpgQueryDoes(t *testing.T) {
 		}
 	}
 	t.Logf("read %d variants, %d of them in part", len(variants), partial)
+}
+
+func TestFollowRetainedCallsKeepsFutureEffectsDistinct(t *testing.T) {
+	t.Parallel()
+	trigger := CreateFunction{Name: RelationName{Name: "ib_trigger"}, Language: "plpgsql", Body: "begin truncate ib_future; return new; end"}
+	define := func(call RelationName) []CreateFunction {
+		if call.Name == trigger.Name.Name {
+			return []CreateFunction{trigger}
+		}
+		return nil
+	}
+	var bodies FunctionBodies
+	future, err := bodies.FollowRetainedCalls([]RelationName{trigger.Name}, define)
+	if err != nil || len(future) == 0 {
+		t.Fatalf("follow retained call: %v, %v", future, err)
+	}
+	for _, statement := range future {
+		if !statement.Retained {
+			t.Errorf("retained call reported immediate execution: %+v", statement)
+		}
+	}
+	outer := CreateFunction{Name: RelationName{Name: "ib_outer"}, Language: "plpgsql",
+		Body: "begin create trigger ib_hook before insert on ib_driver for each row execute function ib_trigger(); end"}
+	followed, err := bodies.FollowExecutedCalls([]RelationName{outer.Name}, func(call RelationName) []CreateFunction {
+		if call == outer.Name {
+			return []CreateFunction{outer}
+		}
+		return define(call)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(followed, func(f FollowedStatement) bool {
+		truncate, ok := f.Statement.(Truncate)
+		return ok && truncate.Table.Name == "ib_future" && f.Retained
+	}) {
+		t.Errorf("nested trigger registration lost its future effect: %+v", followed)
+	}
 }

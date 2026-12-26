@@ -161,6 +161,7 @@ type pieceRead struct {
 	err        error
 	followed   []pgmigrate.FollowedStatement
 	executed   []pgmigrate.FollowedStatement
+	retained   []pgmigrate.FollowedStatement
 	unfollowed error
 }
 
@@ -209,21 +210,27 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 		for _, piece := range reading.Pieces {
 			p := pieceRead{text: piece.Text, placed: piece.Placed, err: piece.Err}
 			if piece.Err == nil {
-				var executedErr error
+				for _, placed := range piece.Placed {
+					if !placed.Function {
+						overloads.read(placed.Statement)
+					}
+				}
+				var executedErr, retainedErr error
 				p.executed, executedErr = bodies.FollowExecutedCalls(piece.ExecutedCalls, overloads.define)
+				for _, followed := range p.executed {
+					if !followed.Retained {
+						overloads.read(followed.Statement)
+					}
+				}
+				p.retained, retainedErr = bodies.FollowRetainedCalls(piece.RetainedCalls, overloads.define)
 				if !read.admitted {
 					p.followed, p.unfollowed = bodies.FollowCalls(piece.Calls, overloads.define)
 				}
 				if p.unfollowed == nil {
-					p.unfollowed = executedErr
+					p.unfollowed = errors.Join(executedErr, retainedErr)
 				}
 			}
 			read.pieces = append(read.pieces, p)
-			for _, placed := range piece.Placed {
-				if _, ok := placed.Statement.(pgmigrate.CreateFunction); !ok || !placed.InBody && !placed.Template {
-					overloads.read(placed.Statement)
-				}
-			}
 		}
 		reads[i] = read
 	}

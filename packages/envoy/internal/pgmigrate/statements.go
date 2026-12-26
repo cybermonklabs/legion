@@ -50,17 +50,18 @@ type Conflict struct {
 
 // TableStatement is a statement that builds no index and rewrites none (the allow-list's
 // TableStatement row): admitted whatever its tables. A statement naming several tables gives one
-// for each.
+// for each. CommentTarget is the canonical lowercase PostgreSQL object kind of a comment.
 type TableStatement struct {
-	Kind         TableKind
-	Table        RelationName
-	Column       string
-	Detached     RelationName
-	Index        RelationName
-	DropsColumn  bool
-	CommentScope CommentScope
-	ChangesOwner bool
-	partial      string
+	Kind          TableKind
+	Table         RelationName
+	Column        string
+	Detached      RelationName
+	Index         RelationName
+	DropsColumn   bool
+	CommentScope  CommentScope
+	CommentTarget string
+	ChangesOwner  bool
+	partial       string
 }
 
 // CommentScope identifies where a comment's target stores its description; zero means unread.
@@ -73,14 +74,16 @@ const (
 )
 
 // NoTable is a statement that names no existing table's storage (the allow-list's NoTable row).
-// Created is the view a create view creates, whose row type bears its name.
+// Created is the view a create view creates, whose row type bears its name. ChangesRole identifies
+// statements that select or change a role or its authority, including role-setting set_config calls.
 type NoTable struct {
-	Head     string
-	DropKind DropKind
-	Dropped  []RelationName
-	Created  RelationName
-	role     bool
-	refusal  anySize
+	Head        string
+	DropKind    DropKind
+	Dropped     []RelationName
+	Created     RelationName
+	ChangesRole bool
+	role        bool
+	refusal     anySize
 }
 
 // RenameColumn is ALTER TABLE | VIEW | MATERIALIZED VIEW | FOREIGN TABLE … RENAME [COLUMN] a TO b,
@@ -323,12 +326,13 @@ func (DynamicSQL) isStatement()            {}
 func (PlaceholderConstraint) isStatement() {}
 func (CreateFunction) isStatement()        {}
 
-// FollowedStatement is a statement of a called function's body, with the function it came from and
-// whether an execute's format template gave it.
+// FollowedStatement is a statement of a called function's body, with its source function and
+// template status. Retained marks a possible future trigger effect, not immediate execution.
 type FollowedStatement struct {
 	Function  RelationName
 	Statement Statement
 	Template  bool
+	Retained  bool
 }
 
 // TableKind is the kind of a TableStatement.
@@ -644,6 +648,7 @@ type bodyReading struct {
 	dormant       []bool
 	calls         []RelationName
 	executedCalls []RelationName
+	retainedCalls []RelationName
 	err           error
 }
 
@@ -656,6 +661,7 @@ func (b *FunctionBodies) read(f CreateFunction) bodyReading {
 	reading := bodyReading{err: err}
 	if err == nil {
 		reading.statements, reading.calls, reading.executedCalls = r.statements, r.calls, r.executedCalls
+		reading.retainedCalls = r.retainedCalls
 		for i := range r.statements {
 			reading.templated = append(reading.templated, r.templated(i))
 			reading.dormant = append(reading.dormant, within(r.dormant, i))
@@ -670,26 +676,49 @@ func (b *FunctionBodies) read(f CreateFunction) bodyReading {
 
 // FollowCalls is the package's FollowCalls, reading each body through b.
 func (b *FunctionBodies) FollowCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
-	return b.follow(calls, define, false)
+	return b.follow(calls, define, false, false)
 }
 
-// FollowExecutedCalls follows calls through b without entering nested function or procedure
-// declarations. Their CreateFunction statement remains, but their bodies and calls are dormant.
+// FollowExecutedCalls follows calls through b without entering dormant declarations. A trigger
+// registration's future effects are included with Retained set, not as immediate execution.
 func (b *FunctionBodies) FollowExecutedCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
-	return b.follow(calls, define, true)
+	return b.follow(calls, define, true, false)
 }
 
-func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) []CreateFunction, executed bool) ([]FollowedStatement, error) {
+// FollowRetainedCalls follows the possible future effects of registered trigger functions.
+func (b *FunctionBodies) FollowRetainedCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
+	return b.follow(calls, define, true, true)
+}
+
+func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) []CreateFunction, executed, retained bool) ([]FollowedStatement, error) {
 	var followed []FollowedStatement
-	read := map[Overload]bool{}
-	var follow func([]RelationName) error
-	follow = func(calls []RelationName) error {
+	type visit struct {
+		function CreateFunction
+		retained bool
+	}
+	read := map[visit]bool{}
+	var local Overloads
+	resolve := func(call RelationName) []CreateFunction {
+		found := define(call)
+		nested := local.Define(call)
+		if len(nested) != 0 {
+			found = slices.Clone(found)
+			for _, f := range nested {
+				if !slices.Contains(found, f) {
+					found = append(found, f)
+				}
+			}
+		}
+		return found
+	}
+	var follow func([]RelationName, bool) error
+	follow = func(calls []RelationName, retained bool) error {
 		for _, call := range calls {
 			if call.Placeholder != "" {
 				return fmt.Errorf("a call of a function an execute template names with %s, whose body no check can read", call.Placeholder)
 			}
-			for _, f := range define(call) {
-				identity := f.Overload()
+			for _, f := range resolve(call) {
+				identity := visit{function: f, retained: retained}
 				if read[identity] {
 					continue
 				}
@@ -699,23 +728,31 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 					return fmt.Errorf("read the body of %s(%s): %w", f.Name.String(), f.Args, reading.err)
 				}
 				for i, st := range reading.statements {
+					if !reading.dormant[i] {
+						local.Read(st)
+					}
 					if executed && reading.dormant[i] {
 						continue
 					}
-					followed = append(followed, FollowedStatement{Function: f.Name, Statement: st, Template: reading.templated[i]})
+					followed = append(followed, FollowedStatement{Function: f.Name, Statement: st, Template: reading.templated[i], Retained: retained})
 				}
 				nextCalls := reading.calls
 				if executed {
 					nextCalls = reading.executedCalls
 				}
-				if err := follow(nextCalls); err != nil {
+				if err := follow(nextCalls, retained); err != nil {
 					return err
+				}
+				if executed {
+					if err := follow(reading.retainedCalls, true); err != nil {
+						return err
+					}
 				}
 			}
 		}
 		return nil
 	}
-	if err := follow(calls); err != nil {
+	if err := follow(calls, retained); err != nil {
 		return nil, err
 	}
 	return followed, nil

@@ -100,6 +100,8 @@ func (s *stmt) do() error {
 		offset = s.r.bodyOffset(s.sql, s.toks[body])
 	}
 	return s.r.body(false, offset, func() error {
+		var err error
+		controlOnly := false
 		switch {
 		case language != "plpgsql" && language != "sql":
 			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicLanguage})
@@ -108,30 +110,79 @@ func (s *stmt) do() error {
 		case backslashBeforeQuote(value):
 			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicBackslash})
 		case language == "plpgsql":
-			return s.r.readPlpgsql(value)
+			controlOnly, err = s.r.readPlpgsqlBody(value)
 		default:
-			return s.r.readSQL(value)
+			err = s.r.readSQL(value)
 		}
-		return nil
+		if err == nil && controlOnly {
+			s.emit(DML{}, s.all())
+		}
+		return err
 	})
 }
 
-func (s *stmt) eachTable(i int, read func(nameRef)) {
+type relationTarget struct {
+	name RelationName
+	only bool
+}
+
+var relationNameKeywords = wordSet(`authorization binary collation concurrently cross current_schema freeze full
+	ilike inner is isnull join left like natural notnull outer overlaps right similar tablesample verbose`)
+
+func (s *stmt) relationIdentifier(i int) bool {
+	return i < len(s.toks) && isNamePart(s.toks[i].kind) && !reservedKeywords[s.word(i)] && !relationNameKeywords[s.word(i)]
+}
+
+func (s *stmt) relationList(i int, columns bool) ([]relationTarget, int, bool) {
+	var targets []relationTarget
 	for {
-		if s.is(i, "only") {
+		only := s.is(i, "only") && !s.punct(i+1, ".")
+		if columns && only {
+			return nil, i, false
+		}
+		if only {
+			i++
+		}
+		parenthesized := only && s.punct(i, "(")
+		if parenthesized {
 			i++
 		}
 		n := s.name(i)
-		if !n.ok {
-			return
+		if !n.ok || len(n.parts) > 2 || !s.relationIdentifier(i) {
+			return nil, i, false
 		}
-		read(n)
 		i = n.to
-		if s.punct(i, "*") {
+		if parenthesized {
+			if !s.punct(i, ")") {
+				return nil, i, false
+			}
 			i++
 		}
+		if !columns && !only && s.punct(i, "*") {
+			i++
+		}
+		if columns && s.punct(i, "(") {
+			end := s.closing(i)
+			if end >= len(s.toks) || !s.punct(end, ")") {
+				return nil, i, false
+			}
+			for i++; ; i++ {
+				if i >= end || !s.relationIdentifier(i) {
+					return nil, i, false
+				}
+				i++
+				if i == end {
+					break
+				}
+				if !s.punct(i, ",") {
+					return nil, i, false
+				}
+			}
+			i++
+		}
+		targets = append(targets, relationTarget{name: n.name, only: only})
 		if !s.punct(i, ",") {
-			return
+			return targets, i, true
 		}
 		i++
 	}
@@ -142,24 +193,20 @@ func (s *stmt) truncate() {
 	if s.is(i, "table") {
 		i++
 	}
-	for {
-		only := s.is(i, "only")
-		if only {
-			i++
-		}
-		n := s.name(i)
-		if !n.ok {
-			return
-		}
-		s.emit(Truncate{Table: n.name, Only: only, Cascade: s.is(len(s.toks)-1, "cascade")}, s.all())
-		i = n.to
-		if s.punct(i, "*") {
-			i++
-		}
-		if !s.punct(i, ",") {
-			return
-		}
+	targets, i, ok := s.relationList(i, false)
+	if s.is(i, "restart", "identity") || s.is(i, "continue", "identity") {
+		i += 2
+	}
+	cascade := s.is(i, "cascade")
+	if cascade || s.is(i, "restrict") {
 		i++
+	}
+	if !ok || i != len(s.toks) {
+		s.unclassified()
+		return
+	}
+	for _, target := range targets {
+		s.emit(Truncate{Table: target.name, Only: target.only, Cascade: cascade}, s.all())
 	}
 }
 
@@ -168,7 +215,35 @@ func (s *stmt) lock() {
 	if s.is(i, "table") {
 		i++
 	}
-	s.eachTable(i, func(n nameRef) { s.emit(TableStatement{Kind: TableLock, Table: n.name}, s.all()) })
+	targets, i, ok := s.relationList(i, false)
+	if s.is(i, "in") {
+		i++
+		switch {
+		case s.is(i, "share", "update", "exclusive"), s.is(i, "share", "row", "exclusive"):
+			i += 3
+		case s.is(i, "access", "share"), s.is(i, "access", "exclusive"),
+			s.is(i, "row", "share"), s.is(i, "row", "exclusive"):
+			i += 2
+		case s.is(i, "share"), s.is(i, "exclusive"):
+			i++
+		default:
+			ok = false
+		}
+		if !s.is(i, "mode") {
+			ok = false
+		}
+		i++
+	}
+	if s.is(i, "nowait") {
+		i++
+	}
+	if !ok || i != len(s.toks) {
+		s.unclassified()
+		return
+	}
+	for _, target := range targets {
+		s.emit(TableStatement{Kind: TableLock, Table: target.name}, s.all())
+	}
 }
 
 func (s *stmt) reindex() {
@@ -214,40 +289,105 @@ func (s *stmt) cluster() {
 	s.emit(ClusterTable{Table: table.name, Index: index}, s.all(), table.span())
 }
 
+func (s *stmt) analyzeOptions(i int) (int, bool) {
+	end := s.closing(i)
+	if end >= len(s.toks) || !s.punct(end, ")") {
+		return i, false
+	}
+	for i++; ; i++ {
+		if i >= end {
+			return i, false
+		}
+		option := s.single(i)
+		if option != "verbose" && option != "skip_locked" && option != "buffer_usage_limit" {
+			return i, false
+		}
+		i++
+		argument := i
+		if s.punct(i, "+") || s.punct(i, "-") {
+			i++
+			if i >= end || s.toks[i].kind != sqlNumber {
+				return i, false
+			}
+			i++
+		} else if i < end && !s.punct(i, ",") {
+			switch s.toks[i].kind {
+			case sqlWord, sqlQuotedIdentifier:
+				if reservedKeywords[s.word(i)] && !s.is(i, "true") && !s.is(i, "false") && !s.is(i, "on") {
+					return i, false
+				}
+			case sqlNumber, sqlString, sqlDollarString, sqlUnicodeEscape:
+			default:
+				return i, false
+			}
+			i++
+		}
+		if option == "buffer_usage_limit" && i == argument {
+			return i, false
+		}
+		if i == end {
+			return i + 1, true
+		}
+		if !s.punct(i, ",") {
+			return i, false
+		}
+	}
+}
+
 func (s *stmt) analyze() {
 	i := 1
 	if s.punct(i, "(") {
-		i = s.closing(i) + 1
+		var ok bool
+		i, ok = s.analyzeOptions(i)
+		if !ok {
+			s.unclassified()
+			return
+		}
 	} else if s.is(i, "verbose") {
 		i++
 	}
-	if i >= len(s.toks) {
+	if i == len(s.toks) {
 		s.emit(TableStatement{Kind: TableAnalyze}, s.all())
 		return
 	}
-	for _, n := range s.names(i) {
-		s.emit(TableStatement{Kind: TableAnalyze, Table: n.name}, s.all())
+	targets, end, ok := s.relationList(i, true)
+	if !ok || end != len(s.toks) {
+		s.unclassified()
+		return
+	}
+	for _, target := range targets {
+		s.emit(TableStatement{Kind: TableAnalyze, Table: target.name}, s.all())
 	}
 }
 
 func (s *stmt) comment() {
 	st := TableStatement{Kind: TableComment}
-	switch {
-	case s.is(1, "on", "role"), s.is(1, "on", "database"), s.is(1, "on", "tablespace"):
-		st.CommentScope = CommentShared
-	case s.is(1, "on", "table"):
-		st.Table = s.name(3).name
-		st.CommentScope = CommentLocal
-	case s.is(1, "on", "column"):
-		st.CommentScope = CommentLocal
-		if n := s.name(3); len(n.parts) > 1 {
-			st.Table, st.Column = nameOfParts(n.parts[:len(n.parts)-1], n.name.Placeholder), n.parts[len(n.parts)-1]
+	if s.is(1, "on") {
+		switch s.word(2) {
+		case "role", "database", "tablespace":
+			st.CommentTarget = s.word(2)
+			st.CommentScope = CommentShared
+		case "table":
+			st.CommentTarget = "table"
+			st.Table = s.name(3).name
+			st.CommentScope = CommentLocal
+		case "column":
+			st.CommentTarget = "column"
+			st.CommentScope = CommentLocal
+			if n := s.name(3); len(n.parts) > 1 {
+				st.Table, st.Column = nameOfParts(n.parts[:len(n.parts)-1], n.name.Placeholder), n.parts[len(n.parts)-1]
+			}
+		case "index", "sequence", "view", "function", "procedure", "routine", "type", "domain", "schema", "extension":
+			st.CommentTarget = s.word(2)
+			st.CommentScope = CommentLocal
+		case "materialized":
+			if s.is(3, "view") {
+				st.CommentTarget = "materialized view"
+				st.CommentScope = CommentLocal
+			}
+		case "publication":
+			st.CommentTarget = "publication"
 		}
-	case s.is(1, "on", "index"), s.is(1, "on", "sequence"), s.is(1, "on", "view"),
-		s.is(1, "on", "materialized", "view"), s.is(1, "on", "function"), s.is(1, "on", "procedure"),
-		s.is(1, "on", "routine"), s.is(1, "on", "type"), s.is(1, "on", "domain"),
-		s.is(1, "on", "schema"), s.is(1, "on", "extension"):
-		st.CommentScope = CommentLocal
 	}
 	s.emit(st, s.all())
 }
@@ -265,7 +405,7 @@ func (s *stmt) grant() {
 	}
 	on := s.find(1, "on")
 	if on < 0 {
-		s.emit(NoTable{Head: s.head(), role: true}, s.all())
+		s.emit(NoTable{Head: s.head(), role: true, ChangesRole: true}, s.all())
 		return
 	}
 	i := on + 1

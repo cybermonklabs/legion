@@ -9,13 +9,14 @@ func (s *stmt) setting() {
 		i++
 	}
 	setting := s.settingAt(i)
+	changesRole := setting == "role" || setting == "session_authorization" || s.is(i, "session", "authorization")
 	switch {
 	case s.word(0) == "set" && s.is(i, "schema"):
 		setting = "search_path"
 	case s.word(0) == "reset" && s.is(i, "all"):
-		how, setting = "a reset all", eitherSetting
+		how, setting, changesRole = "a reset all", eitherSetting, true
 	}
-	s.emit(NoTable{Head: s.head(), refusal: settingRefusal(how, setting)}, s.all())
+	s.emit(NoTable{Head: s.head(), ChangesRole: changesRole, refusal: settingRefusal(how, setting)}, s.all())
 }
 
 func (s *stmt) settingAt(i int) string {
@@ -47,7 +48,7 @@ func (s *stmt) alterRole() {
 	if s.is(i, "in", "database") {
 		i += 3
 	}
-	s.emit(NoTable{Head: s.head(), role: true, refusal: s.settingsChange("an alter role", i)}, s.all())
+	s.emit(NoTable{Head: s.head(), ChangesRole: true, role: true, refusal: s.settingsChange("an alter role", i)}, s.all())
 }
 
 func (s *stmt) alterDatabase() {

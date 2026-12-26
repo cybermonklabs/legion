@@ -67,6 +67,15 @@ body: |-
   unread comment kinds and base ownership changes select faithful private fixture replay.
   Completed framed Go failures retain complete case records without changing the original exit
   status, case caps, or rejection of incomplete and inconsistent streams.
+  Relation-list parsing consumes every target and option or refuses the statement, including
+  parenthesized ONLY targets and tables whose names are option keywords. Guard effects keep their
+  own relation, partition or inheritance reach; ordinary-parent index builds do not invalidate
+  unrelated descendants. Executing bodies can call functions they define in the same statement,
+  while trigger registration retains possible future effects without executing its function.
+  Dump reuse admits only migration state the real dump and restore preserve; role selection
+  and extension comments use private replay where transfer would lose ownership or comments.
+  Column-renaming bases use a cached database-local replay so copies preserve an existing
+  index attribute's original name; a supplied dump cannot bypass replay or isolation.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

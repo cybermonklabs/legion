@@ -156,6 +156,7 @@ type seededTemplate struct {
 	admin    url.URL
 	made     map[uint32]string
 	isolated bool
+	restored bool
 }
 
 var seededTemplates = struct {
@@ -170,7 +171,12 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string,
 	if !filepath.IsAbs(dump) {
 		dump = runfilesPath(t, dumpVariable)
 	}
-	isolated := templateSetNeedsIsolation(t, set)
+	base, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := templateMigrationsRoute(base)
+	isolated := route.isolated
 	if dump != "" {
 		written := readSeededTemplateMade(t, dump)
 		if written.Set != key {
@@ -178,15 +184,14 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string,
 		}
 		isolated = isolated || written.Isolated
 	}
-	if isolated {
+	if !isolated {
+		isolated = addedSetNeedsIsolation(t, base, executable)
+	}
+	if isolated || route.replay {
 		dump = ""
 	}
-	if !isolated {
-		base, err := pgmigrate.LoadBuilt(set, "migrations")
-		if err != nil {
-			t.Fatal(err)
-		}
-		isolated = addedSetNeedsIsolation(t, base, executable)
+	if route.replay {
+		t.Logf("added migrations: the seeded template of %s (%s) requires database-local replay; isolated=%t", what, key, isolated)
 	}
 	if isolated {
 		template := seededTemplate{name: "dispatch_template_" + randomDatabaseSuffix(t), admin: isolatedTemplateAdmin(t), isolated: true}
@@ -224,6 +229,7 @@ func buildSeededTemplate(t *testing.T, template *seededTemplate, what string, se
 		start := time.Now()
 		var migrated, seeded time.Duration
 		template.made, migrated, seeded = restoreSeededTemplate(t, template.admin, template.name, set, dump)
+		template.restored = true
 		t.Logf("added migrations: the seeded template of %s (%s): its restore took %v; its Bazel action's migration took %v, its seed %v", what, key, time.Since(start), migrated, seeded)
 	} else {
 		ctx := context.Background()

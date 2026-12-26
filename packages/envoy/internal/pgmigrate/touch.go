@@ -14,33 +14,49 @@ const (
 	TouchFunction
 )
 
-// Touch is one object a statement may change, by the name the statement writes.
+// TouchReach identifies which relations an effect can change.
+type TouchReach uint8
+
+const (
+	// TouchOwn changes only the named relation and its owning table, if it is an index.
+	TouchOwn TouchReach = iota
+	// TouchPartitions changes the partition tree of a partitioned relation, otherwise its own storage.
+	TouchPartitions
+	// TouchInheritance changes the named relation and all its inheritance descendants.
+	TouchInheritance
+	// TouchAny can change any object of the touch's kind.
+	TouchAny
+)
+
+// Touch is one object a statement may change, with the reach of that effect.
 type Touch struct {
 	Kind     TouchKind
 	Relation RelationName
-	Any      bool
+	Reach    TouchReach
 }
 
-// Touches gives each object st may change, so a guard that judges a later statement by facts read
-// before a run knows which of them an earlier statement may have changed. A relation's touch is
-// TouchPart where st changes only a column or a constraint of it: an AddColumn, a RenameColumn,
-// and an alter table subcommand that changes no index (a trigger, a grant, a lock and the like
-// among them). Every other relation st names
-// is TouchRelation: a table it creates, drops, renames, truncates, attaches, detaches or makes a
-// partition or an inheritance child of, the table whose indexes it builds, rebuilds, drops or may
-// rename, a drop column's or a constraint's table among them, since PostgreSQL can drop or rename
-// its index implicitly, and an index it names by its own name. A domain
-// or a type it alters, renames or drops gives TouchType, and a function or a procedure it defines,
-// alters, renames or drops TouchFunction. A data statement, a CreateType, whose type is new, the
-// other NoTable statements, a RenameSchema, an Unclassified statement and DynamicSQL give none.
+// Touches gives each object st may change and how far its effect reaches. Consumers resolve a
+// partition reach from the catalog, conservatively keeping the inheritance tree when the relation's
+// kind is unknown or may have changed. A placeholder and TRUNCATE CASCADE have TouchAny reach.
 func Touches(st Statement) []Touch {
 	var touches []Touch
-	on := func(kind TouchKind, names ...RelationName) {
+	onReach := func(kind TouchKind, reach TouchReach, names ...RelationName) {
 		for _, name := range names {
 			if name != (RelationName{}) {
-				touches = append(touches, Touch{Kind: kind, Relation: name, Any: name.Placeholder != ""})
+				scope := reach
+				if name.Placeholder != "" {
+					scope = TouchAny
+				}
+				touches = append(touches, Touch{Kind: kind, Relation: name, Reach: scope})
 			}
 		}
+	}
+	on := func(kind TouchKind, names ...RelationName) {
+		reach := TouchOwn
+		if kind == TouchRelation || kind == TouchPart {
+			reach = TouchInheritance
+		}
+		onReach(kind, reach, names...)
 	}
 	switch s := st.(type) {
 	case CreateTable:
@@ -68,7 +84,13 @@ func Touches(st Statement) []Touch {
 		}
 		on(TouchPart, s.Table)
 	case Truncate:
-		on(TouchRelation, s.Table)
+		reach := TouchInheritance
+		if s.Cascade {
+			reach = TouchAny
+		} else if s.Only {
+			reach = TouchOwn
+		}
+		onReach(TouchRelation, reach, s.Table)
 	case RenameType:
 		on(TouchType, s.From, s.To)
 	case AlterDomain:
@@ -92,7 +114,12 @@ func Touches(st Statement) []Touch {
 	case AttachPartition:
 		on(TouchRelation, s.Table, s.Partition)
 	case IndexBuildStatement:
-		on(TouchRelation, s.Table, s.Index)
+		reach := TouchPartitions
+		if s.Only {
+			reach = TouchOwn
+		}
+		onReach(TouchRelation, reach, s.Table)
+		onReach(TouchRelation, TouchOwn, s.Index)
 	case UnclassifiedAlter:
 		on(TouchRelation, s.Table, s.Inherits)
 	case IndexDropStatement:

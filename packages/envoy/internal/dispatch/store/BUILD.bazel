@@ -25,6 +25,20 @@ ADDED_MIGRATIONS_PARTS = {
         "TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes",
         "TestAddedMigrationsPassTheRuleOverTheChangeBase",
     ],
+    "added_migrations_column_replay_test": [
+        "TestAddedMigrationsFixtureRefusesAnotherSetBeforeColumnReplay",
+        "TestAddedMigrationsFixtureReplaysIndexedColumnRenamesLocally",
+        "TestAddedMigrationsFixtureRestoresBeforeAddedColumnRename",
+    ],
+    "added_migrations_column_role_isolation_test": [
+        "TestAddedMigrationsFixtureRoleIsolationOverridesColumnReplay",
+    ],
+    "added_migrations_column_sidecar_isolation_test": [
+        "TestAddedMigrationsFixtureSidecarIsolationOverridesColumnReplay",
+    ],
+    "added_migrations_column_unknown_isolation_test": [
+        "TestAddedMigrationsFixtureUnknownIsolationOverridesColumnReplay",
+    ],
     "added_migrations_effects_test": [
         "TestAddedMigrationsCountAFillThroughACalledBodyOrATemplate",
         "TestAddedMigrationsCountAFillWherePostgreSQLWritesIt",
@@ -61,8 +75,29 @@ ADDED_MIGRATIONS_PARTS = {
     "added_migrations_object_replay_test": [
         "TestAddedMigrationsReplaySharedCommentsAndBuiltinOwnershipPrivately",
     ],
+    "added_migrations_replay_extension_comments_test": [
+        "TestAddedMigrationsFixtureReplaysExtensionCommentsPrivately",
+    ],
+    "added_migrations_replay_local_role_test": [
+        "TestAddedMigrationsFixtureReplaysLocalRoleOwnershipPrivately",
+    ],
+    "added_migrations_replay_privileges_test": [
+        "TestAddedMigrationsFixtureReplaysPoliciesGrantsAndDefaultsPrivately",
+    ],
     "added_migrations_restore_test": [
         "TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay",
+    ],
+    "added_migrations_template_reuse_test": [
+        "TestAddedMigrationsEmbeddedTemplateBuildAndReuse",
+    ],
+    "added_migrations_transfer_extensions_test": [
+        "TestAddedMigrationsFixtureTransfersPinnedExtensionsAndDefaults",
+    ],
+    "added_migrations_transfer_objects_test": [
+        "TestAddedMigrationsFixtureTransfersNamedObjectsAndComments",
+    ],
+    "added_migrations_transfer_tables_test": [
+        "TestAddedMigrationsFixtureTransfersTableKindsAndRows",
     ],
 }
 
@@ -71,6 +106,7 @@ ADDED_MIGRATIONS_TEMPLATE_PARTS = {
     "added_migrations_change_base_test": ("DISPATCH_CHANGE_BASE_SEEDED_TEMPLATE", ":change_base_seeded_template"),
     "added_migrations_embedded_test": ("DISPATCH_EMBEDDED_SEEDED_TEMPLATE", ":embedded_seeded_template"),
     "added_migrations_restore_test": ("DISPATCH_EMBEDDED_SEEDED_TEMPLATE", ":embedded_seeded_template"),
+    "added_migrations_template_reuse_test": ("DISPATCH_EMBEDDED_SEEDED_TEMPLATE", ":embedded_seeded_template"),
 }
 
 # keep

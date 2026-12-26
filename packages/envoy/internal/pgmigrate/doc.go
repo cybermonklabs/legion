@@ -263,6 +263,11 @@
 // [ReadStatements], the statement reader, runs on the same scanner and calls no libpg_query; the
 // broker's runner calls none of it. TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds its
 // reading to libpg_query's on every migration of Dispatch's set, bodies included.
+// The target-list reader either consumes each TRUNCATE, LOCK TABLE or ANALYZE target and its
+// command's option tail or classifies the statement as Unclassified; it never admits a statement
+// after losing or partly reading a target. ONLY parentheses, inheritance stars and qualified
+// keyword names remain distinct from the option tail. The generated relation-list oracle
+// compares these classifications directly with PostgreSQL's parsed relation targets.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
 // it holds the migration key's session advisory lock on an owned connection through the
 // statement and separate version insert, then closes it. Both admitted statements are idempotent,

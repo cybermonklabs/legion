@@ -145,7 +145,7 @@ func unreadTarget(st pgmigrate.Statement) string {
 	case pgmigrate.PlaceholderConstraint:
 		return "an execute template's placeholder stands for a whole constraint (pgmigrate.PlaceholderConstraint)"
 	}
-	if slices.ContainsFunc(pgmigrate.Touches(st), func(t pgmigrate.Touch) bool { return t.Any }) {
+	if slices.ContainsFunc(pgmigrate.Touches(st), func(t pgmigrate.Touch) bool { return t.Relation.Placeholder != "" }) {
 		return "a placeholder of an execute template names a relation or an index it changes"
 	}
 	return ""

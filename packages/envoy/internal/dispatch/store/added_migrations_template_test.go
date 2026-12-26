@@ -245,8 +245,8 @@ func madeKeyOIDs(ctx context.Context, q pgmigrate.Querier, keys []madeKey) (map[
 	return made, nil
 }
 
-// TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay compares schemas after a
-// round-trip because PostgreSQL flattens nested ORs in a restored trigger's WHEN clause.
+// TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay compares schemas at the same
+// transfer stage because PostgreSQL flattens nested ORs in a restored trigger's WHEN clause.
 // Comparing the original schemas without parentheses also catches omissions shared by both restores.
 func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T) {
 	t.Parallel()
@@ -254,8 +254,10 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		testdb.SkipOutsideCI(t, "%s is unset: bazel test gives this test's part the embedded set's seeded template (BUILD.bazel)", embeddedSeededTemplate)
 	}
 	t.Run("role and policy dependencies", testRolePolicyTemplateRestore)
+	route := templateSetRoute(t, migrationFiles)
+	isolated := route.isolated || readSeededTemplateMade(t, runfilesPath(t, embeddedSeededTemplate)).Isolated
 	referenceAdmin := adminDatabaseURL(t)
-	if templateSetNeedsIsolation(t, migrationFiles) || readSeededTemplateMade(t, runfilesPath(t, embeddedSeededTemplate)).Isolated {
+	if isolated {
 		referenceAdmin = isolatedTemplateAdmin(t)
 	}
 	referenceURL := testdb.DatabaseOn(t, referenceAdmin.String(), "", "dispatch_test")
@@ -270,6 +272,7 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		t.Fatal(err)
 	}
 	var restored, slow databaseFacts
+	var selectedRestored bool
 	var leftOut []madeKey
 	var left uint32
 	var canonicalSchema string
@@ -277,6 +280,7 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		t.Run("restored", func(t *testing.T) {
 			t.Parallel()
 			template := seededEmbeddedTemplate(t, nil)
+			selectedRestored = template.restored
 			copied := openTemplateCopy(t, template.admin, template.name)
 			restored = factsOf(t, copied, databaseOn(template.admin, copied.Pool.Config().ConnConfig.Database), template.made)
 			missing := maps.Clone(template.made)
@@ -308,8 +312,12 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 	if t.Failed() {
 		return
 	}
-	if diff := schemaDiff(canonicalSchema, restored.schema); diff != "" {
-		t.Errorf("the restored template's schema differs from the slow way's after its own dump and restore (- slow way, + restored):\n%s", diff)
+	expectedSchema := slow.schema
+	if selectedRestored {
+		expectedSchema = canonicalSchema
+	}
+	if diff := schemaDiff(expectedSchema, restored.schema); diff != "" {
+		t.Errorf("the selected template's schema differs from the slow way at the same transfer stage (- slow way, + template):\n%s", diff)
 	}
 	unparenthesized := strings.NewReplacer("(", "", ")", "")
 	if diff := schemaDiff(unparenthesized.Replace(slow.schema), unparenthesized.Replace(restored.schema)); diff != "" {

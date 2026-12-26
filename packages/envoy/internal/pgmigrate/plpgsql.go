@@ -7,14 +7,16 @@ import (
 )
 
 type plBody struct {
-	r        *statementReader
-	sql      string
-	toks     []sqlToken
-	at       int
-	skip     map[int]bool
-	cursors  map[string]bool
-	executes map[int]bool
-	scopes   []map[string]bool
+	r          *statementReader
+	sql        string
+	toks       []sqlToken
+	at         int
+	skip       map[int]bool
+	cursors    map[string]bool
+	executes   map[int]bool
+	scopes     []map[string]bool
+	controls   bool
+	nonControl bool
 }
 
 var plTerminators = map[string]bool{"end": true, "elsif": true, "elseif": true, "else": true, "when": true, "exception": true}
@@ -27,27 +29,33 @@ var plSimple = map[string]bool{
 var integerTypes = map[string]bool{"smallint": true, "integer": true, "int": true, "bigint": true}
 
 func (r *statementReader) readPlpgsql(body string) error {
+	_, err := r.readPlpgsqlBody(body)
+	return err
+}
+
+func (r *statementReader) readPlpgsqlBody(body string) (bool, error) {
 	tokens, err := significantTokens(body)
 	if err != nil {
-		return err
+		return false, err
 	}
 	p := &plBody{r: r, sql: body, toks: tokens, skip: map[int]bool{}, cursors: map[string]bool{}, executes: map[int]bool{}}
 	p.directives()
 	if err := p.statements(); err != nil {
-		return err
+		return false, err
 	}
-	if p.at < len(p.toks) {
-		return p.refusal("a statement")
+	if p.at != len(p.toks) {
+		return false, p.refusal("a statement")
 	}
 	for i := range p.toks {
 		if p.word(i) == "execute" && !p.executes[i] {
+			p.nonControl = true
 			r.statements = append(r.statements, DynamicSQL{})
 		}
 	}
 	r.collectCalls(body, tokens, p.skip)
 	r.settingCalls(body, tokens, p.skip)
 	r.settle(-1)
-	return nil
+	return p.controls && !p.nonControl, nil
 }
 
 func (p *plBody) directives() {
@@ -57,6 +65,7 @@ func (p *plBody) directives() {
 }
 
 func (p *plBody) query(from, to int) {
+	p.nonControl = true
 	(&stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from, pl: true}).dml()
 }
 
@@ -136,12 +145,12 @@ func (p *plBody) statements() error {
 func (p *plBody) statement() error {
 	defer p.r.reading(p.r.statementAt(p.toks[p.at].start))()
 	if p.punct(p.at, "<<") {
-		for p.at < len(p.toks) && !p.punct(p.at, ">>") {
-			p.at++
+		if p.at+2 >= len(p.toks) || !isNamePart(p.toks[p.at+1].kind) || !p.punct(p.at+2, ">>") {
+			return p.refusal("a block label")
 		}
-		p.at++
+		p.at += 3
 		if p.at >= len(p.toks) || plTerminators[p.word(p.at)] {
-			return nil
+			return p.refusal("a labelled statement")
 		}
 	}
 	head := p.word(p.at)
@@ -149,17 +158,23 @@ func (p *plBody) statement() error {
 	case p.punct(p.at, ";"):
 		p.at++
 	case head == "declare":
+		p.controls = true
 		return p.block(p.declarations())
 	case head == "begin":
+		p.controls = true
 		return p.block(nil)
 	case head == "if":
+		p.controls = true
 		return p.ifStatement()
 	case head == "case":
+		p.controls = true
 		return p.caseStatement()
 	case head == "loop":
+		p.controls = true
 		p.at++
 		return p.loopBody()
 	case head == "while", head == "foreach":
+		p.controls = true
 		p.at++
 		if err := p.until("loop"); err != nil {
 			return err
@@ -167,6 +182,7 @@ func (p *plBody) statement() error {
 		p.at++
 		return p.loopBody()
 	case head == "for":
+		p.controls = true
 		return p.forStatement()
 	case head == "return" && p.is(p.at+1, "query"):
 		p.at += 2
@@ -179,6 +195,7 @@ func (p *plBody) statement() error {
 		}
 		p.skipStatement()
 	case head == "perform":
+		p.nonControl = true
 		p.r.statements = append(p.r.statements, DML{})
 		p.skipStatement()
 	case head == "execute":
@@ -187,8 +204,10 @@ func (p *plBody) statement() error {
 		}
 		p.skipStatement()
 	case head == "open":
+		p.controls = true
 		return p.open()
 	case head == "return", plSimple[head], p.assignment():
+		p.controls = true
 		p.skipStatement()
 	default:
 		return p.sqlStatement()
@@ -388,6 +407,7 @@ func (p *plBody) cursorLoop(start, end int) bool {
 }
 
 func (p *plBody) execute(stops ...string) error {
+	p.nonControl = true
 	p.executes[p.at] = true
 	p.at++
 	end := p.endOf(p.at, stops...)
@@ -439,6 +459,7 @@ func (p *plBody) assignment() bool {
 }
 
 func (p *plBody) sqlStatement() error {
+	p.nonControl = true
 	from := p.at
 	to := statementEnd(p.sql, p.toks, from)
 	s := &stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from, pl: true}

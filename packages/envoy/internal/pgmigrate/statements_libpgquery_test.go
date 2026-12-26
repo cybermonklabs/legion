@@ -22,6 +22,8 @@ type libpgQueryWalk struct {
 	replaced     int
 	datums       map[string][]string
 	parsed       string
+	plControl    bool
+	plNonControl bool
 }
 
 func libpgQueryRead(sql string) (*libpgQueryWalk, error) {
@@ -150,8 +152,10 @@ func (w *libpgQueryWalk) settingCalls(m protoreflect.Message) {
 				}
 			}
 		}
-		if refusal := settingRefusal("a set_config", setting); refusal.why != "" {
-			w.statements = append(w.statements, NoTable{Head: "set_config", refusal: refusal})
+		refusal := settingRefusal("a set_config", setting)
+		changesRole := setting == "role" || setting == "session_authorization"
+		if refusal.why != "" || changesRole {
+			w.statements = append(w.statements, NoTable{Head: "set_config", ChangesRole: changesRole, refusal: refusal})
 		}
 	})
 }
@@ -464,13 +468,35 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 			w.emit(DynamicSQL{}, nil)
 			return nil
 		}
-		return w.body(language, body, "create function pg_temp.ib_do() returns void language plpgsql as $ib_do$"+body+"$ib_do$")
+		outerControl, outerNonControl := w.plControl, w.plNonControl
+		w.plControl, w.plNonControl = false, false
+		err := w.body(language, body, "create function pg_temp.ib_do() returns void language plpgsql as $ib_do$"+body+"$ib_do$")
+		controlOnly := w.plControl && !w.plNonControl
+		w.plControl, w.plNonControl = outerControl, outerNonControl
+		if err != nil {
+			return err
+		}
+		if controlOnly {
+			w.emit(DML{}, whole)
+		}
+		return nil
 	case *pg_query.Node_CreateTrigStmt:
 		w.emit(TableStatement{Kind: TableCreateTrigger, Table: w.rangeVar(n.CreateTrigStmt.Relation)}, whole)
 	case *pg_query.Node_CommentStmt:
 		s := n.CommentStmt
 		st := TableStatement{Kind: TableComment}
 		parts := objectParts(s.Object)
+		st.CommentTarget = map[pg_query.ObjectType]string{
+			pg_query.ObjectType_OBJECT_ROLE: "role", pg_query.ObjectType_OBJECT_DATABASE: "database",
+			pg_query.ObjectType_OBJECT_TABLESPACE: "tablespace", pg_query.ObjectType_OBJECT_TABLE: "table",
+			pg_query.ObjectType_OBJECT_COLUMN: "column", pg_query.ObjectType_OBJECT_INDEX: "index",
+			pg_query.ObjectType_OBJECT_SEQUENCE: "sequence", pg_query.ObjectType_OBJECT_VIEW: "view",
+			pg_query.ObjectType_OBJECT_MATVIEW: "materialized view", pg_query.ObjectType_OBJECT_FUNCTION: "function",
+			pg_query.ObjectType_OBJECT_PROCEDURE: "procedure", pg_query.ObjectType_OBJECT_ROUTINE: "routine",
+			pg_query.ObjectType_OBJECT_TYPE: "type", pg_query.ObjectType_OBJECT_DOMAIN: "domain",
+			pg_query.ObjectType_OBJECT_SCHEMA: "schema", pg_query.ObjectType_OBJECT_EXTENSION: "extension",
+			pg_query.ObjectType_OBJECT_PUBLICATION: "publication",
+		}[s.Objtype]
 		switch s.Objtype {
 		case pg_query.ObjectType_OBJECT_ROLE, pg_query.ObjectType_OBJECT_DATABASE, pg_query.ObjectType_OBJECT_TABLESPACE:
 			st.CommentScope = CommentShared
@@ -566,13 +592,14 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 		}
 		w.emit(st, whole)
 	case *pg_query.Node_CreateRoleStmt, *pg_query.Node_AlterRoleStmt, *pg_query.Node_GrantRoleStmt:
-		w.emit(NoTable{role: true}, whole)
+		w.emit(NoTable{ChangesRole: true, role: true}, whole)
 	case *pg_query.Node_AlterRoleSetStmt:
-		w.emit(NoTable{role: true, refusal: w.settingsChange("an alter role", n.AlterRoleSetStmt.Setstmt, text)}, whole)
+		w.emit(NoTable{ChangesRole: true, role: true, refusal: w.settingsChange("an alter role", n.AlterRoleSetStmt.Setstmt, text)}, whole)
 	case *pg_query.Node_AlterDatabaseSetStmt:
 		w.emit(NoTable{refusal: w.settingsChange("an alter database", n.AlterDatabaseSetStmt.Setstmt, text)}, whole)
 	case *pg_query.Node_VariableSetStmt:
-		w.emit(NoTable{refusal: w.setRefusal(n.VariableSetStmt, text)}, whole)
+		s := n.VariableSetStmt
+		w.emit(NoTable{ChangesRole: s.Name == "role" || s.Name == "session_authorization" || s.Kind == pg_query.VariableSetKind_VAR_RESET_ALL, refusal: w.setRefusal(s, text)}, whole)
 	case *pg_query.Node_CreateSeqStmt:
 		sequence := n.CreateSeqStmt.Sequence
 		w.emit(NoTable{refusal: relationRefusal("creates", w.rangeVar(sequence), temporary(sequence))}, whole)
@@ -1104,6 +1131,19 @@ func (w *libpgQueryWalk) plStatement(v any) error {
 	node, _ := v.(map[string]any)
 	for kind, value := range node {
 		b, _ := value.(map[string]any)
+		switch kind {
+		case "PLpgSQL_stmt_block", "PLpgSQL_stmt_assign", "PLpgSQL_stmt_if", "PLpgSQL_stmt_case",
+			"PLpgSQL_stmt_loop", "PLpgSQL_stmt_while", "PLpgSQL_stmt_fori", "PLpgSQL_stmt_forc",
+			"PLpgSQL_stmt_foreach_a", "PLpgSQL_stmt_exit", "PLpgSQL_stmt_return", "PLpgSQL_stmt_return_next",
+			"PLpgSQL_stmt_fetch", "PLpgSQL_stmt_raise", "PLpgSQL_stmt_assert", "PLpgSQL_stmt_getdiag",
+			"PLpgSQL_stmt_close", "PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback":
+			w.plControl = true
+		case "PLpgSQL_stmt_open":
+			w.plControl = true
+			w.plNonControl = w.plNonControl || plField(b, "query") != nil || plField(b, "dynquery") != nil
+		default:
+			w.plNonControl = true
+		}
 		return w.plNode(kind, b)
 	}
 	return nil
@@ -1435,8 +1475,8 @@ func sameReadings(got, want []Statement, sqlBodies map[int]bool, refusals bool) 
 	split := func(statements []Statement) (rest []indexed, unplaced []string) {
 		for i, st := range statements {
 			if n, ok := st.(NoTable); ok && n.Head == "set_config" {
-				refusal := comparableReading(n, refusals).(NoTable).refusal
-				unplaced = append(unplaced, refusal.why+": "+refusal.fix)
+				setting := comparableReading(n, refusals).(NoTable)
+				unplaced = append(unplaced, fmt.Sprintf("%t: %s: %s", setting.ChangesRole, setting.refusal.why, setting.refusal.fix))
 				continue
 			}
 			rest = append(rest, indexed{st, i})

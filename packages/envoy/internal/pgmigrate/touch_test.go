@@ -7,11 +7,13 @@ import (
 
 func TestTouchesNamesWhatEachKindChanges(t *testing.T) {
 	t.Parallel()
-	touch := func(kind TouchKind) func(string) Touch {
-		return func(name string) Touch { return Touch{Kind: kind, Relation: RelationName{Name: name}} }
+	touch := func(kind TouchKind, reach TouchReach) func(string) Touch {
+		return func(name string) Touch { return Touch{Kind: kind, Relation: RelationName{Name: name}, Reach: reach} }
 	}
-	rel, part, typ, function := touch(TouchRelation), touch(TouchPart), touch(TouchType), touch(TouchFunction)
-	placeholder := Touch{Kind: TouchRelation, Relation: RelationName{Placeholder: "%I"}, Any: true}
+	rel, part := touch(TouchRelation, TouchInheritance), touch(TouchPart, TouchInheritance)
+	typ, function := touch(TouchType, TouchOwn), touch(TouchFunction, TouchOwn)
+	own, partitions := touch(TouchRelation, TouchOwn), touch(TouchRelation, TouchPartitions)
+	placeholder := Touch{Kind: TouchRelation, Relation: RelationName{Placeholder: "%I"}, Reach: TouchAny}
 	rows := []struct {
 		sql  string
 		want []Touch
@@ -35,13 +37,16 @@ func TestTouchesNamesWhatEachKindChanges(t *testing.T) {
 		{"drop view v", []Touch{rel("v")}},
 		{"drop sequence s", []Touch{rel("s")}},
 		{"truncate t", []Touch{rel("t")}},
+		{"truncate only t", []Touch{own("t")}},
+		{"truncate t cascade", []Touch{{Kind: TouchRelation, Relation: RelationName{Name: "t"}, Reach: TouchAny}}},
 		{"create table t (c int)", []Touch{rel("t")}},
 		{"create table if not exists t (c int)", []Touch{rel("t")}},
 		{"create table q partition of p for values in (1)", []Touch{rel("q"), rel("p")}},
 		{"create table c () inherits (t)", []Touch{rel("c"), rel("t")}},
 		{"alter table t rename to u", []Touch{rel("t"), rel("u")}},
 		{"alter index x rename to y", []Touch{rel("x"), rel("y")}},
-		{"create index i on t (c)", []Touch{rel("t"), rel("i")}},
+		{"create index i on t (c)", []Touch{partitions("t"), own("i")}},
+		{"create index i on only t (c)", []Touch{own("t"), own("i")}},
 		{"drop index x", []Touch{rel("x")}},
 		{"reindex table t", []Touch{rel("t")}},
 		{"reindex index x", []Touch{rel("x")}},
@@ -66,7 +71,7 @@ func TestTouchesNamesWhatEachKindChanges(t *testing.T) {
 		{"alter schema s rename to s2", nil},
 		{"create role r", nil},
 		{"do $$ begin execute 'create index ' || 'x on t (c)'; end $$", nil},
-		{"do $$ begin execute format('create index x on %I (c)', 't'); end $$", []Touch{placeholder, rel("x")}},
+		{"do $$ begin execute format('create index x on %I (c)', 't'); end $$", []Touch{placeholder, own("x")}},
 		{"do $$ begin execute format('drop index %I', 'x'); end $$", []Touch{placeholder}},
 		{"do $$ begin execute format('alter table t add constraint k %s', 'unique (c)'); end $$", []Touch{rel("t")}},
 	}

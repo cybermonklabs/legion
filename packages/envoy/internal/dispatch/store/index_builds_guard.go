@@ -429,42 +429,33 @@ func (g *runGuard) nameBody(into *runNames, piece pieceRead, except int) {
 	for _, followed := range piece.executed {
 		g.name(into, followed.Statement)
 	}
+	for _, followed := range piece.retained {
+		g.name(into, followed.Statement)
+	}
 }
 
 func (g *runGuard) name(into *runNames, st pgmigrate.Statement) {
-	if truncate, ok := st.(pgmigrate.Truncate); ok {
-		if truncate.Cascade || truncate.Table.Placeholder != "" {
-			into.anyRelation = true
-		} else if truncate.Only {
-			if rel := g.lookup(truncate.Table); rel != nil {
-				add(&into.relations, rel)
-			}
-		} else {
-			g.mark(into, g.lookup(truncate.Table), false)
-		}
-		return
-	}
 	for _, t := range pgmigrate.Touches(st) {
 		switch part := t.Kind == pgmigrate.TouchPart; {
-		case t.Kind == pgmigrate.TouchType && t.Any:
+		case t.Kind == pgmigrate.TouchType && t.Reach == pgmigrate.TouchAny:
 			into.anyType = true
 		case t.Kind == pgmigrate.TouchType:
 			add(&into.types, t.Relation.Name)
-		case t.Kind == pgmigrate.TouchFunction && t.Any:
+		case t.Kind == pgmigrate.TouchFunction && t.Reach == pgmigrate.TouchAny:
 			into.anyFunction = true
 		case t.Kind == pgmigrate.TouchFunction:
 			add(&into.functions, t.Relation.Name)
-		case t.Any && part:
+		case t.Reach == pgmigrate.TouchAny && part:
 			into.anyPart = true
-		case t.Any:
+		case t.Reach == pgmigrate.TouchAny:
 			into.anyRelation = true
 		default:
-			g.mark(into, g.lookup(t.Relation), part)
+			g.mark(into, g.lookup(t.Relation), part, t.Reach)
 		}
 	}
 }
 
-func (g *runGuard) mark(into *runNames, rel *runRelation, part bool) {
+func (g *runGuard) mark(into *runNames, rel *runRelation, part bool, reach pgmigrate.TouchReach) {
 	if rel == nil {
 		return
 	}
@@ -474,6 +465,12 @@ func (g *runGuard) mark(into *runNames, rel *runRelation, part bool) {
 	}
 	for _, target := range [2]*runRelation{rel, rel.table} {
 		if target == nil {
+			continue
+		}
+		own := reach == pgmigrate.TouchOwn || reach == pgmigrate.TouchPartitions &&
+			target.kind != "" && !target.partitioned() && !g.stale(target, false, false, into)
+		if own {
+			add(set, target)
 			continue
 		}
 		for _, member := range target.tree() {

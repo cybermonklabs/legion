@@ -77,7 +77,7 @@ func (s *stmt) create() error {
 		}
 		s.emit(NoTable{Head: s.head(), refusal: relationRefusal("creates", s.name(i).name, temporary)}, s.all())
 	case s.is(i, "role"), s.is(i, "group"), s.is(i, "user") && !s.is(i+1, "mapping"):
-		s.emit(NoTable{Head: s.head(), role: true}, s.all())
+		s.emit(NoTable{Head: s.head(), role: true, ChangesRole: true}, s.all())
 	case s.is(i, "extension"):
 		s.noTable()
 	case s.is(i, "operator", "class"):
@@ -122,6 +122,14 @@ func (s *stmt) onTable(kind TableKind, i int) {
 	if kind == TableRename && s.find(on, "depends") >= 0 {
 		s.unclassified()
 		return
+	}
+	if kind == TableCreateTrigger {
+		if s.r.retained == nil {
+			s.r.retained = map[*sqlToken]bool{}
+		}
+		for i := range s.toks {
+			s.r.retained[&s.toks[i]] = true
+		}
 	}
 	s.emit(TableStatement{Kind: kind, Table: s.name(on + 1).name}, s.all())
 }

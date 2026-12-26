@@ -86,7 +86,6 @@ func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			outcome := rig.run(t, row)
-			outcome.check(t, row)
 			var beforeBytes, afterBytes, beforeRows, afterRows int64
 			var storedColumns int
 			if err := outcome.store.Pool.QueryRow(context.Background(), `select b.bytes, pg_total_relation_size('things'),
@@ -104,6 +103,7 @@ func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
 				t.Errorf("the shared descendant had %d rows before the run and %d after it, with %d stored columns z; want 100, 0 and 2",
 					beforeRows, afterRows, storedColumns)
 			}
+			outcome.check(t, row)
 		})
 	}
 	for _, control := range []guardRow{
@@ -125,7 +125,6 @@ func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			outcome := rig.run(t, control)
-			outcome.check(t, control)
 			var rows, storedColumns int
 			if err := outcome.store.Pool.QueryRow(context.Background(), `select (select count(*) from things),
 				(select count(*) from pg_attribute where attrelid in ('ib_right'::regclass, 'things'::regclass)
@@ -135,6 +134,7 @@ func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
 			if rows != 100 || storedColumns != 0 {
 				t.Errorf("the refused run left %d rows and %d stored columns z; want 100 and 0", rows, storedColumns)
 			}
+			outcome.check(t, control)
 		})
 	}
 	const cascade = `create table ib_source (a integer primary key);
@@ -153,7 +153,6 @@ func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
 		row.pending = append(row.pending, "alter table things add column z integer generated always as (a * 2) stored")
 		t.Run(name, func(t *testing.T) {
 			outcome := rig.run(t, row)
-			outcome.check(t, row)
 			var sourceRows, rows, columns int
 			if err := outcome.store.Pool.QueryRow(context.Background(), `select (select count(*) from ib_source),
 				(select count(*) from things),
@@ -169,6 +168,7 @@ func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
 				t.Errorf("the run left %d source rows, %d referencing rows and %d generated columns; want %d, %d and %d",
 					sourceRows, rows, columns, wantSource, wantRows, wantColumns)
 			}
+			outcome.check(t, row)
 		})
 	}
 	const dormantBody = `do $do$ begin
@@ -179,7 +179,6 @@ func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
 		row := guardRow{before: []string{overlap, function}, pending: []string{dormantBody, rewrite},
 			admitted: listed(dormantBody), bound: guardBelowThings, refused: []string{"add column z", "ib_right"}}
 		outcome := rig.run(t, row)
-		outcome.check(t, row)
 		var rows, columns int
 		var defined bool
 		if err := outcome.store.Pool.QueryRow(context.Background(), `select (select count(*) from things),
@@ -190,13 +189,13 @@ func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
 		if rows != 100 || columns != 0 || defined {
 			t.Errorf("the refused run left %d rows, %d columns z and nested definition present %t; want 100, 0 and false", rows, columns, defined)
 		}
+		outcome.check(t, row)
 	})
 	t.Run("a landed dormant definition names only its own function", func(t *testing.T) {
 		row := guardRow{before: []string{overlap}, pending: []string{function, rewrite},
 			admitted: pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, function), Landed: true, Reason: "a previously admitted definition"}},
 			bound:    guardBelowThings, refused: []string{"add column z", "ib_right"}}
 		outcome := rig.run(t, row)
-		outcome.check(t, row)
 		var rows, columns int
 		var defined bool
 		if err := outcome.store.Pool.QueryRow(context.Background(), `select (select count(*) from things),
@@ -207,6 +206,7 @@ func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
 		if rows != 100 || columns != 0 || defined {
 			t.Errorf("the refused run left %d rows, %d columns z and landed definition present %t; want 100, 0 and false", rows, columns, defined)
 		}
+		outcome.check(t, row)
 	})
 }
 
@@ -282,7 +282,6 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 				row.refused = []string{"ib_pb", "above the store's large-table bound"}
 			}
 			outcome := rig.run(t, row)
-			outcome.check(t, row)
 			index, table := "ib_pb_a", "ib_pb"
 			wantLeftRows := 1
 			if test.small {
@@ -314,6 +313,7 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 				t.Errorf("index %s healthy %t, original file %d, current file %d; want a build only for the small sibling or the unchanged existing index",
 					index, healthy, indexFile, afterFile)
 			}
+			outcome.check(t, row)
 		})
 	}
 	const partitioned = `create table ib_pt (a integer) partition by range (a);
@@ -334,7 +334,6 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 			}
 			row.pending = append(row.pending, "create index ib_pt_a on ib_pt (a)")
 			outcome := rig.run(t, row)
-			outcome.check(t, row)
 			var beforeBytes, afterBytes int64
 			var rows, indexes int
 			if err := outcome.store.Pool.QueryRow(context.Background(), `select b.bytes, pg_total_relation_size('ib_leaf'),
@@ -354,6 +353,7 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 			if rows != wantRows || indexes != wantIndexes {
 				t.Errorf("the run left %d partition rows and %d valid indexes; want %d and %d", rows, indexes, wantRows, wantIndexes)
 			}
+			outcome.check(t, row)
 		})
 	}
 	const snapshot = `create table ib_index_before as
@@ -438,7 +438,6 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 					row.measured, row.applied = true, 1
 				}
 				outcome := rig.run(t, row)
-				outcome.check(t, row)
 				if !rename.refused && !rename.drops {
 					outcome.requireFilesKept(t)
 				}
@@ -490,6 +489,7 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 						t.Errorf("%d inherited columns c remain below %s after the drop; want none", columns, rename.droppedParent)
 					}
 				}
+				outcome.check(t, row)
 			})
 		}
 	}

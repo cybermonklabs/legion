@@ -164,6 +164,12 @@ func (s *stmt) headerSkips(skip map[int]bool) {
 }
 
 func (s *stmt) classify() error {
+	from := len(s.r.statements)
+	defer func() {
+		if len(s.r.statements) == from {
+			s.unclassified()
+		}
+	}()
 	if s.r.template && slices.Contains([]string{"create", "alter", "drop", "reindex"}, s.word(0)) && s.r.placeholderAt(s.toks, 1) != "" {
 		s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicKeyword})
 		return nil

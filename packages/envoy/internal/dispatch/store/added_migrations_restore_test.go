@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -95,13 +96,24 @@ func templateRoleDependencies(ctx context.Context, q pgmigrate.Querier) (seededT
 	return written, err
 }
 
-func templateSetNeedsIsolation(t *testing.T, set fs.FS) bool {
+type templateRoute struct {
+	isolated      bool
+	replay        bool
+	addedIsolated bool
+}
+
+func templateSetRoute(t *testing.T, set fs.FS) templateRoute {
 	t.Helper()
 	migrations, err := pgmigrate.LoadBuilt(set, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return templateMigrationsNeedIsolation(t, migrations)
+	return templateMigrationsRoute(migrations)
+}
+
+func templateSetNeedsIsolation(t *testing.T, set fs.FS) bool {
+	t.Helper()
+	return templateSetRoute(t, set).isolated
 }
 
 func addedSetNeedsIsolation(t *testing.T, base, executable []pgmigrate.Migration) bool {
@@ -117,19 +129,8 @@ func addedSetNeedsIsolation(t *testing.T, base, executable []pgmigrate.Migration
 		if text, ok := present[migration.Version]; ok && text == migration.SQL {
 			continue
 		}
-		reading, err := pgmigrate.ReadPieces(migration.SQL)
-		if err != nil {
+		if templateMigrationRoutes.get(migration.SQL, readTemplateMigrationRoute).addedIsolated {
 			return true
-		}
-		for _, piece := range reading.Pieces {
-			if piece.Err != nil {
-				return true
-			}
-			for _, placed := range piece.Placed {
-				if clusterRoleStatement(placed.Statement) {
-					return true
-				}
-			}
 		}
 	}
 	return false
@@ -138,13 +139,7 @@ func addedSetNeedsIsolation(t *testing.T, base, executable []pgmigrate.Migration
 func clusterRoleStatement(statement pgmigrate.Statement) bool {
 	switch s := statement.(type) {
 	case pgmigrate.NoTable:
-		switch s.Head {
-		case "create role", "create user", "create group", "alter role", "alter user", "alter group",
-			"drop role", "drop user", "drop group", "reassign owned", "drop owned", "alter database",
-			"create database", "drop database", "create tablespace", "alter tablespace", "drop tablespace":
-			return true
-		}
-		return strings.HasPrefix(s.Head, "grant ") || strings.HasPrefix(s.Head, "revoke ")
+		return s.ChangesRole
 	case pgmigrate.TableStatement:
 		if s.Kind == pgmigrate.TableComment {
 			return s.CommentScope != pgmigrate.CommentLocal
@@ -156,67 +151,155 @@ func clusterRoleStatement(statement pgmigrate.Statement) bool {
 
 func templateMigrationsNeedIsolation(t *testing.T, migrations []pgmigrate.Migration) bool {
 	t.Helper()
+	return templateMigrationsRoute(migrations).isolated
+}
+
+func templateMigrationsRoute(migrations []pgmigrate.Migration) templateRoute {
+	var route templateRoute
 	for _, migration := range migrations {
-		if templateIsolationReadings.get(migration.SQL, templateMigrationNeedsIsolation) {
+		read := templateMigrationRoutes.get(migration.SQL, readTemplateMigrationRoute)
+		route.isolated = route.isolated || read.isolated
+		route.replay = route.replay || read.replay
+		route.addedIsolated = route.addedIsolated || read.addedIsolated
+	}
+	return route
+}
+
+var templateMigrationRoutes memo[templateRoute]
+
+var templateDatabaseSetting = regexp.MustCompile(`(?is)^do\s+(\$(?:[a-z_][a-z_0-9]*)?\$)\s*begin\s+execute\s+format\s*\(\s*'alter\s+role\s+%I\s+in\s+database\s+%I\s+set\s+[a-z_][a-z_0-9]*\s*(?:=|to)\s*%L'\s*,\s*current_user\s*,\s*current_database\s*\(\s*\)\s*,\s*'(?:''|[^'])*'\s*\)\s*;\s*end\s*;?\s*(\$(?:[a-z_][a-z_0-9]*)?\$)\s*;?$`)
+
+func readTemplateMigrationRoute(sql string) templateRoute {
+	var route templateRoute
+	reading, err := pgmigrate.ReadPieces(sql)
+	if err != nil {
+		return templateRoute{isolated: true, addedIsolated: true}
+	}
+	for _, piece := range reading.Pieces {
+		if piece.Err != nil || len(piece.Placed) == 0 {
+			route.isolated, route.addedIsolated = true, true
+			continue
+		}
+		setting := templateDatabaseSetting.FindStringSubmatch(strings.TrimSpace(pgmigrate.WithoutComments(piece.Text)))
+		databaseSetting := setting != nil && setting[1] == setting[2]
+		for _, placed := range piece.Placed {
+			transfers := templateStatementTransfers(placed, piece.Text)
+			_, rename := placed.Statement.(pgmigrate.RenameColumn)
+			route.replay = route.replay || rename
+			if !databaseSetting && !rename && !transfers {
+				route.isolated = true
+			}
+			_, noTable := placed.Statement.(pgmigrate.NoTable)
+			_, unknown := placed.Statement.(pgmigrate.Unclassified)
+			if clusterRoleStatement(placed.Statement) || noTable && !transfers || unknown {
+				route.addedIsolated = true
+			}
+		}
+	}
+	return route
+}
+
+func templateStatementTransfers(placed pgmigrate.Placed, text string) bool {
+	switch s := placed.Statement.(type) {
+	case pgmigrate.DML, pgmigrate.CreateTable, pgmigrate.CreateFunction, pgmigrate.AddColumn,
+		pgmigrate.AlterColumnType, pgmigrate.AddIndexConstraint, pgmigrate.AttachPartition,
+		pgmigrate.IndexBuildStatement, pgmigrate.IndexDropStatement, pgmigrate.RenameRelation,
+		pgmigrate.DropConstraint, pgmigrate.Truncate:
+		return true
+	case pgmigrate.TableRewrite:
+		return s.Kind == pgmigrate.RewriteSetExpression || s.Kind == pgmigrate.RewriteSetLogged
+	case pgmigrate.TableStatement:
+		switch s.Kind {
+		case pgmigrate.TableCreateTrigger, pgmigrate.TableDropTrigger, pgmigrate.TableLock,
+			pgmigrate.TableRename, pgmigrate.TableAlterIndexSet:
 			return true
+		case pgmigrate.TableSafeAlter:
+			return !s.ChangesOwner
+		case pgmigrate.TableComment:
+			if s.CommentScope != pgmigrate.CommentLocal {
+				return false
+			}
+			switch s.CommentTarget {
+			case "table", "column", "index", "sequence", "view", "function", "procedure", "routine":
+				return true
+			}
+		}
+	case pgmigrate.NoTable:
+		if s.ChangesRole {
+			return false
+		}
+		switch s.DropKind {
+		case pgmigrate.DropTable, pgmigrate.DropView, pgmigrate.DropSequence,
+			pgmigrate.DropFunction, pgmigrate.DropProcedure, pgmigrate.DropRoutine:
+			return true
+		case 0:
+			if placed.InBody {
+				if placed.At < 0 || placed.At >= len(text) || placed.Template {
+					return false
+				}
+				statements := pgmigrate.Statements(text[placed.At:])
+				if len(statements) == 0 {
+					return false
+				}
+				text = statements[0]
+			}
+			statements, err := parsedStatements(text)
+			if err != nil || len(statements) != 1 {
+				return false
+			}
+			return templateNoTableTransfers(statements[0].GetStmt())
 		}
 	}
 	return false
 }
 
-var templateIsolationReadings memo[bool]
-
-var templateDatabaseSetting = regexp.MustCompile(`(?is)^do\s+(\$(?:[a-z_][a-z_0-9]*)?\$)\s*begin\s+execute\s+format\s*\(\s*'alter\s+role\s+%I\s+in\s+database\s+%I\s+set\s+[a-z_][a-z_0-9]*\s*(?:=|to)\s*%L'\s*,\s*current_user\s*,\s*current_database\s*\(\s*\)\s*,\s*'(?:''|[^'])*'\s*\)\s*;\s*end\s*;?\s*(\$(?:[a-z_][a-z_0-9]*)?\$)\s*;?$`)
-
-func templateMigrationNeedsIsolation(sql string) bool {
-	reading, err := pgmigrate.ReadPieces(sql)
-	if err != nil {
+func templateNoTableTransfers(node *pg_query.Node) bool {
+	switch n := node.GetNode().(type) {
+	case *pg_query.Node_ViewStmt:
+		return n.ViewStmt.View.Relpersistence != "t"
+	case *pg_query.Node_CreateSeqStmt:
+		return n.CreateSeqStmt.Sequence.Relpersistence != "t" && n.CreateSeqStmt.OwnerId == 0
+	case *pg_query.Node_AlterSeqStmt:
+		options := n.AlterSeqStmt.Options
+		return len(options) == 1 && options[0].GetDefElem().GetDefname() == "owned_by"
+	case *pg_query.Node_VariableSetStmt:
+		s := n.VariableSetStmt
+		switch s.Name {
+		case "lock_timeout", "statement_timeout", "check_function_bodies", "client_min_messages",
+			"timezone", "application_name", "idle_in_transaction_session_timeout":
+			return s.Kind != pg_query.VariableSetKind_VAR_RESET_ALL
+		}
+		return false
+	case *pg_query.Node_ConstraintsSetStmt:
 		return true
-	}
-	for _, piece := range reading.Pieces {
-		if piece.Err != nil {
-			return true
+	case *pg_query.Node_CreateExtensionStmt:
+		s := n.CreateExtensionStmt
+		switch s.Extname {
+		case "vector", "btree_gin", "pg_textsearch":
+		default:
+			return false
 		}
-		if setting := templateDatabaseSetting.FindStringSubmatch(strings.TrimSpace(pgmigrate.WithoutComments(piece.Text))); setting != nil && setting[1] == setting[2] {
-			continue
-		}
-		for _, placed := range piece.Placed {
-			if clusterRoleStatement(placed.Statement) {
-				return true
-			}
-			switch s := placed.Statement.(type) {
-			case pgmigrate.NoTable:
-				switch s.Head {
-				case "alter sequence":
-					if placed.InBody {
-						return true
-					}
-					statements, err := parsedStatements(piece.Text)
-					if err != nil || len(statements) != 1 {
-						return true
-					}
-					options := statements[0].GetStmt().GetAlterSeqStmt().GetOptions()
-					if len(options) != 1 || options[0].GetDefElem().GetDefname() != "owned_by" {
-						return true
-					}
-				case "alter default", "alter schema", "alter function", "alter procedure", "alter routine", "alter type", "alter view":
-					return true
+		for _, option := range s.Options {
+			def := option.GetDefElem()
+			switch def.Defname {
+			case "schema":
+				if def.Arg.GetString_().GetSval() != "public" {
+					return false
 				}
-			case pgmigrate.TableStatement:
-				switch s.Kind {
-				case pgmigrate.TablePolicy, pgmigrate.TableGrant, pgmigrate.TableRevoke:
-					return true
-				case pgmigrate.TableSafeAlter:
-					if s.ChangesOwner {
-						return true
-					}
+			case "new_version":
+				if s.Extname != "vector" || def.Arg.GetString_().GetSval() != vectorUpdateTarget {
+					return false
 				}
-			case pgmigrate.AlterFunction, pgmigrate.AlterDomain, pgmigrate.AlterIndexOther:
-				return true
-			case pgmigrate.Unclassified, pgmigrate.DynamicSQL:
-				return true
+			default:
+				return false
 			}
 		}
+		return true
+	case *pg_query.Node_AlterExtensionStmt:
+		s := n.AlterExtensionStmt
+		return s.Extname == "vector" && len(s.Options) == 1 &&
+			s.Options[0].GetDefElem().GetDefname() == "new_version" &&
+			s.Options[0].GetDefElem().GetArg().GetString_().GetSval() == vectorUpdateTarget
 	}
 	return false
 }
@@ -904,11 +987,6 @@ func TestAddedMigrationsIsolateEachRoleMutatingConsumer(t *testing.T) {
 
 func TestAddedMigrationsReuseRoleFreeSeededTemplates(t *testing.T) {
 	t.Parallel()
-	t.Run("the embedded executable base", func(t *testing.T) {
-		if templateSetNeedsIsolation(t, migrationFiles) {
-			t.Error("the real embedded set selected private migration instead of reusable dump restoration")
-		}
-	})
 	t.Run("a dormant role-free function", func(t *testing.T) {
 		set := craftedSet(map[string]string{
 			"0001_t.up.sql": "create table t (c int);\ninsert into t values (1);\ncreate function ib_no_roles() returns int language sql as $$ select 1 $$;\n",
