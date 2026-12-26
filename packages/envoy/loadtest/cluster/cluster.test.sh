@@ -1752,6 +1752,19 @@ run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC"
 dispatch_token=$(jq -r .secrets.dispatch_token "$run_dir/state.json")
 
+cp -- "$run_dir/state.json" "$tmp/attributed-state.json"
+(umask 077 && jq 'del(.billing_label_key)' "$run_dir/state.json" >"$tmp/legacy-drive-state.json") &&
+  mv -- "$tmp/legacy-drive-state.json" "$run_dir/state.json"
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster open-docs --namespace "$ns" od-missing-key --multiple 2
+[[ $RC == 1 ]] && grep -qF 'already attributes spend and requires LOADTEST_BILLING_LABEL_KEY' "$tmp/out" ||
+  fail "open-docs did not require a deployment key for the legacy run"
+awk -v start="$mark" 'NR > start && $3 ~ /^(apply|create|delete|scale)$/ { changed = 1 } END { exit changed }' "$fake/kubectl.log" ||
+  fail "open-docs changed the copy before refusing to drop legacy attribution"
+[ ! -e "$run_dir/steps/od-missing-key" ] || fail "open-docs started the step before validating billing"
+mv -- "$tmp/attributed-state.json" "$run_dir/state.json"
+pass "open-docs refuses a missing legacy billing key before resetting the copy"
+
 mark=$(wc -l <"$fake/kubectl.log")
 odir=$run_dir/steps/od-pass
 OMP_SESSION_ID=other-session LOADTEST_BILLING_LABEL_KEY=other.example/session FAKE_DRIVE_SAMPLED=$odir/drive-cgroup.jsonl \
