@@ -971,9 +971,11 @@ func endChild(t *testing.T, cmd *exec.Cmd, waited <-chan struct{}) {
 	default:
 	}
 	_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
-	select {
-	case <-waited:
-	case <-time.After(testwait.CleanupShare()):
+	if !t.Failed() {
+		testwait.Receive(t, fmt.Sprintf("the child %d to end after its process group was killed", cmd.Process.Pid), waited)
+		return
+	}
+	if _, ended := testwait.Within(waited, testwait.CleanupShare()); !ended {
 		t.Errorf("the child %d had not ended %s after its process group was killed", cmd.Process.Pid, testwait.CleanupShare())
 	}
 }

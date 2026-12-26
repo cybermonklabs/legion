@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The generated API types now hold `AmbiguousIDError` and `Candidate`, the `409 ID_AMBIGUOUS` body
+  and its rows. `IDCandidate` extends the generated `Candidate` and narrows only `kind` to `ask`,
+  `comment`, `message`, `artifact` or `block`; its other fields come from the generated row and are
+  no longer `readonly`.
+time: 2026-12-07T00:56:50Z
+custom:
+    Issue: id-candidate-generated

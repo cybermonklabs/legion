@@ -129,6 +129,8 @@ func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displa
 	row.Ref = "/agents/" + session + "/live"
 	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
 	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
+	row.NamedDocument = model.NamedDocumentOf(model.TextScope{Named: true})
+	row.Reply.NamedDocument = row.NamedDocument
 	row.Unread = row.UnreadCount > 0
 	row.Session = &model.MyReplySession{ID: session}
 	return row, nil

@@ -58,6 +58,13 @@ func DecideFromRow(holds bool, f RowFacts) (answer Standing, decided bool) {
 	}
 }
 
+func DecideFromRowWithoutRefresh(f RowFacts, canRefresh bool) Standing {
+	if answer, decided := DecideFromRow(true, f); decided {
+		return answer
+	}
+	return lapsedStanding(f, canRefresh)
+}
+
 func (m *Membership) Holds() bool {
 	return m.Rule != nil && m.Rule.Holds()
 }
@@ -74,10 +81,7 @@ func (m *Membership) Standing(ctx context.Context, email string) (Standing, erro
 		return answer, nil
 	}
 	lapsed := func() Standing {
-		if !m.Rule.CanRefresh(membership.Subject) {
-			return recordedHold(facts)
-		}
-		return graceRule(facts, RuleGrace)
+		return lapsedStanding(facts, m.Rule.CanRefresh(membership.Subject))
 	}
 	if at, paused := m.paused.Load(email); paused && time.Since(at.(time.Time)) < m.TimingScale.Duration(standingPause) {
 		return lapsed(), nil
@@ -130,6 +134,13 @@ func recordedHold(f RowFacts) Standing {
 	default:
 		return Standing{AsOf: f.ReadAt}
 	}
+}
+
+func lapsedStanding(f RowFacts, canRefresh bool) Standing {
+	if !canRefresh {
+		return recordedHold(f)
+	}
+	return graceRule(f, RuleGrace)
 }
 
 func graceRule(f RowFacts, rule HoldRule) Standing {

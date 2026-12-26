@@ -5,10 +5,11 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/whoami",
-	Auth:    authAny,
-	Sight:   sightOwn,
+	Method:       http.MethodGet,
+	Pattern:      "/api/v1/whoami",
+	Auth:         authAny,
+	Sight:        sightOwn,
+	DeploysScope: true,
 	Description: "Who the server takes the caller for. A browser session returns kind user and its lowercase login. " +
 		"An agent returns kind agent and owner, the lowercase email its personal or broker-issued token acts for, " +
 		"or null if none. service is null unless a broker-issued token names a service instead of a person: " +
@@ -27,7 +28,7 @@ var _ = declareRoute(routeDecl{
 		"token of the pod the broker's BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's " +
 		"controller pod, returns [\"issue-create\"] when the trade proves its registered key and does not ask for read. " +
 		"With DISPATCH_ISSUE_CREATE_SCOPE on, that scope lets it create issues only in the one project it names. " +
-		"The shared token returns []. Every other broker-issued " +
+		"A deploy token returns [\"deploys\"]. The shared token returns []. Every other broker-issued " +
 		"token that this route accepts returns [], except that a read-only token adds read. " +
 		"A projected service-account token gets 401 UNAUTHORIZED. An approve-only token gets 403 APPROVE_ONLY_TOKEN. The `dispatch` client reads " +
 		"the list of server origins from this route. Of a read-only token that carries a cut, a route that " +

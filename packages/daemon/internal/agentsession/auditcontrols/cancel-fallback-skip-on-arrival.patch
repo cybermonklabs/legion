@@ -1,0 +1,34 @@
+diff --git a/packages/daemon/internal/agentsession/driver/driver.go b/packages/daemon/internal/agentsession/driver/driver.go
+--- a/packages/daemon/internal/agentsession/driver/driver.go
++++ b/packages/daemon/internal/agentsession/driver/driver.go
+@@ -194,6 +194,7 @@ type entry struct {
+ 	leaving          bool
+ 	again            bool
+ 	notified, leftAt int64
++	lastWrite        int64
+ 	force            bool
+ }
+ 
+@@ -290,6 +291,9 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
+ 			}
+ 			return
+ 		}
++		if n.Seq > 0 && n.Seq <= e.lastWrite {
++			return
++		}
+ 		e.notify(n.Seq)
+ 		return
+ 	}
+diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -91,6 +91,9 @@ func (s *session) commit(ev event.Event) (int64, error) {
+ 	if err != nil {
+ 		return 0, fmt.Errorf("write %s: %w", ev.Kind, err)
+ 	}
++	s.d.mu.Lock()
++	s.entry.lastWrite = max(s.entry.lastWrite, seqs[0])
++	s.d.mu.Unlock()
+ 	if ev.Kind == event.KindModelReply {
+ 		ev.Session, ev.Seq, ev.Epoch = s.id, seqs[0], s.lease.epoch
+ 		s.d.live.Committed(ev)

@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The listener publish-answer capture command judges each imported fixture through
+  the daemon's request and response tests instead of a removed inventory test.
+  The reserved-key refusal is also replayed through the listener before it passes.
+time: 2026-12-23T19:55:00Z
+custom:
+  Issue: pr12937

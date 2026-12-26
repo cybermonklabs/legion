@@ -9,8 +9,8 @@ import {
 } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { RUM_MARKS } from "../../web/src/lib/timing-contract";
-import { shellQuote } from "../shell-quote";
 import { matchDeliveryRequests } from "./expert-path-delivery";
 import {
   ACCEPT_WINDOW,

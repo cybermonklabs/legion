@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -112,6 +113,21 @@ func (m *Membership) recoveredRefresh(ctx context.Context, email string) (stands
 	return m.refresh(ctx, email)
 }
 
+func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func(context.Context, string) (auth.PersonMembership, bool, error)) error {
+	membership, found, err := read(ctx, email)
+	if err != nil {
+		return err
+	}
+	switch {
+	case found && m.fresh(membership):
+		return nil
+	case !found || membership.RefreshToken == "":
+		return ErrNoIdentity
+	default:
+		return ErrSignInUnavailable
+	}
+}
+
 func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, error) {
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {
@@ -131,7 +147,7 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 		return 0, m.end(ctx, email, membership, m.refusalMode(), err.Error())
 	}
 	if err != nil {
-		slog.Warn("dispatch: the sign-in issuer could not confirm a lapsed membership; the request is refused and the sign-in kept", "email", email, "error", err)
+		slog.Warn("dispatch: the sign-in issuer could not confirm a lapsed membership; the request is refused and the sign-in kept", "error", redact.Class(err))
 		return 0, fmt.Errorf("%w: %w", ErrSignInUnavailable, err)
 	}
 	person, err := m.Rule.Person(session.Claims)

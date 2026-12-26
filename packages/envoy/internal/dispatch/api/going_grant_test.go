@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -41,6 +42,37 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	unmarked.Act = nil
 	if !actor.SameCredential(unmarked) {
 		t.Fatal("the acting mark changed the credential")
+	}
+}
+
+func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	ctx, pool := t.Context(), w.db.Pool
+	cookieIdentity := w.server.deps.Identity.(identity.CookieIdentity)
+	cookieIdentity.Membership.Rule = identity.DomainRule{}
+	session, ok := auth.VerifySession(w.aliceCookie.Value, cookieIdentity.SigningKey)
+	if !ok {
+		t.Fatal("the fixture's session did not verify")
+	}
+	grant := goingGrant{kind: goingGrantSignIn, login: session.Login, generation: &session.Generation, expires: &session.Expires}
+	if err := w.server.confirmGoingSignInOn(ctx, pool, grant); err != nil {
+		t.Fatalf("fresh membership: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, session.Login); err != nil {
+		t.Fatal(err)
+	}
+	var refusal *apiError
+	if err := w.server.confirmGoingSignInOn(ctx, pool, grant); !errors.As(err, &refusal) || refusal.code != apicode.GoingPlanChanged {
+		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
+	}
+	generation, found, err := cookieIdentity.Sessions.CurrentSessionGeneration(ctx, session.Login)
+	if err != nil || !found || generation != session.Generation {
+		t.Fatalf("the command fence changed the session generation: %d, found=%t, err=%v; want %d", generation, found, err, session.Generation)
+	}
+	membership, found, err := cookieIdentity.Membership.People.Membership(ctx, session.Login)
+	if err != nil || !found || membership.RefreshToken != "fixture-refresh-token" {
+		t.Fatalf("the command fence changed the recorded membership: found=%t, err=%v", found, err)
 	}
 }
 
@@ -165,8 +197,28 @@ func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("convert one real cookie grant to a stored IAP grant: %v (%v)", tag, err)
 	}
-	t.Run("admitted within budget", func(t *testing.T) {
+	t.Run("transaction refuses a lapsed membership without refreshing it", func(t *testing.T) {
+		hold.confirmedAgo(person, 2*time.Hour)
+		before := hold.google.Refreshes()
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		_, err = served.goingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Hour), true)
+		if !errors.Is(err, identity.ErrSignInUnavailable) {
+			t.Fatalf("lapsed membership under the grant lock: got %v, want a refusal without refresh", err)
+		}
+		if got := hold.google.Refreshes(); got != before {
+			t.Fatalf("the grant check under the lock asked the issuer %d times, want none", got-before)
+		}
+	})
+	t.Run("worker refreshes the lapsed membership within budget", func(t *testing.T) {
+		before := hold.google.Refreshes()
 		requireCommandBarGrantRead(t, client, call, person)
+		if got := hold.google.Refreshes(); got != before+1 {
+			t.Fatalf("the worker asked the issuer %d times, want one refresh", got-before)
+		}
 	})
 	t.Run("refused while held within budget", func(t *testing.T) {
 		holdPerson(t, db, person, "")
@@ -174,6 +226,18 @@ func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
 			t.Fatalf("the hold must be what stops the run: membership does not stand: %v", err)
 		}
 		requireHeldCommandBarGrant(t, client, call)
+	})
+	t.Run("transaction refuses a recorded hold within budget", func(t *testing.T) {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		_, err = served.goingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Hour), true)
+		var ended goingGrantEnded
+		if !errors.As(err, &ended) || ended.Reason != "MEMBERSHIP_HELD" {
+			t.Fatalf("stored grant under the lock: got %v, want MEMBERSHIP_HELD", err)
+		}
 	})
 	t.Run("expired budget wins over the hold", func(t *testing.T) {
 		tag, err := db.Pool.Exec(ctx, `
@@ -200,6 +264,39 @@ func TestCommandBarWorkerRefusesAHeldPersonalTokenGrant(t *testing.T) {
 	run := decodeBody[struct{ ID string }](t, response).ID
 	client, call := claimCommandBarGrant(t, served, run)
 	requireCommandBarGrantRead(t, client, call, person)
+	t.Run("grace crosses after authorization", func(t *testing.T) {
+		ctx := t.Context()
+		hold.google.FailToken(http.StatusServiceUnavailable, "")
+		defer hold.google.FailToken(0, "")
+		defer hold.confirmedAgo(person, 0)
+		hold.confirmedAgo(person, 24*time.Hour-time.Minute)
+		requireCommandBarGrantRead(t, client, call, person)
+		refreshes := hold.google.Refreshes()
+		locked := func() (resolvedCaller, error) {
+			t.Helper()
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			return served.goingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Hour), true)
+		}
+		if caller, err := locked(); err != nil || caller.actor.ID != person {
+			t.Fatalf("locked recheck before grace expires: actor %q, %v; want %s", caller.actor.ID, err, person)
+		}
+		hold.confirmedAgo(person, 24*time.Hour+time.Second)
+		if hold.recordsAHold(person) {
+			t.Fatal("the fixture must cross the grace boundary without recording a hold")
+		}
+		_, err := locked()
+		var ended goingGrantEnded
+		if !errors.As(err, &ended) || ended.Reason != "MEMBERSHIP_HELD" {
+			t.Errorf("locked recheck after grace expires: got %v, want MEMBERSHIP_HELD", err)
+		}
+		if got := hold.google.Refreshes(); got != refreshes {
+			t.Errorf("locked rechecks asked the issuer %d times, want none", got-refreshes)
+		}
+	})
 	t.Run("refused while held", func(t *testing.T) {
 		holdPerson(t, db, person, "")
 		requireHeldCommandBarGrant(t, client, call)

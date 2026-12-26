@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
@@ -19,7 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -215,6 +219,98 @@ func TestPersonAccessCountsEachPodAccountMappedToThePerson(t *testing.T) {
 			t.Logf("GET /v1/person-access for %s = %+v, as wanted", c.what, c.got)
 		}
 	}
+}
+
+func TestPersonAccessCountsActorAccessAfterPilotSettingsChange(t *testing.T) {
+	t.Parallel()
+	requireBrokerDatabase(t)
+	r := newPilotRig(t)
+	if status, body := r.register(t, testPilot.Person); status != http.StatusOK {
+		t.Fatalf("register the pilot's binding = %d %s, want 200", status, body)
+	}
+	binding, err := r.sessions.ActorBindingForSession(t.Context(), testPilot.Session)
+	if err != nil {
+		t.Fatalf("read the registered binding: %v", err)
+	}
+
+	pilot := testPilot
+	pilot.Person, pilot.Project = personAccessBob, "OTHER"
+	matching := personAccessPilotReplica(t, r, pilot)
+	pilot.Owner = "another-owner"
+	mismatched := personAccessPilotReplica(t, r, pilot)
+	check := func(ts *testServer, state string, count int) {
+		t.Helper()
+		want := wirePersonAccess{Person: testPilot.Person, ExchangeEntries: count}
+		if got := ts.personAccess(t, testPilot.Person); got != want {
+			t.Errorf("person access %s = %+v, want %+v", state, got, want)
+		}
+	}
+	check(matching, "with a binding that can still issue for the old person", 1)
+	check(mismatched, "with no issued token and an owner that no longer matches", 0)
+
+	now := time.Now()
+	googleToken := r.google.Mint(t, r.googleKey, map[string]any{
+		"iss": r.google.URL(), "sub": testPilot.Subject, "aud": ciphertest.GoogleMachineAudience,
+		"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(30 * time.Minute).Unix(),
+		"email": testPilot.Account, "email_verified": true,
+	})
+	trade, token := matching.tradeForm(t, r.key, url.Values{
+		"grant_type": {cipherclient.GrantTypeTokenExchange}, "client_id": {oauthwire.ExchangeClientID},
+		"subject_token": {googleToken}, oauth.FormSubjectTokenType: {oauthwire.SubjectTokenTypeGoogle},
+		oauthwire.FormSession: {binding.Session},
+	})
+	if trade.status != http.StatusOK || token == "" {
+		t.Fatalf("exchange with the binding's original owner = %+v, want 200 with a token", trade)
+	}
+	renew := "/v1/oauth/exchange/actor-bindings/" + binding.ID + "/renew"
+	if status, body := matching.req(t, http.MethodPost, renew, map[string]string{
+		"DPoP": signedDPoPProof(t, r.key, matching.URL+renew),
+	}, nil); status != http.StatusOK || decode[ciphertest.TokenResponse](t, body).AccessToken == "" {
+		t.Fatalf("renew with the binding's original owner = %d %s, want 200 with a token", status, body)
+	}
+	if status, body := mismatched.req(t, http.MethodPost, renew, map[string]string{
+		"DPoP": signedDPoPProof(t, r.key, mismatched.URL+renew),
+	}, nil); status != http.StatusBadRequest || decode[map[string]any](t, body)["error"] != "invalid_grant" {
+		t.Fatalf("renew after changing the owner = %d %s, want 400 invalid_grant", status, body)
+	}
+	if answer := mismatched.introspectToken(t, token); !answer.Active || answer.Person != testPilot.Person {
+		t.Fatalf("the issued token after changing the owner = %+v, want active for %s", answer, testPilot.Person)
+	}
+	check(mismatched, "with a live token but an owner that no longer matches", 1)
+
+	// The original registrar can still end the binding on the broker that registered it.
+	if status, body := r.req(t, http.MethodPost, "/v1/oauth/exchange/actor-bindings/end", r.registrar, map[string]any{
+		"session": binding.Session, "actor_uid": binding.ActorUID, "binding_generation": binding.Generation,
+	}); status != http.StatusNoContent {
+		t.Fatalf("end the binding = %d %s, want 204", status, body)
+	}
+	if answer := mismatched.introspectToken(t, token); answer.Active {
+		t.Fatalf("the issued token after ending the binding = %+v, want inactive", answer)
+	}
+	check(mismatched, "after ending the binding", 0)
+}
+
+func personAccessPilotReplica(t *testing.T, r *pilotRig, pilot exchange.ActorPilot) *testServer {
+	t.Helper()
+	policy, err := exchange.NewSet([]exchange.Listing{{
+		Where: "BROKER_ACTOR_PILOT", Principal: pilot.Principal(), Session: pilot.Session,
+		Person: pilot.Person, Project: pilot.Project, Service: "actor-pilot",
+	}})
+	if err != nil {
+		t.Fatalf("build the replica's exchange policy: %v", err)
+	}
+	deps := r.deps
+	deps.Enroll = &enroll.Service{Store: r.Store, Policy: policy}
+	provider := ciphertest.NewOAuthProvider(t, r.Store, r.podIssuer, ciphertest.WithGoogleIssuer(r.google), ciphertest.WithActorPilot(pilot))
+	logins := *deps.MachineLogin
+	logins.OAuth = provider
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	deps.PublicURL = srv.URL
+	deps.OAuth, deps.MachineLogin, deps.DeviceLogin, deps.TokenHooks = provider, &logins, logins.LoginDevice, logins.TokenHooks()
+	api.Register(mux, deps)
+	return &testServer{URL: srv.URL, Store: r.Store, uiToken: r.uiToken}
 }
 
 func (ts *testServer) expireLauncherCredential(t *testing.T, id string) {

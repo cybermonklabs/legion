@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",

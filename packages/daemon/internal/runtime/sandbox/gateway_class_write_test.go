@@ -1391,10 +1391,11 @@ func TestAHashedIssueLabelMapsThroughTheShownClaimsAndElseItsSecret(t *testing.T
 	g.store.mu.Lock()
 	g.store.claims = []supervise.Claim{
 		{Token: claim.Token("legion-live-321-implementer"), Project: testProject, Tree: live, Issue: live, State: supervise.StateIdle},
-		{Token: claim.Token("legion-lingering-322-tester"), Project: testProject, Tree: lingering, Issue: lingering, State: supervise.StateRetired},
-		{Token: claim.Token("legion-ended-323-tester"), Project: testProject, Tree: ended, Issue: ended, State: supervise.StateRetired},
-		{Token: claim.Token("legion-endedbare-324-tester"), Project: testProject, Tree: unmapped, Issue: unmapped, State: supervise.StateRetired},
+		{Token: claim.Token("legion-lingering-322-tester"), Project: testProject, Tree: lingering, Issue: lingering, State: supervise.StateQueued, Generation: 1},
+		{Token: claim.Token("legion-ended-323-tester"), Project: testProject, Tree: ended, Issue: ended, State: supervise.StateQueued, Generation: 1},
+		{Token: claim.Token("legion-endedbare-324-tester"), Project: testProject, Tree: unmapped, Issue: unmapped, State: supervise.StateQueued, Generation: 1},
 	}
+	g.store.over = map[claim.Token]bool{"legion-lingering-322-tester": true, "legion-ended-323-tester": true, "legion-endedbare-324-tester": true}
 	g.store.shownTrees = map[string]bool{lingering: true}
 	g.store.mu.Unlock()
 	if err := g.r.SetGatewayClassBoot(boot); err != nil {

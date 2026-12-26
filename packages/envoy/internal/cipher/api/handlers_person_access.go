@@ -24,6 +24,15 @@ func (s *server) personAccess(w http.ResponseWriter, r *http.Request, _ string) 
 		writeInternal(w, "count a person's sign-ins", err)
 		return
 	}
+	exchanges := s.deps.Enroll.Policy.EntriesNaming(person)
+	if s.deps.OAuth != nil {
+		bindings, err := s.deps.OAuth.CountLiveActorBindings(r.Context(), person)
+		if err != nil {
+			writeInternal(w, "count a person's live actor bindings", err)
+			return
+		}
+		exchanges += bindings
+	}
 	mapped := 0
 	for _, operator := range s.deps.Enroll.PodOperators {
 		if record.CanonicalLogin(operator) == person {
@@ -32,6 +41,6 @@ func (s *server) personAccess(w http.ResponseWriter, r *http.Request, _ string) 
 	}
 	writeJSON(w, http.StatusOK, personAccessResponse{
 		Person: person, MachineLogins: len(logins), SignIns: signIns,
-		ExchangeEntries: s.deps.Enroll.Policy.EntriesNaming(person), PodOperatorMappings: mapped,
+		ExchangeEntries: exchanges, PodOperatorMappings: mapped,
 	})
 }

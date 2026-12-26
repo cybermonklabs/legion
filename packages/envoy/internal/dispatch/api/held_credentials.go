@@ -9,9 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-const personRowColumns = `coalesce(people.held_since > people.signed_in_at, false),
-	coalesce(people.held_earlier_sub, '') <> '', people.refresh_token is not null,
-	coalesce(now() - people.confirmed_at, interval '0'), now()`
+const personRowHoldColumns = `coalesce(people.held_since > people.signed_in_at, false),
+	coalesce(people.held_earlier_sub, '') <> '', people.refresh_token is not null`
+
+const personRowColumns = personRowHoldColumns + `, coalesce(now() - people.confirmed_at, interval '0'), now()`
 
 func (s *server) personRowFacts(ctx context.Context, email string) (identity.RowFacts, error) {
 	return personRowFactsOn(ctx, s.deps.Store.Pool, email)

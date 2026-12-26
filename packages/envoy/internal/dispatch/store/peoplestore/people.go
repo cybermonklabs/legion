@@ -261,7 +261,12 @@ const membershipColumns = `refresh_token, now() - confirmed_at, coalesce(sub, ''
 // (RetirePlainRefreshTokens), and the person's next sign-in replaces whatever the row holds. The
 // subject is read whatever the refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
-	return s.scanMembership(s.pool.QueryRow(ctx, `select `+membershipColumns+` from (select) as asked left join people on people.email = $1`, email), email)
+	return s.MembershipOn(ctx, s.pool, email)
+}
+
+// MembershipOn reads the same membership on the caller's connection.
+func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email string) (auth.PersonMembership, bool, error) {
+	return s.scanMembership(q.QueryRow(ctx, `select `+membershipColumns+` from (select) as asked left join people on people.email = $1`, email), email)
 }
 
 func (s *PgPeopleStore) LockForShare(ctx context.Context, tx pgx.Tx, email string) (auth.PersonMembership, error) {

@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "publishfixture",
-    srcs = ["publishfixture.go"],
+    srcs = [
+        "publishfixture.go",
+        "replay.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/notify/publishfixture",
     visibility = ["//packages/daemon:__subpackages__"],
 )

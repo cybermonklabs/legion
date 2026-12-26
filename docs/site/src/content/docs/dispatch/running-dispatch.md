@@ -200,6 +200,7 @@ Ask that person to sign in so Dispatch can check them.
 Signing out ends browser sessions but does not revoke personal tokens or broker credentials.
 Dispatch keeps the refresh token only for membership checks while the person has an unrevoked personal token, a live broker credential, an exchange entry or a pod-account mapping, or when it cannot check whether the access is gone.
 An unrevoked personal token counts even after it expires.
+A stored [actor binding](/legion/broker/operate/#bind-the-actor-pilot) counts while it can issue for the person or one of its issued tokens is still active and unexpired.
 It does not use the kept token to start another browser session.
 See [`authLogout`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/routes/router.go).
 
@@ -274,6 +275,7 @@ The old account's browser session no longer works, and the self-service controls
 4. As the broker operator, remove every token-exchange entry and pod-operator mapping that names the address, then redeploy the broker.
    Check `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_WORKFLOWS`, `BROKER_EXCHANGE_RESULT_WORKFLOWS`, `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_POD_OPERATORS`.
    These entries can keep the address held even if no machine login is active.
+   Have the registrar end any actor binding that names the address before you change the pilot settings. Ending the binding also ends its issued tokens.
    See [`personAccess`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/api/handlers_person_access.go) and [`TestPersonAccessCountsLiveCredentials`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/api/person_access_test.go).
 
 5. Have the person sign in again with the new Google account.
@@ -1081,9 +1083,13 @@ REST resource, so an installation's REST-only limit is three holds, of `core`, `
 servers that write one live hold name one hold. One continuous hold is one `hold_id`: holds of one
 scope that stop the same calls for the same cause and overlap are merged, and a hold extended after
 an earlier message carried it comes again under the same id with the later end. Every time is RFC
-3339 in UTC. Each message stays in an in-memory buffer until the stream acknowledges it. Each pass
-first reads ClickHouse's durable `clickhouse-notifications`, and buffers each minute's message
-while none of its filters covers `notifications.envoy.github_rate.>`. Once the durable reads the
+3339 in UTC. A message takes at most 65,536 bytes in the stream, its subject, headers and checksum
+included: a minute whose one message would take more goes as parts, each a message of its own under
+the next `seq`, the first with the windows, then whole callers, then whole holds, every part with
+the minute's `read_at` and `leaving`. Each message stays in an in-memory buffer until the stream
+acknowledges it. Each pass first reads ClickHouse's durable `clickhouse-notifications`, and buffers
+each minute's messages while none of its filters covers `notifications.envoy.github_rate.>`. Once
+the durable reads the
 lane, the buffered messages are published in order with their original read times and sequence
 numbers. A message the stream does not take stays buffered with every message after it, and the
 next pass sends it again under the same message id, so the stream keeps one copy even where it

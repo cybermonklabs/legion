@@ -1,8 +1,31 @@
 import { SEARCH_OPERATORS, SEARCH_RESULT_KINDS } from "@legion/contracts/dispatch-api-constants";
-import type { SearchOperator, SearchOwner, SearchResult, SearchResultKind } from "../../api/types";
+import type {
+  DisplayTree,
+  SearchOperator,
+  SearchOwner,
+  SearchResult,
+  SearchResultKind,
+} from "../../api/types";
 
 export function searchResultKind(value: string): SearchResultKind | undefined {
   return SEARCH_RESULT_KINDS.find((known) => known === value);
+}
+
+export function searchResultTitle(hit: SearchResult): string | undefined {
+  if (hit.kind === "issue" && hit.owner.kind === "issue") return hit.owner.title;
+  if (hit.kind === "document") {
+    return hit.artifact?.name ?? (hit.owner.kind === "document" ? hit.owner.name : hit.owner.title);
+  }
+  return undefined;
+}
+
+export function snippetCut(tree: DisplayTree | undefined): { start: boolean; end: boolean } {
+  const attrs = tree?.attrs;
+  if (typeof attrs !== "object" || attrs === null) return { start: false, end: false };
+  return {
+    start: "cutStart" in attrs && attrs.cutStart === true,
+    end: "cutEnd" in attrs && attrs.cutEnd === true,
+  };
 }
 
 export function searchOperators(read: readonly string[] | null | undefined): SearchOperator[] {

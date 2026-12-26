@@ -5,7 +5,8 @@ import {
   GOING_ERROR_NO_MODEL_CONFIGURED,
 } from "@legion/contracts";
 
-import { clockWords } from "../search/blocks/block-cells";
+import { clockWords } from "../../lib/clock-words";
+import { ANSWER_WITHDRAWN_WORDS, MODEL_UNREACHABLE_WORDS, NO_MODEL_WORDS } from "./answer-status";
 
 export type RunState =
   | "idle"
@@ -83,17 +84,15 @@ const FAILURE_WORDS: Readonly<
     text: "This conversation grew too long for the model to read.",
   },
   MODEL_CALL_TIME: { text: "The model took too long to answer." },
-  MODEL_FAILED: { text: "Dispatch could not reach the model." },
+  MODEL_FAILED: { text: MODEL_UNREACHABLE_WORDS },
   MODEL_REFUSED: { text: "The model refused to answer." },
   MODEL_REPLY_TOO_LARGE: { text: "The model's reply was too long to read." },
 };
 
-export const NO_MODEL_WORDS = "Answers are off on this Dispatch: it has no answering model.";
-
 export type Withdrawal = "read_deleted" | "run_deleted";
 
 export const WITHDRAWN_WORDS: Readonly<Record<Withdrawal, string>> = {
-  read_deleted: "Dispatch withdrew this answer because a comment or message it read was deleted.",
+  read_deleted: ANSWER_WITHDRAWN_WORDS,
   run_deleted:
     "Dispatch withdrew this answer because this run deleted a comment or message it read.",
 };
@@ -109,12 +108,38 @@ export function withdrawalOf(reason: string): Withdrawal | undefined {
   }
 }
 
-export function waitUntil(until: unknown): string | undefined {
-  return typeof until === "string" && !Number.isNaN(Date.parse(until)) ? until : undefined;
-}
-
 export function waitWords(until: string): string {
   return `Waiting for the model service until ${clockWords(Date.parse(until))}`;
+}
+
+function withdrawalEndWords(reason: string): EndWords | undefined {
+  const withdrawal = withdrawalOf(reason);
+  if (withdrawal === undefined) return undefined;
+  return {
+    action: undefined,
+    continueInDeep: false,
+    noModel: false,
+    text: WITHDRAWN_WORDS[withdrawal],
+  };
+}
+
+export function failureWords(reason: string): EndWords {
+  const withdrawal = withdrawalEndWords(reason);
+  if (withdrawal !== undefined) return withdrawal;
+  const code = reasonCode(reason);
+  if (code === "NO_MODEL" || code === GOING_ERROR_NO_MODEL_CONFIGURED) {
+    return { action: undefined, continueInDeep: false, noModel: true, text: NO_MODEL_WORDS };
+  }
+  if (code === GOING_ERROR_AGENT_UNAVAILABLE) {
+    return { action: undefined, continueInDeep: false, noModel: false, text: reason };
+  }
+  const failure = FAILURE_WORDS[code];
+  return {
+    action: failure?.action ?? "retry",
+    continueInDeep: false,
+    noModel: false,
+    text: failure?.text ?? "Dispatch's agent failed on this run.",
+  };
 }
 
 export function endWords(
@@ -123,19 +148,14 @@ export function endWords(
   level: string,
   didSoFar: string
 ): EndWords | undefined {
+  if (state === "failed") return failureWords(reason);
   const code = reasonCode(reason);
-  const ended = state === "stopped_bound" || state === "stopped_person" || state === "failed";
-  const withdrawal = ended ? withdrawalOf(reason) : undefined;
-  if (withdrawal !== undefined) {
-    return {
-      action: undefined,
-      continueInDeep: false,
-      noModel: false,
-      text: WITHDRAWN_WORDS[withdrawal],
-    };
-  }
-  if (code === EMPTY_REPLY && (state === "stopped_bound" || state === "stopped_person")) {
-    return { action: "continue", continueInDeep: false, noModel: false, text: EMPTY_REPLY_WORDS };
+  if (state === "stopped_bound" || state === "stopped_person") {
+    const withdrawal = withdrawalEndWords(reason);
+    if (withdrawal !== undefined) return withdrawal;
+    if (code === EMPTY_REPLY) {
+      return { action: "continue", continueInDeep: false, noModel: false, text: EMPTY_REPLY_WORDS };
+    }
   }
   switch (state) {
     case "stopped_bound": {
@@ -183,21 +203,6 @@ export function endWords(
         continueInDeep: false,
         noModel: false,
         text: didSoFar === "" ? "Stopped · kept what it did" : `Stopped · ${didSoFar}`,
-      };
-    }
-    case "failed": {
-      if (code === "NO_MODEL" || code === GOING_ERROR_NO_MODEL_CONFIGURED) {
-        return { action: undefined, continueInDeep: false, noModel: true, text: NO_MODEL_WORDS };
-      }
-      if (code === GOING_ERROR_AGENT_UNAVAILABLE) {
-        return { action: undefined, continueInDeep: false, noModel: false, text: reason };
-      }
-      const failure = FAILURE_WORDS[code];
-      return {
-        action: failure?.action ?? "retry",
-        continueInDeep: false,
-        noModel: false,
-        text: failure?.text ?? "Dispatch's agent failed on this run.",
       };
     }
     default:

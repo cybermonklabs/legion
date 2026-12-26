@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -160,5 +161,154 @@ func checkPausedPersonalTokenMintExpiry(t *testing.T, holdPerson bool) {
 	var stored int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from agent_tokens where owner = $1 and name = 'paused mint'`, person).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("paused mint stored %d tokens (%v), want none", stored, err)
+	}
+}
+
+func TestLockedPersonalMintRechecksMembershipGrace(t *testing.T) {
+	t.Parallel()
+	checkLockedCredentialWriteGrace(t, "personal mint")
+}
+
+func TestLockedPersonalScopeWideningRechecksMembershipGrace(t *testing.T) {
+	t.Parallel()
+	checkLockedCredentialWriteGrace(t, "scope widening")
+}
+
+func TestLockedBrokerDecisionRechecksMembershipGrace(t *testing.T) {
+	t.Parallel()
+	checkLockedCredentialWriteGrace(t, "broker approve", "broker deny")
+}
+
+func checkLockedCredentialWriteGrace(t *testing.T, operations ...string) {
+	t.Helper()
+	for _, operation := range operations {
+		t.Run(operation, func(t *testing.T) {
+			for _, window := range []struct {
+				name string
+				age  time.Duration
+				held bool
+			}{
+				{name: "before grace ends", age: 24*time.Hour - time.Minute},
+				{name: "after grace ends", age: 24*time.Hour + time.Second, held: true},
+			} {
+				t.Run(window.name, func(t *testing.T) {
+					ctx := testwait.Context(t)
+					hold := newGoogleHold(t)
+					const person = "ada@" + holdDomainOfTheseTests
+					hold.signIn(person, "g-ada")
+					hold.google.FailToken(http.StatusServiceUnavailable, "")
+					hold.confirmedAgo(person, 24*time.Hour-time.Minute)
+					broker := newFakeBrokerRig(t)
+					broker.bodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"rec1","kind":"launcher_credential","state":"pending"}`
+					stub := ciphertokentest.NewStubBroker(t)
+					handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+						store: hold.database, standing: hold.membership, agentSecretsURL: broker.server.URL,
+						brokerTokens: stubBrokerTokens(t, stub),
+					})
+					var request func() *httptest.ResponseRecorder
+					var relay, scopeTarget string
+					control := http.StatusCreated
+					switch operation {
+					case "personal mint":
+						token := personalTokenOwnedBy(t, database, person, model.ScopePerson, model.ScopeApprove)
+						request = func() *httptest.ResponseRecorder {
+							return agentRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "grace probe"}, token)
+						}
+					case "scope widening":
+						control = http.StatusOK
+						presenting := personalTokenOwnedBy(t, database, person, model.ScopePerson, model.ScopeApprove)
+						target := personalTokenOwnedBy(t, database, person, model.ScopePerson)
+						hash := sha256.Sum256([]byte(target))
+						var alreadyWidened bool
+						if err := database.Pool.QueryRow(ctx, `select id, 'approve' = any(scopes)
+							from agent_tokens where token_hash = $1`, hash[:]).Scan(&scopeTarget, &alreadyWidened); err != nil {
+							t.Fatal(err)
+						}
+						if alreadyWidened {
+							t.Fatal("the target token already has the approve scope")
+						}
+						request = func() *httptest.ResponseRecorder {
+							body := map[string][]string{"scopes": {model.ScopePerson, model.ScopeApprove}}
+							return agentRequest(t, handler, http.MethodPatch, "/api/v1/me/agent-tokens/"+scopeTarget, body, presenting)
+						}
+					default:
+						control = http.StatusOK
+						action := operation[len("broker "):]
+						path := "/v1/credential-requests/rec1/" + action
+						relay = "POST " + path
+						caller := newBrokerCaller(t)
+						const token = "a-live-approve-only-token"
+						answer := approveOnlyAnswer(caller.jkt)
+						answer.Person = person
+						stub.Says(token, answer)
+						if got := httpServe(handler, caller.presenting(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", token, map[string]string{"code": "ABCD-1234"})); got.Code != http.StatusOK {
+							t.Fatalf("warm the broker's not-held answer: HTTP %d", got.Code)
+						}
+						request = func() *httptest.ResponseRecorder {
+							return httpServe(handler, caller.presenting(t, http.MethodPost, "/api"+path, token, map[string]string{"code": "ABCD-1234"}))
+						}
+					}
+					asks := stub.Count()
+					lock, err := database.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer lock.Rollback(ctx)
+					if _, err := lock.Exec(ctx, `select email from people where email = $1 for update`, person); err != nil {
+						t.Fatal(err)
+					}
+					answers := make(chan *httptest.ResponseRecorder, 1)
+					go func() { answers <- request() }()
+					waitForDatabaseLocks(t, lock, 1)
+					if relay != "" && stub.Count() <= asks {
+						t.Fatal("broker decision did not refresh its live answer before the row lock")
+					}
+					refreshes, asks := hold.google.Refreshes(), stub.Count()
+					tag, err := lock.Exec(ctx, `update people set confirmed_at = clock_timestamp() - make_interval(secs => $2) where email = $1`, person, window.age.Seconds())
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("set the row's confirmation age to %s: %v (%v)", window.age, err, tag)
+					}
+					if err := lock.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					got := testwait.Receive(t, "credential write after the people row unlocks", answers)
+					if window.held {
+						if got.Code != http.StatusUnauthorized || gateRefusalOf(got).Code != "MEMBERSHIP_HELD" {
+							t.Errorf("admitted credential write after grace: HTTP %d (%s); want 401 MEMBERSHIP_HELD", got.Code, gateRefusalOf(got).Code)
+						}
+					} else if got.Code != control {
+						t.Errorf("refused credential write before grace: HTTP %d (%s); want %d", got.Code, gateRefusalOf(got).Code, control)
+					}
+					if hold.google.Refreshes() != refreshes || stub.Count() != asks {
+						t.Error("the locked write fence called the issuer or re-introspected the broker token")
+					}
+					var writes int
+					switch {
+					case scopeTarget != "":
+						if err := database.Pool.QueryRow(ctx, `select count(*) from agent_tokens
+							where id = $1 and 'approve' = any(scopes)`, scopeTarget).Scan(&writes); err != nil {
+							t.Fatal(err)
+						}
+					case relay == "":
+						if err := database.Pool.QueryRow(ctx, `select count(*) from agent_tokens where owner = $1 and name = 'grace probe'`, person).Scan(&writes); err != nil {
+							t.Fatal(err)
+						}
+					default:
+						for _, call := range broker.relaysSince(0) {
+							if call.route == relay {
+								writes++
+							}
+						}
+					}
+					want := 1
+					if window.held {
+						want = 0
+					}
+					if writes != want || hold.recordsAHold(person) {
+						t.Errorf("credential writes or relays = %d; want %d and no recorded hold", writes, want)
+					}
+				})
+			}
+		})
 	}
 }

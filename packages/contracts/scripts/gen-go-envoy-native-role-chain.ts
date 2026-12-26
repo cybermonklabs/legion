@@ -11,7 +11,7 @@ import {
   ROLE_CHAIN_REQUEST_MAX_BYTES,
   ROLE_CHAIN_STATES,
 } from "../src/envoy-native-role-chain";
-import { goNamedValues, goRegexp, goWord } from "./gen-go-words";
+import { goRegexp, goWordList } from "./gen-go-words";
 
 const RENDERED = [
   "ROLE_CHAIN_PROTOCOL",
@@ -25,21 +25,6 @@ const RENDERED = [
   "ROLE_CHAIN_ANSWER_MAX_BYTES",
   "ROLE_CHAIN_PAGE_METADATA_MAX_BYTES",
 ];
-
-function words(
-  prefix: string,
-  list: string,
-  noun: string,
-  source: string,
-  values: readonly string[]
-): string {
-  return `const (
-${goNamedValues(prefix, values)}
-)
-
-// ${list} is every ${noun}, in ${source}'s order.
-var ${list} = []string{${values.map((value) => `${prefix}${goWord(value)}`).join(", ")}}`;
-}
 
 export function renderEnvoyNativeRoleChainGo(): string {
   for (const name of Object.keys(roleChain)) {
@@ -59,17 +44,17 @@ import "regexp"
 const RoleChainProtocol = ${ROLE_CHAIN_PROTOCOL}
 
 // The kinds of a request on the chain endpoint. Generated from ROLE_CHAIN_KINDS.
-${words("RoleChainKind", "roleChainKinds", "kind", "ROLE_CHAIN_KINDS", ROLE_CHAIN_KINDS)}
+${goWordList("RoleChainKind", "roleChainKinds", "kind", "ROLE_CHAIN_KINDS", ROLE_CHAIN_KINDS)}
 
 // The outcomes of an answer. Generated from ROLE_CHAIN_OUTCOMES.
-${words("RoleChainOutcome", "roleChainOutcomes", "outcome", "ROLE_CHAIN_OUTCOMES", ROLE_CHAIN_OUTCOMES)}
+${goWordList("RoleChainOutcome", "roleChainOutcomes", "outcome", "ROLE_CHAIN_OUTCOMES", ROLE_CHAIN_OUTCOMES)}
 
 // The reasons of a refusal the service answers, each also what DecodeRoleChainRequest refuses a
 // request for. Generated from ROLE_CHAIN_REFUSAL_REASONS.
-${words("RoleChainRefusal", "roleChainRefusalReasons", "reason", "ROLE_CHAIN_REFUSAL_REASONS", ROLE_CHAIN_REFUSAL_REASONS)}
+${goWordList("RoleChainRefusal", "roleChainRefusalReasons", "reason", "ROLE_CHAIN_REFUSAL_REASONS", ROLE_CHAIN_REFUSAL_REASONS)}
 
 // The states of a link's predecessor. Generated from ROLE_CHAIN_STATES.
-${words("RoleChainState", "roleChainStates", "state", "ROLE_CHAIN_STATES", ROLE_CHAIN_STATES)}
+${goWordList("RoleChainState", "roleChainStates", "state", "ROLE_CHAIN_STATES", ROLE_CHAIN_STATES)}
 
 // The bounds of the endpoint: the most bytes of a request, the most characters of a continuation,
 // the most bytes of an answer, and the most bytes a page holds besides its rows and the commas

@@ -91,7 +91,9 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 	}
 
 	var facts identity.RowFacts
-	if s.holdsPeople() {
+	var canRefresh bool
+	holdsPeople := s.holdsPeople()
+	if holdsPeople {
 		if s.deps.People != nil {
 			m, err := s.deps.People.LockForShare(ctx, tx, person)
 			if err != nil {
@@ -101,9 +103,10 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 				return refuse(identityUnavailable(err))
 			}
 			facts = identity.RowFacts{Held: m.Held, EarlierAccount: m.HeldEarlierSub != "", TokenStored: m.TokenRead != "", Unopenable: m.Unopenable, ConfirmedAge: m.ConfirmedAge, ReadAt: m.ReadAt}
-		} else if err := tx.QueryRow(ctx, `select `+personRowColumns+` from
+			canRefresh = m.Subject != ""
+		} else if err := tx.QueryRow(ctx, `select `+personRowColumns+`, coalesce(people.sub, '') <> '' from
 			(select * from people where email = $1 for share) people right join (select) asked on true`, person).
-			Scan(&facts.Held, &facts.EarlierAccount, &facts.TokenStored, &facts.ConfirmedAge, &facts.ReadAt); err != nil {
+			Scan(&facts.Held, &facts.EarlierAccount, &facts.TokenStored, &facts.ConfirmedAge, &facts.ReadAt, &canRefresh); err != nil {
 			if failure := write.failure(err); errors.Is(failure, context.DeadlineExceeded) {
 				return refuse(failure)
 			}
@@ -143,15 +146,32 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 	if pre.brokerHeld {
 		return refuse(brokerReportedHold(person))
 	}
-	if presented == credentialPersonalToken && s.holdsPeople() {
-		if latest, decided := identity.DecideFromRow(true, facts); decided {
-			if latest.Held {
-				return refuse(heldRefusal(person, latest))
+	if holdsPeople && (presented == credentialPersonalToken || presented == credentialBrokerToken) {
+		if facts.TokenStored && canRefresh {
+			var elapsed time.Duration
+			if err := tx.QueryRow(ctx, `select statement_timestamp() - $1::timestamptz`, facts.ReadAt).Scan(&elapsed); err != nil {
+				if failure := write.failure(err); errors.Is(failure, context.DeadlineExceeded) {
+					return refuse(failure)
+				}
+				return refuse(identityUnavailable(fmt.Errorf("read the time of the credential hold recheck: %w", err)))
 			}
-		} else if pre.observationErr != nil {
-			return refuse(pre.observationErr)
-		} else if pre.observed.Held {
-			return refuse(heldRefusal(person, pre.observed))
+			facts.ConfirmedAge += elapsed
+			facts.ReadAt = facts.ReadAt.Add(elapsed)
+		}
+		latest, decided := identity.DecideFromRow(true, facts)
+		if !decided {
+			latest = identity.DecideFromRowWithoutRefresh(facts, canRefresh)
+		}
+		if latest.Held {
+			return refuse(heldRefusal(person, latest))
+		}
+		if presented == credentialPersonalToken && !decided {
+			if pre.observationErr != nil {
+				return refuse(pre.observationErr)
+			}
+			if pre.observed.Held {
+				return refuse(heldRefusal(person, pre.observed))
+			}
 		}
 	}
 	return write, nil

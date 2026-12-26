@@ -14,6 +14,12 @@ const RelayedDeadline = 4 * time.Second
 
 const OAuthDeadline = 8 * time.Second
 
+// CallerMargin is how far below the timeout of each of its callers a bounded route must end: the
+// time the broker's failure needs to reach a caller that is still waiting, on a loaded pod and
+// across the network between them. The broker's tests hold each bound above to it, and
+// Dispatch's tests hold its broker client's window to RelayedDeadline plus it.
+const CallerMargin = time.Second
+
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.
 type PendingEntry struct {
@@ -224,8 +230,8 @@ type PersonAccessResponse struct {
 	MachineLogins int `json:"machine_logins"`
 	// How many of the person's sign-ins on a machine are not revoked.
 	SignIns int `json:"signins"`
-	// How many entries of the broker's exchange configuration let a pod, a workflow or a machine
-	// trade for a token that names the person.
+	// Configured entries that let a pod, workflow or machine trade for a token naming the person,
+	// plus actor bindings that can still issue for them or have an active, unexpired issued token.
 	ExchangeEntries int `json:"exchange_entries"`
 	// How many Kubernetes service accounts BROKER_POD_OPERATORS maps to the person, whether or not
 	// a pod of one holds a live login: a pod of each can log in as the person at any time with its
