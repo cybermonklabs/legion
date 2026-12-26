@@ -56,7 +56,7 @@ func (e *contextEnder) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.Tr
 }
 
 func opensTheRoomTx(sql string) bool {
-	return sql == lockRoomTxStatement || sql == tryLockRoomTxStatement
+	return sql == `select pg_advisory_xact_lock(hashtext($1))` || sql == tryLockRoomTxStatement
 }
 
 // A room writer's transaction holds the document's lock until it ends, so its end - the rollback
@@ -129,7 +129,7 @@ func TestARoomWritersTransactionEndsAndKeepsItsConnectionOnceItsCallersContextHa
 			t.Fatalf("begin the holder of the document's lock: %v", err)
 		}
 		defer func() { _ = holder.Rollback(context.Background()) }()
-		if _, err := holder.Exec(context.Background(), lockRoomTxStatement, artifactID); err != nil {
+		if err := lockDocumentRoom(context.Background(), holder, artifactID); err != nil {
 			t.Fatalf("hold the document's lock: %v", err)
 		}
 		result, err := versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, false)

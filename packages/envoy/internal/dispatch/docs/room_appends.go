@@ -186,7 +186,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 
 	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
-	store.QueueLockWait(opening, "", lockRoomTxStatement, room)
+	store.QueueLockWait(opening, "", `select pg_advisory_xact_lock(hashtext($1))`, room)
 	gate := queueAppendGate(opening, room, nil)
 	open = true
 	if err := send(ctx, opening); err != nil {

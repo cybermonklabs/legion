@@ -265,7 +265,7 @@ func isUnowedAppend(ctx context.Context) bool {
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if err := store.ExecLockWait(ctx, tx, lockRoomTxStatement, room); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	// kept for one release: roll-window-attributes
@@ -563,8 +563,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 	}
 	defer release()
 	lock := &pgx.Batch{}
-	lock.Queue(store.LiftDefaultStatementTimeout)
-	lock.Queue(lockRoomSessionStatement, room)
+	lockRoom(lock, room, true)
 	if err := conn.SendBatch(ctx, lock).Close(); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
@@ -814,13 +813,18 @@ func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room string
 
 var errRoomLockBusy = errors.New("document room lock is held")
 
-const lockRoomTxStatement = `select pg_advisory_xact_lock(hashtext($1))`
-
 const tryLockRoomTxStatement = `select pg_try_advisory_xact_lock(hashtext($1))`
 
-const lockRoomSessionStatement = `select pg_advisory_lock(hashtext($1))`
-
 const unlockRoomSessionStatement = `select pg_advisory_unlock(hashtext($1))`
+
+func lockRoom(opening *pgx.Batch, room string, session bool) {
+	if session {
+		opening.Queue(store.LiftDefaultStatementTimeout)
+		opening.Queue(`select pg_advisory_lock(hashtext($1))`, room)
+		return
+	}
+	store.QueueLockWait(opening, "", `select pg_advisory_xact_lock(hashtext($1))`, room)
+}
 
 type connectionSource interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
@@ -842,7 +846,7 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 	opening.Queue(`begin`)
 	locked := true
 	if wait {
-		store.QueueLockWait(opening, "", lockRoomTxStatement, room)
+		lockRoom(opening, room, false)
 	} else {
 		opening.Queue(tryLockRoomTxStatement, room).QueryRow(func(row pgx.Row) error { return row.Scan(&locked) })
 	}
