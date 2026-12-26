@@ -290,7 +290,12 @@ def source(path: Path) -> str:
     ours sees the bytes, and the go command does neither: a lone carriage return inside a comment
     stays in its line. So the bytes are read and decoded here, and a byte-order mark is dropped as
     go/build drops one."""
-    text = path.read_bytes().decode("utf-8", errors="replace")
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as broken:
+        raise SystemExit("vet_tag_matrix.py: %s is no UTF-8 Go source (%s), so its build "
+                         "constraint cannot be read; the go command refuses such a file too"
+                         % (path, broken))
     return text[1:] if text.startswith("\ufeff") else text
 
 

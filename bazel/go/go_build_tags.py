@@ -144,7 +144,13 @@ def constraint_lines(path: Path) -> list:
     # The bytes are read and decoded here, not read in text mode: Python's text mode turns a
     # lone carriage return into a line feed before any split sees it, and the go command keeps one
     # inside its line. A byte-order mark is dropped, as go/build drops one.
-    text = path.read_bytes().decode("utf-8", errors="replace")
+    # The decode is strict, as the checker's is (bazel/go/vet_tag_matrix.py): the go command
+    # refuses source that is not UTF-8, and a replacement character could change what this reads.
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as broken:
+        raise SystemExit(f"go_build_tags.py: {path} is no UTF-8 Go source ({broken}), so its "
+                         f"build constraint cannot be read; the go command refuses such a file too")
     text = text[1:] if text.startswith("\ufeff") else text
     for raw in [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]:
         line = raw.strip()

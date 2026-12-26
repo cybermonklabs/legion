@@ -22,6 +22,10 @@
 # | token-decoy | a line that only looks like the directive hides the real one below it |
 # | separators | the source is split on more than a line feed (`str.splitlines`) |
 # | carriage | the source is read in Python's text mode, which turns a lone `\r` into a `\n` |
+# | malformed | a non-UTF-8 byte is replaced (errors='replace') instead of refusing the file |
+# | valid-plain | the header of an ordinary file is not read |
+# | valid-mark | the byte-order mark is left in front of the directive |
+# | valid-runes | a legal multi-byte rune makes the reading refuse the file |
 set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 scanner=${LEGION_VET_TAG_MATRIX:-$script_dir/vet_tag_matrix.py}
@@ -174,6 +178,35 @@ token separators \
   "// a comment \u2028 with \u2029 the \u0085 separators \f and \v inside it\n//go:build $payload\n\npackage x\n" \
   "REFUSED: names an undecidable built-in"
 
+# malformed: a non-UTF-8 byte before the directive. The go command refuses such a file, so the
+# reading does too, naming the path; a replacing decode would read on and could change the header.
+mkdir -p "$work/malformed"
+printf '// a comment with \377 a bad byte\n//go:build !smoke\n\npackage x\n' > "$work/malformed/file.go"
+out=$(matrix "$work/malformed" smoke)
+case "$out" in
+  REFUSED:*file.go\ is\ no\ UTF-8*) echo "ok: malformed" ;;
+  *) echo "FAIL: malformed" >&2; echo "  actual: $out" >&2; failed="$failed malformed"; status=1 ;;
+esac
+
+# valid-plain: an ordinary UTF-8 file still reads its directive.
+mkdir -p "$work/valid-plain"
+printf '//go:build !smoke\n\npackage x\n' > "$work/valid-plain/file.go"
+check valid-plain "smoke
+(none)" "$(matrix "$work/valid-plain" smoke)"
+
+# valid-mark: a file that opens with a byte-order mark still reads its directive, as go/build
+# drops the mark before the header.
+mkdir -p "$work/valid-mark"
+printf '\357\273\277//go:build !smoke\n\npackage x\n' > "$work/valid-mark/file.go"
+check valid-mark "smoke
+(none)" "$(matrix "$work/valid-mark" smoke)"
+
+# valid-runes: legal multi-byte runes in a comment are no reason to refuse a file.
+mkdir -p "$work/valid-runes"
+printf '// h\303\251llo w\303\266rld \342\234\223\n//go:build !smoke\n\npackage x\n' > "$work/valid-runes/file.go"
+check valid-runes "smoke
+(none)" "$(matrix "$work/valid-runes" smoke)"
+
 [ -z "${LEGION_VET_TAG_MATRIX:-}" ] || { echo "cases that failed:$failed"; exit "$status"; }
 [ "$status" -eq 0 ] || exit "$status"
 
@@ -213,7 +246,11 @@ mutate token-decoy 'text.replace("    if rest and rest[0] not in (\" \", \"\\t\"
 mutate token-space 'text.replace("    if not line.startswith(_DIRECTIVE):\n        return None\n    rest = line[len(_DIRECTIVE):]", "    line = \"//\" + line[2:].strip() if line.startswith(\"//\") else line\n    if not line.startswith(_DIRECTIVE):\n        return None\n    rest = line[len(_DIRECTIVE):]")'
 mutate token-block 'text.replace("        if not in_block:\n            if line.startswith(\"//\"):\n                out.append(line)", "        if True:\n            if line.startswith(\"//\"):\n                out.append(line)")'
 mutate separators 'text.replace("    return [line[:-1] if line.endswith(\"\\r\") else line for line in text.split(\"\\n\")]", "    return text.splitlines()")'
-mutate carriage 'text.replace("    text = path.read_bytes().decode(\"utf-8\", errors=\"replace\")\n    return text[1:] if text.startswith(\"\\ufeff\") else text", "    return path.read_text(encoding=\"utf-8-sig\", errors=\"replace\")")'
+mutate carriage 'text.replace("        text = path.read_bytes().decode(\"utf-8\")", "        text = path.read_text()")'
+mutate valid-plain 'text.replace("    for line in header_lines(source(path)):", "    for line in []:")'
+mutate valid-mark 'text.replace("    return text[1:] if text.startswith(\"\\ufeff\") else text", "    return text")'
+mutate valid-runes 'text.replace("        text = path.read_bytes().decode(\"utf-8\")", "        text = path.read_bytes().decode(\"ascii\")")'
+mutate malformed 'text.replace("        text = path.read_bytes().decode(\"utf-8\")", "        text = path.read_bytes().decode(\"utf-8\", errors=\"replace\")")'
 mutate plain 'text.replace("    if \".\" not in name:\n        return True", "    if \".\" not in name:\n        return name in tags")'
 
 exit "$status"
