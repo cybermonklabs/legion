@@ -1,17 +1,17 @@
 # dispatch-agent-goal.ts
 
 The driver opens the Agents live view on a disposable Dispatch stack and types each command in its composer.
-It uses the real browser, Dispatch, Envoy listener, Oh My Pi in remote procedure call (RPC) mode, and Claude Code through the Legion bridge.
+The proof uses a real browser, Dispatch, the Envoy listener, and separate Oh My Pi remote procedure call (RPC) sessions for the supported and unsupported releases.
 The stack comes from [`envoy-session-delivery.sh --serve --conversation-fixtures`](envoy-session-delivery.md#envoy-session-deliverysh).
-A loopback Anthropic stand-in in the driver records the goal prompts, holds a foreground turn until the steering queue can be read, then returns a written compaction summary.
-Both hosts receive a synthetic key and call that endpoint only.
+A loopback Anthropic stand-in records the goal prompts, holds a foreground turn until the steering queue can be read, and supplies a summary if the runtime chooses model-based compaction.
+The fixture sessions use a synthetic key and call the loopback provider only.
 
 ## Run it off-box
 
 Use the supported `legion-remote-test.sh` service with the pushed proof commit as `GOAL_HEAD`.
-The `--ref` supplies the pinned browser image, PostgreSQL and old Oh My Pi (`18.18.6-sami.20261221-233719`).
+The `--ref` supplies the pinned browser image and PostgreSQL. `--omp` supplies the verified old Oh My Pi executable (`18.18.6-sami.20261221-233719`).
 Both runs build Dispatch, the web app and the plugins from `--second-ref`, with the browser action and fixture shared between the runs.
-The candidate selects its own `.omp-pin` and checks the archive against the same `OMP_SHA256` the Legion worker image reads.
+The candidate checks the published archive against the worker's pinned digest and opens a second Oh My Pi session with the old executable.
 
 Set `LEGION_REMOTE_TEST` to the runner path and `LEGION_REMOTE_OWNER` and `LEGION_REMOTE_PROJECT` to the submitting owner and project.
 The pod runs the shell as an unprivileged user, so the setup extracts the two Ubuntu Noble packages it needs for the delivery rig's held-socket proxies into its own temporary directory.
@@ -73,17 +73,21 @@ With the fixed release available and pinned in `GOAL_HEAD`, run the second Job u
   curl -qfsSL --max-time 120 "https://github.com/$repository/releases/download/$tag/omp-$tag-linux-x64.tar.gz" -o "$omp_dir/omp.tar.gz"
   printf "%s  %s\n" "$sha" "$omp_dir/omp.tar.gz" | sha256sum --check --strict
   tar -xzf "$omp_dir/omp.tar.gz" -C "$omp_dir" --strip-components=1 --no-same-owner
-  bun scripts/e2e/dispatch-agent-goal.ts --omp "$omp_dir/bin/omp" --evidence /work/goal-proof
+  bun scripts/e2e/dispatch-agent-goal.ts --omp "$omp_dir/bin/omp" \
+    --unsupported-omp "${LEGION_TEST_OMP:?}" --evidence /work/goal-proof
 '
 ```
 
 The candidate expects ten passing cases and exit 0.
-The report records the initial empty goal, creation and its first model turn, the non-mutating show, the refusal to replace an active goal with a bare objective, explicit replacement, busy steering, a restricted caller, `/model`, `/compact`, and the unsupported Claude Code session.
-The driver reads goals with the same session's structured RPC `goal get` and takes the compaction summary directly from that session's journal.
+The report covers empty status, creation and its first model turn, status with an active goal, refusal to replace it with a bare objective, explicit replacement, busy steering, a restricted caller, `/model`, `/compact`, and the old runtime's explicit refusal.
+The driver reads goals with the same session's structured RPC `goal get`.
+It checks `/compact` through the visible command receipt and the resulting compaction entry in that session's journal, whether the runtime compacts locally or calls the model.
+For busy steering, the driver counts the submitted objective separately from generated goal context and checks that the journal has one matching user turn with the Dispatch message ID.
+The unsupported case sends to the old runtime's composer and matches the visible refusal to that request. It checks that the old goal remains empty, the provider receives no requests, and the supported session's active goal stays the same.
 It seeds the person/session associations and the restricted reader in the stack's own database.
 The restriction case replays the owner's successful `/goal set` request with another identity and a fresh idempotency key.
 This checks the direct-send route's existing restricted-member policy.
 
 A run that opens the browser returns `report.json`, `browser.zip` and `stack.log` under its evidence directory.
-The report includes the selected release pin, the executable's SHA-256, the package version printed by the runtime, the completed cases, and the local model requests.
+The report includes both executable hashes when the paired case runs, the selected release pin, the completed cases, and the loopback model requests.
 On exit 2, use the failed assertion and case count to distinguish a coverage failure from a setup failure.

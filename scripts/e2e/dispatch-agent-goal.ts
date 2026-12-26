@@ -3,7 +3,7 @@ import { mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { withBrowser } from "./lib/live-conversation-browser";
 import {
   blocks,
@@ -12,6 +12,7 @@ import {
   idle,
   Journal,
   type Rig,
+  type Runtime,
   rpc,
   text,
   textContent,
@@ -19,12 +20,14 @@ import {
 } from "./lib/live-conversation-runtime";
 
 const oldPin = "18.18.6-sami.20261221-233719";
-const terminalOnly = "/goal runs only in the session's own terminal; nothing was sent.";
+const oldExecutableSHA256 = "be942160f50865cbacd1672a38f31f900f9e63e3e22e710f6c4d94cbe809fa70";
+const terminalRefusal = /\b(?:only\b[^.\n]*\bterminal|terminal[- ]only)\b/i;
 const startupPrompt = "Reply CONVERSATION-CLAUDE-READY and call no tools.";
 const initialObjective = "Count the three blue paper kites in this fixture.";
 const newObjective = "Count the four yellow paper kites in this fixture.";
 const queuedObjective = "Count the five green paper kites in this fixture.";
 const rejectedObjective = "Count the six orange paper kites in this fixture.";
+const unsupportedObjective = "Count the two purple paper kites in this fixture.";
 const holdPrompt =
   "Keep these fixture notes for the compaction check. " +
   "A blue paper kite hangs over the gate. ".repeat(80) +
@@ -40,9 +43,12 @@ type ModelRequest = {
   phase: "turn" | "startup" | "compaction" | "unexpected";
 };
 
+type GoalRig = Rig & { unsupportedPi?: Runtime };
+
 type ModelFixture = {
   url: string;
   requests: ModelRequest[];
+  readonly arrivals: number;
   hold(): void;
   release(): void;
   compact(enabled: boolean): void;
@@ -54,11 +60,13 @@ function modelFixture(): ModelFixture {
   const prompts = [startupPrompt, initialObjective, newObjective, holdPrompt, queuedObjective];
   let hold: { promise: Promise<void>; resolve: () => void } | undefined;
   let compacting = false;
+  let arrivals = 0;
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     idleTimeout: 120,
     async fetch(request) {
+      arrivals++;
       if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/messages") {
         return new Response("No fixture route", { status: 404 });
       }
@@ -137,6 +145,9 @@ function modelFixture(): ModelFixture {
   return {
     url: server.url.origin,
     requests,
+    get arrivals() {
+      return arrivals;
+    },
     hold() {
       hold = Promise.withResolvers<void>();
     },
@@ -197,7 +208,7 @@ async function commandReply(
   session: string,
   sent: Send,
   outcome: "ran" | "refused"
-): Promise<string> {
+): Promise<{ id: string; body: string }> {
   const endpoint = rig.url + sessionPath(session, "answers?command_outcomes=true");
   await waitFor(
     `terminal receipt for ${sent.id}`,
@@ -224,12 +235,24 @@ async function commandReply(
       fields(author).id === session &&
       !text(body).endsWith("Its output follows in another reply.")
   );
+  const id = text(reply?.id);
   const body = text(reply?.body).trim();
-  assert.ok(body, `Expected a reply from session ${session} to ${sent.id}`);
-  return body;
+  assert.ok(id && body, `Expected a stored reply from session ${session} to ${sent.id}`);
+  return { id, body };
 }
 
-async function seedMembership(dsn: URL, work: string, rig: Rig): Promise<void> {
+async function visibleCommandReply(
+  thread: Locator,
+  sent: Send,
+  reply: { id: string; body: string }
+): Promise<void> {
+  const rows = [sent.id, reply.id].map(
+    (id) => `[data-message-id=${JSON.stringify(`dispatch:${id}`)}]`
+  );
+  await thread.locator(rows.join(", ")).getByText(reply.body, { exact: true }).waitFor({ timeout });
+}
+
+async function seedMembership(dsn: URL, work: string, rig: GoalRig): Promise<void> {
   const stackLog = await readFile(join(work, "stack.log"), "utf8");
   const database = /^Dispatch database\s+(session_delivery_\d+_[a-f0-9]{6})$/m.exec(stackLog)?.[1];
   assert.ok(
@@ -252,7 +275,7 @@ async function seedMembership(dsn: URL, work: string, rig: Rig): Promise<void> {
       "-v",
       `pi=${rig.pi.id}`,
       "-v",
-      `claude=${rig.cc.id}`,
+      `other=${(rig.unsupportedPi ?? rig.cc).id}`,
       "-v",
       `reader=${restricted}`,
     ],
@@ -260,9 +283,9 @@ async function seedMembership(dsn: URL, work: string, rig: Rig): Promise<void> {
       env,
       stdin: Buffer.from(`
       insert into people(email, member_kind) values (:'reader', 'restricted');
-      insert into session_owners(session_id, login) values (:'pi', :'owner'), (:'claude', :'owner');
+      insert into session_owners(session_id, login) values (:'pi', :'owner'), (:'other', :'owner');
       select member_kind from people where email = :'reader';
-      select count(*) from session_owners where login = :'owner' and session_id in (:'pi', :'claude');
+      select count(*) from session_owners where login = :'owner' and session_id in (:'pi', :'other');
     `),
     }
   );
@@ -271,7 +294,7 @@ async function seedMembership(dsn: URL, work: string, rig: Rig): Promise<void> {
 }
 
 async function prove(
-  rig: Rig,
+  rig: GoalRig,
   work: string,
   evidence: string,
   dsn: URL,
@@ -287,14 +310,24 @@ async function prove(
     assert.equal(url.hostname, "127.0.0.1");
     assert.equal(url.origin, address);
   }
+  const unsupportedPi = rig.unsupportedPi;
+  if (!baseline)
+    assert.ok(unsupportedPi, "The previous runtime must register for the refusal case");
   assert.notEqual(rig.pi.id, rig.cc.id);
-  for (const file of [rig.pi.fifo, rig.pi.rpcLog, dirname(rig.pi.transcript)]) {
-    assert.ok((await realpath(file)).startsWith(`${work}/`), "Runtime files belong to this run");
+  if (unsupportedPi) {
+    assert.notEqual(unsupportedPi.id, rig.pi.id);
+    assert.notEqual(unsupportedPi.id, rig.cc.id);
+    assert.notEqual(await realpath(unsupportedPi.home), await realpath(rig.pi.home));
   }
-  assert.ok((await stat(rig.pi.fifo)).isFIFO());
+  for (const runtime of unsupportedPi ? [rig.pi, unsupportedPi] : [rig.pi]) {
+    for (const file of [runtime.fifo, runtime.rpcLog, dirname(runtime.transcript)]) {
+      assert.ok((await realpath(file)).startsWith(`${work}/`), "Runtime files belong to this run");
+    }
+    assert.ok((await stat(runtime.fifo)).isFIFO());
+  }
   const state = () => rpc(rig.pi, { type: "get_state" }, "response", signal);
-  const readGoal = async () => {
-    const data = await rpc(rig.pi, { type: "goal", op: "get" }, "response", signal);
+  const readGoal = async (runtime = rig.pi) => {
+    const data = await rpc(runtime, { type: "goal", op: "get" }, "response", signal);
     assert.ok(Object.hasOwn(data, "goal"), "The runtime returned its goal field");
     return data.goal;
   };
@@ -307,23 +340,27 @@ async function prove(
   };
   const seen = (word: string) =>
     fixture.requests.filter(({ phase, input }) => phase === "turn" && input.includes(word));
+  // A busy replacement first sends a native goal-context message. Its final
+  // line closes the context, whereas the objective's user turn ends in the objective.
+  const objectiveTurns = (objective: string) =>
+    seen(objective).filter(({ input }) => input.trimEnd().split("\n").at(-1) === objective);
   const journal = new Journal(rig.pi.transcript);
   const oneTurn = async (objective: string, sent: Send) => {
     const modelRequest = await waitFor(
       `the local model to receive ${objective}`,
-      async () => seen(objective)[0],
+      async () => objectiveTurns(objective)[0],
       timeout,
       signal
     );
     await idle(rig.pi, signal);
-    assert.equal(seen(objective).length, 1, "The objective was sent to the model once");
-    const row = (await journal.read()).find(({ message }) => {
+    assert.equal(objectiveTurns(objective).length, 1, "The user objective reached the model once");
+    const rows = (await journal.read()).filter(({ message }) => {
       const value = fields(message);
-      return (
-        value.role === "user" && value.tag === sent.id && textContent(value.content) === objective
-      );
+      return value.role === "user" && textContent(value.content) === objective;
     });
-    assert.ok(row, `The runtime recorded ${sent.id} as the objective's user turn`);
+    assert.equal(rows.length, 1, "The journal contains one user turn for the objective");
+    const [row] = rows;
+    assert.equal(fields(row.message).tag, sent.id, "The user turn keeps the Dispatch message ID");
     return { id: modelRequest.id, journalLine: row.line };
   };
   await seedMembership(dsn, work, rig);
@@ -339,7 +376,7 @@ async function prove(
       const thread = page.getByTestId("agent-thread");
       const submit = (command: string) => send(page, rig.url, rig.pi.id, command);
       const reply = (sent: Send, outcome: "ran" | "refused") =>
-        commandReply(page, rig, rig.pi.id, sent, outcome);
+        commandReply(page, rig, rig.pi.id, sent, outcome).then(({ body }) => body);
       const checkModel = async () => {
         const currentModel = await reply(await submit("/model"), "ran");
         const selected = fields((await state()).model);
@@ -360,17 +397,18 @@ async function prove(
       if (baseline) {
         record("initial RPC goal is empty", { session: rig.pi.id, goal: null });
         await checkModel();
+        const requestsBeforeRefusal = fixture.arrivals;
         const sent = await submit(`/goal ${initialObjective}`);
-        const body = await reply(sent, "refused");
-        assert.equal(body, terminalOnly);
-        await thread.getByText(body, { exact: true }).waitFor({ timeout });
+        const refusal = await commandReply(page, rig, rig.pi.id, sent, "refused");
+        assert.match(refusal.body, terminalRefusal);
+        await visibleCommandReply(thread, sent, refusal);
         assert.equal(await readGoal(), null);
-        assert.equal(seen(initialObjective).length, 0);
+        assert.equal(fixture.arrivals, requestsBeforeRefusal);
         assert.deepEqual(
           fixture.requests.filter(({ phase }) => phase === "unexpected"),
           []
         );
-        record("baseline typed /goal refused by the previous host", { sent, body, goal: null });
+        record("baseline typed /goal refused by the previous host", { sent, refusal, goal: null });
         return 1;
       }
       const advertised = await waitFor(
@@ -406,7 +444,7 @@ async function prove(
       const shown = await reply(await submit("/goal show"), "ran");
       assert.ok(shown.includes(initialObjective), "Show reports the active objective");
       assert.deepEqual(await activeGoal(initialObjective), firstGoal);
-      assert.equal(seen(initialObjective).length, 1);
+      assert.equal(objectiveTurns(initialObjective).length, 1);
       record("/goal show preserves the active goal", { shown, firstGoal });
 
       const refused = await reply(await submit(`/goal ${rejectedObjective}`), "refused");
@@ -443,10 +481,7 @@ async function prove(
             const current = await state();
             assert.equal(current.isStreaming, true, "The original model turn is still running");
             const queued = fields(current.queuedMessages).steering;
-            return Array.isArray(queued) &&
-              queued.some((item) => text(item).includes(queuedObjective))
-              ? queued
-              : undefined;
+            return Array.isArray(queued) && queued.includes(queuedObjective) ? queued : undefined;
           },
           timeout,
           signal
@@ -473,7 +508,7 @@ async function prove(
       const allowed = await submit("/goal show");
       assert.ok((await reply(allowed, "ran")).includes(queuedObjective));
       const beforeDenial = await activeGoal(queuedObjective);
-      const modelTurnsBeforeDenial = fixture.requests.length;
+      const requestsBeforeDenial = fixture.arrivals;
       assert.equal(replacement.url, allowed.url);
       const denied = await page.request.post(replacement.url, {
         headers: {
@@ -488,7 +523,7 @@ async function prove(
       assert.equal(denied.status(), 403);
       assert.equal(refusal.code, "RESTRICTED_MEMBER");
       assert.deepEqual(await activeGoal(queuedObjective), beforeDenial);
-      assert.equal(fixture.requests.length, modelTurnsBeforeDenial);
+      assert.equal(fixture.arrivals, requestsBeforeDenial);
       record("restricted non-owner cannot send on the same composer route", {
         status: denied.status(),
         refusal,
@@ -497,46 +532,101 @@ async function prove(
 
       await checkModel();
 
-      const beforeCompact = (await journal.read()).length;
+      const journalBeforeCompact = (await journal.read()).slice();
+      const requestsBeforeCompact = fixture.requests.length;
       fixture.compact(true);
       try {
         const compact = await submit("/compact");
+        const report = await commandReply(page, rig, rig.pi.id, compact, "ran");
+        assert.match(report.body, /\bcompaction\s+(?:completed?|succeeded)\b/i);
         const compacted = await waitFor(
           "new native compaction in the session journal",
           async () =>
             (await journal.read())
-              .slice(beforeCompact)
-              .find((row) => row.type === "compaction" && text(row.summary).includes(summary)),
+              .slice(journalBeforeCompact.length)
+              .find((row) => row.type === "compaction"),
           timeout,
           signal
         );
         await idle(rig.pi, signal);
-        const report = await reply(compact, "ran");
-        assert.ok(fixture.requests.some(({ phase }) => phase === "compaction"));
-        record("/compact writes the local model's summary in the runtime journal", {
+        const firstKeptEntryId = text(compacted.firstKeptEntryId);
+        assert.ok(
+          firstKeptEntryId && journalBeforeCompact.some(({ id }) => id === firstKeptEntryId),
+          "Compaction identifies the first retained entry in this conversation"
+        );
+        assert.ok(typeof compacted.tokensBefore === "number" && compacted.tokensBefore > 0);
+        const providerRequests = fixture.requests.length - requestsBeforeCompact;
+        if (providerRequests > 0) assert.ok(text(compacted.summary).includes(summary));
+        await visibleCommandReply(thread, compact, report);
+        record("/compact reports success and writes native compaction in the runtime journal", {
           compact,
           report,
           line: compacted.line,
-          summary: compacted.summary,
+          firstKeptEntryId,
+          tokensBefore: compacted.tokensBefore,
+          method: compacted.method,
+          providerRequests,
         });
       } finally {
         fixture.compact(false);
       }
 
-      await view.open(rig.cc.id);
-      const requestsBeforeUnsupported = fixture.requests.length;
-      const unsupported = await send(page, rig.url, rig.cc.id, "/goal show");
-      const unsupportedReply = await commandReply(page, rig, rig.cc.id, unsupported, "refused");
-      assert.match(
-        unsupportedReply,
-        /(?:unknown|unrecognized|unsupported|no such)\s+(?:slash\s+)?command.*\bgoal\b|(?:command\s+)?\/goal\b.*(?:not available|not supported|does not exist)/is
+      assert.ok(unsupportedPi);
+      const supportedGoalBefore = await activeGoal(queuedObjective);
+      assert.deepEqual(supportedGoalBefore, beforeDenial);
+      await view.open(unsupportedPi.id);
+      assert.equal(
+        (await rpc(unsupportedPi, { type: "get_state" }, "response", signal)).sessionId,
+        unsupportedPi.id
       );
-      await thread.getByText(unsupportedReply, { exact: true }).waitFor({ timeout });
-      assert.equal(fixture.requests.length, requestsBeforeUnsupported);
-      assert.deepEqual(await activeGoal(queuedObjective), beforeDenial);
-      record("unsupported Claude Code session refuses /goal explicitly", {
+      const capability = await waitFor(
+        "the previous session's goal command catalog entry",
+        async () =>
+          view.frames
+            .filter(({ frame }) => frame.kind === "commands")
+            .flatMap(({ frame }) => blocks(frame.commands))
+            .find(({ name }) => name === "goal"),
+        timeout,
+        signal
+      );
+      assert.equal(capability.terminalOnly, true);
+      const unsupportedGoalBefore = await readGoal(unsupportedPi);
+      assert.equal(unsupportedGoalBefore, null);
+      const requestsBeforeUnsupported = fixture.arrivals;
+      const unsupported = await send(
+        page,
+        rig.url,
+        unsupportedPi.id,
+        `/goal ${unsupportedObjective}`
+      );
+      const unsupportedRefusal = await commandReply(
+        page,
+        rig,
+        unsupportedPi.id,
         unsupported,
-        unsupportedReply,
+        "refused"
+      );
+      assert.match(unsupportedRefusal.body, terminalRefusal);
+      await visibleCommandReply(thread, unsupported, unsupportedRefusal);
+      await idle(unsupportedPi, signal);
+      const unsupportedGoalAfter = await readGoal(unsupportedPi);
+      assert.equal(unsupportedGoalAfter, unsupportedGoalBefore);
+      const providerRequests = fixture.arrivals - requestsBeforeUnsupported;
+      assert.equal(providerRequests, 0);
+      assert.equal((await state()).sessionId, rig.pi.id);
+      const supportedGoalAfter = await activeGoal(queuedObjective);
+      assert.deepEqual(supportedGoalAfter, supportedGoalBefore);
+      record("previous runtime refuses /goal and both native goals remain unchanged", {
+        unsupportedSession: unsupportedPi.id,
+        supportedSession: rig.pi.id,
+        capability,
+        unsupported,
+        refusal: unsupportedRefusal,
+        unsupportedGoalBefore,
+        unsupportedGoalAfter,
+        supportedGoalBefore,
+        supportedGoalAfter,
+        providerRequests,
       });
       assert.deepEqual(
         fixture.requests.filter(({ phase }) => phase === "unexpected"),
@@ -547,6 +637,12 @@ async function prove(
   );
 }
 
+async function executableDigest(path: string): Promise<string> {
+  const hash = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(path).stream()) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
@@ -555,11 +651,12 @@ async function main(): Promise<number> {
       evidence: { type: "string" },
       help: { type: "boolean" },
       omp: { type: "string" },
+      "unsupported-omp": { type: "string" },
     },
   });
   if (values.help) {
     console.log(
-      "bun scripts/e2e/dispatch-agent-goal.ts [--baseline] [--omp PATH] [--chromium PATH] [--evidence DIRECTORY]"
+      "bun scripts/e2e/dispatch-agent-goal.ts [--baseline] [--omp PATH] [--unsupported-omp PATH] [--chromium PATH] [--evidence DIRECTORY]"
     );
     return 0;
   }
@@ -579,6 +676,17 @@ async function main(): Promise<number> {
   dsn.hostname = "127.0.0.1";
   const root = resolve(import.meta.dir, "../..");
   const baseline = values.baseline ?? false;
+  const unsupportedOmp = baseline
+    ? undefined
+    : (values["unsupported-omp"] ?? process.env.LEGION_TEST_OMP);
+  if (!baseline) {
+    assert.ok(
+      unsupportedOmp &&
+        isAbsolute(unsupportedOmp) &&
+        (await realpath(unsupportedOmp)) !== (await realpath(omp)),
+      "Set --unsupported-omp or LEGION_TEST_OMP to the previous runtime, separate from --omp"
+    );
+  }
   const parent = await realpath(values.evidence ?? tmp);
   const evidence = await mkdtemp(join(parent, "dispatch-agent-goal."));
   const work = await mkdtemp(join(await realpath(tmp), "goal-stack."));
@@ -594,9 +702,12 @@ async function main(): Promise<number> {
   assert.equal(versionRun.exitCode, 0, "Read the host version");
   assert.equal(version?.replace(/^omp[ /]/, "").split("-sami.")[0], pin.split("-sami.")[0]);
   if (!baseline) assert.notEqual(pin, oldPin, "The candidate still pins the baseline runtime");
-  const executableHash = new Bun.CryptoHasher("sha256");
-  for await (const chunk of Bun.file(omp).stream()) executableHash.update(chunk);
-  const executableSHA256 = executableHash.digest("hex");
+  const executableSHA256 = await executableDigest(omp);
+  if (baseline) assert.equal(executableSHA256, oldExecutableSHA256);
+  const unsupportedExecutableSHA256 = unsupportedOmp
+    ? await executableDigest(unsupportedOmp)
+    : undefined;
+  if (unsupportedOmp) assert.equal(unsupportedExecutableSHA256, oldExecutableSHA256);
   const key = join(work, "synthetic-key");
   await writeFile(key, "goal-fixture-loopback-only\n", { mode: 0o600 });
   const fixture = modelFixture();
@@ -613,6 +724,7 @@ async function main(): Promise<number> {
     ANTHROPIC_BASE_URL: fixture.url,
     SESSION_DELIVERY_EVIDENCE_DIR: work,
     SESSION_DELIVERY_OMP: omp,
+    SESSION_DELIVERY_UNSUPPORTED_OMP: unsupportedOmp,
     SESSION_DELIVERY_MODEL: model,
     SESSION_DELIVERY_MODEL_KEY_FILE: key,
   };
@@ -656,7 +768,7 @@ async function main(): Promise<number> {
       "the isolated live-view stack",
       async () => {
         const file = Bun.file(manifest);
-        return (await file.exists()) ? ((await file.json()) as Rig) : undefined;
+        return (await file.exists()) ? ((await file.json()) as GoalRig) : undefined;
       },
       720_000,
       cancel.signal
@@ -698,10 +810,13 @@ async function main(): Promise<number> {
       pin,
       version,
       executableSHA256,
+      unsupportedPin: unsupportedOmp ? oldPin : undefined,
+      unsupportedExecutableSHA256,
       status,
       cases,
       failure,
       modelRequests: fixture.requests,
+      modelArrivals: fixture.arrivals,
     };
     await writeFile(join(evidence, "report.json"), `${JSON.stringify(report, null, 2)}\n`, {
       mode: 0o600,

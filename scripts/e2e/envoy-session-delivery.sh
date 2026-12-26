@@ -302,6 +302,8 @@
 #   SESSION_DELIVERY_CODEX_MODEL  with --sessions naming codex, required: the model the Codex
 #                                 session runs, which that endpoint must list for the key
 #   SESSION_DELIVERY_OMP          Oh My Pi (default: omp on PATH, else /opt/omp/bin/omp)
+#   SESSION_DELIVERY_UNSUPPORTED_OMP  optional second Oh My Pi executable with
+#                                 --serve --conversation-fixtures
 #   SESSION_DELIVERY_MODEL        default claude-haiku-4-5 (Oh My Pi gets anthropic/<model>)
 #   SESSION_DELIVERY_CLAUDE_CODE  the Claude Code version bunx runs (default: the worker image's
 #                                 pin, packages/daemon/docker/claude-code/package.json)
@@ -470,6 +472,8 @@ done
   refuse "--log-model-requests needs ANTHROPIC_BASE_URL: the proxy it starts forwards every request there"
 [[ -n "$serve" || -z "$conversation_fixtures" ]] ||
   refuse "--conversation-fixtures requires --serve"
+[[ -z "${SESSION_DELIVERY_UNSUPPORTED_OMP:-}" || ( -n "$serve" && -n "$conversation_fixtures" ) ]] ||
+  refuse "SESSION_DELIVERY_UNSUPPORTED_OMP requires --serve and --conversation-fixtures"
 [[ -z "$native_attachments" || ( -n "$conversation_fixtures" && -z "$log_model_requests" ) ]] ||
   refuse "--native-attachments needs --conversation-fixtures and uses its own loopback model"
 [[ -z "$codex" || ( -n "$conversation_fixtures" && -z "$native_attachments" ) ]] ||
@@ -585,6 +589,8 @@ prebuilt_input prebuilt_legion SESSION_DELIVERY_LEGION_BIN program
 [[ -z "${SESSION_DELIVERY_WEB_DIST:-}" || -n "$serve" ]] ||
   refuse "SESSION_DELIVERY_WEB_DIST=$SESSION_DELIVERY_WEB_DIST is Dispatch's web app, and only --serve serves a page; give it with --serve"
 prebuilt_input prebuilt_web SESSION_DELIVERY_WEB_DIST web
+prebuilt_input unsupported_omp SESSION_DELIVERY_UNSUPPORTED_OMP program
+readonly unsupported_omp unsupported_omp_sha256
 readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_issuer prebuilt_listener prebuilt_legion prebuilt_web
 readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
 
@@ -743,7 +749,7 @@ cleanup() {
   local status=$? label
   trap - EXIT
   set +e
-  for label in pi cc codex; do close_fd "$label"; stop_label "$label"; done
+  for label in pi cc codex unsupported-pi; do close_fd "$label"; stop_label "$label"; done
   stop_label native-model
   stop_codex
   for label in proxy-pi proxy-cc proxy-codex dispatch proxy-dispatch listener-shared listener-dispatch \
@@ -890,6 +896,7 @@ begin build
 [[ -z "$prebuilt_listener" ]] || note_prebuilt envoy-listener SESSION_DELIVERY_LISTENER_BIN "$prebuilt_listener" "$prebuilt_listener_sha256"
 [[ -z "$prebuilt_legion" ]] || note_prebuilt "legion, the bridge," SESSION_DELIVERY_LEGION_BIN "$prebuilt_legion" "$prebuilt_legion_sha256"
 [[ -z "$prebuilt_web" ]] || note_prebuilt "Dispatch's web app" SESSION_DELIVERY_WEB_DIST "$prebuilt_web" "$prebuilt_web_sha256"
+[[ -z "$unsupported_omp" ]] || note "unsupported Oh My Pi: $unsupported_omp (sha256 $unsupported_omp_sha256)"
 tree=$repo_root
 tree_label="this checkout ($(cd "$repo_root" && git rev-parse --short HEAD 2>/dev/null || echo unknown) plus the working copy)"
 if [[ -n "$build_from" ]]; then
@@ -1332,7 +1339,7 @@ fi
 natives=$(omp_natives_dir)
 
 prepare_session() {
-  local label=$1
+  local label=$1 proxy_label=${2:-$1}
   home[$label]="$work/sessions/$label"
   mkdir -p "${home[$label]}/home/.config/legion" "${home[$label]}/home/.omp" "${home[$label]}/cwd" \
     "${home[$label]}/sessions" "${home[$label]}/tmp" "${home[$label]}/config"
@@ -1340,13 +1347,14 @@ prepare_session() {
   [[ "$label" != cc ]] || config=${home[$label]}/config/envoy.json
   local dispatch_section='{enabled: false}'
   [[ -z "$serve" ]] || dispatch_section='{enabled: true, serverUrl: $server, token: $token}'
-  jq -n --arg url "$(listener_url shared)" --arg nats "nats://127.0.0.1:${proxy_port[proxy-$label]}" \
+  jq -n --arg url "$(listener_url shared)" --arg nats "nats://127.0.0.1:${proxy_port[proxy-$proxy_label]}" \
     --arg server "$dispatch_url" --arg token "$agent_token" \
     "{envoy: {url: \$url, natsUrls: [\$nats]}, dispatch: $dispatch_section}" >"$config"
   chmod 600 "$config"
   launches[$label]=0
 }
 for label in "${selected_sessions[@]}"; do prepare_session "$label"; done
+[[ -z "$unsupported_omp" ]] || prepare_session unsupported-pi pi
 native_model_url=""
 if [[ -n "$native_attachments" ]]; then
   native_model_log="$work/logs/native-attachment-model.log"
@@ -1404,30 +1412,31 @@ base_url_env=()
 [[ -z "$native_model_url" ]] || base_url_env=(ANTHROPIC_BASE_URL="$native_model_url")
 
 start_pi() {
-  local resume=${1:-}
-  launches[pi]=$((launches[pi] + 1))
-  open_stdin pi
-  local -a args=(--mode rpc --no-ui --model "anthropic/$model" --thinking off --cwd "${home[pi]}/cwd"
-    --session-dir "${home[pi]}/sessions" --no-extensions --no-rules --no-lsp
+  local label=$1 resume=${2:-} omp_bin=$omp
+  [[ "$label" == pi ]] || omp_bin=$unsupported_omp
+  launches[$label]=$((launches[$label] + 1))
+  open_stdin "$label"
+  local -a args=(--mode rpc --no-ui --model "anthropic/$model" --thinking off --cwd "${home[$label]}/cwd"
+    --session-dir "${home[$label]}/sessions" --no-extensions --no-rules --no-lsp
     --no-title --append-system-prompt "$pi_note" -e "$pi_plugin")
-  if [[ -n "$conversation_fixtures" ]]; then
+  if [[ "$label" == pi && -n "$conversation_fixtures" ]]; then
     args+=(--skills=conversation-test-fixture --tools bash -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts"
-      --config "${home[pi]}/config/settings.yaml")
+      --config "${home[$label]}/config/settings.yaml")
   else
     args+=(--no-skills --no-tools)
   fi
   [[ -z "$resume" ]] || args+=(--resume "$resume")
-  (isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
-    ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- setsid "$omp" "${args[@]}") \
-    <"${home[pi]}/stdin" >"$(rpc_log pi)" 2>"$(err_log pi)" &
-  pid[pi]=$!
-  rpc_send pi "{\"type\":\"get_state\",\"id\":\"state-${launches[pi]}\"}"
-  await pi "$(err_log pi)" 90 rpc_frame pi response "state-${launches[pi]}"
+  (isolated_exec ANTHROPIC_BASE_URL HOME="${home[$label]}/home" TMPDIR="${home[$label]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
+    ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- setsid "$omp_bin" "${args[@]}") \
+    <"$(stdin_path "$label")" >"$(rpc_log "$label")" 2>"$(err_log "$label")" &
+  pid[$label]=$!
+  rpc_send "$label" "{\"type\":\"get_state\",\"id\":\"state-${launches[$label]}\"}"
+  await "$label" "$(err_log "$label")" 90 rpc_frame "$label" response "state-${launches[$label]}"
   local state
-  state=$(rpc_frame pi response "state-${launches[pi]}")
-  sid[pi]=$(jq -r '.data.sessionId' <<<"$state")
-  add_transcript pi "$(jq -r '.data.sessionFile' <<<"$state")"
-  note "omp (pid ${pid[pi]}) session ${sid[pi]}${resume:+, resumed from ${resume}}"
+  state=$(rpc_frame "$label" response "state-${launches[$label]}")
+  sid[$label]=$(jq -r '.data.sessionId' <<<"$state")
+  add_transcript "$label" "$(jq -r '.data.sessionFile' <<<"$state")"
+  note "omp (pid ${pid[$label]}) session ${sid[$label]}${resume:+, resumed from ${resume}}"
 }
 
 start_cc() {
@@ -1614,7 +1623,7 @@ session_delivery_shown() {
 }
 
 begin sessions
-if selected pi; then start_pi; fi
+if selected pi; then start_pi pi; fi
 if selected cc; then start_cc fresh; fi
 if selected codex; then start_codex; fi
 setup_prompt() {
@@ -1633,6 +1642,14 @@ if [[ -n "$conversation_fixtures" ]]; then
   cc_file=$(cc_transcript) || fail "Claude Code wrote no transcript for ${sid[cc]} under ${home[cc]}/config/projects"
   add_transcript cc "$cc_file"
   note "cc: $(session_view cc); transcript ${transcript[cc]}"
+  if [[ -n "$unsupported_omp" ]]; then
+    start_pi unsupported-pi
+    [[ -n "${sid[unsupported-pi]}" && "${sid[unsupported-pi]}" != null &&
+       "${sid[unsupported-pi]}" != "${sid[pi]}" && "${sid[unsupported-pi]}" != "${sid[cc]}" &&
+       "${transcript[unsupported-pi]}" == "${home[unsupported-pi]}/sessions/"* ]] ||
+      fail "unsupported Oh My Pi did not report its own session ID and transcript"
+    await unsupported-pi "$(err_log unsupported-pi)" 90 registered shared "${sid[unsupported-pi]}"
+  fi
 else
   if selected pi; then rpc_send pi "$(setup_prompt pi)"; fi
   if selected cc; then rpc_send cc "$(setup_prompt cc)"; fi
@@ -1706,7 +1723,7 @@ choose_cc_inbox() {
   cc_inboxes_named+="$cc_inbox_now "
 }
 write_manifest() {
-  local codex_section=null
+  local codex_section=null unsupported_pi_section=null
   if [[ -n "${sid[codex]:-}" ]]; then
     codex_section=$(jq -n --arg id "${sid[codex]}" --arg transcript "${transcript[codex]}" --arg home "${home[codex]}" \
       --arg codexHome "$codex_home" --arg plugin "$codex_installed" \
@@ -1718,6 +1735,12 @@ write_manifest() {
         cwd: $cwd, fifo: $fifo, out: $out, stderr: $stderr, serverStderr: $serverStderr, hookLog: $hookLog,
         pluginVersion: $pluginVersion, standin: $standin}')
   fi
+  if [[ -n "$unsupported_omp" ]]; then
+    unsupported_pi_section=$(jq -n --arg id "${sid[unsupported-pi]}" --arg transcript "${transcript[unsupported-pi]}" \
+      --arg home "${home[unsupported-pi]}" --arg fifo "$(stdin_path unsupported-pi)" \
+      --arg rpcLog "$(rpc_log unsupported-pi)" --arg stderr "$(err_log unsupported-pi)" \
+      '{id: $id, transcript: $transcript, home: $home, fifo: $fifo, rpcLog: $rpcLog, stderr: $stderr}')
+  fi
   jq -n --arg url "$dispatch_url" --arg person "$dispatch_person" --arg listener "$(listener_url shared)" \
     --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" --arg piFile "${transcript[pi]}" --arg ccFile "${transcript[cc]}" \
     --arg issue "$followed_issue" --arg ccInbox "$cc_inbox_now" --arg ccRuntime "$cc_runtime_dir" \
@@ -1728,13 +1751,15 @@ write_manifest() {
     --arg claudeReported "$claude_reported" --arg nativeModelUrl "$native_model_url" \
     --argjson stackPid "$$" --arg dispatchLog "$work/logs/dispatch.log" --arg manifest "$work/conversation.json" \
     --argjson piLaunches "${launches[pi]}" --argjson ccLaunches "${launches[cc]}" --argjson codex "$codex_section" \
+    --argjson unsupportedPi "$unsupported_pi_section" \
     '{url: $url, person: $person, listener: $listener, plugins: $plugins, web: $web, issue: $issue, ccInbox: $ccInbox,
       ccRuntime: $ccRuntime,
       claudeReported: $claudeReported, nativeModelUrl: $nativeModelUrl,
       stackPid: $stackPid, dispatchLog: $dispatchLog, manifest: $manifest, launches: {pi: $piLaunches, cc: $ccLaunches},
       pi: {id: $pi, transcript: $piFile, home: $piHome, fifo: $piFifo, rpcLog: $piRpc, stderr: $piErr},
       cc: {id: $cc, transcript: $ccFile, home: $ccHome, fifo: $ccFifo, rpcLog: $ccRpc, stderr: $ccErr}}
-      + (if $codex == null then {} else {codex: $codex} end)' \
+      + (if $codex == null then {} else {codex: $codex} end)
+      + (if $unsupportedPi == null then {} else {unsupportedPi: $unsupportedPi} end)' \
     >"$work/conversation.json.tmp"
   mv -- "$work/conversation.json.tmp" "$work/conversation.json"
 }
@@ -1822,7 +1847,7 @@ if [[ -n "$serve" ]]; then
         fail "could not read the client instance ID for Oh My Pi session ${sid[pi]}"
       kill_label pi KILL
       close_fd pi
-      start_pi "${transcript[pi]}"
+      start_pi pi "${transcript[pi]}"
       await pi "$(err_log pi)" 300 instance_id pi "$previous_pi_instance"
       restart_pi_requested=0
       [[ -z "$conversation_fixtures" ]] || write_manifest
@@ -2066,7 +2091,7 @@ run_window() {
       write_mcp_config
       note "upgrade: both sessions resume on this run's pi-envoy and claude-envoy, after the window's events were stored"
     fi
-    start_pi "${transcript[pi]}"
+    start_pi pi "${transcript[pi]}"
     start_cc resume
     ;;
   b)
@@ -2141,7 +2166,7 @@ run_window() {
     publish_dispatch g
     publish_rest g "$via"
     sleep 3
-    start_pi "${transcript[pi]}"
+    start_pi pi "${transcript[pi]}"
     [[ "${sid[pi]}" == "$was" ]] ||
       fail "the resumed Oh My Pi session is ${sid[pi]}, not the ${was} it was stopped as"
     wait_until 120 consumer_held "$was" || true
