@@ -565,7 +565,7 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	record["expected_sha"] = s.SHA
 	h.mu.Lock()
 	run, found := h.runs[s.Pushes[0].Run]
-	record["run"], record["jobs"] = h.runJSON(run, true), h.jobs(run)
+	record["run"], record["jobs"] = h.runJSON(run, true), h.jobs(run, 1)
 	h.mu.Unlock()
 	if !found {
 		h.t.Fatalf("no scripted run %d for the checker", s.Pushes[0].Run)
