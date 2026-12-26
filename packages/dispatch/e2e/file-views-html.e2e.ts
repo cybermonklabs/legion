@@ -255,6 +255,7 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       stage("attachment API control checked");
       await page.evaluate((src) => {
         const control = document.createElement("iframe");
+        control.name = "attachment-control";
         control.title = "attachment control";
         control.sandbox.add("allow-scripts");
         control.src = src;
@@ -263,9 +264,17 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       stage("attachment iframe appended");
       await sleep(5_000);
       stage("attachment wait completed");
-      await expect(
-        page.frameLocator('iframe[title="attachment control"]').locator("#ready")
-      ).toHaveCount(0);
+      const attachmentFrame = page.frames().find((entry) => entry.name() === "attachment-control");
+      if (attachmentFrame === undefined) {
+        throw new Error("attachment control frame was not observable");
+      }
+      const readyCount = await Promise.race([
+        attachmentFrame.locator("#ready").count(),
+        sleep(5_000).then(() => {
+          throw new Error("attachment control frame could not be inspected");
+        }),
+      ]);
+      expect(readyCount).toBe(0);
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
       stage("attachment frame control observed");
     });
