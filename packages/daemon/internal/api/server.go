@@ -107,6 +107,7 @@ type Options struct {
 	AcceptanceRetryWait     time.Duration
 	Acceptance              AcceptanceJudge
 	ClaimTasks              ClaimTaskReader
+	ClaimTaskWorkingCopy    func(context.Context, supervise.Claim, string) (string, error)
 	Completions             workflowcore.CompletionRunner
 	IssueLocks              *issuelock.Locks
 	StatusWriteRead         func(ctx context.Context, route, issue string)
@@ -196,6 +197,7 @@ type server struct {
 	acceptanceRetryWait      time.Duration
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
+	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
 	completions              workflowcore.CompletionRunner
 	issueLocks               *issuelock.Locks
 	reviewSubmissions        issuelock.Locks
@@ -288,6 +290,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
+		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,

@@ -239,6 +239,7 @@ type launch struct {
 	gh               string
 	claude           claudeInputs
 	codex            codexInputs
+	codexArms        codexArmExposure
 	omp              ompInputs
 	kept             *keptPod
 	gatewayMark      gatewayMark
@@ -393,6 +394,33 @@ func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant)
 	return withVariantOverlays(l.spec.OwnConfigFiles(r.roleConfigFiles), runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
 }
 
+type codexArmExposure struct {
+	carried    []runtime.Variant
+	leftOut    []string
+	notCarried []string
+}
+
+func codexExperimentArms(variants []runtime.Variant) codexArmExposure {
+	var exposure codexArmExposure
+	var excludedFiles []string
+	for _, arm := range variants {
+		if len(arm.ConfigFiles) == 0 {
+			exposure.carried = append(exposure.carried, arm)
+			continue
+		}
+		exposure.notCarried = append(exposure.notCarried, arm.Experiment+"/"+arm.Name)
+		field := armOverlaysField(arm)
+		for _, file := range arm.ConfigFiles {
+			if slices.Contains(excludedFiles, file) {
+				continue
+			}
+			excludedFiles = append(excludedFiles, file)
+			exposure.leftOut = append(exposure.leftOut, field+" "+file+": Codex does not read "+settingsOverlays)
+		}
+	}
+	return exposure
+}
+
 func withVariantOverlays(own, variants []string) []string {
 	if len(variants) == 0 {
 		return own
@@ -520,6 +548,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			return launch{}, refuse("%v", err)
 		}
 		l.codex = codex
+		l.codexArms = codexExperimentArms(spec.Variants)
 	}
 	if l.runsClaude() {
 		if spec.ResumeSession != "" {
@@ -1086,6 +1115,7 @@ func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 	spec := l.spec
 	if l.runsCodex() {
 		env = slices.DeleteFunc(env, func(entry corev1.EnvVar) bool { return entry.Name == settingsOverlays })
+		spec.Variants = l.codexArms.carried
 	} else {
 		overlays, carried := l.overlays(r)
 		told := strings.Join(overlays, ":")

@@ -584,7 +584,14 @@ func (r *Runtime) readRepositoryCache(repo ghrepo.Repository) (CacheStatus, *san
 }
 
 func (r *Runtime) usesRepositoryCache(issue string, repo ghrepo.Repository) bool {
-	return !repo.IsZero() && !r.sandboxConfig.VirtualWorkspace(issue, repo.String())
+	if repo.IsZero() {
+		return false
+	}
+	if !r.sandboxConfig.VirtualWorkspace(issue, repo.String()) {
+		return true
+	}
+	name, err := r.issueSandbox(issue)
+	return err == nil && r.storedScopedVolume(name)
 }
 
 func (r *Runtime) reusesCheckout(issue string, repo ghrepo.Repository) bool {

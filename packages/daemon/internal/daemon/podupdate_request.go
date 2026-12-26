@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -26,9 +27,6 @@ func (s *supervision) requestPodUpdate(ctx context.Context, issue string) (api.P
 }
 
 func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
-	if _, err := s.plan.codexIssues.admitted(ctx, issue); err != nil {
-		return api.PodUpdateResponse{}, nil, err
-	}
 	turn := s.podUpdateWalkTurn()
 	bound := s.roundRecordBound()
 	waiting, stopWaiting := context.WithTimeout(ctx, bound)
@@ -68,26 +66,37 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	pod, split := groupPod(group)
 	open := openPodRound(group)
-	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
-		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
-	}
-	switch {
-	case split:
-		return refusePodUpdate(api.PodUpdatePodChanging,
-			"the claims of %s record two pods: a replacement of the issue's pod is in flight, and a sweep reads it settled once that replacement ends. Nothing was opened; ask again then", issue)
-	case open != "":
-		return refusePodUpdate(api.PodUpdatePodChanging,
-			"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", open, issue)
-	case pod == "":
-		return refusePodUpdate(api.PodUpdateNoPod,
-			"no claim of %s records a process in a pod: each one is between launches or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
-	}
-	told := s.noticeGroup(group)
 	round := supervise.PodRound(pod)
-	asked := noticeClaims(told, round)
-	if len(asked) == 0 {
-		return refusePodUpdate(api.PodUpdateNoPod,
-			"no claim of %s runs a worker in its pod %s that an update round could ask: none has a session or waits on that pod for its launch, or each one that does has failed. Nothing was opened; retry an agent that failed, or ask again once an agent of the issue has registered", issue, pod)
+	alreadyOpen := open != "" && (split || pod == "" || open == round)
+	var told, asked []supervise.Claim
+	if !alreadyOpen {
+		switch {
+		case split:
+			return refusePodUpdate(api.PodUpdatePodChanging,
+				"the claims of %s record two pods: a replacement of the issue's pod is in flight, and a sweep reads it settled once that replacement ends. Nothing was opened; ask again then", issue)
+		case open != "":
+			return refusePodUpdate(api.PodUpdatePodChanging,
+				"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", open, issue)
+		case pod == "":
+			return refusePodUpdate(api.PodUpdateNoPod,
+				"no claim of %s records a process in a pod: each one is between launches or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
+		}
+		told = s.noticeGroup(group)
+		asked = noticeClaims(told, round)
+		if len(asked) == 0 {
+			return refusePodUpdate(api.PodUpdateNoPod,
+				"no claim of %s runs a worker in its pod %s that an update round could ask: none has a session or waits on that pod for its launch, or each one that does has failed. Nothing was opened; retry an agent that failed, or ask again once an agent of the issue has registered", issue, pod)
+		}
+	}
+	if _, err := s.plan.codexIssues.admitted(ctx, issue); err != nil {
+		var mismatch *codexAdmissionMismatch
+		if errors.As(err, &mismatch) {
+			return refusePodUpdate(api.PodUpdateAdmissionConflict, "%s. No update round was opened", mismatch)
+		}
+		return api.PodUpdateResponse{}, nil, err
+	}
+	if alreadyOpen {
+		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
 	tokens := make([]claim.Token, len(asked))
 	for i, c := range asked {
@@ -102,6 +111,10 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"the project was paused after the request read it as running, and no update round opens while the project is paused. Nothing was opened. Ask again after the project's resume")
+	}
+	if step.diskBlocked != "" {
+		return refusePodUpdate(api.PodUpdateDiskIncompatible, "%s keeps pod %s and its retained disk. Restore compatible disk settings before asking again (%s). Nothing was opened",
+			issue, pod, step.diskBlocked)
 	}
 	if step.held != "" {
 		return refusePodUpdate(api.PodUpdateLimited, "%s", podUpdateLimitHolds(issue, step.held, step.heldSet))

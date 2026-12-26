@@ -2,6 +2,12 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,19 +16,25 @@ import (
 	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -188,7 +200,17 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 			}
 		})
 	}
-	for _, key := range []string{legacy, retired, owed, operatorTree} {
+	for _, tc := range []struct {
+		key      string
+		refusal  api.PodUpdateRefusal
+		guidance string
+	}{
+		{legacy, api.PodUpdateAdmissionConflict, "remove its key"},
+		{retired, api.PodUpdateNoClaim, ""},
+		{owed, api.PodUpdateNoClaim, ""},
+		{operatorTree, api.PodUpdateNoClaim, ""},
+	} {
+		key := tc.key
 		t.Run("refuse/"+key, func(t *testing.T) {
 			c := previousClaim(t, cfg, key, key, claim.RoleImplementer, supervise.StateQueued)
 			if err := deps.Store.CheckLaunch(ctx, c); err == nil || !strings.Contains(err.Error(), "codex_issues") {
@@ -197,8 +219,10 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 			if _, err := deps.Specs.SpawnSpec(ctx, c); err == nil || !strings.Contains(err.Error(), "codex_issues") {
 				t.Errorf("SpawnSpec = %v, want the issue's scoped Codex refusal", err)
 			}
-			if _, err := s.requestPodUpdate(ctx, key); err == nil || !strings.Contains(err.Error(), "codex_issues") {
-				t.Errorf("requestPodUpdate = %v, want the issue's scoped Codex refusal", err)
+			_, err := s.requestPodUpdate(ctx, key)
+			var refused *api.PodUpdateRefused
+			if !errors.As(err, &refused) || refused.Refusal != tc.refusal || !strings.Contains(refused.Message, tc.guidance) {
+				t.Errorf("requestPodUpdate for %s = %T %v, want refusal %v with guidance %q", key, err, err, tc.refusal, tc.guidance)
 			}
 		})
 	}
@@ -227,8 +251,10 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 		if _, err := reopened.supervisor.deps.Specs.SpawnSpec(ctx, c); err == nil || !strings.Contains(err.Error(), "codex_issues") {
 			t.Errorf("SpawnSpec after removal = %v, want a scoped Codex refusal", err)
 		}
-		if _, err := reopened.requestPodUpdate(ctx, selected); err == nil || !strings.Contains(err.Error(), "codex_issues") {
-			t.Errorf("requestPodUpdate after removal = %v, want a scoped Codex refusal", err)
+		_, err = reopened.requestPodUpdate(ctx, selected)
+		var refused *api.PodUpdateRefused
+		if !errors.As(err, &refused) || refused.Refusal != api.PodUpdateNoClaim {
+			t.Errorf("requestPodUpdate after removal = %T %v, want NO_CLAIM", err, err)
 		}
 
 		c.Session, c.SessionRun.Backend = "ses-recorded-backend", runtime.BackendOmp
@@ -248,4 +274,277 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestScopedCodexWorkerResumeTaskNamesTheRetainedCheckout(t *testing.T) {
+	t.Parallel()
+	testScopedCodexResumeTask(t, claim.RoleImplementer, phase.Implementing, "D4")
+}
+
+func TestScopedCodexOwnerResumeTaskNamesTheRetainedCheckout(t *testing.T) {
+	t.Parallel()
+	testScopedCodexResumeTask(t, claim.RoleArchitect, phase.Accepting, "D5")
+}
+
+func TestScopedCodexOwnerAcceptanceNoticeNamesTheRetainedCheckout(t *testing.T) {
+	t.Parallel()
+	r := newScopedCodexTaskRig(t, claim.RoleArchitect, phase.Reviewing)
+	c := r.claims[r.selected]
+	pool := r.daemon.storePool()
+	records := record.NewStore()
+	reviewer, err := claim.NewToken(c.Project, c.Issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const number, head = 86, "code"
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen,
+			Issue: c.Issue, Repo: scopedTaskRepository, Number: number, Branch: claim.IssueBranch(c.Issue),
+			HeadSHA: head, CheckedHead: head, Failing: []string{}, Generation: 1, Snapshot: "settled",
+			CheckRuns: []record.AttemptRun{{Name: "pr-checks-result", ID: 1}, {Name: "review", ID: 2}},
+		}); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: c.Issue, Role: claim.RoleReviewer, Claim: reviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: head}})
+	}); err != nil {
+		t.Fatalf("record the approved pull request whose merge state is still unknown: %v", err)
+	}
+	topic := notify.RoleTopicPrefix + string(c.Token)
+	summary := noticeSummary(record.OwnerStepNotice, c.Issue)
+	r.notices.holds(string(c.Token), c.Session)
+	result, err := r.apply(t.Context(), "github", "read-clean-merge-state", intake.PullRequestMergeability{
+		Repo: scopedTaskRepository, Number: number, Base: "main", HeadSHA: head,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now(),
+	})
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the clean merge state: %+v, %v", result.Refusal, err)
+	}
+	if issue := readIssue(t, pool, c.Issue); issue == nil || issue.Phase != phase.Accepting {
+		t.Fatalf("the approved issue after the clean merge state = %+v, want accepting", issue)
+	}
+	var notice listenerPublish
+	testwait.Eventually(t, "the first owner acceptance notice to publish to its architect", func() bool {
+		for _, published := range r.notices.acceptedOn(topic) {
+			if published.Message == summary {
+				notice = published
+				return true
+			}
+		}
+		return false
+	})
+	want := "directory /legion/workspaces/" + scopedTaskRepository + "/" + strings.ToLower(c.Issue) + "."
+	if !strings.Contains(notice.Payload, want) {
+		t.Fatalf("the first owner acceptance notice to %s = %q, want it to name %q", c.Token, notice.Payload, want)
+	}
+}
+
+const (
+	scopedTaskRepository = "acme/widgets"
+	scopedTaskSecret     = "resume task fixture secret"
+)
+
+type scopedCodexTaskRig struct {
+	daemon            *daemon
+	pods              *sandbox.Runtime
+	claims            map[string]supervise.Claim
+	selected, sibling string
+	logs              *syncBuffer
+	notices           *noticeListener
+	apply             func(context.Context, string, string, intake.Fact) (intake.Result, error)
+}
+
+type resumeTaskPodRuntime struct {
+	*fake.Runtime
+	pods *sandbox.Runtime
+}
+
+func (r resumeTaskPodRuntime) VirtualWorkspaceOf(loc runtime.Locator) (bool, error) {
+	return r.pods.VirtualWorkspaceOf(loc)
+}
+
+func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase) *scopedCodexTaskRig {
+	t.Helper()
+	ctx := t.Context()
+	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+	selected, sibling := cfg.Project+"-1", cfg.Project+"-2"
+	cfg.CodexIssues = []string{selected}
+	repo := ghrepo.MustParse(scopedTaskRepository)
+	k := cfg.Runtime.Kubernetes
+	k.Sandbox = config.SandboxConfig{
+		Type: config.SandboxMicroVM,
+		MicroVM: &config.MicroVMConfig{
+			ComputeClass: "example-microvm",
+			StorageClass: "example-microvm-rwo",
+			RuntimeClass: "microvm",
+			DefaultMemory: 4096,
+		},
+		Virtual: &config.VirtualConfig{Repositories: []string{scopedTaskRepository}, DiskSize: "20Gi",
+			Listing: config.VirtualListingWhole, GitCache: "https://git-cache.example"},
+	}
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+
+	hash := sha256.Sum256([]byte(scopedTaskSecret))
+	kube := newIssueSandboxAPI()
+	claims := map[string]supervise.Claim{}
+	for _, key := range []string{selected, sibling} {
+		token, err := claim.NewToken(project, key, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := sandbox.SandboxName(token)
+		podLabels := map[string]any{"legion.dev/project": project, "legion.dev/sandbox": name}
+		object := issueSandbox(name, "sandbox-"+key, key, key)
+		if key == selected {
+			object = keptIssueSandbox(name, "sandbox-"+key, key, key, "Running")
+			templates := object["spec"].(map[string]any)["volumeClaimTemplates"].([]any)
+			labels := templates[0].(map[string]any)["metadata"].(map[string]any)["labels"].(map[string]any)
+			labels["legion.dev/project"] = project
+			labels["legion.dev/scoped-issue-volume"] = "true"
+		} else {
+			podLabels["legion.dev/workspace"] = "virtual"
+		}
+		object["metadata"].(map[string]any)["labels"].(map[string]any)["legion.dev/project"] = project
+		object["spec"].(map[string]any)["podTemplate"] = map[string]any{
+			"metadata": map[string]any{"labels": podLabels},
+			"spec":     map[string]any{"containers": []any{map[string]any{"name": runtime.IssuePodContainer}}},
+		}
+		kube.putLocked("sandboxes", name, object)
+		uid := kube.createPodLocked(name, object)
+		loc := podUpdateLocator(token, key, uid)
+		loc.Sandbox.Name = name
+		c := supervise.Claim{
+			Token: token, Project: project, Tree: key, Issue: key, Role: role,
+			Generation: 1, ServingGeneration: 1, State: supervise.StateIdle,
+			Session: "ses-" + key, SessionFile: "/sessions/" + key + ".jsonl",
+			CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion(),
+			Locator: loc, WorkingRepository: &repo,
+		}
+		c.SessionRun.Backend = runtime.BackendOmp
+		if key == selected && role == claim.RoleImplementer {
+			c.SessionRun.Backend = runtime.BackendCodex
+			c.Session = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
+		}
+
+		issue := record.Issue{Key: key, Tree: key, Project: cfg.Project, Repo: scopedTaskRepository, GitHubRepo: scopedTaskRepository,
+			DefaultBranch: "main", Title: "Resume in the existing checkout", Phase: at, Generation: 1,
+			Status: "in_progress", HandedOver: true, Rank: "U"}
+		if at == phase.Reviewing {
+			issue.Status = "needs_review"
+		}
+		if key == selected {
+			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.NewStore().MarkProcessed(ctx, tx, codexAdmissionSource(cfg.Project), key)
+				return err
+			}); err != nil {
+				t.Fatalf("record the selected issue's first admission: %v", err)
+			}
+		}
+		const entry = 1
+		if role == claim.RoleImplementer {
+			c.GivenEntry = entry
+		}
+		seedWorkflowTreeIn(t, st, project, issue, c)
+		if role == claim.RoleImplementer {
+			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, Claim: token}); err != nil {
+					return err
+				}
+				_, err := recordtest.SeedEntry(ctx, tx, records, key, role, record.RunEntry{Entry: entry, Task: "Implement the issue."}, time.Now())
+				return err
+			}); err != nil {
+				t.Fatalf("record the implementer's entry: %v", err)
+			}
+		}
+		claims[key] = c
+	}
+	policy, err := readCodexIssuePolicy(ctx, cfg, st.Pool())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scoped, err := policy.admitted(ctx, selected); err != nil || !scoped {
+		t.Fatalf("read the fixture's scoped admission for %s: selected=%t, err=%v", selected, scoped, err)
+	}
+
+	url := kube.serve(t)
+	log := quietLogger()
+	opts := issueSandboxOptions(t, st, log)
+	opts.Project, opts.DispatchProject = project, cfg.Project
+	opts.Sandbox, err = sandboxConfig(k.Sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods, err := sandbox.New(ctx, sandboxRESTConfig(url), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	o := fakeRuntime(resumeTaskPodRuntime{Runtime: rt, pods: pods}, &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	if at == phase.Reviewing {
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			return row.Issue == selected && row.Kind == record.OutboxKindStepRecord
+		}
+	}
+	r := &scopedCodexTaskRig{pods: pods, claims: claims, selected: selected, sibling: sibling,
+		logs: &syncBuffer{}, notices: newNoticeListener()}
+	listener := httptest.NewServer(r.notices)
+	t.Cleanup(listener.Close)
+	cfg.EnvoyURL = listener.URL
+	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+	}
+	r.daemon = startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
+	return r
+}
+
+func testScopedCodexResumeTask(t *testing.T, role claim.Role, at phase.Phase, rule string) {
+	t.Helper()
+	r := newScopedCodexTaskRig(t, role, at)
+	for _, tc := range []struct{ name, key, root string }{
+		{"virtual_sibling", r.sibling, "/vws/workspaces"},
+		{"selected_issue", r.selected, "/legion/workspaces"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := r.claims[tc.key]
+			if virtual, err := r.pods.VirtualWorkspaceOf(*c.Locator); err != nil || virtual != (tc.key == r.sibling) {
+				t.Fatalf("read the fixture's live workspace for %s: virtual=%t, err=%v", c.Token, virtual, err)
+			}
+			held := r.daemon.claim(c.Token)
+			if held.State != string(api.ClaimRunning) || held.InTurn || held.Pending != nil {
+				t.Fatalf("claim %s before the task request = %s, in turn %t, pending %+v, want running between turns with no pending delivery",
+					c.Token, held.State, held.InTurn, held.Pending)
+			}
+			status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/task",
+				api.ClaimTaskRequest{ClaimToken: c.Token, SessionID: c.Session, Secret: scopedTaskSecret}, false)
+			if status != http.StatusOK {
+				t.Fatalf("claims/task for %s answered %d %s, want 200", c.Token, status, body)
+			}
+			var answer api.ClaimTaskResponse
+			if err := json.Unmarshal(body, &answer); err != nil {
+				t.Fatal(err)
+			}
+			if answer.DeliveryID != "" || !strings.Contains(answer.Task, "Resume the existing phase work.") {
+				t.Fatalf("claims/task for %s answered %+v, want a direct resume task without a delivery ID", c.Token, answer)
+			}
+			want := "directory " + tc.root + "/" + scopedTaskRepository + "/" + strings.ToLower(tc.key) + "."
+			if !strings.Contains(answer.Task, want) {
+				t.Errorf("claims/task for %s = %q, want it to name %q", c.Token, answer.Task, want)
+			}
+		})
+	}
+	if got := strings.Count(r.logs.String(), `"rule":"`+rule+`"`); got != len(r.claims) {
+		t.Errorf("claims/task logged %d %s answers, want %d", got, rule, len(r.claims))
+	}
 }

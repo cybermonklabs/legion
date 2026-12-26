@@ -63,6 +63,8 @@ var ErrSessionStore = errors.New("the session store could not be asked")
 
 var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
 
+var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
+
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
@@ -293,6 +295,17 @@ type IssueSuspender interface {
 
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
+}
+
+// IssueVolumeRecoveryReader reads whether the old volume is kept and whether the current configuration can reuse it.
+type IssueVolumeRecoveryReader interface {
+	IssueVolumeRecovery(issue string, since time.Time) IssueVolumeRecovery
+}
+
+// IssueVolumeRecovery describes the volume that predates the update round.
+type IssueVolumeRecovery struct {
+	Kept      bool
+	BlockedBy string // Why recovery cannot reuse the kept volume. Empty when recovery is not blocked by its shape.
 }
 
 type GatewayClassWriter interface {
