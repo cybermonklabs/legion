@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -283,6 +284,78 @@ func TestTheApplyOrderTestAlignsUnconsumedTableRowTypes(t *testing.T) {
 			`(2,"other alpha","other zulu")`, `(2,"other alpha","other zulu")`)
 		logicalEquality(t, one, other)
 	})
+}
+
+type tableRowTypeOwner struct {
+	name, create, drop string
+	references         int
+}
+
+func (o tableRowTypeOwner) run(t *testing.T, one, other *Store, compare func(*testing.T)) {
+	t.Run(o.name, func(t *testing.T) {
+		logicalEquality(t, one, other)
+		for _, store := range []*Store{one, other} {
+			logicalExec(t, store, o.create)
+			defer logicalExec(t, store, o.drop)
+		}
+		count := strconv.Itoa(o.references)
+		logicalObservation(t, one, other, `select count(*)::text from pg_depend where refclassid = 'pg_type'::regclass
+			and refobjid in ('public.t'::regtype,'public.t[]'::regtype) and deptype <> 'i'`, count, count)
+		compare(t)
+	})
+}
+
+func TestTheApplyOrderTestAcceptsTableRowTypeIdentities(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create table u (kind regtype, v integer);
+		create function fire() returns trigger language plpgsql as 'begin return new; end';`)
+	oid := logicalText(t, one, "select 'public.t'::regtype::oid::text")
+	for _, owner := range []tableRowTypeOwner{
+		{"default", "create table h (kind regtype default 'public.t'::regtype)", "drop table h", 1},
+		{"array default", "create table h (kind regtype default 'public.t[]'::regtype)", "drop table h", 1},
+		{"check", "alter table u add constraint h check (kind <> 'public.t'::regtype)", "alter table u drop constraint h", 1},
+		{"domain default", "create domain h as regtype default 'public.t'::regtype", "drop domain h", 1},
+		{"view", "create view h as select 'public.t'::regtype::text as name, v from u where kind = 'public.t'::regtype", "drop view h", 1},
+		{"view with numeric lookalikes", "create view h as select 'public.t'::regtype as " + pgx.Identifier{oid}.Sanitize() + ", repeat('x', " + oid + ") as w", "drop view h", 1},
+		{"index expression", "create index h on u ((kind = 'public.t'::regtype))", "drop index h", 1},
+		{"index predicate", "create index h on u (v) where kind = 'public.t'::regtype", "drop index h", 1},
+		{"partition key", "create table h (kind regtype) partition by list ((kind = 'public.t'::regtype))", "drop table h", 1},
+		{"policy", "create policy h on u using (kind = 'public.t'::regtype)", "drop policy h on u", 1},
+		{"trigger condition", "create trigger h before insert on u for each row when (new.kind = 'public.t'::regtype) execute function fire()", "drop trigger h on u", 1},
+		{"function default", "create function h(kind regtype default 'public.t'::regtype) returns integer language sql as 'select 1'", "drop function h", 1},
+		{"function body", "create function h() returns regtype language sql begin atomic select 'public.t'::regtype; end", "drop function h", 1},
+		{"statistics", "create statistics h on (kind = 'public.t'::regtype), v from u", "drop statistics h", 1},
+		{"publication filter", "create publication h for table u where (kind = 'public.t'::regtype)", "drop publication h", 1},
+	} {
+		owner.run(t, one, other, func(t *testing.T) { logicalEquality(t, one, other) })
+	}
+}
+
+func TestTheApplyOrderTestKeepsTableRowTypeExpressions(t *testing.T) {
+	t.Parallel()
+	const identity = "'public.t'::regtype"
+	const cast = "(row(1,'alpha','zulu')::public.t)::text"
+	const mixed = identity + "::text || " + cast
+	one, other := logicalTableRowTypeStores(t, "create table u (w text);")
+	for _, owner := range []tableRowTypeOwner{
+		{"default cast", "create table h (w text default " + cast + ")", "drop table h", 1},
+		{"default constant", "create table h (w text default '(1,alpha,zulu)'::public.t::text)", "drop table h", 1},
+		{"mixed default", "create table h (w text default " + mixed + ")", "drop table h", 1},
+		{"view cast", "create view h as select " + cast + " as w", "drop view h", 1},
+		{"mixed view", "create view h as select " + mixed + " as w", "drop view h", 1},
+		{"view column definitions", "create view h as select " + identity + " as kind, count(*) as n from json_to_recordset('[]') as x(v public.t)", "drop view h", 1},
+		{"mixed check", "alter table u add constraint h check (w <> " + mixed + ")", "alter table u drop constraint h", 1},
+		{"mixed policy", "create policy h on u using (w <> " + mixed + ")", "drop policy h on u", 1},
+		{"mixed function body", "create function h() returns text language sql begin atomic select " + mixed + "; end", "drop function h", 1},
+		{"argument beside identity default", "create function h(v public.t, kind regtype default " + identity + ") returns integer language sql as 'select 1'", "drop function h", 2},
+		{"column beside identity default", "create table h (kind regtype default " + identity + ", v public.t)", "drop table h", 2},
+		{"column beside identity partition key", "create table h (kind regtype, v public.t) partition by list ((kind = " + identity + "))", "drop table h", 2},
+		{"domain beside identity check", "create domain h as public.t check (" + identity + " is not null)", "drop domain h", 2},
+	} {
+		owner.run(t, one, other, func(t *testing.T) {
+			logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+		})
+	}
 }
 
 func TestTheApplyOrderTestKeepsLogicalDifferencesMissingColumn(t *testing.T) {

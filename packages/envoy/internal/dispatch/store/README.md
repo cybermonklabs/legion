@@ -37,6 +37,11 @@ The apply-order comparison matches each table's column definitions and row value
 It preserves every other schema difference, including column comments and privileges, and the order within keys, indexes, composite types, function arguments and views.
 Column-owned dump statements move without the following object's output-state settings, and column privilege grants keep their session-authorization wrappers and internal order.
 When another object uses a table's rowtype or its array type, the comparison also checks that rowtype's ordered column names and types; its composite interface remains ordered even in an empty consumer table.
+A `regtype` constant names a type without using its column order, so that dependency alone does not make the type an ordered interface.
+An object whose stored expressions name the type only in such constants is therefore no consumer.
+The comparison checks PostgreSQL 18's serialized type fields and type-OID lists, together with the owner's declared types; unrelated numbers and names are not type references.
+A column of the type, and any object whose use the comparison cannot read this way, still makes the rowtype ordered.
+Database-local OIDs classify dependencies within one database but never enter the compared descriptors.
 Rows remain a multiset of whole rows, so exchanging values between columns or rows still fails.
 Unrecognized comparison input fails the test.
 The down-file test and `cmd/baseline` keep their exact schema comparisons, including column positions.
