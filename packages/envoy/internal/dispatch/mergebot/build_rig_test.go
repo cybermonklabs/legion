@@ -708,6 +708,18 @@ func bepCompletion(label, config string, success bool) string {
 	return fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q,"configuration":{"id":%q}}},"completed":{"success":%t}}`+"\n", label, config, success)
 }
 
+func bepBuildFailure(label, config, detail string) string {
+	return fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q,"configuration":{"id":%q}}},"completed":{"failureDetail":%s}}`+"\n", label, config, detail)
+}
+
+func bepFailedAction(label, config string, exit int, detail string) string {
+	return fmt.Sprintf(`{"id":{"actionCompleted":{"label":%q,"configuration":{"id":%q},"primaryOutput":"out"}},"action":{"exitCode":%d,"failureDetail":%s}}`+"\n", label, config, exit, detail)
+}
+
+func bepHaltedTest(label, config string) string {
+	return fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":%q}}},"testSummary":{"overallStatus":"TOOL_HALTED_BEFORE_TESTING"}}`+"\n", label, config)
+}
+
 func bepAttempt(label, config, status, output string) string {
 	return fmt.Sprintf(`{"id":{"testResult":{"label":%q,"configuration":{"id":%q},"run":1,"shard":1,"attempt":1}},"testResult":{"status":%q,"testActionOutput":[{"name":"test.xml","uri":%q}]}}`+"\n",
 		label, config, status, "file:///worker/bazel-out/"+output)

@@ -301,6 +301,9 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		if !exists {
 			return fmt.Sprintf("the plan drops target %s, which the inventory does not contain", d.Label)
 		}
+		if target.Test && d.Reason == droppedIncompatible {
+			return fmt.Sprintf("test %s has no compatible runner", d.Label)
+		}
 		if target.Test && d.Reason == droppedManual && !slices.ContainsFunc(target.Owners, func(owner string) bool { return listed[owner] }) {
 			return fmt.Sprintf("test %s is tagged manual; the full run would omit it", d.Label)
 		}
@@ -361,15 +364,15 @@ type bepTargetEvent struct {
 			Label      string `json:"label"`
 			Run, Shard int
 		} `json:"testResult"`
+		TestProgress *struct{} `json:"testProgress"`
 	} `json:"id"`
 	Completed *struct {
-		Success       bool `json:"success"`
-		FailureDetail *struct {
-			Message string `json:"message"`
-		} `json:"failureDetail"`
+		Success       bool             `json:"success"`
+		FailureDetail bepFailureDetail `json:"failureDetail"`
 	} `json:"completed"`
 	TestSummary *struct {
 		OverallStatus string `json:"overallStatus"`
+		TotalRunCount int    `json:"totalRunCount"`
 	} `json:"testSummary"`
 	Aborted *struct {
 		Reason      string `json:"reason"`
@@ -381,6 +384,10 @@ type bepTargetEvent struct {
 			CachedRemotely bool `json:"cachedRemotely"`
 		} `json:"executionInfo"`
 	} `json:"testResult"`
+	Action *struct {
+		Success       bool             `json:"success"`
+		FailureDetail bepFailureDetail `json:"failureDetail"`
+	} `json:"action"`
 	CommandLine *runner.BazelCommandLine `json:"structuredCommandLine"`
 	Metadata    *struct {
 		Values map[string]string `json:"metadata"`
@@ -389,23 +396,26 @@ type bepTargetEvent struct {
 		ExitCode struct {
 			Code int `json:"code"`
 		} `json:"exitCode"`
+		FailureDetail bepFailureDetail `json:"failureDetail"`
 	} `json:"finished"`
 	LastMessage bool `json:"lastMessage"`
 }
 
 type bepRun struct {
-	finished    bool
-	exit        int
-	lastMessage bool
-	commit      string
-	filter      string
-	base        string
+	finished      bool
+	exit          int
+	lastMessage   bool
+	commit        string
+	filter        string
+	base          string
+	setupUnproven bool
 }
 
 type bepTarget struct {
-	built, buildFailed, aborted  bool
+	built, buildFailed, aborted   bool
 	passedSummary, failedSummary bool
 	status, failure              string
+	buildClass                   string
 	cached, ran                  bool
 	positions                    map[buildTestPosition]bool
 }
@@ -422,6 +432,54 @@ func (b bepTarget) result(test bool) buildTargetResult {
 		return buildTargetPassed
 	}
 	return 0
+}
+
+type bepFailureDetail map[string]json.RawMessage
+
+func (d bepFailureDetail) setupClass() string {
+	categories := len(d)
+	if _, hasMessage := d["message"]; hasMessage {
+		categories--
+	}
+	if categories != 1 {
+		return ""
+	}
+	for category, raw := range d {
+		if category != "spawn" && category != "worker" {
+			continue
+		}
+		var failure struct {
+			Code          string `json:"code"`
+			SpawnExitCode int32  `json:"spawnExitCode"`
+		}
+		if json.Unmarshal(raw, &failure) == nil && failure.SpawnExitCode == 0 {
+			switch {
+			case category == "spawn" && failure.Code == "REMOTE_CACHE_EVICTED":
+				return "spawn.REMOTE_CACHE_EVICTED"
+			case category == "worker" && failure.Code == "NO_RESPONSE":
+				return "worker.NO_RESPONSE"
+			}
+		}
+	}
+	return ""
+}
+
+func (e bepTargetEvent) rulesOutSetupOnly() bool {
+	if e.Aborted != nil && e.Aborted.Reason != "SKIPPED" && e.Aborted.Reason != "INCOMPLETE" {
+		return true
+	}
+	if e.TestResult != nil || (e.Aborted == nil && (e.ID.TestProgress != nil || e.ID.TestResult != nil)) {
+		return true
+	}
+	if s := e.TestSummary; s != nil &&
+		(s.TotalRunCount != 0 || (s.OverallStatus != "FAILED_TO_BUILD" && s.OverallStatus != "TOOL_HALTED_BEFORE_TESTING")) {
+		return true
+	}
+	if a := e.Action; a != nil && !a.Success && a.FailureDetail.setupClass() == "" {
+		return true
+	}
+	f := e.Finished
+	return f != nil && f.FailureDetail != nil && f.FailureDetail.setupClass() == ""
 }
 
 func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
@@ -447,7 +505,9 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 		if err := json.Unmarshal(line, &e); err != nil {
 			return nil, bepRun{}, fmt.Errorf("a BEP event does not decode: %w", err)
 		}
+		run.setupUnproven = run.setupUnproven || e.rulesOutSetupOnly()
 		if e.Finished != nil {
+			run.setupUnproven = run.setupUnproven || run.finished
 			run.finished, run.exit = true, e.Finished.ExitCode.Code
 		}
 		if e.Metadata != nil {
@@ -524,13 +584,23 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 				if e.Completed.Success {
 					t.built = true
 				} else {
-					t.buildFailed = true
+					class := ""
 					if e.ID.TargetCompleted.Aspect == "" {
-						t.failure = "not built"
-						if detail := e.Completed.FailureDetail; detail != nil && detail.Message != "" {
-							t.failure = detail.Message
+						class = e.Completed.FailureDetail.setupClass()
+						if !t.buildFailed || class == "" || t.buildClass != "" {
+							t.failure = "not built"
+							var message string
+							if json.Unmarshal(e.Completed.FailureDetail["message"], &message) == nil && message != "" {
+								t.failure = message
+							}
 						}
 					}
+					if !t.buildFailed {
+						t.buildClass = class
+					} else if t.buildClass != class {
+						t.buildClass = ""
+					}
+					t.buildFailed = true
 				}
 			})
 		}
@@ -539,9 +609,10 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 }
 
 type buildPartOutcome struct {
-	failed   []string
-	evidence FailedTargetEvidence
-	reports  []BuildTargetReport
+	failed     []string
+	evidence   FailedTargetEvidence
+	reports    []BuildTargetReport
+	setupClass string
 }
 
 func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool, objects map[string][]byte) (buildPartOutcome, string) {
@@ -601,20 +672,33 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	for _, target := range p.Targets {
 		planned[target.Label] = true
 	}
-	for label := range results {
+	setupOnly := exit == 1 && !run.setupUnproven
+	for label, result := range results {
 		if !planned[label] {
 			return buildPartOutcome{}, fmt.Sprintf("the plan left out target %s, which part %d built", label, part.Part)
+		}
+		if result.buildFailed && (result.buildClass == "" || result.built) {
+			setupOnly = false
 		}
 	}
 	var out buildPartOutcome
 	hasTest := false
 	for _, label := range want {
 		hasTest = hasTest || tests[label]
-		switch results[label].result(tests[label]) {
+		target := results[label]
+		switch target.result(tests[label]) {
 		case 0:
 			return buildPartOutcome{}, fmt.Sprintf("target %s of part %d has no result", label, part.Part)
 		case buildTargetFailed, buildTargetBlocked:
 			out.failed = append(out.failed, label)
+			switch {
+			case target.buildClass != "":
+				if out.setupClass == "" {
+					out.setupClass = target.buildClass
+				}
+			case !target.aborted:
+				setupOnly = false
+			}
 		}
 	}
 	switch exit {
@@ -636,9 +720,16 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	default:
 		return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel exit is %d", part.Part, exit)
 	}
+	if !setupOnly {
+		out.setupClass = ""
+	}
 	if len(out.failed) > 0 {
 		if data, ok := objects[BuildFailedObject]; ok {
-			out.evidence = checkPartFailedTargets(data, out.failed, results, tests)
+			out.evidence = checkPartFailedTargets(data, out.failed, results, tests, out.setupClass != "")
+			if out.setupClass != "" && !agreesWithSetupFailure(out.evidence, results) {
+				out.setupClass = ""
+				out.evidence = checkPartFailedTargets(data, out.failed, results, tests, false)
+			}
 		} else {
 			const reason = "the part stored no failed-target file"
 			file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Reason: reason, Infrastructure: reason}
@@ -660,19 +751,30 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	return out, ""
 }
 
-func checkPartFailedTargets(data []byte, failed []string, results map[string]bepTarget, tests map[string]bool) FailedTargetEvidence {
+func agreesWithSetupFailure(e FailedTargetEvidence, results map[string]bepTarget) bool {
+	file := e.File
+	return file != nil && file.supportedVersion() && !slices.ContainsFunc(file.Targets, func(target FailedTarget) bool {
+		return target.Status != "FAILED_TO_BUILD" || target.Exit != 0 ||
+			(target.Class != "" && target.Class != results[target.Label].buildClass)
+	})
+}
+
+func checkPartFailedTargets(data []byte, failed []string, results map[string]bepTarget, tests map[string]bool, setupOnly bool) FailedTargetEvidence {
 	evidence := DecodeFailedTargets(data)
 	if evidence.File == nil {
 		return evidence
 	}
 	unreported := make(map[string]bool, len(failed))
 	for _, label := range failed {
-		if results[label].result(tests[label]) == buildTargetFailed {
-			unreported[label] = true
+		target := results[label]
+		if target.result(tests[label]) == buildTargetFailed {
+			// Bazel can post a zero-run summary for a skipped target; the failure writer has
+			// no failed action or test attempt to report for that target.
+			unreported[label] = !(setupOnly && target.aborted && !target.buildFailed)
 		}
 	}
 	for _, target := range evidence.File.Targets {
-		if !unreported[target.Label] {
+		if _, ok := unreported[target.Label]; !ok {
 			return FailedTargetEvidence{DecodeError: fmt.Errorf("the part's failed-target file lists an unexpected or repeated target %s", target.Label)}
 		}
 		delete(unreported, target.Label)

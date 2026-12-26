@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,10 +16,18 @@ type buildStagings struct {
 	ended                []StagingVerdict
 	unknown              []string
 	pushes               []StagingPush
+	pushParents          []buildPushParent
 	cancels              map[string]int
 	left                 [][]StagingLeft
 	followers, discarded []string
 	failEnds             int
+}
+
+type buildPushParent struct {
+	repo    string
+	staging uuid.UUID
+	n       int
+	run     int64
 }
 
 func (s *buildStagings) EndStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, verdict StagingVerdict, left []StagingLeft, _ [][]int, _ string) (bool, error) {
@@ -49,8 +58,9 @@ func (s *buildStagings) ObserveCancels(_ context.Context, _ string, _ uuid.UUID,
 	return s.cancels, true, nil
 }
 
-func (s *buildStagings) IntendPush(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, push StagingPush) (bool, error) {
+func (s *buildStagings) IntendPush(_ context.Context, repo string, staging uuid.UUID, n int, run int64, push StagingPush) (bool, error) {
 	s.pushes = append(s.pushes, push)
+	s.pushParents = append(s.pushParents, buildPushParent{repo, staging, n, run})
 	return true, nil
 }
 
@@ -423,6 +433,213 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			t.Fatalf("the staging ended %v, followers %v: want the third end with no result to end it and discard its follower", stagings.ended, stagings.followers)
 		}
 	})
+}
+
+const (
+	rigEvictionClass  = "spawn.REMOTE_CACHE_EVICTED"
+	rigEvictionDetail = `{"message":"remote cache lost the action output","spawn":{"code":"REMOTE_CACHE_EVICTED"}}`
+	rigWorkerClass    = "worker.NO_RESPONSE"
+	rigWorkerDetail   = `{"message":"worker stopped responding","worker":{"code":"NO_RESPONSE"}}`
+	rigCompileLog     = "a/a.go:1: undefined: widget"
+	rigCompileDetail  = `{"message":"compile failed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}`
+)
+
+func rigFailedTargetFile(label, status, class, log string, infrastructure bool) []byte {
+	pkg, _, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
+	var exit int32
+	if class == ownBuildFailureClass {
+		exit = 1
+	}
+	return mustJSON(FailedTargetsFile{
+		Version: FailedTargetsVersion, Complete: true, Packages: []string{"", pkg},
+		GlobalNames: []string{"go.mod"}, GlobalSuffixes: []string{}, GlobalDirs: []string{},
+		Targets: []FailedTarget{{Label: label, Status: status, Inputs: []string{pkg + "/BUILD.bazel", pkg + "/" + pkg + ".go"},
+			Class: class, Exit: exit, Log: log, Infrastructure: infrastructure}},
+	})
+}
+
+func TestBuildServiceRetriesAuthenticatedPretestTransportFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, class, detail string
+		actionExit          int
+	}{
+		{name: "remote_cache_eviction", class: rigEvictionClass, detail: rigEvictionDetail, actionExit: 39},
+		{name: "worker_no_response", class: rigWorkerClass, detail: rigWorkerDetail, actionExit: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkBuildServiceTransportRetry(t, tc.class, tc.detail, tc.actionExit)
+		})
+	}
+}
+
+func checkBuildServiceTransportRetry(t *testing.T, class, detail string, actionExit int) {
+	t.Helper()
+	r := newBuildRig(t)
+	b, stagings := r.bot()
+	b.Modes[r.s.Repo] = ModeLand
+	stagings.followers = []string{"next staging"}
+	const label = "//a:a_test"
+	const blocked = "//c:c_test"
+	r.targets = append(r.targets, buildTarget{Label: blocked, Test: true})
+	const prefix = "automation/merge-bot/01940000-0000-7000-8000-000000000001/"
+	r.push = StagingPush{N: 1, Run: 750, Ref: prefix + "1"}
+	members := slices.Clone(r.s.Members)
+	for _, nextRef := range []string{prefix + "2", prefix + "3", ""} {
+		parts := r.toParts(jobRun{})
+		objects := r.partObjects(1, 1, map[string]string{label: "missing", blocked: "aborted"})
+		bep := strings.TrimSuffix(string(objects[BuildBEPObject]), bepEnd(1))
+		objects[BuildBEPObject] = []byte(bep + bepFailedAction(label, "k8", actionExit, detail) +
+			bepBuildFailure(label, "k8", detail) + bepHaltedTest(blocked, "k8") + bepEnd(1))
+		objects[BuildFailedObject] = rigFailedTargetFile(label, "FAILED_TO_BUILD", class, "transport unavailable", true)
+		r.run(parts[0], jobRun{objects: objects})
+		r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
+		r.stepBot(b)
+
+		n := r.push.N
+		if nextRef != "" {
+			if len(stagings.pushes) != n || len(stagings.ended) != 0 || len(stagings.unknown) != 0 || len(stagings.left) != 0 ||
+				!slices.Equal(stagings.followers, []string{"next staging"}) {
+				t.Fatalf("attempt %d: pushes %+v, ends %v %v, departures %+v, followers %v; want only a retry of the whole staging",
+					n, stagings.pushes, stagings.ended, stagings.unknown, stagings.left, stagings.followers)
+			}
+			next, parent := stagings.pushes[n-1], stagings.pushParents[n-1]
+			if next.N != n+1 || next.Ref != nextRef || next.Reason != PushRunsAgain ||
+				parent != (buildPushParent{r.s.Repo, r.s.ID, n, r.push.Run}) {
+				t.Fatalf("retry %+v of %+v; want next push of %s/%s/%d with ref %s", next, parent, r.s.Repo, r.s.ID, n, nextRef)
+			}
+			r.push = next
+		} else if len(stagings.pushes) != 2 || !slices.Equal(stagings.ended, []StagingVerdict{StagingCancelledThrice}) ||
+			!slices.Equal(stagings.discarded, []string{"next staging"}) {
+			t.Fatalf("attempt %d: pushes %+v, ends %v, discarded %v; want the third no-result to end the staging",
+				n, stagings.pushes, stagings.ended, stagings.discarded)
+		}
+		if !slices.EqualFunc(r.s.Members, members, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head }) ||
+			len(r.publications) != 0 || stagings.cancels[BuildServiceWork] != n {
+			t.Fatalf("attempt %d: members %+v, publications %d, cancels %v; want unchanged members and no check result", n, r.s.Members, len(r.publications), stagings.cancels)
+		}
+		results := r.jr.kinds(BuildResult)
+		if len(results) != n || results[n-1].Result != "none" || !strings.Contains(results[n-1].Reason, class) ||
+			len(results[n-1].FailedParts) != 1 || results[n-1].FailedParts[0].Job != parts[0] ||
+			results[n-1].TargetReportsDigest != "" {
+			t.Fatalf("attempt %d: results %+v; want %s and its failed part recorded without an accepted test result", n, results, class)
+		}
+		file := results[n-1].FailedParts[0].File
+		if file == nil || !slices.ContainsFunc(file.Targets, func(target FailedTarget) bool {
+			return target.Label == label && target.Status == "FAILED_TO_BUILD" && target.Class == class
+		}) {
+			t.Fatalf("attempt %d: failed-target evidence %+v; want %s for %s", n, file, class, label)
+		}
+		evidence := r.jr.kinds(BuildEvidence)
+		if len(evidence) != n*3 || !slices.ContainsFunc(evidence, func(e BuildEvent) bool {
+			return e.Push == n && e.Job == parts[0] && e.Digest != "" && e.GroupExit == "1 0" &&
+				slices.ContainsFunc(e.Objects, func(o BuildObjectRef) bool { return o.Name == BuildBEPObject && o.Generation > 0 && o.SHA256 != "" })
+		}) {
+			t.Fatalf("attempt %d: evidence %+v; want the plan and both parts, including the bound build event stream", n, evidence)
+		}
+	}
+}
+
+func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
+	t.Parallel()
+	const target = "//a:a_test"
+	const later = "//b:b_test"
+	compile := bepBuildFailure(target, "compile", rigCompileDetail)
+	eviction := bepBuildFailure(target, "cache", rigEvictionDetail)
+	for _, tc := range []struct {
+		name, events, writerClass string
+		otherPartFails, attempt   bool
+		verdict                   StagingVerdict
+	}{
+		{name: "compile", events: compile, writerClass: ownBuildFailureClass, verdict: StagingLeaves},
+		{name: "compile_before_eviction", events: compile + eviction, verdict: StagingSplits},
+		{name: "compile_after_eviction", events: eviction + compile, verdict: StagingSplits},
+		{name: "compile_action", events: bepFailedAction(target, "compile", 1, rigCompileDetail) + eviction,
+			writerClass: rigEvictionClass, verdict: StagingSplits},
+		{name: "later_test_failure", events: eviction, writerClass: rigEvictionClass, otherPartFails: true, verdict: StagingSplits},
+		{name: "after_test_attempt", events: eviction, writerClass: rigEvictionClass, attempt: true, verdict: StagingSplits},
+		{name: "writer_hint_only", events: bepBuildFailure(target, "cache", `{"message":"spawn.REMOTE_CACHE_EVICTED"}`),
+			writerClass: rigEvictionClass, verdict: StagingSplits},
+		{name: "wrong_detail_category", events: bepBuildFailure(target, "cache", `{"spawn.REMOTE_CACHE_EVICTED":{}}`),
+			writerClass: rigEvictionClass, verdict: StagingSplits},
+		{name: "unclassified", events: bepBuildFailure(target, "cache", `{"spawn":{"code":"TIMEOUT"}}`),
+			writerClass: "spawn.TIMEOUT", verdict: StagingSplits},
+		{name: "conflicting_writer", events: eviction, writerClass: "spawn.TIMEOUT", verdict: StagingSplits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			if tc.attempt {
+				r.targets = append(r.targets, buildTarget{Label: "//c:c_test", Test: true})
+			}
+			parts := r.toParts(jobRun{})
+			objects := r.partObjects(1, 1, map[string]string{target: "missing"})
+			bep := strings.TrimSuffix(string(objects[BuildBEPObject]), bepEnd(1))
+			objects[BuildBEPObject] = []byte(bep + tc.events + bepEnd(1))
+			log := "cache miss"
+			if tc.writerClass == ownBuildFailureClass {
+				log = rigCompileLog
+			}
+			objects[BuildFailedObject] = rigFailedTargetFile(target, "FAILED_TO_BUILD", tc.writerClass, log,
+				tc.writerClass != "" && tc.writerClass != ownBuildFailureClass)
+			r.run(parts[0], jobRun{objects: objects})
+			other := r.partObjects(2, 0, nil)
+			if tc.otherPartFails {
+				other = r.partObjects(2, 3, map[string]string{later: "failed"})
+				other[BuildFailedObject] = rigFailedTargetFile(later, "FAILED", "", "", false)
+			}
+			r.run(parts[1], jobRun{objects: other})
+			b, stagings := r.bot()
+			b.StagingGitHub = memberChanges{changes: map[int]MemberChange{
+				1: {Number: 1, Files: []string{"a/a.go", "b/b.go"}},
+				2: {Number: 2, Files: []string{"other.txt"}},
+			}}
+			r.stepBot(b)
+			if !slices.Equal(stagings.ended, []StagingVerdict{tc.verdict}) || len(stagings.pushes) != 0 || len(stagings.cancels) != 0 {
+				t.Fatalf("ends %v, pushes %v, cancels %v; want %s without retry", stagings.ended, stagings.pushes, stagings.cancels, tc.verdict)
+			}
+			if tc.verdict == StagingLeaves {
+				left := stagings.left[0]
+				if len(left) != 1 || left[0].Number != 1 || left[0].Head != r.s.Members[0].Head ||
+					left[0].Reason != LeftOwnFailure || left[0].Test != target || left[0].Log != rigCompileLog {
+					t.Fatalf("departures %+v; want #1 at the tested head with its compile error", left)
+				}
+			}
+			if tc.otherPartFails {
+				results := r.jr.kinds(BuildResult)
+				if len(results) != 1 || results[0].Result != "failed" || len(results[0].FailedParts) != 2 ||
+					!slices.ContainsFunc(results[0].FailedParts, func(part BuildFailedPart) bool {
+						return part.Job == parts[1] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
+							return f.Label == later && f.Status == "FAILED"
+						})
+					}) {
+					t.Fatalf("results %+v; want the later part's test failure alongside the eviction", results)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildServiceDoesNotUseAnUnboundTransportFailure(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	parts := r.toParts(jobRun{})
+	const label = "//a:a_test"
+	objects := r.partObjects(1, 1, map[string]string{label: "missing"})
+	objects[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, r.s.BaseSHA) + bepBuildFailure(label, "k8", rigEvictionDetail) + bepEnd(1))
+	objects[BuildFailedObject] = rigFailedTargetFile(label, "FAILED_TO_BUILD", rigEvictionClass, "cache miss", true)
+	r.run(parts[0], jobRun{objects: objects, message: func(string) string { return "LEGION_REMOTE_TEST_EXIT=0\n" }})
+	r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
+	b, stagings := r.bot()
+	r.stepBot(b)
+	results := r.jr.kinds(BuildResult)
+	if len(results) != 1 || results[0].Result != "none" || !strings.Contains(results[0].Reason, "gives no manifest digest") ||
+		strings.Contains(results[0].Reason, rigEvictionClass) || len(results[0].FailedParts) != 0 ||
+		len(r.jr.kinds(BuildEvidence)) != 0 || len(r.publications) != 0 || len(stagings.pushes) != 1 || len(stagings.ended) != 0 {
+		t.Fatalf("results %+v, evidence %+v, pushes %v, ends %v; want the lost-run retry without taking unbound evidence",
+			results, r.jr.kinds(BuildEvidence), stagings.pushes, stagings.ended)
+	}
 }
 
 func TestMergeBotBuildServiceCreate(t *testing.T) {

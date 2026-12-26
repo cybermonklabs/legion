@@ -50,8 +50,8 @@ const (
 	BuildPending BuildReadState = iota
 	BuildPassed
 	BuildFailed
-	// BuildNoResult is a run with no result: a lost Job, evidence that does not match its plan,
-	// or evidence that Dispatch cannot tie to a Job that it created.
+	// BuildNoResult is a run without accepted results, including a lost Job or a
+	// confirmed transport failure before its tests started.
 	BuildNoResult
 )
 
@@ -124,6 +124,18 @@ func (t *BuildTester) due(s Staging, push int, now time.Time) bool {
 	return true
 }
 
+func (t *BuildTester) evidenceOf(j *buildJobState, trusted buildTrusted) BuildEvent {
+	exit := strings.TrimSpace(string(trusted.objects[BuildExitObject]))
+	event := BuildEvent{Kind: BuildEvidence, Job: j.name, Digest: trusted.digest, Objects: trusted.manifest.Objects, GroupExit: exit}
+	for _, object := range event.Objects {
+		if object.Name == BuildFailedObject && object.Generation > 0 {
+			event.FailedTargetsURL = failedTargetObjectLink(t.Settings, j.name, object)
+			break
+		}
+	}
+	return event
+}
+
 // Read moves the run of the staging's push one step and gives its state.
 func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now time.Time) (BuildRead, error) {
 	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
@@ -194,11 +206,15 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if err := json.Unmarshal(planEvidence.objects[BuildInventoryObject], &inventory); err != nil {
 		return t.lose(ctx, s, push.N, jobs, plan, "target inventory does not decode: "+err.Error())
 	}
-	if why := checkPlan(s, t.Settings, p, inventory, t.Settings.Parts); why != "" {
-		return t.abandon(ctx, s, push.N, jobs, "the plan is inconsistent: "+why)
-	}
 	if planEvidence.manifest.TargetsSHA256 != p.TargetsSHA256 {
 		return t.abandon(ctx, s, push.N, jobs, "the plan's manifest gives another list digest than plan.json")
+	}
+	if why := checkPlan(s, t.Settings, p, inventory, t.Settings.Parts); why != "" {
+		read, err := t.abandon(ctx, s, push.N, jobs, "the plan is inconsistent: "+why)
+		if err == nil {
+			read.Evidence = []BuildEvent{t.evidenceOf(plan, planEvidence)}
+		}
+		return read, err
 	}
 	if len(parts) == 0 {
 		for _, part := range p.Parts {
@@ -237,22 +253,14 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		tests[target.Label] = target.Test
 	}
 	var failures RunFailures
-	evidenceOf := func(j *buildJobState, trusted buildTrusted) BuildEvent {
-		exit := strings.TrimSpace(string(trusted.objects[BuildExitObject]))
-		event := BuildEvent{Kind: BuildEvidence, Job: j.name, Digest: trusted.digest, Objects: trusted.manifest.Objects, GroupExit: exit}
-		for _, object := range event.Objects {
-			if object.Name == BuildFailedObject && object.Generation > 0 {
-				event.FailedTargetsURL = failedTargetObjectLink(t.Settings, j.name, object)
-				break
-			}
-		}
-		return event
-	}
-	recorded := []BuildEvent{evidenceOf(plan, planEvidence)}
+	recorded := make([]BuildEvent, 1, len(parts)+1)
+	recorded[0] = t.evidenceOf(plan, planEvidence)
 	for i, j := range parts {
-		recorded = append(recorded, evidenceOf(j, evidence[i]))
+		recorded = append(recorded, t.evidenceOf(j, evidence[i]))
 	}
 	reports := []BuildTargetReport{}
+	var setupFailures, firstSetupPart int
+	var firstSetupClass string
 	for i, j := range parts {
 		partIndex := slices.IndexFunc(p.Parts, func(pp buildPlanPart) bool { return pp.Part == j.part })
 		if partIndex < 0 {
@@ -271,8 +279,18 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		}
 		if len(outcome.failed) > 0 {
 			failures.Jobs = append(failures.Jobs, FailedJob{Name: j.name, Evidence: outcome.evidence})
+			if outcome.setupClass != "" {
+				if setupFailures == 0 {
+					firstSetupPart, firstSetupClass = j.part, outcome.setupClass
+				}
+				setupFailures++
+			}
 		}
 		reports = append(reports, outcome.reports...)
+	}
+	if setupFailures > 0 && setupFailures == len(failures.Jobs) {
+		return BuildRead{State: BuildNoResult, Moved: moved, Evidence: recorded, Failures: failures,
+			Reason: fmt.Sprintf("part %d failed before any test attempt (%s)", firstSetupPart, firstSetupClass)}, nil
 	}
 	read := BuildRead{State: BuildPassed, Moved: moved, Evidence: recorded, TargetReports: buildTargetBatch(s, push.N, p.Targets, reports)}
 	if len(failures.Jobs) > 0 {

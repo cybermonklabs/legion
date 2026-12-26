@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -327,6 +328,50 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			}
 			wantNoResult(t, read, tc.want)
 		})
+	}
+}
+
+func TestBuildServiceKeepsAuthenticatedInventoryWhenATestCannotRun(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.read()
+	planJob := r.jobsOf(BuildRolePlan)[0]
+	open := r.plan()
+	const missing = "//platform:unavailable_test"
+	open.Dropped = append(open.Dropped, buildDropped{Label: missing, Reason: droppedIncompatible})
+	objects := r.planObjects()
+	objects[BuildPlanObject] = mustJSON(open)
+	var inventory []buildTarget
+	if err := json.Unmarshal(objects[BuildInventoryObject], &inventory); err != nil {
+		t.Fatal(err)
+	}
+	objects[BuildInventoryObject] = mustJSON(append(inventory, buildTarget{Label: missing, Test: true}))
+	r.run(planJob, jobRun{objects: objects})
+	b, stagings := r.bot()
+	r.stepBot(b)
+	if parts := r.jobsOf(BuildRolePart); len(parts) != 0 || len(stagings.ended) != 0 || len(stagings.left) != 0 ||
+		len(stagings.pushes) != 1 || len(r.publications) != 0 {
+		t.Fatalf("a plan leaving out a test did not retry the whole staging: parts=%v ends=%v leaves=%v pushes=%v publications=%v",
+			parts, stagings.ended, stagings.left, stagings.pushes, r.publications)
+	}
+	results := r.jr.kinds(BuildResult)
+	if len(results) != 1 || results[0].Result != "none" || !strings.Contains(results[0].Reason, missing) {
+		t.Fatalf("results = %+v; want no result naming the unserved test", results)
+	}
+	evidence := r.jr.kinds(BuildEvidence)
+	if len(evidence) != 1 || evidence[0].Job != planJob || evidence[0].Digest == "" {
+		t.Fatalf("plan evidence = %+v; want the authenticated planner's witness", evidence)
+	}
+	for _, name := range []string{BuildPlanObject, BuildInventoryObject} {
+		index := slices.IndexFunc(evidence[0].Objects, func(ref BuildObjectRef) bool { return ref.Name == name })
+		if index < 0 || evidence[0].Objects[index].Generation <= 0 {
+			t.Fatalf("plan evidence lacks the recorded generation of %s: %+v", name, evidence[0])
+		}
+		ref := evidence[0].Objects[index]
+		object, found, err := r.bkt.Read(t.Context(), r.tester.Settings.object(evidence[0].Job, name), ref.Generation, ref.Size)
+		if err != nil || !found || sha256Hex(object.Data) != ref.SHA256 || string(object.Data) != string(objects[name]) {
+			t.Fatalf("the retained %s does not recover the original bytes: found=%t err=%v", name, found, err)
+		}
 	}
 }
 

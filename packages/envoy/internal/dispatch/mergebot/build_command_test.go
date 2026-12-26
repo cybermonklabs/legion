@@ -29,10 +29,14 @@ JSON
 		exit 0
 	fi
 	expr=${*: -1}
-	printf '%s\n' 'sh_test rule //a:a_test' 'go_library rule //a:lib' 'sh_test rule //d:tools_test' 'go_test rule //i:incompat_test' 'go_test rule //r:arm_only_test' 'timed_service_test rule //s:db_test'
+	printf '%s\n' 'sh_test rule //a:a_test' 'go_library rule //a:lib' 'sh_test rule //d:tools_test' 'go_library rule //i:incompat_lib' 'timed_service_test rule //s:db_test'
+	case $FAKE_PLAN_CASE in
+	arm|arm_unavailable|incompatible_test|manual_test) printf '%s\n' 'go_test rule //r:arm_only_test' ;;
+	esac
+	[[ $FAKE_PLAN_CASE != incompatible_test ]] || printf '%s\n' 'go_test rule //i:incompat_test'
 	if [[ $expr != *'except attr(tags, "\bmanual\b"'* ]]; then
 		printf '%s\n' 'go_library rule //m:manual_library' 'go_test rule //m:inner_test' 'go_test rule //m:tools_inner_test' 'go_test rule //m:db_inner_test'
-		[[ -z ${FAKE_MANUAL_TEST:-} ]] || printf '%s\n' 'go_test rule //m:manual_test'
+		[[ $FAKE_PLAN_CASE != manual_test ]] || printf '%s\n' 'go_test rule //m:manual_test'
 	fi
 	;;
 cquery)
@@ -42,8 +46,8 @@ cquery)
 	done
 	grep -o '"//[^"]*"' "$file" | tr -d '"' | while read -r label; do
 		incompatible=0
-		[[ $label == //i:incompat_test ]] && incompatible=1
-	[[ $label == //r:arm_only_test && ($platform != *linux_arm64 || -n ${FAKE_NO_ARM:-}) ]] && incompatible=1
+		[[ $label == //i:incompat_lib || $label == //i:incompat_test ]] && incompatible=1
+		[[ $label == //r:arm_only_test && ($platform != *linux_arm64 || $FAKE_PLAN_CASE == arm_unavailable) ]] && incompatible=1
 		if ((incompatible)) && [[ $expr == *IncompatiblePlatformProvider* ]]; then echo; else echo "@@$label"; fi
 	done
 	;;
@@ -64,22 +68,50 @@ case $url in
 esac
 `
 
+type planCommandCase struct {
+	name              string
+	fixture           string
+	dirty             bool
+	wantArmPart       bool
+	wantDroppedTest   buildDropped
+	wantCoverageError string
+}
+
 func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 	t.Parallel()
-	t.Run("an Arm part", func(t *testing.T) { t.Parallel(); planCommandRun(t, false) })
-	t.Run("no Arm part", func(t *testing.T) { t.Parallel(); planCommandRun(t, true) })
-	t.Run("dirty checkout", func(t *testing.T) { t.Parallel(); planCommandOnCheckout(t, false, true, false) })
-	t.Run("manual test makes coverage incomplete", func(t *testing.T) {
-		t.Parallel()
-		planCommandOnCheckout(t, false, false, true)
-	})
+	for _, tc := range []planCommandCase{
+		{name: "an Arm part", fixture: "arm", wantArmPart: true},
+		{name: "no Arm part", fixture: "native"},
+		{
+			name:              "test incompatible on both runners",
+			fixture:           "incompatible_test",
+			wantArmPart:       true,
+			wantDroppedTest:   buildDropped{Label: "//i:incompat_test", Reason: "incompatible"},
+			wantCoverageError: "test //i:incompat_test has no compatible runner",
+		},
+		{
+			name:              "Arm unavailable leaves a test uncovered",
+			fixture:           "arm_unavailable",
+			wantDroppedTest:   buildDropped{Label: "//r:arm_only_test", Reason: "incompatible"},
+			wantCoverageError: "test //r:arm_only_test has no compatible runner",
+		},
+		{name: "dirty checkout", fixture: "arm", dirty: true},
+		{
+			name:              "manual test makes coverage incomplete",
+			fixture:           "manual_test",
+			wantArmPart:       true,
+			wantDroppedTest:   buildDropped{Label: "//m:manual_test", Reason: "manual"},
+			wantCoverageError: "test //m:manual_test is tagged manual; the full run would omit it",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			planCommandOnCheckout(t, tc)
+		})
+	}
 }
 
-func planCommandRun(t *testing.T, noArm bool) {
-	planCommandOnCheckout(t, noArm, false, false)
-}
-
-func planCommandOnCheckout(t *testing.T, noArm, dirty, manualTest bool) {
+func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	t.Helper()
 	for _, tool := range []string{"bash", "git", "jq", "awk", "sha256sum", "stat"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -98,7 +130,7 @@ func planCommandOnCheckout(t *testing.T, noArm, dirty, manualTest bool) {
 	runPartFixture(t, checkout, "git", "add", ".")
 	runPartFixture(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "original tree")
 	commit := runPartFixture(t, checkout, "git", "rev-parse", "HEAD")
-	if dirty {
+	if tc.dirty {
 		writePartFixture(t, checkout, "BUILD.bazel", "# different tree; HEAD did not move\n")
 	}
 	files := map[string]string{
@@ -111,19 +143,17 @@ func planCommandOnCheckout(t *testing.T, noArm, dirty, manualTest bool) {
 			t.Fatal(err)
 		}
 	}
+	const nativeParts = 2
+	base := strings.Repeat("b", 40)
 	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--config=fast"}}.WithDefaults()
-	cmd := exec.Command("bash", "-c", settings.command(buildJobRequest{Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)}))
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
+		Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: nativeParts, Commit: commit, Base: base,
+	}))
 	cmd.Dir = checkout
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
-		"PROOF_POD_NAME=pod", "PROOF_POD_UID=uid-pod", "PROOF_JOB_UID=uid-job")
-	if noArm {
-		cmd.Env = append(cmd.Env, "FAKE_NO_ARM=1")
-	}
-	if manualTest {
-		cmd.Env = append(cmd.Env, "FAKE_MANUAL_TEST=1")
-	}
+	cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
+		"FAKE_PLAN_CASE="+tc.fixture, "PROOF_POD_NAME=pod", "PROOF_POD_UID=uid-pod", "PROOF_JOB_UID=uid-job")
 	output, err := cmd.CombinedOutput()
-	if dirty {
+	if tc.dirty {
 		if err == nil || !strings.Contains(string(output), "the checkout does not match the tree of "+commit) {
 			t.Fatalf("plan accepted a different tree at %s: %v\n%s", commit, err, output)
 		}
@@ -151,52 +181,6 @@ func planCommandOnCheckout(t *testing.T, noArm, dirty, manualTest bool) {
 	if err := json.Unmarshal(objects, &inventory); err != nil {
 		t.Fatal(err)
 	}
-	if manualTest {
-		if got := checkPlan(Staging{SHA: commit, BaseSHA: strings.Repeat("b", 40)}, settings, p, inventory, 2); !strings.Contains(got, "//m:manual_test") {
-			t.Fatalf("accepted coverage without the manual test: %q", got)
-		}
-		return
-	}
-	if got := checkPlan(Staging{SHA: commit, BaseSHA: strings.Repeat("b", 40)}, settings, p, inventory, 2); got != "" {
-		t.Fatalf("the plan and its unfiltered checkout inventory do not reconcile: %s", got)
-	}
-	var labels []string
-	for _, target := range p.Targets {
-		labels = append(labels, target.Label)
-	}
-	want := []string{"//a:a_test", "//a:lib", "//d:tools_test", "//r:arm_only_test", "//s:db_test"}
-	parts := 3
-	if noArm {
-		want, parts = []string{"//a:a_test", "//a:lib", "//d:tools_test", "//s:db_test"}, 2
-	}
-	if !slices.Equal(labels, want) {
-		t.Fatalf("the plan lists %v, want %v: no manual target and no target that no platform can run", labels, want)
-	}
-	if targetsSHA256(labels) != p.TargetsSHA256 || len(p.Parts) != parts || !slices.Equal(p.BazelOptions, settings.BazelOptions) {
-		t.Fatalf("plan %+v", p)
-	}
-	dropped := map[string]string{}
-	for _, d := range p.Dropped {
-		dropped[d.Label] = d.Reason
-	}
-	wantDropped := map[string]string{"//m:manual_library": "manual", "//m:inner_test": "manual", "//m:tools_inner_test": "manual",
-		"//m:db_inner_test": "manual", "//i:incompat_test": "incompatible"}
-	if noArm {
-		wantDropped["//r:arm_only_test"] = "incompatible"
-	}
-	if !maps.Equal(dropped, wantDropped) {
-		t.Fatalf("the plan drops %v, want %v", dropped, wantDropped)
-	}
-	if !noArm {
-		if arm := p.Parts[2]; arm.Arch != "arm64" || !slices.Equal(arm.Targets, []string{"//r:arm_only_test"}) {
-			t.Fatalf("the plan's third part is %+v, want the arm64 part of the test that only arm64 runs", arm)
-		}
-	}
-	for _, part := range p.Parts[:2] {
-		if part.Arch != "amd64" || slices.Contains(part.Targets, "//r:arm_only_test") {
-			t.Fatalf("native part %+v", part)
-		}
-	}
 	manifest, err := os.ReadFile(filepath.Join(uploads, BuildManifestObject))
 	if err != nil {
 		t.Fatal(err)
@@ -206,11 +190,81 @@ func planCommandOnCheckout(t *testing.T, noArm, dirty, manualTest bool) {
 		{Name: "all-targets.json", Size: int64(len(objects)), Generation: 7, SHA256: sha256Hex(objects)},
 		{Name: "plan.json", Size: int64(len(data)), Generation: 7, SHA256: sha256Hex(data)},
 	}
-	if err := json.Unmarshal(manifest, &m); err != nil || m.Pod != "pod" || m.JobUID != "uid-job" || !slices.Equal(m.Objects, expected) {
+	if err := json.Unmarshal(manifest, &m); err != nil || m.Pod != "pod" || m.PodUID != "uid-pod" || m.JobUID != "uid-job" ||
+		m.Commit != commit || m.TargetsSHA256 != p.TargetsSHA256 || !slices.Equal(m.Objects, expected) {
 		t.Fatalf("manifest %s (%v)", manifest, err)
 	}
 	digest, err := os.ReadFile(filepath.Join(temp, "legion-remote-test-manifest.sha256"))
 	if err != nil || strings.TrimSpace(string(digest)) != sha256Hex(manifest) {
 		t.Fatalf("the digest left for finish is %q (%v), want the manifest's", digest, err)
+	}
+
+	wantTargets := []buildTarget{
+		{Label: "//a:a_test", Test: true},
+		{Label: "//a:lib"},
+		{Label: "//d:tools_test", Test: true},
+		{Label: "//s:db_test", Test: true},
+	}
+	wantParts := []buildPlanPart{
+		{Part: 1, Arch: "amd64", Targets: []string{"//a:a_test", "//d:tools_test"}},
+		{Part: 2, Arch: "amd64", Targets: []string{"//a:lib", "//s:db_test"}},
+	}
+	if tc.wantArmPart {
+		wantTargets = slices.Insert(wantTargets, 3, buildTarget{Label: "//r:arm_only_test", Test: true})
+		wantParts = append(wantParts, buildPlanPart{Part: 3, Arch: "arm64", Targets: []string{"//r:arm_only_test"}})
+	}
+	wantInventory := append([]buildTarget{
+		{Label: "//i:incompat_lib"},
+		{Label: "//m:manual_library"},
+		{Label: "//m:inner_test", Test: true, Owners: []string{"//a:a_test"}},
+		{Label: "//m:tools_inner_test", Test: true, Owners: []string{"//d:tools_test"}},
+		{Label: "//m:db_inner_test", Test: true, Owners: []string{"//s:db_test"}},
+	}, wantTargets...)
+	wantDropped := map[string]string{
+		"//i:incompat_lib": "incompatible", "//m:manual_library": "manual", "//m:inner_test": "manual",
+		"//m:tools_inner_test": "manual", "//m:db_inner_test": "manual",
+	}
+	if d := tc.wantDroppedTest; d.Label != "" {
+		wantInventory = append(wantInventory, buildTarget{Label: d.Label, Test: true})
+		wantDropped[d.Label] = d.Reason
+	}
+	sameTarget := func(a, b buildTarget) bool {
+		return a.Label == b.Label && a.Test == b.Test && slices.Equal(a.Owners, b.Owners)
+	}
+	byLabel := func(a, b buildTarget) int { return strings.Compare(a.Label, b.Label) }
+	slices.SortFunc(wantInventory, byLabel)
+	if got := slices.SortedFunc(slices.Values(inventory), byLabel); !slices.EqualFunc(got, wantInventory, sameTarget) {
+		t.Fatalf("inventory = %+v, want %+v", got, wantInventory)
+	}
+	if !slices.EqualFunc(p.Targets, wantTargets, sameTarget) {
+		t.Fatalf("planned targets = %+v, want %+v", p.Targets, wantTargets)
+	}
+	dropped := make(map[string]string, len(p.Dropped))
+	for _, d := range p.Dropped {
+		dropped[d.Label] = d.Reason
+	}
+	if len(p.Dropped) != len(wantDropped) || !maps.Equal(dropped, wantDropped) {
+		t.Fatalf("the plan drops %+v, want %v", p.Dropped, wantDropped)
+	}
+	if !slices.EqualFunc(p.Parts, wantParts, func(got, want buildPlanPart) bool {
+		return got.Part == want.Part && got.Arch == want.Arch && slices.Equal(got.Targets, want.Targets)
+	}) {
+		t.Fatalf("planned parts = %+v, want %+v", p.Parts, wantParts)
+	}
+	var labels strings.Builder
+	for _, target := range wantTargets {
+		labels.WriteString(target.Label)
+		labels.WriteByte('\n')
+	}
+	if p.TargetsSHA256 != sha256Hex([]byte(labels.String())) || !slices.Equal(p.BazelOptions, settings.BazelOptions) {
+		t.Fatalf("plan %+v", p)
+	}
+
+	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts)
+	if tc.wantDroppedTest.Reason == "manual" && got == "" {
+		t.Fatalf("accepted coverage without the manual test: %q", got)
+	}
+	if got != tc.wantCoverageError {
+		t.Fatalf("checkPlan() = %q, want %q", got, tc.wantCoverageError)
 	}
 }
