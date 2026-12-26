@@ -293,7 +293,7 @@ func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T)
 				enrollmentID, key = newEnrollment(t, machine.Store, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 			}
 			t.Cleanup(func() { machine.Minters = nil })
-			stored := policytest.TypeValue(secretType)
+			stored := typed[i].Value
 			minted := "minted-" + secretType + "-token"
 			request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequestFor(t, machine, key, 60*60, name), "")
 			if err != nil || request.State != "pending" || request.RecordID == nil || request.GrantID != nil {
