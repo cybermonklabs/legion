@@ -6,6 +6,8 @@ body: |-
   subject forms. The outbox reads the listeners' keep-end notices through Envoy's new public reader,
   `envoybus.ConnectKeptExpiries`, and records each accepted notice's complete stored message id as a
   receipt mark in the new `outbox_role_expiry_deliveries` table, apart from the expiry it reports.
+  A listener answer containing an unrequested session is refused without exposing that session's
+  id in the public error; the structured server log retains it.
 time: 2026-12-19T00:02:10Z
 custom:
     Issue: INFRA-7347
