@@ -3,7 +3,6 @@ import {
   isWebSocketUpgrade,
   openUpstream,
   type RelaySocket,
-  refusalOf,
   relayHttp,
   relaySocketHandler,
   requestBody,
@@ -43,8 +42,7 @@ export async function startProbeProxy(origin: string): Promise<{
         try {
           socket = await attempt.opened;
         } catch (error) {
-          const refusal = await refusalOf(url.href, socketHeaders);
-          return refusal ?? new Response(String(error), { status: 502 });
+          return new Response(String(error), { status: 502 });
         }
         if (
           local.upgrade(request, {

@@ -1,23 +1,10 @@
 import { expect, test } from "bun:test";
 
-import * as subject from "./probe-proxy";
-
-type ProbeProxy = {
-  readonly origin: string;
-  permitVersion(path: string): void;
-  stop(): Promise<void>;
-};
-
-function factory(): (origin: string) => Promise<ProbeProxy> {
-  const start = Reflect.get(subject, "startProbeProxy");
-  expect(typeof start).toBe("function");
-  return start as (origin: string) => Promise<ProbeProxy>;
-}
+import { startProbeProxy } from "./probe-proxy";
 
 const policy = "sandbox allow-scripts; frame-ancestors 'self'";
 
 test("only the selected iframe loses its policy on the loopback relay", async () => {
-  const start = factory();
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -32,7 +19,7 @@ test("only the selected iframe loses its policy on the loopback relay", async ()
       });
     },
   });
-  const proxy = await start(upstream.url.origin);
+  const proxy = await startProbeProxy(upstream.url.origin);
   try {
     proxy.permitVersion("/api/v2/artifacts/synthetic/versions/2/page");
     const headers = { Origin: proxy.origin, "Sec-Fetch-Dest": "iframe" };
@@ -81,7 +68,6 @@ function socketResult(url: string): Promise<string> {
 }
 
 test("the browser-side socket opens only after the upstream accepts", async () => {
-  const start = factory();
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -95,12 +81,11 @@ test("the browser-side socket opens only after the upstream accepts", async () =
       },
     },
   });
-  const proxy = await start(upstream.url.origin);
+  const proxy = await startProbeProxy(upstream.url.origin);
   try {
-    expect(await socketResult(proxy.origin.replace("http:", "ws:") + "/accepted")).toBe(
-      "synthetic"
-    );
-    expect(await socketResult(proxy.origin.replace("http:", "ws:") + "/refused")).toBe("refused");
+    const socketOrigin = proxy.origin.replace("http:", "ws:");
+    expect(await socketResult(`${socketOrigin}/accepted`)).toBe("synthetic");
+    expect(await socketResult(`${socketOrigin}/refused`)).toBe("refused");
   } finally {
     await proxy.stop();
     upstream.stop(true);
@@ -108,6 +93,5 @@ test("the browser-side socket opens only after the upstream accepts", async () =
 });
 
 test("the proxy refuses a non-loopback upstream", async () => {
-  const start = factory();
-  await expect(start("http://example.invalid")).rejects.toThrow();
+  await expect(startProbeProxy("http://example.invalid")).rejects.toThrow();
 });
