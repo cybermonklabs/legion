@@ -75,20 +75,22 @@ def keys_of(path):
 
 
 def trace_of(path, commit):
-    """(packages type-checked, names opened, directories whose files were parsed, files parsed by
-    bare name). To analyse is to parse or to type-check, so both count. A directory of the checkout
-    is relative to its root.
+    """(packages type-checked, names opened, directories whose files were parsed, (name, digest)
+    of each file parsed with no directory). To analyse is to parse or to type-check, so both count.
+    A directory of the checkout is relative to its root.
 
-    A parse line whose name holds no separator is one of the files the tool hashed, which it parses
-    by the name alone (internal/keys/load.go, (*pkgState).parse, over summary.File.Name): it names a
-    file of the package the run was given, and its directory is that package's. Such a line is
-    counted here and named in the row; it is never read as a directory of its own, which taking
-    os.path.dirname of it would make the empty string, a directory of no package and so one outside
-    every expected set."""
+    The tool parses every package by the base name of each file (internal/keys/load.go, which
+    builds summary.File.Name with filepath.Base), so a parse line names no package: at the first
+    commit of this window one run's trace holds 7,346 such lines over 1,173 packages, and
+    os.path.dirname of such a name is the empty string, the directory of no package and so one
+    outside every expected set, which is what the kept arm of control c2 failed on. The harness's
+    own tracer (check/storedfresh/build-traced-testkeys.sh) records the SHA-256 of the bytes the
+    parser was given beside the name, and the row places the pair among the files of the commit's
+    tree. A line of a tracer that records no digest keeps an empty one, and the row says so."""
     text = read(path)
     if text is None:
         return None
-    checked, opens, parsed, bare = {}, [], set(), 0
+    checked, opens, parsed, bare = {}, [], set(), []
     for line in text.splitlines():
         parts = line.split("\t")
         if parts[0] == "check" and len(parts) >= 3:
@@ -98,10 +100,33 @@ def trace_of(path, commit):
             if "/" in name:
                 parsed.add(os.path.dirname(name))
             else:
-                bare += 1
+                bare.append((name, parts[2] if len(parts) >= 3 else ""))
         elif parts[0] == "open" and len(parts) >= 2:
             opens.append(parts[1])
     return checked, opens, parsed, bare
+
+
+_digests = {}
+
+
+def digest_index(workdir, commit):
+    """(base name, SHA-256 in hexadecimal) -> the directories of the commit's tree that hold a file
+    of that name and those bytes, from digests/<commit>.digests.tsv, which run.sh writes from the
+    worktree of the commit (`sha256sum` over every .go file of the tree). None where that file is
+    absent, so a row judged without it is incomplete rather than taken as clean."""
+    if commit in _digests:
+        return _digests[commit]
+    text = read("%s/digests/%s.digests.tsv" % (workdir, commit))
+    index = None
+    if text is not None:
+        index = {}
+        for line in text.splitlines():
+            digest, _, name = line.partition("  ")
+            name = name.strip().lstrip("./")
+            if digest and name:
+                index.setdefault((os.path.basename(name), digest), set()).add(os.path.dirname(name))
+    _digests[commit] = index
+    return index
 
 
 def store_reads(opens, store):
@@ -444,10 +469,38 @@ for index, commit in enumerate(COMMITS):
             analysed = set(kept_trace[0])
             fresh_analysed = set(fresh_trace[0])
             if index > 0:
-                outside = sorted(analysed - upper_plain) + sorted(kept_trace[2] - {pkgs[p][0] for p in upper})
+                allowed_dirs = {pkgs[p][0] for p in upper}
+                # The check asks for a trace that names the package of each parse. The tool parses
+                # every file by its base name (internal/keys/load.go), so the harness's tracer
+                # records the SHA-256 of the bytes it parsed beside that name, and the pair names
+                # one file of the commit's tree, and so one package. The judge infers nothing: a
+                # parse the pair cannot place -- no digest, a digest of no file of the tree, or one
+                # file of that name and those bytes in a package inside the changed set and another
+                # outside it -- leaves the row incomplete.
+                digests = digest_index(W, commit)
+                parsed_outside, unplaced, placed = set(), [], 0
+                if digests is None:
+                    incomplete.append("no digests/%s.digests.tsv, so the package of each parsed file is unread" % commit)
+                else:
+                    for name, digest in kept_trace[3]:
+                        where = digests.get((name, digest))
+                        if not where:
+                            unplaced.append(name if digest else name + " (no digest: a tracer that does not record the bytes)")
+                        elif where <= allowed_dirs:
+                            placed += 1
+                        elif where & allowed_dirs:
+                            unplaced.append("%s (in %d package(s), inside and outside)" % (name, len(where)))
+                        else:
+                            parsed_outside |= where
+                if unplaced:
+                    incomplete.append("the kept run parsed %d file(s) whose package the trace does not "
+                                      "place: %s" % (len(unplaced), sorted(set(unplaced))[:5]))
+                outside = sorted(analysed - upper_plain) + sorted((kept_trace[2] | parsed_outside) - allowed_dirs)
                 if outside:
                     bad.append("the kept run analysed %d package(s) or directory(ies) outside the changed ones and their dependants: %s"
                                % (len(outside), outside[:5]))
+                notes.append("files parsed by base name in the kept run: %d, of them %d placed in the changed packages and their dependants"
+                             % (len(kept_trace[3]), placed))
                 unanalysed = sorted({plain(p) for p in must} - analysed)
                 if unanalysed:
                     bad.append("the kept run did not type-check %d changed package(s): %s" % (len(unanalysed), unanalysed[:5]))
@@ -463,8 +516,7 @@ for index, commit in enumerate(COMMITS):
                 bad.append("the read-nothing run did not type-check %d own package(s): %s" % (len(missed), missed[:5]))
             notes.append("kept type-checked %d (changed %d, changed+dependants %d); read-nothing type-checked %d (own %d)"
                          % (len(analysed), len(lower_plain), len(upper_plain), len(fresh_analysed), len(own)))
-            notes.append("files parsed by bare name, which are files of the package the run was "
-                         "given: kept %d, read-nothing %d" % (kept_trace[3], fresh_trace[3]))
+            notes.append("files parsed by bare name in the read-nothing run: %d" % len(fresh_trace[3]))
 
         # ------------------------------------------------ the stored records each arm read
         if fresh_trace is not None:

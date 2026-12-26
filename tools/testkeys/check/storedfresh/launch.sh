@@ -91,9 +91,12 @@ collect)
 			continue
 		fi
 		local_n=0
+		# digests.tar.gz holds the file digests of the window's trees and no program's result, so
+		# it is unpacked and not counted: a shard that stored it alone has collected nothing.
 		for a in "$tmp/$shard"/*.tar.gz; do
 			[ -e "$a" ] || continue
-			tar --force-local -xzf "$a" -C "$work" && local_n=$((local_n + 1))
+			tar --force-local -xzf "$a" -C "$work" || continue
+			[ "${a##*/}" = digests.tar.gz ] || local_n=$((local_n + 1))
 		done
 		echo "shard $shard: $local_n program archive(s) from $prefix"
 		taken=$((taken + local_n))

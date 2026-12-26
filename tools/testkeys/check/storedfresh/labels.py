@@ -67,6 +67,12 @@ ROOTPATH = re.compile(r"^\$\((?:root|rlocation)path\s+(\S+?)\)$")
 # (bazel/go/defs.bzl, bazel/go/wrapper.sh): the tag of --tagged is the second of its three.
 WRAPPER_OPTIONS = {"--shard": 2, "--tagged": 3, "--check": 1, "--wrapper": 1}
 LAUNCHERS = ("wrapper.sh", "with-tools.sh")
+# A top-level test name, which a with_tools_test of issue_create gives as its first argument.
+TEST_NAME = re.compile(r"(?:Test|Fuzz|Example)[A-Za-z0-9_]*")
+# The rule classes of a public test target. An inner Go test is tagged ci-inner and is no target
+# of its own; the `_run` and `_service` parts of a service test are of other classes
+# (go_test_binary, service_test_binary, sh_binary), which this leaves out.
+PUBLIC_KINDS = ("go_test", "sh_test", "service_test", "timed_service_test")
 
 
 def kind_of(graph, label):
@@ -148,6 +154,32 @@ def tagged_names(repo, commit, package, tag):
     return sorted(set(names))
 
 
+_modules = {}
+
+
+def import_path_of(repo, commit, directory):
+    """The Go import path of a directory of the commit: the module path of the go.mod nearest above
+    it and the rest of the path. A go_test_binary of a main package embeds no library, so no rule
+    of the graph carries its import path, and scriptref.py ties a name to its own program by it."""
+    parts = directory.lstrip("./").split("/")
+    for depth in range(len(parts), 0, -1):
+        package = "/".join(parts[:depth])
+        if (commit, package) not in _modules:
+            shown = subprocess.run(["git", "-C", repo, "show", "%s:%s/go.mod" % (commit, package)],
+                                   capture_output=True, text=True)
+            module = ""
+            if shown.returncode == 0:
+                for line in shown.stdout.splitlines():
+                    if line.startswith("module "):
+                        module = line.split(None, 1)[1].strip()
+                        break
+            _modules[commit, package] = module
+        if _modules[commit, package]:
+            rest = "/".join(parts[depth:])
+            return _modules[commit, package] + "/" + rest if rest else _modules[commit, package]
+    return ""
+
+
 def variant_of(race, tags):
     """The build variant as programs.tsv and run.sh spell it."""
     joined = ",".join(sorted(set(tags)))
@@ -166,18 +198,20 @@ def filter_of(graph, repo, commit, label, test):
     """(-test.run, -test.skip, why it has none) for one public target.
 
     `test` is what go_name_lists.go_tests read: the arguments the target passes its inner, and the
-    tag of a --tagged wrapper. A target with neither a pattern of its own nor a tag runs every test
-    of its binary, as `go test` does with no -test.run. The flags are read by the repository's own
-    reader of a test's args at the commit (bazel_patterns.flag_value, which bazel/casecap's
-    go_request reads a target's -test.run and -test.skip with): the last assignment wins, as go
-    test takes it, and Bazel's `$$` is one `$`."""
+    tag of a --tagged wrapper. Where that reader has no answer for a target, which it has not for
+    one whose binaries a rig holds (forced_order, lastseqfault), the target's own args are read
+    instead. A target with neither a pattern of its own nor a tag runs every test of its binary, as
+    `go test` does with no -test.run. The flags are read by the repository's own reader of a test's
+    args at the commit (bazel_patterns.flag_value, which bazel/casecap's go_request reads a
+    target's -test.run and -test.skip with): the last assignment wins, as go test takes it, and
+    Bazel's `$$` is one `$`."""
     import bazel_patterns
 
-    args = list(test.args)
+    args = list(test.args) if test is not None else list(graph.values(label, "args"))
     run = bazel_patterns.flag_value(args, "-test.run") or ""
     skip = bazel_patterns.flag_value(args, "-test.skip") or ""
     name = label.partition(":")[2]
-    if test.tag:
+    if test is not None and test.tag:
         tagged = tagged_names(repo, commit, test.package, test.tag)
         if tagged is None:
             return "", "", "the _test.go files of %s at this commit cannot be read" % test.package
@@ -190,6 +224,11 @@ def filter_of(graph, repo, commit, label, test):
         return "^(%s)$" % "|".join(tagged), skip, ""
     if run:
         return run, skip, ""
+    # A with_tools_test of issue_create names the one test it runs as its first argument, which
+    # the wrapper hands the binary (bazel/tools/defs.bzl, and go_tests, which reads `--test X` the
+    # same way): "run the one top-level test of this name".
+    if args and TEST_NAME.fullmatch(args[0]):
+        return "^%s$" % args[0], skip, ""
     if name.startswith("forced_order_"):
         return FORCED_ORDER, skip, ""
     if name.startswith("lastseqfault_"):
@@ -228,33 +267,60 @@ def main():
             trouble += 1
             continue
         # Each inner Go test binary of the commit: the program it is a build of, by the directory
-        # of its own Bazel package, and the variant its race and build tags make.
+        # of its own Bazel package, and the variant its race and build tags make. A go_test_binary
+        # carries no importpath of its own; the go_library it embeds does.
         inners = {}
         for name, rule in graph.rules.items():
             if rule.kind != "go_test_binary":
                 continue
-            paths = graph.values(name, "importpath")
-            inners[name] = ("./" + name[2:].partition(":")[0],
+            paths = [p for p in graph.values(name, "importpath") if p]
+            for embedded in graph.values(name, "embed"):
+                if embedded in graph.rules:
+                    paths.extend(p for p in graph.values(embedded, "importpath") if p)
+            directory = "./" + name[2:].partition(":")[0]
+            # A binary of a main package embeds no library, so no rule of the graph carries its
+            # import path: it is the path of its own module and the rest of its directory, which
+            # the go.mod above it at this commit gives.
+            inners[name] = (directory,
                             variant_of(graph.values(name, "race") == ("on",), graph.values(name, "gotags")),
-                            paths[0] if paths else "")
+                            paths[0] if paths else import_path_of(repo, commit, directory))
+
+        # Every public test target of packages/envoy, which is more than go_tests names: that
+        # reader leaves out what a rig_binaries rule holds (go_test_rules), and the forced_order
+        # and lastseqfault targets of packages/envoy/scripts are exactly those. Each is a test
+        # target of its own that runs programs of this window, so each belongs in the lists, with
+        # its own args read for its filter.
+        public = {}
+        for name, rule in sorted(graph.rules.items()):
+            if rule.kind not in PUBLIC_KINDS or not name.startswith("//packages/envoy"):
+                continue
+            if "ci-inner" in graph.values(name, "tags"):
+                continue
+            public[name] = tests.get(name)
         targets = collections.defaultdict(list)
-        imports, kinds, mixed, rows = {}, {}, {}, []
-        for label, test in sorted(tests.items()):
+        imports, kinds, mixed, rows, reach = {}, {}, {}, [], []
+        for label, test in public.items():
             # The partition check of a sharded test runs no test of the program: it lists the
             # binary's tests and checks that each falls to one shard (bazel/go/defs.bzl).
             if "//bazel/go:shard-partition-check.sh" in graph.values(label, "data"):
                 continue
             kind = kind_of(graph, label) or "go"
-            # One target can run several programs: forced_order_linked_test runs five, and each
-            # inner its data holds is a program of this run. The canonical inner go_tests read is
-            # one of them, and is here too for a wrapper that names its inner in args or env
-            # rather than holding it in data.
+            # One target can run several programs: forced_order_linked_test runs five. Each inner
+            # its data holds is a program of this run, and so is each inner that a rule of binaries
+            # its data holds names (forced_order_binaries, lastseqfault_binaries, rig_binaries),
+            # which is how a forced-order or a last-sequence-fault target names what it runs. The
+            # canonical inner go_tests read is here too, for a wrapper that names its inner in its
+            # args or its env rather than holding it in data.
             found = {}
             for item in graph.values(label, "data"):
-                if item in inners:
-                    directory, variant, import_path = inners[item]
+                reached = [item] if item in inners else []
+                if item in graph.rules:
+                    reached += [b for b in graph.values(item, "binaries") if b in inners]
+                for one in reached:
+                    directory, variant, import_path = inners[one]
                     found[(directory, variant)] = import_path
-            found.setdefault(("./" + test.package, variant_of(test.race, test.build[0])), "")
+            if test is not None:
+                found.setdefault(("./" + test.package, variant_of(test.race, test.build[0])), "")
             used = False
             for key, import_path in sorted(found.items()):
                 if not key[0].startswith("./packages/envoy"):
@@ -267,6 +333,8 @@ def main():
                 used = True
             if used:
                 rows.append((label, *filter_of(graph, repo, commit, label, test)))
+            else:
+                reach.append(label)
 
         # The two programs that no test target runs (alerts/check and infra/frontdoor-tailscale/
         # servetest, each a module of its own outside go.work, both excluded by name in

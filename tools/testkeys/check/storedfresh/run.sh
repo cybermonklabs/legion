@@ -45,7 +45,7 @@ PROGRAMS_FILE=${SF_PROGRAMS:-$here/programs.tsv}
 JOBS=${SF_JOBS:-4}
 TEST_TIMEOUT=${SF_TEST_TIMEOUT:-20m}
 
-mkdir -p "$W"/{results,meta,stores,inventory,logs,trees,done,bin} ||
+mkdir -p "$W"/{results,meta,stores,inventory,logs,trees,done,bin,digests} ||
 	{ echo "FATAL: cannot make $W; give SF_OUT a directory this user can write" >&2; exit 70; }
 exec > >(tee -a "$W/logs/run-$shard.log") 2>&1
 
@@ -64,7 +64,11 @@ if [ -n "${SF_BIN:-}" ]; then
 else
 	if [ ! -x "$W/traced/testkeys-traced" ]; then
 		say "building the traced testkeys from $root"
-		"$root/tools/testkeys/check/trace/build-traced-testkeys.sh" "$W/traced" >"$W/logs/traced-build.out" 2>"$W/logs/traced-build.err" ||
+		# The harness's own copy of the tracer, which records the SHA-256 of the bytes of each
+		# parse beside its name: the tool parses every file by its base name, so the name alone
+		# names no package, and the judge places the pair among the files of the commit's tree.
+		# check/trace on the tool branch, which records the name alone, stays as it is.
+		"$here/build-traced-testkeys.sh" "$W/traced" >"$W/logs/traced-build.out" 2>"$W/logs/traced-build.err" ||
 			{ say "FATAL: the traced build failed"; tail -n 20 "$W/logs/traced-build.err"; exit 70; }
 	fi
 	BIN=$W/traced/testkeys-traced
@@ -109,9 +113,32 @@ for c in "${COMMITS[@]}"; do
 		# the Go files of the diff, as paths from the repository's root.
 		grep '\.go$' "$W/meta/$c.changed-files" | sed 's#/[^/]*$##' | sort -u >"$W/meta/$c.changed-dirs"
 	fi
+	# The digests of every Go file of the commit's tree. A parse line of the trace names a base
+	# name and the SHA-256 of the bytes the parser was given, and that pair names one file of this
+	# tree, and so one package: compare.py places each parse by it, and reports a parse it cannot
+	# place rather than taking it as inside the changed packages.
+	if [ ! -s "$W/digests/$c.digests.tsv" ]; then
+		(cd "$W/trees/$c" && find . -name '*.go' -type f -exec sha256sum {} +) >"$W/digests/$c.digests.tsv.part" ||
+			{ say "FATAL: cannot digest the Go files of $c"; exit 70; }
+		mv "$W/digests/$c.digests.tsv.part" "$W/digests/$c.digests.tsv"
+		say "$c: $(wc -l <"$W/digests/$c.digests.tsv") Go file(s) digested"
+	fi
 	say "$c $(git -C "$root" log -1 --format='%h %s' "$c"); since $(cut -c1-12 <"$W/meta/$c.changed-from"): $(wc -l <"$W/meta/$c.changed-files") file(s) changed, $(wc -l <"$W/meta/$c.changed-dirs") Go directory(ies)"
 	previous=$c
 done
+
+# The digests of the window's trees, as one archive of this Job's store, so that `collect` unpacks
+# them into the workdir the judge reads: they belong to the commits, not to any one program, and a
+# copy in each program's archive would be 2 MiB a commit over 444 programs.
+if [ -n "${RT_STORE:-}" ] && [ -x "${RT_STORE:-}" ] && [ ! -f "$W/logs/digests-stored" ]; then
+	if (cd "$W" && tar --force-local -czf "$W/logs/digests.tar.gz" digests) &&
+		"$RT_STORE" put "$W/logs/digests.tar.gz" "digests.tar.gz"; then
+		: >"$W/logs/digests-stored"
+	else
+		say "WARNING: the digests of the trees were not stored; the judge reports each parse it cannot place"
+	fi
+	rm -f "$W/logs/digests.tar.gz"
+fi
 
 # ---------------------------------------------------------------- one program, every commit
 slug_of() { echo "${1#./}" | tr '/' '_'; }

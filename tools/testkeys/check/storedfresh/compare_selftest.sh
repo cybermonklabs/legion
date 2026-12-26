@@ -42,7 +42,19 @@ build() { # workdir
 	local W=$1 c
 	rm -rf "$W"
 	for c in "$C1" "$C2"; do
-		mkdir -p "$W/results/$c" "$W/inventory/$c" "$W/meta" "$W/store-$c"
+		mkdir -p "$W/results/$c" "$W/inventory/$c" "$W/meta" "$W/store-$c" "$W/digests"
+		# The digests of the Go files of this commit's tree, as run.sh writes them from the
+		# worktree: `sha256sum` output, two spaces between the digest and the path. `doc.go` is one
+		# file of the same name and the same bytes in two packages, one inside the changed set and
+		# one outside it, which no digest can tell apart.
+		{
+			printf '%s  ./packages/envoy/fixture/a.go\n' "$(printf a | sha256sum | cut -d' ' -f1)"
+			printf '%s  ./packages/envoy/other/b.go\n' "$(printf b | sha256sum | cut -d' ' -f1)"
+			printf '%s  ./packages/envoy/spare/c.go\n' "$(printf c | sha256sum | cut -d' ' -f1)"
+			printf '%s  ./packages/envoy/fixture/doc.go\n' "$(printf doc | sha256sum | cut -d' ' -f1)"
+			printf '%s  ./packages/envoy/spare/doc.go\n' "$(printf doc | sha256sum | cut -d' ' -f1)"
+			printf '%s  ./packages/envoy/other/doc.go\n' "$(printf otherdoc | sha256sum | cut -d' ' -f1)"
+		} >"$W/digests/$c.digests.tsv"
 		local base=$W/results/$c/$SLUG.plain inv=$W/inventory/$c/$SLUG.plain
 		local arm
 		for arm in kept fresh; do
@@ -163,13 +175,42 @@ build "$W"
 printf 'parse\t/w/trees/%s/packages/envoy/other/b.go\n' "$C2" >>"$W/results/$C2/$SLUG.plain.kept.trace"
 expect "the kept run only parsed a package outside the changed ones" FAIL "outside the changed ones" "$W"
 
-# The tool parses the files it hashed by their base name alone, so a parse line with no separator
-# in it names a file of the package the run was given, not a directory of its own. Such a line is
-# counted and named; a parse under a real directory outside the changed set still fails the row,
-# and the second case shows both kinds in one trace.
+# The tool parses every file by its base name (internal/keys/load.go), so the harness's tracer
+# records the SHA-256 of the bytes beside it, and the judge places the pair in the commit's tree.
+# In every world below the kept run type-checks the changed package, `fixture`, and nothing else.
+sum() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+parsed() { printf 'parse\t%s\t%s\n' "$1" "$2" >>"$W/results/$C2/$SLUG.plain.kept.trace"; }
+
 build "$W"
-printf 'parse\ta.go\nparse\tz.go\n' >>"$W/results/$C2/$SLUG.plain.kept.trace"
-expect "the kept run parsed files by bare name" PASS "bare name, which are files of the package the run was given: kept 2" "$W"
+parsed a.go "$(sum a)"
+expect "the kept run parsed a file of the changed package" PASS "files parsed by base name in the kept run: 1, of them 1 placed in the changed packages and their dependants" "$W"
+
+build "$W"
+parsed b.go "$(sum b)"
+expect "the kept run only parsed a file of an outside package" FAIL "outside the changed ones" "$W"
+
+# The changed package holds a doc.go too, and the run type-checked it. A judge that reads the
+# package from the name, or from what else the run did, takes this parse as inside.
+build "$W"
+parsed doc.go "$(sum otherdoc)"
+expect "the kept run only parsed an outside file whose name the changed package holds too" FAIL "outside the changed ones" "$W"
+
+build "$W"
+parsed doc.go "$(sum doc)"
+expect "a parsed file identical in name and bytes inside and outside the changed packages" INCOMPLETE "whose package the trace does not place" "$W"
+
+build "$W"
+printf 'parse\ta.go\n' >>"$W/results/$C2/$SLUG.plain.kept.trace"
+expect "a parse line with no digest" INCOMPLETE "whose package the trace does not place" "$W"
+
+build "$W"
+parsed a.go "$(sum 'bytes of no file of the tree')"
+expect "a parsed file whose bytes no file of the tree holds" INCOMPLETE "whose package the trace does not place" "$W"
+
+build "$W"
+parsed a.go "$(sum a)"
+rm -f "$W/digests/$C2.digests.tsv"
+expect "no digests of the commit's tree" INCOMPLETE "so the package of each parsed file is unread" "$W"
 
 build "$W"
 printf 'parse\ta.go\nparse\t/w/trees/%s/packages/envoy/other/b.go\n' "$C2" >>"$W/results/$C2/$SLUG.plain.kept.trace"

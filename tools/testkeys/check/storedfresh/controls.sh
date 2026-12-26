@@ -111,7 +111,8 @@ build_tool() { # name sed-expression
 	# two tool copies differ in one line of testkeys and in nothing of the toolchain. Patching the
 	# toolchain twice is the longest step of these controls and buys nothing.
 	mkdir -p "$D/$name"
-	"${bound[@]}" "$copy/testkeys/check/trace/build-traced-testkeys.sh" "$D/traced" >"$D/$name.build.out" 2>&1 ||
+	# The harness's own tracer, which records the bytes of each parse, as run.sh builds the arms' tool.
+	"${bound[@]}" "$copy/testkeys/check/storedfresh/build-traced-testkeys.sh" "$D/traced" >"$D/$name.build.out" 2>&1 ||
 		{ say "FATAL: cannot build $name (exit $?; 124 is the ${SF_STEP_TIMEOUT:-2400}s bound)"; tail -n 20 "$D/$name.build.out"; return 1; }
 	mv "$D/traced/testkeys-traced" "$D/$name/testkeys-traced" ||
 		{ say "FATAL: $name built no binary"; return 1; }
