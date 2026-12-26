@@ -99,6 +99,7 @@ go_test(
         }]),
     },  # keep
     services = ["postgres"],
+    shared_inner = True,
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/clock",
