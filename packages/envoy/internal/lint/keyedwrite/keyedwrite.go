@@ -83,10 +83,11 @@ var Analyzer = &analysis.Analyzer{
 const SharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 
 // PoolStatementReceivers are the types whose statement methods run SQL outside any transaction of
-// the shared pool, so outside the commit step: the shared pool's own bare statements, and every
-// pool or connection handed out beside it, whose transactions the step never joins either.
+// the shared pool, including its owner-authorized statement wrapper, so outside the commit step.
+// Transactions opened on another pool or connection do not join that step either.
 var PoolStatementReceivers = []string{
 	SharedPool,
+	"github.com/sjawhar/envoy/internal/dispatch/store.ownerStatements",
 	"github.com/jackc/pgx/v5/pgxpool.Pool",
 	"github.com/jackc/pgx/v5/pgxpool.Conn",
 	"github.com/jackc/pgx/v5.Conn",
@@ -104,10 +105,10 @@ type Exception struct {
 	Reason string
 }
 
-const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
+const pool = "a pool statement boundary: its statement methods are judged at their call sites"
 
-// Stops are the functions the rule does not follow, each with the reason what it runs is no write
-// of the request's.
+// Stops are functions whose bodies the rule does not follow: pool boundaries judged at their
+// call sites, and work that writes none of the request's own effects.
 var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
@@ -120,6 +121,8 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.Query"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.QueryRow"}, Reason: pool},
 }
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key

@@ -120,7 +120,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 func requiresParent(name string) bool {
 	return slices.Contains([]string{
 		"messages", "comments", "asks", "artifact_versions", "check_results", "check_result_retractions",
-		"going_plans", "going_plan_rows", "going_request_posts", "going_events", "going_run_events",
+		"going_plans", "going_plan_rows", "going_plan_landings", "going_request_posts", "going_request_sources", "going_events", "going_run_events",
 		"going_run_steps", "handoffs", "write_suggestions", "issue_task_progress_rules",
 		"check_states", "check_state_sets", "comment_fallback_copies", "document_search",
 		"embedding_issue_sources", "event_write_ids", "issue_facts", "issue_filings",
@@ -158,6 +158,8 @@ func sourceChanged(name string) string {
 		"post_body_history": {"comment_id", "message_id", "body"},
 		"going_runs": {"context", "issues", "words"},
 		"going_requests": {"author", "project", "words"},
+		"going_plan_landings": {"run_id", "plan", "row"},
+		"going_request_sources": {"request_id"},
 		"request_keys": {"recovery", "source_relation", "source_id"},
 		"check_states": {"issue_key", "check_artifact_id"},
 		"check_state_sets": {"issue_key", "check_artifact_id"},

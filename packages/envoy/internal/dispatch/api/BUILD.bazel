@@ -6,6 +6,7 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags requestroletiming
 
 go_library(
     name = "api",
@@ -150,7 +151,10 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
+DISPATCH_CLI = [
+    "TestAReadingIsAChildNodeOfTheDecisionItReads",
+    "TestNodeReadDescendantPlanIntegration",
+]
 
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
@@ -500,6 +504,7 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
+        "//packages/envoy/internal/dispatch/api/answertreetest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/architecture",
@@ -539,6 +544,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphcensus",
@@ -1033,4 +1039,12 @@ go_tagged_inner(
     of = "api_norace_test",
     tag = "basebuild",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# keep
+go_tagged_inner(
+    name = "api_request_role_timing_inner",
+    of = "api_norace_test",
+    standalone = True,
+    tag = "requestroletiming",
 )

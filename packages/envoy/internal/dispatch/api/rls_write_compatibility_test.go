@@ -135,7 +135,7 @@ func (world *compatibilityWorld) authorizeSession(t *testing.T, session string) 
 	seedExec(t, world.tour.database, "place the addressed session for the old build",
 		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, compatibilityAdmitted)
 	seedExec(t, world.tour.database, "tie the addressed session to its person",
-		`insert into session_owners (session_id, login) values ($1, 'alice') on conflict do nothing`, session)
+		`insert into session_owners (session_id, login) values ($1, 'bob') on conflict do nothing`, session)
 }
 
 func (world *compatibilityWorld) projects(t *testing.T, private bool) []string {
@@ -173,6 +173,12 @@ func (world *compatibilityWorld) projects(t *testing.T, private bool) []string {
 
 func (world *compatibilityWorld) restrictedCaller(t *testing.T, projects []string, sessions bool) tourCaller {
 	t.Helper()
+	if len(projects) == 0 || sessions && len(projects) > maxTokenProjects {
+		t.Fatalf("the current compatibility targets name %d projects, want at least one and at most %d for a session credential", len(projects), maxTokenProjects)
+	}
+	seedExec(t, world.tour.database, "remove the restricted member's previous compatibility targets", `
+		delete from project_access where principal_kind = 'person' and principal = $1
+			and not (project_key = any($2::text[]))`, compatibilityRestricted, projects)
 	seedExec(t, world.tour.database, "grant the restricted member the compatibility targets", `
 		insert into project_access (project_key, principal_kind, principal, added_by)
 		select key, 'person', $2, '{"kind":"user","id":"alice"}'::jsonb
@@ -478,6 +484,24 @@ func compatibilityLegacyRequest(t *testing.T, route apiRoute, sent tourRequest) 
 	return sent
 }
 
+func compatibilityStepSetup(t *testing.T, step tourStep) func(*testing.T, *routeTour) tourRequest {
+	t.Helper()
+	if step.SetupIsolated != nil {
+		switch step.Method + " " + step.Pattern {
+		case "PUT /going-runs/{id}/plan-review":
+			return compatibilityCommandRun(false)
+		case "PUT /going-runs/{id}/reversal":
+			return compatibilityCommandRun(true)
+		default:
+			t.Fatalf("%s has no compatibility setup for its isolated tour", step.name())
+		}
+	}
+	if step.Setup == nil {
+		t.Fatalf("%s has no compatibility setup", step.name())
+	}
+	return step.Setup
+}
+
 func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 	t.Helper()
 	steps := tourSteps()
@@ -505,16 +529,18 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 			if !direct && !legacy {
 				continue
 			}
-			drive := compatibilityDrive{route: route, name: name, setup: step.Setup, status: step.Status}
+			setup := compatibilityStepSetup(t, step)
+			drive := compatibilityDrive{route: route, name: name, setup: setup, status: step.Status}
 			if step.Name != "" {
 				drive.name += ": " + step.Name
 			}
-			if route.Version == apiV1 {
+			if route.Version == apiV1 && step.Status >= 200 && step.Status < 300 &&
+				!slices.ContainsFunc(route.Shape.Also, func(answer routeAnswer) bool { return answer.Status == step.Status }) {
 				drive.status = route.Shape.Status
 			}
 			if legacy {
 				drive.setup = func(t *testing.T, tour *routeTour) tourRequest {
-					return compatibilityLegacyRequest(t, route, step.Setup(t, tour))
+					return compatibilityLegacyRequest(t, route, setup(t, tour))
 				}
 			}
 			switch strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2") {
@@ -835,6 +861,15 @@ func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 	compatibilityPartitions(t, compatibilityDrives(t))
 }
 
+func (world *compatibilityWorld) serve(t *testing.T, route apiRoute, sent tourRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	if sent.As.Cookie != nil {
+		restore := compatibilityCommandSignIn(world.tour)
+		defer restore()
+	}
+	return world.server.serve(t, world.tour.request(t, route, sent, ""))
+}
+
 func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 	t.Helper()
 	t.Parallel()
@@ -876,6 +911,18 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 				}
 				world.requireFixtureBehavior(t, private, sessions)
 			}
+			var restrictedWorlds []*compatibilityWorld
+			restricted := func() []*compatibilityWorld {
+				if restrictedWorlds == nil {
+					restrictedWorlds = []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
+					for _, world := range restrictedWorlds {
+						if private {
+							world.makeUnrelatedPrivate(t)
+						}
+					}
+				}
+				return restrictedWorlds
+			}
 			counted := map[string]int{}
 			for _, drive := range drives {
 				t.Run(drive.name, func(t *testing.T) {
@@ -885,21 +932,31 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 							fixtureProjects := [2][]string{}
 							callerWorlds := worlds
 							if caller == "restricted-member" {
-								callerWorlds = []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
-								for _, world := range callerWorlds {
-									if private {
-										world.makeUnrelatedPrivate(t)
-									}
-								}
+								callerWorlds = restricted()
 							}
 							for index, world := range callerWorlds {
+								var previousProjects []string
+								if caller == "restricted-member" {
+									previousProjects = world.projects(t, private)
+								}
 								sent := drive.setup(t, world.tour)
-								if session := sent.Path["session_id"]; private && session != "" {
-									world.authorizeSession(t, session)
+								if private {
+									session := sent.Path["session_id"]
+									switch drive.route.Pattern {
+									case "/api/v1/messages/{id}/deliveries/{attempt}/accept", "/api/v2/messages/{id}/deliveries/{attempt}/state":
+										actor, _ := compatibilityBody(t, sent.Body)["actor"].(map[string]any)
+										session, _ = actor["id"].(string)
+									}
+									if session != "" {
+										world.authorizeSession(t, session)
+									}
 								}
 								fixtureProjects[index] = world.projects(t, private)
 								route := drive.route
 								if caller == "restricted-member" {
+									fixtureProjects[index] = slices.DeleteFunc(fixtureProjects[index], func(project string) bool {
+										return project != compatibilityAdmitted && slices.Contains(previousProjects, project)
+									})
 									sent.As = world.restrictedCaller(t, fixtureProjects[index], sessions)
 								} else if caller != "as-the-drive" {
 									sent.As = world.callers[caller]
@@ -914,7 +971,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 									world.requireRestrictedViewer(t, route, sent, fixtureProjects[index], private, sessions)
 								}
 								world.server.awaitWork(t)
-								answers[index] = world.server.serve(t, world.tour.request(t, route, sent, ""))
+								answers[index] = world.serve(t, route, sent)
 								world.server.awaitWork(t)
 								world.projects(t, private)
 							}

@@ -15,8 +15,6 @@ import (
 )
 
 const (
-	requestRoleWarmups     = 10
-	requestRoleSamples     = 100
 	requestRolePerson      = "seed@dispatch.invalid"
 	requestRoleHandoffID   = "ca9d2c70-6168-4a10-8000-000000000001"
 	requestRoleHandoffBody = `{"summary":"Deterministic request-role timing fixture","checks":[]}`
@@ -25,6 +23,17 @@ const (
 type requestRoleRow struct {
 	count           int64
 	pattern, target string
+}
+
+func requestRoleMode(value string) (string, error) {
+	switch value {
+	case "", "public":
+		return "public", nil
+	case "content":
+		return "content", nil
+	default:
+		return "", fmt.Errorf("DISPATCH_BENCH_MODE must be public or content, got %q", value)
+	}
 }
 
 func readRequestRoleRows(input io.Reader) ([]requestRoleRow, error) {
@@ -121,9 +130,29 @@ func checkRequestRoleAnswer(row requestRoleRow, status int, body []byte, subject
 		return value
 	}
 	valid := false
+	if row.pattern == "/api/v1/search/results" {
+		valid = len(field("results")) > 0 && text("degraded") == "" && object["total"] != nil && text("search_id") != ""
+		if subjects["search_kind"] == "vector" {
+			valid = valid && bytesContainRequestRoleResult(field("results"), subjects["vector_issue"])
+		}
+		if !valid {
+			return fmt.Errorf("GET %s did not return a nondegraded populated search: %.1000s", row.target, body)
+		}
+		return nil
+	}
 	switch row.pattern {
 	case "/api/v1/whoami":
 		valid = text("kind") == "user" && text("login") == requestRolePerson && text("member_kind") == "full"
+	case "/api/v1/issues":
+		items := field("issues")
+		valid = len(items) > 0 && object["total"] != nil
+		for _, item := range items {
+			issue, _ := item.(map[string]any)
+			key, _ := issue["key"].(string)
+			valid = valid && strings.HasPrefix(key, subjects["project"]+"-") && issue["title"] != ""
+		}
+	case "/api/v2/issues/{key}/map":
+		valid = len(field("lanes")) > 0 && object["arrows"] != nil && object["outside"] != nil && object["too_many"] == nil
 	case "/api/v1/issues/{key}", "/api/v2/issues/{key}":
 		valid = text("key") == subjects["issue"] && text("title") != ""
 	case "/api/v1/agents/{session_id}/answers":
@@ -173,6 +202,16 @@ func checkRequestRoleAnswer(row requestRoleRow, status int, body []byte, subject
 	return nil
 }
 
+func bytesContainRequestRoleResult(items []any, id string) bool {
+	for _, item := range items {
+		result, _ := item.(map[string]any)
+		if result["kind"] == "issue" && result["id"] == id {
+			return true
+		}
+	}
+	return false
+}
+
 func requestRolePercentiles(durations []time.Duration) (time.Duration, time.Duration) {
 	sorted := slices.Clone(durations)
 	slices.Sort(sorted)
@@ -187,6 +226,17 @@ func requestRolePercentiles(durations []time.Duration) (time.Duration, time.Dura
 // TestRequestRoleTimingInputs keeps incomplete rankings and successful-looking refusals out of the timing results.
 func TestRequestRoleTimingInputs(t *testing.T) {
 	t.Parallel()
+	for _, value := range []struct{ input, want string }{{"", "public"}, {"public", "public"}, {"content", "content"}} {
+		got, err := requestRoleMode(value.input)
+		if err != nil || got != value.want {
+			t.Fatalf("mode %q: got %q (%v), want %q", value.input, got, err, value.want)
+		}
+	}
+	for _, value := range []string{"private", "CONTENT", " content", "public\n"} {
+		if _, err := requestRoleMode(value); err == nil {
+			t.Errorf("accepted unsupported measurement mode %q", value)
+		}
+	}
 	const ranking = "20\t/api/v1/agents/{session_id}/answers\n" +
 		"19\t/api/v1/issues/{key}\n18\t/api/v1/issues/{key}/comments\n17\t/api/v2/events\n" +
 		"16\t/api/v1/whoami\n15\t/api/v1/references\n14\t/api/v1/issues/{key}/events\n" +
@@ -239,6 +289,28 @@ func TestRequestRoleTimingInputs(t *testing.T) {
 	if err := checkRequestRoleAnswer(whoami, http.StatusOK,
 		[]byte(`{"kind":"user","login":"seed@dispatch.invalid","member_kind":"full"}`), subjects); err != nil {
 		t.Fatalf("refused the admitted full member: %v", err)
+	}
+	for _, refusal := range []struct{ pattern, body string }{
+		{"/api/v1/issues", `{"issues":[],"total":1}`},
+		{"/api/v1/issues", `{"issues":[{"key":"OTHER-1","title":"Other project"}],"total":1}`},
+		{"/api/v2/issues/{key}/map", `{"lanes":[],"arrows":[],"outside":[]}`},
+		{"/api/v1/search/results", `{"results":[{"kind":"issue","id":"SCALE-1"}],"total":1,"search_id":"search","degraded":"embedder_unavailable"}`},
+		{"/api/v1/search/results", `{"results":[],"total":1,"search_id":"search"}`},
+	} {
+		row := requestRoleRow{pattern: refusal.pattern, target: refusal.pattern}
+		if err := checkRequestRoleAnswer(row, http.StatusOK, []byte(refusal.body), subjects); err == nil {
+			t.Errorf("accepted incomplete supplement %s: %s", refusal.pattern, refusal.body)
+		}
+	}
+	vectorSubjects := map[string]string{"search_kind": "vector", "vector_issue": "SCALE-1"}
+	search := requestRoleRow{pattern: "/api/v1/search/results", target: "/api/v1/search/results?q=probe"}
+	if err := checkRequestRoleAnswer(search, http.StatusOK,
+		[]byte(`{"results":[{"kind":"issue","id":"OTHER-1"}],"total":1,"search_id":"search"}`), vectorSubjects); err == nil {
+		t.Error("accepted a vector search without its seeded nearest neighbour")
+	}
+	if err := checkRequestRoleAnswer(search, http.StatusOK,
+		[]byte(`{"results":[{"kind":"issue","id":"SCALE-1"}],"total":1,"search_id":"search"}`), vectorSubjects); err != nil {
+		t.Fatalf("refused a populated vector search: %v", err)
 	}
 	durations := make([]time.Duration, 100)
 	for index := range durations {

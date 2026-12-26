@@ -251,13 +251,12 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 			chain, lockedChain   []string
 			err                  error
 		)
-		read := lockChainRead
-		if authorityChain {
-			read = authorityLockChainRead
-		}
 		if checkChain {
 			err = store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-				return q.QueryRow(ctx, read, key).Scan(&parent, &closed, &chain)
+				if authorityChain {
+					return q.QueryRow(ctx, authorityLockChainRead, key).Scan(&parent, &closed, &chain)
+				}
+				return q.QueryRow(ctx, lockChainRead, key).Scan(&parent, &closed, &chain)
 			})
 		} else {
 			err = tx.QueryRow(ctx, parentKeyRead, key).Scan(&parent)
@@ -280,7 +279,10 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		if checkChain {
 			if err = lockIssueWriteOwners(ctx, attempt, append(rows, key)); err == nil {
 				err = store.AsOwnerIn(ctx, attempt, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-					return q.QueryRow(ctx, read, key).Scan(&lockedParent, &lockedClosed, &lockedChain)
+					if authorityChain {
+						return q.QueryRow(ctx, authorityLockChainRead, key).Scan(&lockedParent, &lockedClosed, &lockedChain)
+					}
+					return q.QueryRow(ctx, lockChainRead, key).Scan(&lockedParent, &lockedClosed, &lockedChain)
 				})
 			}
 		} else {

@@ -32,3 +32,11 @@ const OwnerReadsProjectExclusionRoster OwnerRule = "read a private project's exc
 // OwnerRecordsGoingRunGrant writes the credential reference of an admitted command-bar run.
 // Grant references are server-only and cannot be written through the caller's row policies.
 const OwnerRecordsGoingRunGrant OwnerRule = "record an admitted command-bar run's credential reference"
+
+// OwnerReadsGoingRunGrant reads the credential reference of an admitted command-bar run.
+// The reference validates its original authority without granting access to stored run content.
+const OwnerReadsGoingRunGrant OwnerRule = "validate an admitted command-bar run's credential reference"
+
+// OwnerReadsGoingLaterWrites reads the latest matching event identity for an authorized reversal.
+// Hidden events must preserve later changes without disclosing their bodies or actors.
+const OwnerReadsGoingLaterWrites OwnerRule = "detect later writes before reversing an authorized command-bar change"

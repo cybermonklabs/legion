@@ -41,14 +41,15 @@ type SearchResult struct {
 	Ask                     *SearchAsk            `json:"ask,omitempty"`
 	Author                  *model.Actor          `json:"author,omitempty"`
 	Protection              SearchProtection      `json:"-"`
+	model.NamedDocument
 }
 
 // SearchProtection is the stored source protection captured with a search hit's words.
 type SearchProtection struct {
-	Project           *string
-	Owner             *string
-	Parties           []string
-	TargetProjectKeys []string
+	Project             *string
+	Owner               *string
+	Parties             []string
+	TargetProjectKeys   []string
 	TargetOwnerRequired bool
 	TargetParties       []string
 }

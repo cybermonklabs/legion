@@ -12,6 +12,94 @@ Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envo
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
 
+## Content row-security cutover
+
+`//packages/envoy/cmd/dispatch:dispatch_content_cutover_test` compares actual candidate and exact main merge-base builds.
+It is an explicit manual target, not the pinned-release `dispatch_basebuild_test`.
+Its build action compiles both executables with the declared Go SDK and offline module proxy before the 60-second runtime proof starts.
+The runtime proof retains the mounted-route, restore, socket and source-identity assertions.
+Handler-drift and role-only negative controls remain separate required runs; the command below does not replace them.
+
+Run from a committed candidate checkout whose commit is reachable by the remote runner.
+Do not use `--pr-base`: the tested source must remain the exact `--ref` commit, not a runner-created merge.
+The remote `--sh` route permits an explicit `--repo_env`; the runner's `--bazel` route does not forward this repository input.
+The command uses the repository's pinned tool fetcher because a `--sh` Job does not install Bazel itself.
+
+```bash
+head=$(git rev-parse --verify "HEAD^{commit}")
+"${LEGION_REMOTE_TEST:?}" --ref "$head" \
+  --class build-nosandbox --cpus 2 --mem 12Gi --work-disk 32Gi \
+  --artifacts /work/runner-temp/content-cutover-evidence \
+  --sh '
+set -euo pipefail
+evidence=$RUNNER_TEMP/content-cutover-evidence
+mkdir -p "$evidence/bin"
+source .github/scripts/ci-tools.sh
+ci_tools_fetch bazel "$evidence/bin/bazel"
+chmod u+x "$evidence/bin/bazel"
+bazel=$evidence/bin/bazel
+
+head=$(git rev-parse --verify "HEAD^{commit}")
+fetch=(--quiet --no-tags --refetch --no-filter)
+if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+  fetch+=(--unshallow)
+fi
+git fetch "${fetch[@]}" origin "$head" \
+  "+refs/heads/main:refs/remotes/origin/main"
+main=$(git rev-parse --verify "refs/remotes/origin/main^{commit}")
+base=$(git merge-base "$main" "$head")
+[[ $head != "$base" ]]
+inputs=$(mktemp -d "$RUNNER_TEMP/content-cutover-inputs.XXXXXX")
+printf "%s\n" "$head" > "$inputs/HEAD_SHA"
+printf "%s\n" "$main" > "$inputs/MAIN_SHA"
+printf "%s\n" "$base" > "$inputs/BASELINE_SHA"
+git bundle create "$inputs/history.bundle" HEAD refs/remotes/origin/main
+chmod a-w "$inputs/history.bundle" "$inputs/HEAD_SHA" "$inputs/MAIN_SHA" "$inputs/BASELINE_SHA"
+cp "$inputs/HEAD_SHA" "$inputs/MAIN_SHA" "$inputs/BASELINE_SHA" "$evidence/"
+sha256sum "$inputs/history.bundle" > "$evidence/history.sha256"
+
+snapshots=$(mktemp -d "$RUNNER_TEMP/content-cutover-base.XXXXXX")
+snapshots=$snapshots/snapshots
+python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$snapshots"
+status=0
+"$bazel" --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m \
+  test --config=ci --nocache_test_results \
+  --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 \
+  --repo_env=LEGION_CONTENT_CUTOVER_INPUTS="$inputs" \
+  --repo_env=LEGION_BASE_SHA="$base" --repo_env=LEGION_BASE_KIND=merged-range \
+  --repo_env=LEGION_BASE_SNAPSHOTS="$snapshots" \
+  --build_metadata=COMMIT_SHA="$head" \
+  --build_event_json_file="$evidence/bep.json" \
+  --nobuild_event_json_file_path_conversion \
+  //packages/envoy/cmd/dispatch:dispatch_content_cutover_test || status=$?
+testlogs=$("$bazel" --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m info bazel-testlogs)
+if [[ -d $testlogs/packages/envoy/cmd/dispatch/dispatch_content_cutover_test ]]; then
+  cp -a "$testlogs/packages/envoy/cmd/dispatch/dispatch_content_cutover_test" "$evidence/test"
+fi
+"$bazel" --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m shutdown
+exit "$status"
+'
+```
+
+Staging runs before the Bazel action and outside the checkout's source closure.
+The refetch materializes the remote runner's blobless history so the bundle needs no promisor remote inside the offline action.
+`HEAD_SHA` records the checked-out `--ref`, `MAIN_SHA` records the fetched main tip, and `BASELINE_SHA` records their actual merge-base.
+The action rejects abbreviated or identical candidate/baseline identities, an incorrect merge-base, and any declared source that differs from the recorded candidate.
+Refresh staging after either tested source or main changes; do not stamp two copies of one source as different builds.
+The Job owns the temporary inputs and base snapshots; its artifact directory retains the identities, bundle digest, build events and test outputs.
+Both revisions must resolve entirely from the declared offline proxy; a missing historical dependency is a build failure, not permission to fetch at runtime.
+
+The API fixture's route helpers remain untagged because the ordinary content census calls them; only the fixture service and its private support require `basebuild`.
+`//packages/envoy/internal/dispatch/api:api_request_role_timing_inner` is a standalone measurement executable built with `requestroletiming`.
+Timing-only files use that tag; `TestRequestRoleTimingInputs` remains in the ordinary test sources.
+The measurement caller supplies the verified ranking, seed provenance, isolated corpus and full `DISPATCH_BENCH_*` inputs; building the executable alone is not measurement evidence.
+From `packages/envoy`, the native measurement command selects the timing tag explicitly:
+
+```bash
+GOMAXPROCS=2 go test -tags requestroletiming -p=1 -count=1 -v \
+  -run "^TestRequestRoleTop20ReadLatency$" ./internal/dispatch/api
+```
+
 ## Forward repair
 
 The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).
@@ -43,7 +131,7 @@ A successful transition atomically writes JSON with all four input commits and d
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
 
 `//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument`. Bazel builds the pinned `BASE_COMMIT` and the runner links it at `$TMPDIR/base-dispatch`. The test writes data through that release, then cold-boots this tree's stamped candidate over the upgraded database. It runs the held-step checks against this tree's HTTP routes without starting two more candidate processes.
-No other `basebuild` test runs in CI.
+Other `basebuild` proofs run only through explicitly named targets or native commands.
 
 `TestTwoBuildsPassMessagesBothWays` observes complete `delivery-events` binding decisions in each restarted process's own output rather than treating a quiet interval as an attempt.
 For the restarted current build, it checks ownership after the first decision and again after the same intake hold's recorded expiry advances by a whole hold length (`intakeHoldTTL` in the [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)) and a fresh decision follows.

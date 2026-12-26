@@ -279,6 +279,10 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 	switch table.name {
 	case "issue_links":
 		row["target_key"] = QuoteLiteral([]string{"KEYCASE-3", "KEYCASE-4"}[side])
+	case "going_request_sources":
+		row["kind"], row["item_id"] = "'issue'", QuoteLiteral(issue)
+	case "going_plan_landings":
+		row["effect"] = QuoteLiteral(`{"kind":"patch","item":"` + issue + `","fields":["title"],"before":{"title":"before"},"after":{"title":"after"},"sequence":1}`)
 	case "artifact_versions":
 		row["markdown"] = QuoteLiteral([]string{"authorized version marker", "hidden version marker"}[side])
 		row["number"] = "1"

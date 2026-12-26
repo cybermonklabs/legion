@@ -26,7 +26,7 @@ var contentSurfaceManifest = []contentSurface{
 	{name: "events", roots: []string{"events"}, issue: []string{"events"}},
 	{name: "search", roots: []string{"search", "search-results", "search-coverage", "search-records", "related-checks", "related-check-stats", "near-copy-checks", "definitions", "words"}, project: []string{"related", "related-searches", "near-copy-checks"}},
 	{name: "going", roots: []string{"going", "going-actions", "going-requests", "going-runs"}},
-	{name: "checks", roots: []string{"handoffs", "results"}, project: []string{"results", "spec-sources"}, issue: []string{"results", "checks", "handoffs", "decisions"}},
+	{name: "checks", roots: []string{"handoffs", "results"}, project: []string{"results", "spec-sources"}, issue: []string{"results", "result-carries", "checks", "handoffs", "decisions"}},
 	{name: "architecture", project: []string{"architecture", "architecture-source", "architecture-sources", "architecture-sync", "architecture-syncs"}},
 	{name: "project-metadata", project: []string{"access", "membership", "controller", "privacy-state", "delivery-rank", "default-assignee", "gated-steps", "default-repository", "proven-sessions", "role-holders", "role-holder-set", "role-holder-session-set", "exclusion-roster"}, issue: []string{"role-holders", "role-holder-set", "role-holder-session-set"}},
 	{name: "legion", roots: []string{"legion", "delivery-rank"}, project: []string{"legion", "legion-outages"}, issue: []string{"legion"}},

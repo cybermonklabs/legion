@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -64,7 +65,7 @@ type contentSnapshotCall struct {
 	beforeSend                    func(t *testing.T)
 }
 
-func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff string) []contentSnapshotCall {
+func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff, goingRequest string) []contentSnapshotCall {
 	var calls []contentSnapshotCall
 	add := func(pattern, target string) {
 		calls = append(calls, contentSnapshotCall{name: http.MethodGet+" "+pattern, method: http.MethodGet, pattern: pattern, target: target})
@@ -99,6 +100,7 @@ func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff s
 	add("/api/v2/issues/{key}/tree", "/api/v2/issues/"+visible.issue+"/tree")
 	add("/api/v2/projects/{key}/artifacts", "/api/v2/projects/"+visible.key+"/artifacts?include=text,blocks")
 	add("/api/v2/issues/{key}/artifacts", "/api/v2/issues/"+visible.issue+"/artifacts?include=text,blocks")
+	add("/api/v2/going-requests/{id}/stream", "/api/v2/going-requests/"+goingRequest+"/stream")
 	calls = append(calls,
 		contentSnapshotCall{name: "POST /api/v2/projects/{key}/related-searches", method: http.MethodPost, pattern: "/api/v2/projects/{key}/related-searches", target: "/api/v2/projects/"+visible.key+"/related-searches", body: map[string]any{"title": "Snapshotmarker", "text": "Snapshotmarker project work", "keywords_only": true}},
 		contentSnapshotCall{name: "POST /api/v2/delivery-rank", method: http.MethodPost, pattern: "/api/v2/delivery-rank", target: "/api/v2/delivery-rank", body: deliveryRankOrderRequest{Issues: []string{visible.issue}}},
@@ -207,6 +209,16 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 		createProjectDocument(t, rig.handler, fixture.key, "second.md", "# Snapshotmarker second project document")
 	}
 	seedExec(t, rig.database, "snapshot visible session", `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values ('snapshot-visible-session', 'SNAPA', true, $1, array['SNAPA'])`, snapshotReader)
+	goingReq, err := rig.served.recordGoingRequest(store.WithSystemWork(t.Context()), model.Actor{Kind: "user", ID: snapshotReader}, visible.key, "Snapshot going question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appendGoingEvent(t.Context(), rig.database.Pool, goingReq.ID, going.Text("Snapshot going answer")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := endGoingRun(t.Context(), rig.database.Pool, goingReq.ID, going.End(2, 1)); err != nil {
+		t.Fatal(err)
+	}
 	awaitSettledDocuments(t, rig.database)
 	awaitBackgroundWrites(t, rig.served)
 	mounted := map[string]apiRoute{}
@@ -214,7 +226,7 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 		mounted[route.Method+" "+route.Pattern] = route
 	}
 	caseRoutes := map[string]bool{}
-	for _, call := range contentSnapshotCalls(rig, visible, handoff) {
+	for _, call := range contentSnapshotCalls(rig, visible, handoff, goingReq.ID) {
 		caseRoutes[call.method+" "+call.pattern] = true
 	}
 	t.Run("mounted snapshot discovery", func(t *testing.T) {
@@ -260,7 +272,7 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 			return err
 		})
 	}
-	for _, call := range contentSnapshotCalls(rig, visible, handoff) {
+	for _, call := range contentSnapshotCalls(rig, visible, handoff, goingReq.ID) {
 		name := call.method+" "+call.pattern
 		route, exists := mounted[name]
 		if !exists {

@@ -64,7 +64,7 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 		owner := issueOwner(candidate.Key)
 		basis, err := s.readCommentListBasis(reader, owner)
 		if err == nil {
-			_, err = s.commentListAnswer(reader, owner, "", candidate.Key, true, basis)
+			_, err = s.commentListAnswer(reader, model.BrowserActor(candidate.Person), owner, "", candidate.Key, true, basis)
 		}
 		if ctx.Err() != nil {
 			return
