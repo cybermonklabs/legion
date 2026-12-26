@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agent"
@@ -582,6 +583,81 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 
 func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 	t.Parallel()
+	t.Run("transaction_local_source", func(t *testing.T) {
+		one := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		})
+		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{store: one})
+		const title = "Public ferry schedule"
+		issue := createInteractionIssue(t, mux, "DEMO", title, "").Key
+		id, _ := s7SignedInQueue(t, mux, db, served, "Read the ferry schedule")
+		listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+		client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+		run := s7Claim(t, client, id, "single-publication-connection")
+		publish := func(text string) {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			_, err := client.Frames(ctx, agentwire.FramesRequest{
+				Run: run.ID, LeaseToken: run.LeaseToken, Frames: []agentwire.Frame{{
+					Name: "text", Data: commandJSON(t, map[string]string{"text": text}),
+				}},
+			})
+			if err != nil {
+				t.Fatalf("publish %q with one database connection: %v", text, err)
+			}
+			var count int
+			err = db.Pool.QueryRow(ctx, `select count(*) from going_run_events
+				where run_id = $1 and name = 'text' and data->>'text' = $2`, run.ID, text).Scan(&count)
+			if err != nil || count != 1 {
+				t.Fatalf("stored %q in %d text events, want one: %v", text, count, err)
+			}
+		}
+		publish("Reading the schedule")
+		answer, err := client.Call(t.Context(), agentwire.CallRequest{
+			Run: run.ID, LeaseToken: run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadProgress,
+			Step: 1, Call: 1, Arguments: commandJSON(t, map[string]string{"issue": issue}),
+		})
+		if err != nil || answer.Status != http.StatusOK || answer.Cut || !bytes.Contains(answer.Body, []byte(title)) {
+			t.Fatalf("read schedule: status=%d cut=%t err=%v", answer.Status, answer.Cut, err)
+		}
+		publish(title)
+	})
+	t.Run("roster_publication", func(t *testing.T) {
+		envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/sessions" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = io.WriteString(w, "[]")
+		}))
+		testcleanup.Add(t, envoy.Close)
+		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: envoy.URL})
+		id, _ := s7SignedInQueue(t, mux, db, served, "Read the roster")
+		listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+		client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+		run := s7Claim(t, client, id, "roster-publication")
+		answer, err := client.Call(t.Context(), agentwire.CallRequest{
+			Run: run.ID, LeaseToken: run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster, Step: 1, Call: 1,
+		})
+		if err != nil || answer.Status != http.StatusOK || answer.Cut || !bytes.Contains(answer.Body, []byte(`"total":0`)) {
+			t.Fatalf("read empty roster: status=%d cut=%t body=%s err=%v", answer.Status, answer.Cut, answer.Body, err)
+		}
+		var count int
+		err = db.Pool.QueryRow(t.Context(), `select count(*) from going_run_sources
+			where run_id = $1 and tool = $2`, run.ID, agentwire.ReadRoster).Scan(&count)
+		if err != nil || count != 1 {
+			t.Fatalf("recorded %d roster sources, want one: %v", count, err)
+		}
+		if err := client.End(t.Context(), agentwire.EndRequest{
+			Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone,
+		}); err != nil {
+			t.Fatalf("finish after reading the roster: %v", err)
+		}
+		if got := workerTLSReadRun(t, db, id); got.state != "done" || got.ends != 1 {
+			t.Fatalf("run after reading the roster = %+v, want one done result", got)
+		}
+	})
 	for _, path := range []string{
 		"frameless_step", "text_frame", "terminal_reason", "reply_without_recorded_read", "plan_summary", "park_grant_race",
 	} {
