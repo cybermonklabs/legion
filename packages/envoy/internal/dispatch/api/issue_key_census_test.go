@@ -19,6 +19,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -69,12 +71,12 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 			}
 		}
 	}
-	run := func(t *testing.T, row issueKeyRow, route apiRoute, request tourRequest, unborn string) {
+	run := func(t *testing.T, served *server, row issueKeyRow, route apiRoute, request tourRequest, unborn string) {
 		t.Helper()
 		covered[row.name()] = true
-		awaitBackgroundWrites(t, tour.served)
+		awaitBackgroundWrites(t, served)
 		hold := lockstep.HoldOwner(t, tour.database, &lockstep.Hold{Name: unborn + "'s owner lock"}, store.IssueOwner(unborn))
-		answered, backend := sendAlone(t, tour.served.deps, tour.request(t, route, request, ""))
+		answered, backend := sendAlone(t, served.deps, tour.request(t, route, request, ""))
 		what := row.name() + " naming " + unborn
 		answer := requireAnsweredWhileHeld(t, hold, backend, answered, what)
 		var refusal struct {
@@ -124,7 +126,7 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 						row.code = missing.Code.Name()
 					}
 				}
-				run(t, row, route, request, unborn)
+				run(t, tour.served, row, route, request, unborn)
 				twin := route.Method + " /api/v1" + step.Pattern
 				if twins[twin] {
 					return
@@ -135,7 +137,7 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 						unborn = unbornKey(t, projectOfKey(t, unborn))
 						request.Path[param] = unborn
 						row.route = twin
-						run(t, row, v1, request, unborn)
+						run(t, tour.served, row, v1, request, unborn)
 					}
 				}
 			})
@@ -145,7 +147,7 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 		t.Run(row.name(), func(t *testing.T) {
 			route := tour.mountedRoute(t, row.route)
 			unborn := unbornKey(t, tour.project(t))
-			run(t, row, route, row.setup(t, tour, unborn), unborn)
+			run(t, tour.served, row, route, row.setup(t, tour, unborn), unborn)
 		})
 	}
 	for _, row := range issueKeyBodyRows() {
@@ -159,9 +161,51 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 			body := tourBodyMap(t, request.Body)
 			row.mutate(body, unborn)
 			request.Body = body
-			run(t, row, route, request, unborn)
+			run(t, tour.served, row, route, request, unborn)
 		})
 	}
+	reviewRow := issueKeyRow{
+		route: "PUT /api/v2/going-runs/{id}/plan-review", field: "rows[].values{}",
+		status: http.StatusBadRequest, code: "GOING_PLAN_REVIEW_INPUT",
+	}
+	t.Run(reviewRow.name(), func(t *testing.T) {
+		w := newCookieCommandWitness(t, tour.database, false)
+		issue, blocker, replacement := tour.issue(t), tour.issue(t), tour.issue(t)
+		path, _ := w.propose(t, "Review an issue blocker", agentwire.PlanChange{
+			Tool: "dispatch_issue_blocker_add",
+			Arguments: commandJSON(t, map[string]any{
+				"issue": issue.Key, "blocked_by": []string{blocker.Key},
+			}),
+		})
+		plan := w.readPlan(t, path)
+		unborn := unbornKey(t, projectOfKey(t, issue.Key))
+		ticked := true
+		input := goingReviewInput{
+			Decision: "approve", Plan: plan.Number, Version: plan.Version,
+			Rows: []goingplan.Tick{{
+				Row: 0, Tick: &ticked,
+				Values: map[string]json.RawMessage{"blocked_by": commandJSON(t, []string{unborn})},
+			}},
+		}
+		run(t, w.server, reviewRow, tour.mountedRoute(t, reviewRow.route), tourRequest{
+			Path: map[string]string{"id": plan.Run}, As: tourCaller{Cookie: w.aliceCookie}, Body: input,
+		}, unborn)
+		if kept := w.readPlan(t, path); kept.State != "waiting" || kept.Version != plan.Version ||
+			!goingplan.SameValue(kept.Rows[0].Arguments, plan.Rows[0].Arguments) {
+			t.Fatalf("the refused review changed the waiting plan: %+v", kept)
+		}
+		input.Rows[0].Values["blocked_by"] = commandJSON(t, []string{replacement.Key})
+		accepted := dispatchRequest(t, w.alice, http.MethodPut, path+"/plan-review", input, "")
+		requireCommandStatus(t, "review an existing replacement blocker", accepted, http.StatusOK)
+		reviewed := decodeBody[goingplan.Plan](t, accepted)
+		var arguments struct {
+			BlockedBy []string `json:"blocked_by"`
+		}
+		if err := json.Unmarshal(reviewed.Rows[0].Arguments, &arguments); err != nil ||
+			reviewed.State != "approved" || !slices.Equal(arguments.BlockedBy, []string{replacement.Key}) {
+			t.Fatalf("the review did not approve the edited blocker: %+v, %v", reviewed, err)
+		}
+	})
 	for _, name := range slices.Sorted(maps.Keys(wanted)) {
 		if !covered[name] {
 			t.Errorf("no row ran for %s, which the census records as taking an issue key", name)
@@ -548,6 +592,12 @@ func issueKeyBodyRows() []issueKeyRow {
 			refused("POST /api/"+version+"/issues/{key}/results", "screenshots[]", http.StatusBadRequest, "RESULT_INPUT", fromStep("", pathIssueProject),
 				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
 			answered("POST /api/"+version+"/issues/{key}/results/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
+				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
+			refused("POST /api/"+version+"/issues/{key}/result-carries", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
+			refused("POST /api/"+version+"/issues/{key}/result-carries/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
+			refused("POST /api/"+version+"/issues/{key}/result-carries", "screenshots[]", http.StatusBadRequest, "RESULT_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
+			answered("POST /api/"+version+"/issues/{key}/result-carries/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
 				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
 			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "returned[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"returned": []any{"$"}})),
 			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "starting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
