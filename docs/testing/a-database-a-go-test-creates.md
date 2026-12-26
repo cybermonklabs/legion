@@ -87,8 +87,10 @@ The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigratio
 The superseding-migration comparison shares one admin pool across its histories and creates independent history copies concurrently.
 Its embedded-set child takes a parallel slot before the `crafted cases` group registers its children: Go does not reserve admission order for paused parallel subtests.
 With one parallel slot, the embedded child runs synchronously; a filter that omits it leaves the crafted group free to run.
-It closes each disposable probe's pool before it checks the original state or removes listed objects, and drops the closed copies together after every comparison finishes, so their checkpoints do not interrupt another history's work.
-Its parent test waits for those drops before returning.
+It closes each disposable probe's pool before it checks the original state or removes listed objects.
+Each comparison case keeps its copies until all histories, snapshots, comparisons, probes, rollback trials and clone uses finish, then closes their pools before dropping them.
+Case cleanups share the admin pool's four-connection limit and join their drops before returning; their checkpoints can overlap other cases.
+The parent drops any registered copy still pending before its bounded admin-pool close, and a cleanup failure still fails the run even if a later drop succeeds.
 Its ordinary intervening files share the down-file walk's isolated setup path; every superseded or superseding file and every special migration still uses the full runner.
 The setup path keeps each file's transaction, recorded identity, transaction time and transaction ID, and resets migration settings before recording and session state before reuse.
 Its small target (`store_supersede_every_database_test`) compiles a dedicated race binary with `pgquery_cgo` so its parser calls use the pinned native `libpg_query` backend instead of compiling WebAssembly at runtime.

@@ -42,7 +42,7 @@ type supersedeCopies struct {
 	admin url.URL
 	pool  *pgxpool.Pool
 	mu    sync.Mutex
-	names []string
+	names map[string]*testing.T
 }
 
 func newSupersedeCopies(t *testing.T) *supersedeCopies {
@@ -57,9 +57,9 @@ func newSupersedeCopies(t *testing.T) *supersedeCopies {
 	if err != nil {
 		t.Fatalf("open the supersede database admin pool: %v", err)
 	}
-	copies := &supersedeCopies{admin: admin, pool: pool}
+	copies := &supersedeCopies{admin: admin, pool: pool, names: map[string]*testing.T{}}
 	t.Cleanup(func() {
-		copies.drop(t)
+		copies.drop(t, nil)
 		testwait.Returns(t, "every connection of the supersede admin pool to come back, so the pool closes", pool.Close)
 	})
 	return copies
@@ -67,6 +67,7 @@ func newSupersedeCopies(t *testing.T) *supersedeCopies {
 
 func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, entries map[string]supersedecases.Entry, copies *supersedeCopies) error {
 	t.Helper()
+	t.Cleanup(func() { copies.drop(t, t) })
 	set, err := pgmigrate.LoadBuilt(files, "migrations")
 	if err != nil {
 		return err
@@ -609,9 +610,14 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 	return history, nil
 }
 
-func (copies *supersedeCopies) drop(t *testing.T) {
+func (copies *supersedeCopies) drop(t *testing.T, owner *testing.T) {
 	copies.mu.Lock()
-	names := slices.Clone(copies.names)
+	var names []string
+	for name, madeBy := range copies.names {
+		if owner == nil || madeBy == owner {
+			names = append(names, name)
+		}
+	}
 	copies.mu.Unlock()
 	if len(names) == 0 {
 		return
@@ -622,17 +628,22 @@ func (copies *supersedeCopies) drop(t *testing.T) {
 	var dropping sync.WaitGroup
 	for i := range workers {
 		dropping.Go(func() {
-			pooled, err := copies.pool.Acquire(ctx)
-			if err != nil {
-				t.Errorf("acquire an admin connection to drop the supersede databases: %v", err)
-				return
-			}
-			defer pooled.Release()
 			for j := i; j < len(names); j += workers {
 				name := names[j]
-				if err := testdb.Drop(ctx, pooled.Conn(), name); err != nil {
-					t.Errorf("drop the supersede database %s: %v", name, err)
+				pooled, err := copies.pool.Acquire(ctx)
+				if err != nil {
+					t.Errorf("acquire an admin connection to drop the supersede databases: %v", err)
+					return
 				}
+				err = testdb.Drop(ctx, pooled.Conn(), name)
+				pooled.Release()
+				if err != nil {
+					t.Errorf("drop the supersede database %s: %v", name, err)
+					continue
+				}
+				copies.mu.Lock()
+				delete(copies.names, name)
+				copies.mu.Unlock()
 			}
 		})
 	}
@@ -651,7 +662,7 @@ func openSupersedeStore(t *testing.T, ctx context.Context, copies *supersedeCopi
 		return nil, fmt.Errorf("copy the supersede database %s to %s: %w", template, name, err)
 	}
 	copies.mu.Lock()
-	copies.names = append(copies.names, name)
+	copies.names[name] = t
 	copies.mu.Unlock()
 	if _, err := copies.pool.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		return nil, fmt.Errorf("disable JIT on the supersede database %s: %w", name, err)
