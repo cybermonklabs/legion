@@ -33,8 +33,8 @@ body: >-
   confirm stays pending for retry with HTTP 503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`.
   After a rename, observations with the same IDs count as one pull request. A closed observation
   from before the merge is compatible with a pull that reopened and merged. Dispatch uses the
-  recorded merge time when available. A later or undated closure or conflicting merge commits
-  leave delivery pending.
+  recorded merge time when available. A later closure, a closure that cannot be ordered against
+  the merge, or conflicting merged heads or merge commits leave delivery pending.
   A report accepted by an earlier Dispatch build can use a refreshed pull request when exactly
   one attributed row matches its repository and pull request number and holds both IDs.
   An incomplete GitHub observation preserves a stored pair when its pull ID identifies the same

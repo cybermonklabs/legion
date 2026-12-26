@@ -705,7 +705,7 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 	var match, delivered *TaskPull
 	var firstMergedAt, lastClosedAt *time.Time
 	var undatedClosure bool
-	var mergeCommit string
+	var mergedHead, mergeCommit string
 	for i := range w.PullRequests {
 		pull := &w.PullRequests[i]
 		if pull.repositoryID != attempt.pullRepositoryID || pull.pullRequestID != attempt.pullRequestID {
@@ -726,6 +726,12 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 			case "merged":
 				if pull.stateAt != nil && (firstMergedAt == nil || pull.stateAt.Before(*firstMergedAt)) {
 					firstMergedAt = pull.stateAt
+				}
+				if pull.Head != "" {
+					if mergedHead != "" && mergedHead != pull.Head {
+						return nil
+					}
+					mergedHead = pull.Head
 				}
 				if pull.Merge != "" {
 					if mergeCommit != "" && mergeCommit != pull.Merge {
@@ -750,8 +756,8 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 		return nil
 	}
 	if delivered != nil {
-		// Without its time, a closed observation cannot be placed before the merge.
-		if undatedClosure {
+		// Without both times, a closed observation cannot be placed before the merge.
+		if undatedClosure || (lastClosedAt != nil && firstMergedAt == nil) {
 			return nil
 		}
 		return delivered
