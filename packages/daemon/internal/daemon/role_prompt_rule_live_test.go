@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -486,7 +489,7 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 			r.fails("controller-start", "legion controller start exited before its Oh My Pi ran; its terminal shows:\n%s", terminalOut)
 		default:
 		}
-		pid = descendantCarrying(start.Process.Pid, promptWord)
+		pid = descendantCarrying(os.DirFS("/proc"), start.Process.Pid, promptWord)
 		return pid != 0
 	})
 	read := r.promptOf(pid, start.Process.Pid, "the Oh My Pi of legion controller start")
@@ -629,19 +632,19 @@ func (r *rolePromptRuleLive) startComposition(home, file string) launchedPrompt 
 	return read
 }
 
-func descendantCarrying(root int, word string) int {
-	entries, err := os.ReadDir("/proc")
+func descendantCarrying(proc fs.FS, root int, word string) int {
+	entries, err := fs.ReadDir(proc, ".")
 	if err != nil {
 		return 0
 	}
 	parents := map[int]int{}
 	var pids []int
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil {
 			continue
 		}
-		status, err := os.ReadFile("/proc/" + entry.Name() + "/status")
+		status, err := fs.ReadFile(proc, entry.Name()+"/status")
 		if err != nil {
 			continue
 		}
@@ -660,12 +663,44 @@ func descendantCarrying(root int, word string) int {
 		if !below(pid) {
 			continue
 		}
-		raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+		raw, err := fs.ReadFile(proc, strconv.Itoa(pid)+"/cmdline")
 		if err == nil && slices.Contains(strings.Split(string(raw), "\x00"), word) {
 			return pid
 		}
 	}
 	return 0
+}
+
+type repeatedDescendantProc struct {
+	fstest.MapFS
+	files []string
+}
+
+func (p *repeatedDescendantProc) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := p.MapFS.ReadDir(name)
+	if err != nil || len(entries) == 0 {
+		return entries, err
+	}
+	return append([]fs.DirEntry{entries[0]}, entries...), nil
+}
+
+func (p *repeatedDescendantProc) ReadFile(name string) ([]byte, error) {
+	p.files = append(p.files, name)
+	return p.MapFS.ReadFile(name)
+}
+
+func TestDescendantCarryingReadsEachProcessOnce(t *testing.T) {
+	proc := &repeatedDescendantProc{MapFS: fstest.MapFS{
+		"42/status":  {Data: []byte("PPid:\t41\n")},
+		"42/cmdline": {Data: []byte("omp\x00another-word\x00")},
+		"43/status":  {Data: []byte("PPid:\t42\n")},
+		"43/cmdline": {Data: []byte("omp\x00wanted\x00")},
+	}}
+	pid := descendantCarrying(proc, 41, "wanted")
+	want := []string{"42/status", "43/status", "42/cmdline", "43/cmdline"}
+	if pid != 43 || !slices.Equal(proc.files, want) {
+		t.Fatalf("descendant = %d, read %v, want 43 and %v", pid, proc.files, want)
+	}
 }
 
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {

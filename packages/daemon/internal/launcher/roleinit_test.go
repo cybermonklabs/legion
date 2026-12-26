@@ -906,6 +906,7 @@ func leftBehind(readings []detachedReading) ([][]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	self, listedSelf := strconv.Itoa(os.Getpid()), false
 	found := make([][]string, len(readings))
 	for _, entry := range entries {
@@ -1373,6 +1374,7 @@ func processes() int {
 	if err != nil {
 		return -1
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	count := 0
 	for _, entry := range entries {
 		if _, err := strconv.Atoi(entry.Name()); err == nil {
