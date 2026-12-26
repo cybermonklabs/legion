@@ -240,36 +240,52 @@ function savedWordingAt(samples: readonly Sample[], after: number): number {
   return index;
 }
 
+interface Step {
+  readonly px: number;
+  readonly ms: number;
+}
+
 interface HeightRun {
-  readonly steps: number[];
+  readonly steps: Step[];
   readonly px: number;
 }
 
 function heightChanges(samples: readonly Sample[], from: number, to: number): HeightRun[] {
   const runs: HeightRun[] = [];
-  let steps: number[] = [];
+  let steps: Step[] = [];
   const close = () => {
-    if (steps.length > 0) runs.push({ px: steps.reduce((sum, step) => sum + step, 0), steps });
+    if (steps.length > 0) {
+      runs.push({ px: steps.reduce((sum, step) => sum + step.px, 0), steps });
+    }
     steps = [];
   };
   for (let index = Math.max(from, 1); index <= to; index += 1) {
     if (Math.abs(oneMove(samples, index, "drawing") ?? 0) > 0.5) close();
     const move = oneMove(samples, index, "height");
-    if (move !== null && Math.abs(move) > 0.5) steps.push(move);
+    const ms = (samples[index]?.t ?? 0) - (samples[index - 1]?.t ?? 0);
+    if (move !== null && Math.abs(move) > 0.5 && ms > 0) steps.push({ ms, px: move });
     else close();
   }
   close();
   return runs;
 }
 
-function easesOut(steps: readonly number[]): boolean {
+function speed(step: Step | undefined): number {
+  return step === undefined ? 0 : Math.abs(step.px) / step.ms;
+}
+
+const FASTER_PX_PER_MS = STILL_PX / 16.7;
+
+function easesOut(steps: readonly Step[]): boolean {
   const grew = steps
-    .map((step, index) => ({ index, step: Math.abs(step) }))
-    .filter(({ index, step }) => index >= 1 && step > Math.abs(steps[index - 1] ?? 0) + STILL_PX);
+    .map((step, index) => ({ index, speed: speed(step) }))
+    .filter(
+      ({ index, speed: now }) => index >= 1 && now > speed(steps[index - 1]) + FASTER_PX_PER_MS
+    );
   if (grew.length > 1) return false;
   const [opening] = grew;
   if (opening === undefined) return true;
-  return opening.index === 1 && opening.step <= Math.abs(steps[opening.index + 1] ?? 0) + STILL_PX;
+  return opening.index === 1 && opening.speed <= speed(steps[opening.index + 1]) + FASTER_PX_PER_MS;
 }
 
 function distinctLengths(samples: readonly Sample[], from: number, to: number): number {
@@ -375,7 +391,8 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
   }
   const changes = heightChanges(samples, 1, samples.length - 1);
   test.info().annotations.push({
-    description: changes.map((change) => change.steps.join(" ")).join(" | ") || "none",
+    description:
+      changes.map((change) => change.steps.map((step) => step.px).join(" ")).join(" | ") || "none",
     type: "steps of each change of the question's height",
   });
   expect(
@@ -383,7 +400,10 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
     "the question's height changed while the words came, so the ease is exercised"
   ).toBeGreaterThan(0);
   for (const change of changes)
-    expect(easesOut(change.steps), `the steps ${change.steps.join(", ")} never grow`).toBe(true);
+    expect(
+      easesOut(change.steps),
+      `the steps ${change.steps.map((step) => `${step.px} px in ${Math.round(step.ms)} ms`).join(", ")} never grow`
+    ).toBe(true);
   const grew = distinctLengths(samples, firstWordsAt(samples), hi);
   test.info().annotations.push({
     description: `${grew} distinct text lengths`,

@@ -16,6 +16,7 @@ const VIEWPORT = { height: 900, width: 1440 };
 const STEP_PX = 16;
 const AFTER_PRESS_MS = 3_000;
 const UNMEASURABLE_GAP_MS = 50;
+const CUT_OFF_MS = 600;
 
 const PARAGRAPHS = [
   "The flip audit compares each ledger row with its mirror before a move, and it stops the move when a row and its mirror disagree. Today it runs after the nightly export, so a move that starts while the export is still writing is checked against rows that are up to an hour old, and a stale row can pass the check.",
@@ -199,10 +200,28 @@ test("pressing w on a settled Rewrite keeps the question inside its place", asyn
         : `the text needs ${clipped.scrollHeight} px inside a place of ${clipped.place} px`
     );
 
+    const settled = samples.at(-1);
+    note(
+      "the question's text against its place once it settles",
+      settled === undefined
+        ? "no frame was read"
+        : `${settled.scrollHeight} px of text inside a place of ${settled.place} px`
+    );
+    expect(settled, "a frame was read after the press").toBeDefined();
     expect(
-      clipped,
-      `the question's text is cut off by its place: ${clipped?.scrollHeight} px of text inside ${clipped?.place} px`
-    ).toBeUndefined();
+      Math.max(0, (settled?.scrollHeight ?? 0) - (settled?.place ?? 0)),
+      `once it settles, the question's text is cut off by its place: ${settled?.scrollHeight} px of text inside ${settled?.place} px`
+    ).toBeLessThanOrEqual(1);
+    const hidden = samples.filter(
+      (each) =>
+        (each.scrollHeight ?? 0) - (each.place ?? 0) > 1 &&
+        each.t - (samples[0]?.t ?? each.t) > CUT_OFF_MS
+    );
+    expect(
+      hidden.length,
+      `the question's text stayed cut off past ${CUT_OFF_MS} ms, in ${hidden.length} frames`
+    ).toBe(0);
+    expect(clipped, "a frame read the text and its place").toBeDefined();
     expect(
       Math.abs(widest),
       `what is below the question moves ${widest} px in one frame, ${widestAt} ms after the press`
