@@ -135,6 +135,11 @@ func TestAClientKeepsThePasswordOutOfItsArguments(t *testing.T) {
 			}
 		}
 		queryURL := bareURL + separator + " password =" + strings.ReplaceAll(url.QueryEscape(password), "+", "%20")
+		stripped, extracted, supplied, err := pgdsn.WithoutPassword(queryURL)
+		if err != nil || !supplied || extracted != password ||
+			(stripped != bareURL && stripped+"?" != bareURL && stripped+"&" != bareURL) {
+			t.Fatal("the query-password fixture does not preserve its password and connection")
+		}
 		queryDump, err := Dump(t.Context(), queryURL, "--schema-only")
 		if err != nil {
 			t.Fatalf("dump with a query password: %v", err)

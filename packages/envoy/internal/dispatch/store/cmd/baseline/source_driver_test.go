@@ -31,7 +31,13 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 			separator = ""
 		}
 	}
+	bareServer := server
 	server += separator + "password=" + encodedPassword
+	stripped, extracted, supplied, err := pgdsn.WithoutPassword(server)
+	if err != nil || !supplied || extracted != password ||
+		(stripped != bareServer && stripped+"?" != bareServer && stripped+"&" != bareServer) {
+		t.Fatal("the server query-password fixture does not preserve its password and connection")
+	}
 	const name = "0001_seed.up.sql"
 	original := "create table pinned_seed (id integer primary key);\n"
 	set := crafted{name: "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(original)) + "\n" + original}
@@ -68,7 +74,13 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 					separator = ""
 				}
 			}
-			if err := runDriver(ctx, driver, bare+separator+key+"="+encodedPassword); err != nil {
+			queryURL := bare + separator + key + "=" + encodedPassword
+			stripped, extracted, supplied, err := pgdsn.WithoutPassword(queryURL)
+			if err != nil || !supplied || extracted != password ||
+				(stripped != bare && stripped+"?" != bare && stripped+"&" != bare) {
+				t.Fatal("the driver query-password fixture does not preserve its password and connection")
+			}
+			if err := runDriver(ctx, driver, queryURL); err != nil {
 				t.Fatal(err)
 			}
 			rows, err := readVersionRows(ctx, database.URL(), nil)
