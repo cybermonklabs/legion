@@ -234,7 +234,14 @@ write_records() {
   set -- -store "$record_store" -target "$LEGION_RECORD_TARGET" -exit "$inner_exit" \
     -run "$record_run" -commit "$record_commit" -writer "$record_writer"
   # The converter can itself be a recorded build; it must not add a file to the run it reads.
-  LEGION_RECORD_RAW= "$converter" "$@" "$record_raw"
+  LEGION_RECORD_RAW= "$converter" "$@" "$record_raw" || return "$?"
+  [ -n "${LEGION_RECORD_REQUIRED:-}" ] || return 0
+  # A recorded target shows one of its records, which are undeclared outputs a reader of the log
+  # cannot otherwise see.
+  set -- "$record_store"/*/*/*.json
+  echo "wrapper.sh: $target wrote $# records; the first of them, $1:" >&2
+  head -c 2000 "$1" >&2
+  echo >&2
 }
 
 # Catch TERM rather than ignoring it: the converter gets the default disposition.
