@@ -4103,7 +4103,6 @@
 ["TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch"]	300
 ["TestTheIssueListAnswersWhatMainsStatementDid"]	300
 ["TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered"]	300
-["TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates"]	300
 ["TestTheIssueReadForNoCountSendsNoCountStatement"]	300
 ["TestTheIssueReadRefusesAnyCountFormButNone"]	300
 ["TestTheIssueReadV2NotesItsShape"]	300
@@ -4141,7 +4140,6 @@
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
 ["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300
-["TestTheListingAtACutReadsBlocksInProportionToItsPage"]	300
 ["TestTheListingReadsOpenAsksThroughTheirIndex"]	300
 ["TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows"]	300
 ["TestTheListsLeaveOutADeletedDocument"]	300
