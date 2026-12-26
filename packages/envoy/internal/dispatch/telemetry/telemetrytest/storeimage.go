@@ -17,22 +17,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const (
-	dispatchDatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
-	postgresImageEnv       = "LEGION_TEST_PG_IMAGE"
-)
+const dispatchDatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
+
+const noDispatchDatabase = dispatchDatabaseURLEnv + " is unset, so there is no Postgres to run the test against: " +
+	"run bazel test <the test's target>, whose postgres service (services = [\"postgres\"] in its BUILD.bazel) starts one and sets the variable. " +
+	"In a Legion pod with legion-testpg on PATH, start the pod's own server (legion-testpg ensure) and set " + dispatchDatabaseURLEnv + " to the URL LEGION_TEST_PG_DSN names."
 
 func DispatchDatabaseURL(t testing.TB) string {
 	t.Helper()
 	server := os.Getenv(dispatchDatabaseURLEnv)
 	if server == "" {
-		started := startContainers(t, helper.StartArgs{Kind: helper.KindPostgres, PostgresImage: os.Getenv(postgresImageEnv)}, "Dispatch's Postgres")
-		t.Cleanup(func() { stopContainers(t, started.ID, "Dispatch's Postgres") })
-		server = started.PostgresURL
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatalf("this Bazel test's target lost its Postgres server: %s", noDispatchDatabase)
+		}
+		testdb.SkipOutsideCI(t, "%s", noDispatchDatabase)
 	}
 	parsed, err := url.Parse(server)
 	if err != nil {
-		t.Fatalf("the Postgres server's URL (%s, or the image helper's) does not parse", dispatchDatabaseURLEnv)
+		t.Fatalf("the Postgres server's URL (%s) does not parse", dispatchDatabaseURLEnv)
 	}
 	parsed.Path = "/postgres"
 	return testdb.WithConnectDeadline(t, testdb.DatabaseOn(t, parsed.String(), "", "eventstore"))

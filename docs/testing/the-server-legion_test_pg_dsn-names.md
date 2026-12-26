@@ -7,7 +7,9 @@ the same server with `track_commit_timestamp=on` (`//bazel/postgres:server_commi
 That target sets `LOADTEST_PG_TESTS=required`, so a test of it fails rather than skips when the server is missing or keeps no commit times;
 the package's own `loadtest_test` skips those tests, saying why.
 For a plain `go test`, use a PostgreSQL 18 test server with pgvector and `pg_textsearch`.
-The daemon's skip message (`testdb.SkipMessage`) gives a pinned image and its startup command when `LEGION_TEST_PG_DSN` is unset.
+On a development box, run the test under Bazel: `bazel test <the test's target>`, whose postgres service (`services = ["postgres"]` in its `BUILD.bazel`) starts one and sets the variable, as the daemon's skip message says (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`).
+A daemon test skips with that message where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows; in a Legion pod, its `legion-testpg` line starts the pod's own server and names it in the variable.
+No test starts a Postgres container that publishes a port Docker chooses ([A container a test starts publishes no host port that Docker chooses](a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses)).
 Under Bazel (`TEST_SRCDIR` is set) or on GitHub Actions (`GITHUB_ACTIONS=true`), `testdb.ServerDSN` fails the test if `LEGION_TEST_PG_DSN` is unset.
 The broker contract tests also fail if `BROKER_TEST_DATABASE_URL` is unset in either environment.
 Otherwise a missing server could make the test pass without running, and Bazel could cache that result.

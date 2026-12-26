@@ -14,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/testcontainers/testcontainers-go"
@@ -44,16 +45,13 @@ func TestEnvoyInfraInImage(t *testing.T) {
 	if releaseCommit != "" {
 		options = append(options, testcontainers.WithCmdArgs("-m", "8222"))
 	}
-	net, natsC := startSmokeNATS(t, options...)
-	natsURL, err := natsC.ConnectionString(ctx)
-	if err != nil {
-		t.Fatalf("NATS connection string: %v", err)
-	}
-	assertInfraBucketCreate(t, natsURL, smokeNATSURL, func(args []string) []byte {
+	net, natsAddress := startSmokeNATS(t, options...)
+	assertInfraBucketCreate(t, "nats://"+natsAddress+":4222", smokeNATSURL, func(args []string) []byte {
 		container, err := testcontainers.Run(ctx, image,
 			network.WithNetwork([]string{"infra"}, net),
 			testcontainers.WithEntrypoint("sleep", "300"),
 			capped(1, 256),
+			testbridge.NoPublish(),
 		)
 		testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
 		if err != nil {
@@ -73,11 +71,7 @@ func TestEnvoyInfraInImage(t *testing.T) {
 		return printed
 	})
 	if releaseCommit != "" {
-		monitorURL, err := natsC.PortEndpoint(ctx, "8222/tcp", "http")
-		if err != nil {
-			t.Fatalf("NATS monitoring endpoint: %v", err)
-		}
-		assertReleaseConnectionName(t, monitorURL, releaseCommit)
+		assertReleaseConnectionName(t, "http://"+natsAddress+":8222", releaseCommit)
 	}
 }
 

@@ -29,6 +29,11 @@ That document says what each of those inputs means, and this run reads them the 
 The run's work directory is under `TMPDIR` too, and the daemon's tmux server listens on a socket there, whose path holds at most 107 bytes:
 `prerequisites` refuses a `TMPDIR` too deep for it, naming the path, so give the run a short one.
 
+Postgres is a private cluster of the host's `legion-testpg` (with `psql`, which creates its `dispatch` database and reads the daemon's database there), and NATS is the nats-server `packages/envoy/go.mod` pins, built for the run and started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log.
+Neither is a container, since a port a container publishes is one Docker chooses ([A container a test starts publishes no host port that Docker chooses](../../../docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses)).
+`prerequisites` refuses, by name, a host with no `legion-testpg` on `PATH`; a Legion pod has it there.
+Elsewhere, put `packages/daemon/docker/legion-testpg` on `PATH` and set `PGBIN` to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched `//bazel/postgres:bin_postgres`.
+
 ## The release under test
 
 `MULTI_TASK_RELEASE_TREE` names a git checkout of the release under test: a published tag's commit or any other.
@@ -144,5 +149,5 @@ The leases the daemon takes from its token command end before the nested grant e
 ## Evidence and teardown
 
 The evidence directory holds `transcript.log`, the run's own output; `release.txt`; `issues.txt`, the run's four keys; `outcomes.txt`, each check and what it came to; `checks/<check>/`, every read a check judged, as it read it; `github-deliveries.log` and `github-relay-errors.log`, the stand-in's deliveries and failed reads; `logs/`, the daemon's, Dispatch's, the listener's, Postgres's, NATS's and the builds'; `model-gateway/`, each model call's record; and `transcripts/`, every Oh My Pi session of the run's profile.
-The `EXIT` trap stops every process and container, sweeps the run's marked processes, copies the transcripts, closes the run's open pull requests on the smoke repository and deletes every branch of the run's project there.
+The `EXIT` trap stops every process, sweeps the run's marked processes, copies the transcripts, closes the run's open pull requests on the smoke repository and deletes every branch of the run's project there.
 A merged pull request stays merged: its files are under `multi-task/<key>/` on the smoke repository's `main`, which no later run reads.

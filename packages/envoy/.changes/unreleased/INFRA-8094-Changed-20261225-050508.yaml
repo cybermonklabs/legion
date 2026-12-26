@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A direct `go test` of a test that starts a container through testcontainers-go now fails
+  before it reaches Docker unless `TESTCONTAINERS_RYUK_DISABLED=true`, the setting each Bazel
+  target that starts such a container already gives it. Such tests are the `natslive` tests of
+  `internal/cipher/natscallout`, the `smoke` suite, and
+  `internal/dockercanary`. With the variable unset, testcontainers-go started its reaper, Ryuk,
+  whose container publishes a host port that Docker chooses, and such a start can fail when
+  another program holds that port. The failure names the variable and the setting to give it.
+
+  The daemon's NATS image helper (`internal/testnats/cmd/natsimage`) now starts no container. It
+  runs the nats-server that `TESTNATS_SERVER_<release>` names, and where that variable is unset it
+  refuses the start and names the variable. Where it was unset, as in a direct `go test` of the
+  daemon's grant tests, the helper started the release's image with its ports on host ports that
+  Docker chose.
+time: 2026-12-25T05:05:08Z
+custom:
+  Issue: INFRA-8094

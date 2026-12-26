@@ -20,7 +20,7 @@ A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocat
 
 The wrapper drops the target's `requires-network` and `local` and runs in the sandbox with `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
 Two exceptions (`bazel/go/services.bzl`'s `service_test_tags`).
-A Go owner tagged `requires-docker`, which names its `images`, runs with the `requires-network` that tag brings, in the runner's network namespace, where Docker answers and publishes its containers' ports, and stays cacheable, as every requires-docker test (`daemon_nats_grant_servers_test`: its grant rows start nats-server containers and open databases on its own Postgres); a `harness_test` or `bun_test` owner takes no images.
+A Go owner tagged `requires-docker`, which names its `images`, runs with the `requires-network` that tag brings, in the runner's network namespace, where Docker answers and the test reaches its containers' servers, on the runner's network or at their addresses on Docker's networks, and stays cacheable, as every requires-docker test; a `harness_test` or `bun_test` owner takes no images.
 An owner tagged `no-sandbox` keeps it and stays external, cacheable or not.
 It is for a test whose servers are its own while it still builds or runs host programs from the checkout; once its checkout reads are declared inputs, the test drops `no-sandbox` and runs in the sandbox.
 `.bazelrc` disables network access by default for sandboxed build and test actions; an action that reads a job's server or another network input needs `requires-network`.
@@ -64,7 +64,7 @@ Both routes keep the replicated tables and file sync settings; other ClickHouse 
 
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
-Without either opt-in, `tests3` keeps its container route.
+Without either, `tests3.Start` starts no container: it fails the test by name under Bazel and on GitHub Actions, and skips it by name elsewhere.
 
 `clickhouse_migrated` starts the event store's ClickHouse server from `//bazel/clickhouse:state_migrated`, the directories of a server to which a build action, `telemetrytest/cmd/storestate`, applied the store's migrations, once for each set of migrations.
 `clickhouse_before_starting_state` does the same with the migrations older than one version.

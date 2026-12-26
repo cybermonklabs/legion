@@ -593,11 +593,9 @@ proof_prerequisites() {
   note "the release under test: $release at $release_commit${release_tags:+ (tags ${release_tags% })}; the harness: $root at $(git -C "$root" rev-parse HEAD)"
   refuse_leftovers "$deployment_tag"
   for tool in go jq curl python3 tmux bun mise gh jj git; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-  if ! command -v docker >/dev/null; then
-    command -v legion-testpg >/dev/null ||
-      fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
-    command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
-  fi
+  command -v legion-testpg >/dev/null ||
+    fail "legion-testpg is not on PATH: the rig's Postgres is a private cluster of legion-testpg's, which a Legion pod has on PATH. Elsewhere, put packages/daemon/docker/legion-testpg on PATH and set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
+  command -v psql >/dev/null || fail "psql is required: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
   command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
   [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
   if [ "$model_route" = key-file ]; then
@@ -652,9 +650,8 @@ proof_rig() {
     head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/dispatch-token" &&
     printf 'Authorization: Bearer %s\n' "$(cat "$work/dispatch-token")" >"$work/dispatch-auth-header" &&
     printf 'X-Dispatch-User: %s\n' "$proof_human_user" >"$work/dispatch-human-header" &&
-    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token" &&
-    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
-  chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
+    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token")
+  chmod 0600 "$work"/*token "$work"/*-header
 
 
 

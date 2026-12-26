@@ -22,8 +22,9 @@ Each item below names a function, then what it does.
 
 - `start_postgres`, `start_nats`, `stop_rig_services`
 
-  the rig's Postgres and NATS, docker containers where `docker` is on `PATH`, and otherwise a private cluster of the host's `legion-testpg`, for the user named after `deployment_tag`, and the nats-server `packages/envoy/go.mod` pins, built for the run;
-  [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database on whichever started
+  the rig's Postgres and NATS: a private cluster of the host's `legion-testpg`, for the user named after `deployment_tag`, and the nats-server `packages/envoy/go.mod` pins, built for the run and started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log;
+  neither is a container, since a port a container publishes is one Docker chooses ([A container a test starts publishes no host port that Docker chooses](../../../../docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses));
+  [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database there with `psql`
 
 - `resolve_omp`
 
