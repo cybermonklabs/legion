@@ -310,16 +310,17 @@ status=0
 out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/name-records" <<'INNER'
 import random
 import sys
+from pathlib import Path
 
 from go_name_lists import field, read_findings, write_findings
 
-path = sys.argv[1]
+path = Path(sys.argv[1])
 pieces = [
     "packages/a/test_groups.bzl:2: its group names TestOne, which no _test.go file declares",
     "a line feed:\n", "a carriage return:\r", "a line separator:\u2028",
     "a paragraph separator:\u2029", "a NUL:\x00", "a vertical tab:\x0b", "a form feed:\x0c",
     "a next line:\x85", "bytes that are no UTF-8 text:" + b"\xff\xfe".decode(errors="surrogateescape"),
-    "a count of its own:12\n", "9\n123456789\n", "", " ", "\\", "\u0000\u0000", "x" * 3000,
+    "a count of its own:12\n", "9\n123456789\n", "findings 2\n", "", " ", "\\", "\u0000\u0000", "x" * 3000,
 ]
 random.seed(6759)
 written = ["".join(random.choices(pieces, k=random.randint(1, 6))) for _ in range(400)]
@@ -327,17 +328,59 @@ written += pieces
 write_findings(path, written)
 read = read_findings(path)
 same = sum(1 for was, now in zip(written, read) if was == now)
-# field() is what the inventory writes into its NUL-separated fields: it changes a NUL and a
-# surrogate and nothing else, and it keeps each problem one problem.
-fielded = [field(problem) for problem in read]
-clean = all("\x00" not in problem for problem in fielded)
-kept = sum(1 for problem, written_one in zip(fielded, written)
-           if len(problem) == len(written_one))
-print(len(written), len(read), same, clean, kept, sep="|")
+clean = all('\x00' not in field(problem) for problem in read)
+
+# A file that is not what it says: a count too small (which lands on a line feed, so a reader
+# that trusts the count reads a shorter problem and runs on), a count too large, a count that
+# is no number, and a file with no header. Each must refuse, not merge or drop.
+write_findings(path, ['one', 'two\nlines', 'three', 'x' * 50])
+whole = path.read_bytes()
+damaged = {'a count too small': whole.replace(b'9\ntwo\nlines\n', b'3\ntwo\nlines\n', 1),
+           'a count too large': whole.replace(b'\n3\none\n', b'\n300\none\n', 1),
+           'a count that is no number': whole.replace(b'\n3\none\n', b'\nxx\none\n', 1),
+           'no header': whole[whole.index(b'\n') + 1:],
+           'a record too many': whole + b'3\nfour\n'}
+refused = 0
+merged = 0
+for kind, bytes_on_disk in damaged.items():
+    path.write_bytes(bytes_on_disk)
+    read_back = read_findings(path)
+    refused += any('cannot read' in problem or 'header names' in problem
+                   or 'more records than' in problem for problem in read_back)
+    merged += read_back == ['one', 'two\nlines', 'three', 'x' * 50]
+print(len(written), len(read), same, clean, refused, merged, sep='|')
 INNER
 ) || status=$?
-check "every written problem reads back as itself, and the fields of each hold no NUL" \
-  "$(is "$status:$out" '0:417|417|417|True|417')"
+check "every written problem reads back as itself, and each damaged file refuses instead of reading as whole" \
+  "$(is "$status:$out" '0:418|418|418|True|5|0')"
+
+echo "case: a problem this output cannot print costs a warning, not the findings file"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/unprintable-records" <<'INNER'
+import io
+import sys
+
+from go_name_lists import emit, read_findings
+
+path = sys.argv[1]
+found = ['packages/a/test_groups.bzl:2: its group names TestOne, which no _test.go file declares',
+         'packages/b/test_groups.bzl:3: names ' + b'\xff'.decode(errors='surrogateescape'),
+         'packages/c/test_groups.bzl:4: its group names TestThree, which no _test.go file declares']
+printed, warned = io.StringIO(), io.StringIO()
+# This output cannot carry a surrogate, as a terminal of another encoding cannot.
+kept, sys.stdout, sys.stderr = (sys.stdout, sys.stderr), printed, warned
+printed.write = lambda text, write=printed.write: write(text.encode('utf-8').decode('utf-8'))
+try:
+    emit(found, path)
+finally:
+    sys.stdout, sys.stderr = kept
+read = read_findings(path)
+print(len(read), read == found, printed.getvalue().count(chr(10)), 'cannot print one problem' in warned.getvalue(),
+      sep='|')
+INNER
+) || status=$?
+check "the framed file holds every problem, and the one this output cannot print is a warning" \
+  "$(is "$status:$out" '0:3|True|2|True')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
