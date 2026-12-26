@@ -8,6 +8,9 @@ body: |-
   `COMMIT_ID_PATTERN` and `COMMIT_ID_RULE_WORDS` are these values. `bun run gen:go` writes the same
   values into the Go package `packages/envoy/commitid`, and no longer writes `CommitIDPattern` or
   `CommitIDRule` into Envoy's internal contracts package.
+  In `dispatch-api-spellings.test.ts`, the `Ask` field-name comparison excludes the HTTP-only
+  `question_document` member alongside `waiting_on_person` on the OpenAPI side; the bus schema and
+  HTTP response shape do not change.
 time: 2026-12-18T22:09:02Z
 custom:
   Issue: INFRA-9239
