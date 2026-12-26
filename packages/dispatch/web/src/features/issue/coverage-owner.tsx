@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { issueCoverageQuery } from "../../api/queries";
 
@@ -19,7 +19,13 @@ interface CoverageOwner {
 
 const OwnerContext = createContext<CoverageOwner | undefined>(undefined);
 
-export function IssueCoverageOwner({ children }: { children: ReactNode }): ReactNode {
+export function IssueCoverageOwner({
+  children,
+  issueKey,
+}: {
+  children: ReactNode;
+  issueKey: string;
+}): ReactNode {
   const [needers, setNeeders] = useState(0);
   // A reader declares its need as it mounts, so the page's shape is known one tick after the first
   // render. The read waits for that tick: a request sent before it would carry the wrong shape and
@@ -28,9 +34,21 @@ export function IssueCoverageOwner({ children }: { children: ReactNode }): React
   useEffect(() => setSettled(true), []);
   const reserve = useCallback(() => setNeeders((count) => count + 1), []);
   const release = useCallback(() => setNeeders((count) => Math.max(0, count - 1)), []);
+  const trees = needers > 0;
+  const client = useQueryClient();
+  const asked = useRef(false);
+  // The owner asks again, not the reader: a reader's own effect runs before React has committed its
+  // reservation, so the read it asked for could go out in the shape the page has just left. Here the
+  // shape is settled, and an answer in flight is replaced by one of the page's shape.
+  useEffect(() => {
+    if (!trees || asked.current) return;
+    asked.current = true;
+    if (client.getQueryState(["issue", issueKey, "coverage"]) === undefined) return;
+    void client.invalidateQueries({ queryKey: ["issue", issueKey, "coverage"] });
+  }, [client, issueKey, trees]);
   const owner = useMemo(
-    () => ({ release, reserve, settled, trees: needers > 0 }),
-    [needers, release, reserve, settled]
+    () => ({ release, reserve, settled, trees }),
+    [release, reserve, settled, trees]
   );
   return <OwnerContext.Provider value={owner}>{children}</OwnerContext.Provider>;
 }
@@ -39,25 +57,15 @@ export function IssueCoverageOwner({ children }: { children: ReactNode }): React
  * A reader that draws the check trees. The page's one read carries them while it is drawn, whichever
  * reader of the page mounted first.
  */
-export function useCoverageTrees(key: string): void {
+export function useCoverageTrees(_key?: string): void {
   const owner = useContext(OwnerContext);
-  const client = useQueryClient();
   const reserve = owner?.reserve;
   const release = owner?.release;
-  const plainAlready = owner?.trees === false;
   useEffect(() => {
     if (reserve === undefined || release === undefined) return;
     reserve();
-    // A reader can be drawn after the page's read has gone out, on a slot the page opens later.
-    // Its answer would then be the plain one, and kept fresh, so the trees would never arrive:
-    // the read is asked again, once, in the shape the page now needs.
-    if (plainAlready && client.getQueryData(["issue", key, "coverage"]) !== undefined) {
-      void client.invalidateQueries({ queryKey: ["issue", key, "coverage"] });
-    }
     return release;
-    // The page's shape at this reader's mount is what decides; later changes are other readers'.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, release, reserve]);
+  }, [release, reserve]);
 }
 
 /** The page's one coverage read, in the shape its owner asks for. */

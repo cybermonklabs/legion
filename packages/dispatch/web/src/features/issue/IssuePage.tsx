@@ -88,7 +88,7 @@ export function IssuePage(): ReactNode {
   }
   return (
     <FollowingReaderActsProvider>
-      <IssueCoverageOwner key={route.key}>
+      <IssueCoverageOwner issueKey={route.key} key={route.key}>
         <IssueDetail route={route} />
       </IssueCoverageOwner>
     </FollowingReaderActsProvider>

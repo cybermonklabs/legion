@@ -33,7 +33,7 @@ function watchFetch() {
 }
 
 function TreesReader(): ReactNode {
-  useCoverageTrees();
+  useCoverageTrees("CORE-1");
   const read = useIssueCoverageRead("CORE-1");
   const coverage = useQuery(read);
   return <output aria-label="trees reader">{coverage.isSuccess ? "read" : "waiting"}</output>;
@@ -47,7 +47,7 @@ function PlainReader(): ReactNode {
 function page(children: ReactNode, client: DispatchQueryClient): ReactNode {
   return (
     <QueryClientProvider client={client}>
-      <IssueCoverageOwner>{children}</IssueCoverageOwner>
+      <IssueCoverageOwner issueKey="CORE-1">{children}</IssueCoverageOwner>
     </QueryClientProvider>
   );
 }

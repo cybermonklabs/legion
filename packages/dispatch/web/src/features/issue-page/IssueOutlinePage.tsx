@@ -96,7 +96,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   return (
     // The owner mounts with the slots that read: its readers declare as they mount, so a page whose
     // issue arrives late still sends its first coverage read in the shape those readers need.
-    <IssueCoverageOwner>
+    <IssueCoverageOwner issueKey={issue.data.key}>
       <ProvidersSlot {...props}>
       <HeaderSlot {...props} />
       <ViewRowSlot {...props} />
