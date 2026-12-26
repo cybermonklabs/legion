@@ -1115,7 +1115,7 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 	}
 	var missing runtime.MissingCheckout
 	held := errors.Is(err, runtime.ErrTaskPodHeld)
-	if held || errors.Is(err, errTaskPreparation) || errors.As(err, &missing) {
+	if held || errors.Is(err, errTaskPreparation) || errors.As(err, &missing) || errors.Is(err, runtime.ErrWorkspaceUnopenable) {
 		m.claim.State = StateQueued
 		writeErr := m.persist(starting)
 		if held {
@@ -3169,7 +3169,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 
 func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind) error {
 	m.finishTaskProcessEnd()
-	if !m.claim.DeathCharged && cause != runtime.DeathMissingCheckout {
+	if !m.claim.DeathCharged && !runtime.IsWorkspaceSetupFailure(cause) {
 		m.claim.DeathCharged = true
 		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
 			return m.persistFailedClaim(ctx, CauseDied, "deaths with work outstanding ran out")

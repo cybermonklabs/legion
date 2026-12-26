@@ -108,6 +108,8 @@ var runtimeOwned = func() map[string]bool {
 	owned[workspace.TaskDefaultBranchVariable] = true
 	owned[workspace.TaskCopyBranchEnv] = true
 	owned[workspace.TaskCopyRevisionEnv] = true
+	owned[workspace.TaskCheckoutRequestEnv] = true
+	owned[workspace.TaskCheckoutBaseEnv] = true
 	return owned
 }()
 
@@ -257,8 +259,18 @@ func (l launch) reviewRole() bool {
 	return l.spec.PhaseCommits.Known && plan.ReviewWorker(l.spec.Role, l.spec.PhaseCommits.Commits)
 }
 
+func (l launch) reviewObjects() (head, base string) {
+	if l.spec.Checkout.ReviewHead != "" {
+		return l.spec.Checkout.ReviewHead, l.spec.Checkout.Base
+	}
+	if l.reviewRole() {
+		return l.spec.ReviewHead, l.spec.ReviewBase
+	}
+	return "", ""
+}
+
 func (l launch) workingDir() string {
-	if l.virtual != nil {
+	if l.virtual != nil || (l.spec.Place.Kind == runtime.PlacePod && l.spec.Checkout.RequestID != "") {
 		return TreeRoot
 	}
 	return l.workspace
@@ -1294,6 +1306,9 @@ func (r *Runtime) launchEnvironment(l launch) ([]corev1.EnvVar, []string) {
 	}
 	if l.spec.Place.OwnCopy() {
 		plain = append(plain, workspace.TaskCopyBranchEnv+"="+l.spec.Place.Branch, workspace.TaskCopyRevisionEnv+"="+l.spec.Place.At)
+	}
+	if checkout := l.spec.Checkout; checkout.RequestID != "" {
+		plain = append(plain, workspace.TaskCheckoutRequestEnv+"="+checkout.RequestID, workspace.TaskCheckoutBaseEnv+"="+checkout.Base)
 	}
 	return resolved, plain
 }

@@ -96,6 +96,33 @@ func TestSandboxFindsTheRecordedTaskGenerationInTheTasksOwnPod(t *testing.T) {
 	}
 }
 
+func TestSandboxRecoversAnUnlocatedDedicatedTaskProcess(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "retained")
+	spec.Generation = 17
+	loc := g.spawn(spec)
+	if loc.Sandbox == nil || loc.Sandbox.Name == g.r.sandboxOf(spec.Claim) {
+		t.Fatalf("the fixture started outside a dedicated task pod: %+v", loc)
+	}
+	restarted := secondRuntime(t, g, func(*Options) {})()
+	if other, found, err := restarted.FindTaskProcess(g.ctx, spec.Claim, spec.Generation); err == nil || found {
+		t.Fatalf("disconnected dedicated launcher returned %+v, %t, %v, want uncertainty", other, found, err)
+	}
+	g.connectIn(loc.Sandbox.Name, spec.Claim, spec.Generation)
+	g.eventually("the dedicated launcher to report its existing child", func() bool {
+		state, ok := restarted.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+		return ok && state.Child != nil && state.Child.Generation == spec.Generation
+	})
+	recovered, found, err := restarted.FindTaskProcess(g.ctx, spec.Claim, spec.Generation)
+	if err != nil || !found || recovered.Incarnation != loc.Incarnation || recovered.Sandbox == nil || *recovered.Sandbox != *loc.Sandbox {
+		t.Fatalf("recover dedicated generation %d = %+v, %t, %v, want %+v", spec.Generation, recovered, found, err, loc)
+	}
+	if other, found, err := restarted.FindTaskProcess(g.ctx, spec.Claim, spec.Generation-1); err != nil || found {
+		t.Fatalf("wrong generation recovered %+v, %t, %v", other, found, err)
+	}
+}
+
 func TestSandboxReportsCheckoutMismatchOnlyForTheExactSetupExit(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -109,13 +136,20 @@ func TestSandboxReportsCheckoutMismatchOnlyForTheExactSetupExit(t *testing.T) {
 		want       runtime.DeathCauseKind
 	}{
 		{"missing checkout", spec.Generation, shimwire.LauncherExitMissingCheckout, runtime.DeathMissingCheckout},
+		{"unopenable workspace", spec.Generation, shimwire.LauncherExitWorkspaceUnopenable, runtime.DeathWorkspaceUnopenable},
 		{"other setup failure", spec.Generation, shimwire.LauncherExitSetupFailed, ""},
 		{"earlier launch", spec.Generation - 1, shimwire.LauncherExitMissingCheckout, ""},
+		{"earlier open failure", spec.Generation - 1, shimwire.LauncherExitWorkspaceUnopenable, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g.reportLauncher(spec.Claim, shimwire.LauncherState{
-				LastExit: &shimwire.LauncherExit{Generation: tc.generation, Code: tc.code},
+				LastExit: &shimwire.LauncherExit{Generation: tc.generation, Code: tc.code, ScopeEnded: tc.generation == spec.Generation},
 			})
+			if tc.generation == spec.Generation {
+				if err := g.r.StopTaskScope(g.ctx, loc, spec.Generation); err != nil {
+					t.Fatalf("certify the launcher's exact ended scope: %v", err)
+				}
+			}
 			observed, err := g.r.Probe(t.Context(), loc)
 			if err != nil || observed.Cause.Kind != tc.want {
 				t.Fatalf("probe generation %d with launcher exit %+v = %+v, %v, want death cause %q",

@@ -74,7 +74,7 @@ func newProjectReleaseCustodyFixture(t *testing.T, withPod, outage bool) *projec
 	s := &supervision{cfg: config.Config{Project: "LEGION", PodUpdateGrace: time.Second, WorkerStopTimeout: 2 * time.Second},
 		log: quietLogger(), plan: plan{project: rig.project, release: mark}, supervisor: rig.sup,
 		runtime: releasePodRuntime{Runtime: rig.rt, releasePods: pods}}
-	w := &workflowRuntime{bootStore: st, dispatch: fixture.client, projectID: rig.project, dispatchProject: "LEGION",
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: fixture.client, projectID: rig.project, dispatchProject: "LEGION",
 		outbox: &outbox{pool: st.Pool(), supervisor: rig.sup, records: record.NewStore(), dispatchProject: "LEGION"}}
 	releaser := newProjectReleaser(s, st, w)
 	releaser.ctx = t.Context()
@@ -395,7 +395,7 @@ func TestBootResumesOnlyTheCloseOwnedByARecordedProjectRelease(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			boot := &workflowRuntime{bootStore: f.store, dispatch: f.client, projectID: f.rig.project, dispatchProject: "LEGION",
+			boot := &workflowRuntime{pool: f.store.Pool(), bootStore: f.store, dispatch: f.client, projectID: f.rig.project, dispatchProject: "LEGION",
 				releaseStopped: stopped, outbox: &outbox{supervisor: f.rig.sup}}
 			snapshot, err := f.client.WorkflowSnapshot(ctx, custodyTestIssue)
 			if err != nil {

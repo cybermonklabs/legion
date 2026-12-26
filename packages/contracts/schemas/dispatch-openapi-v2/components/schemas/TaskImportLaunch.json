@@ -19,7 +19,8 @@
     },
     "result": {
       "enum": [
-        "checkout_mismatch"
+        "checkout_mismatch",
+        "workspace_unopenable"
       ],
       "type": "string"
     },

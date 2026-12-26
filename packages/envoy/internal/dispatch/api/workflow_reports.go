@@ -37,7 +37,7 @@ type runLaunchRetirementQuery struct {
 	Cancel          bool   `query:"cancel"`
 	Downgrade       bool   `query:"downgrade"`
 	ObsoleteReceipt string `query:"obsolete_receipt"`
-	Result          string `query:"result" enum:"checkout_mismatch"`
+	Result          string `query:"result" enum:"checkout_mismatch,workspace_unopenable"`
 }
 
 type runReportRecovery struct {
@@ -329,7 +329,7 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 	}
 	query := v2Query[runLaunchRetirementQuery](write.request)
 	if query.Result != "" && (query.Cancel || query.Downgrade) {
-		return nil, errorf(apicode.RunReportInput, "a checkout mismatch requires ordinary retirement")
+		return nil, errorf(apicode.RunReportInput, "recording a launch result requires ordinary retirement")
 	}
 	if query.Downgrade && query.Cancel {
 		return nil, errorf(apicode.RunReportInput, "downgrade retirement cannot force cancellation")
@@ -383,7 +383,8 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 	}
-	if query.Result != "" && (launch.Session != "" || !commitid.Valid(launch.Placement.Revision)) {
+	if query.Result != "" && (launch.Session != "" ||
+		query.Result == report.CheckoutMismatch && !commitid.Valid(launch.Placement.Revision)) {
 		return nil, errReportStale
 	}
 	if !launch.Retired {

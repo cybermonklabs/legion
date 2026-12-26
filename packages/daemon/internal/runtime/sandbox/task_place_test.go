@@ -26,6 +26,9 @@ import (
 const taskRevision = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
 const taskCopyBranchEnv = "LEGION_TASK_COPY_BRANCH"
 const taskCopyRevisionEnv = "LEGION_TASK_COPY_REVISION"
+const taskCheckoutRequestEnv = "LEGION_TASK_CHECKOUT_REQUEST_ID"
+const taskCheckoutBaseEnv = "LEGION_TASK_CHECKOUT_BASE"
+const taskCheckoutBase = "0bd13b864f5ab77e76d19ea879f78215329d82f8"
 
 func withTaskPlace(spec runtime.SpawnSpec, kind runtime.PlaceKind, task string) runtime.SpawnSpec {
 	spec.Place = runtime.Place{Kind: kind, Task: task, Branch: "legion/" + spec.Issue + "." + task, At: taskRevision}
@@ -65,12 +68,16 @@ func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
 		bound = loc
 		return nil
 	}
+	review.Checkout = runtime.TaskCheckout{RequestID: "r44-first", Base: taskCheckoutBase}
 	first := g.spawn(review)
 	if bound.Claim != first.Claim || bound.Incarnation != first.Incarnation || bound.Sandbox == nil || *bound.Sandbox != *first.Sandbox {
 		t.Fatalf("bound task process = %+v, want the launched process %+v", bound, first)
 	}
 	same := g.spawn(withTaskPlace(testSpec(t, otherToken, claim.RoleReviewer, testTree), runtime.PlacePod, "review"))
 	other := g.spawn(withTaskPlace(testSpec(t, claim.Token("legion-legion-legion-208-planner"), claim.RolePlanner, testTree), runtime.PlacePod, "plan"))
+	if want := keyedPodName(review.Claim, review.Issue, review.Place.Branch); first.Sandbox.Name != want {
+		t.Errorf("placed task uses Sandbox %s, want %s derived from %s", first.Sandbox.Name, want, review.Place.Branch)
+	}
 	if first.Sandbox.Name == shared.Sandbox.Name || first.Sandbox.PodUID == shared.Sandbox.PodUID {
 		t.Errorf("the task runs in the issue's Sandbox and pod: %+v and %+v", first.Sandbox, shared.Sandbox)
 	}
@@ -99,9 +106,24 @@ func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
 	if got := envOf(pod.Spec.InitContainers[0])[restoreBranchesEnv]; got != "" {
 		t.Errorf("task pod's workspace-init restores the issue's running branches %q", got)
 	}
+	for _, arg := range []struct{ flag, value string }{
+		{"--task-checkout-id", review.Checkout.RequestID},
+		{"--task-checkout-base", review.Checkout.Base},
+	} {
+		i := slices.Index(init, arg.flag)
+		if i < 0 || i+1 == len(init) || init[i+1] != arg.value {
+			t.Errorf("task-pod workspace-init received %v, want %s %s", init, arg.flag, arg.value)
+		}
+	}
+	if got := pod.Spec.Containers[0].WorkingDir; got != TreeRoot {
+		t.Errorf("launcher container starts in %s, want the volume root %s", got, TreeRoot)
+	}
 	env := startEnv(lastStart(t, g, review.Claim))
 	if env[taskCopyBranchEnv] != review.Place.Branch || env[taskCopyRevisionEnv] != review.Place.At {
 		t.Errorf("the task pod's start frame did not name the task copy: branch %q, revision %q", env[taskCopyBranchEnv], env[taskCopyRevisionEnv])
+	}
+	if env[taskCheckoutRequestEnv] != review.Checkout.RequestID || env[taskCheckoutBaseEnv] != review.Checkout.Base {
+		t.Errorf("task pod start frame checkout = (%q, %q), want (%q, %q)", env[taskCheckoutRequestEnv], env[taskCheckoutBaseEnv], review.Checkout.RequestID, review.Checkout.Base)
 	}
 }
 
@@ -338,6 +360,7 @@ func TestPlacedWorktreeStartsInTheIssueSandboxWithATaskCopyRequest(t *testing.T)
 		t.Error("an issue placement no longer starts with only the shared workspace")
 	}
 	spec := withTaskPlace(workerSpec(t), runtime.PlaceWorktree, "test")
+	spec.Checkout = runtime.TaskCheckout{RequestID: "r44-kept", Base: taskCheckoutBase}
 	loc := g.spawn(spec)
 	if loc.Sandbox.Name != shared.Sandbox.Name || loc.Sandbox.PodUID != shared.Sandbox.PodUID {
 		t.Fatalf("worktree uses %s/%s; want the issue pod %s/%s", loc.Sandbox.Name, loc.Sandbox.PodUID, shared.Sandbox.Name, shared.Sandbox.PodUID)
@@ -349,6 +372,9 @@ func TestPlacedWorktreeStartsInTheIssueSandboxWithATaskCopyRequest(t *testing.T)
 	}
 	if env[taskCopyBranchEnv] != spec.Place.Branch || env[taskCopyRevisionEnv] != spec.Place.At {
 		t.Errorf("start frame task copy request = (%q, %q), want (%q, %q)", env[taskCopyBranchEnv], env[taskCopyRevisionEnv], spec.Place.Branch, spec.Place.At)
+	}
+	if env[taskCheckoutRequestEnv] != spec.Checkout.RequestID || env[taskCheckoutBaseEnv] != spec.Checkout.Base {
+		t.Errorf("kept pod start frame checkout = (%q, %q), want (%q, %q)", env[taskCheckoutRequestEnv], env[taskCheckoutBaseEnv], spec.Checkout.RequestID, spec.Checkout.Base)
 	}
 	if slices.Contains(start.Argv, "--warm-codegraph") {
 		t.Error("the worktree launch still starts codegraph in the issue's working copy")
@@ -396,7 +422,7 @@ func TestColdWorktreeLaunchLeavesItsPinnedCopyToRoleInit(t *testing.T) {
 func TestLaunchCannotSupplyTheRuntimeTaskCopyRequest(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	for _, name := range []string{taskCopyBranchEnv, taskCopyRevisionEnv} {
+	for _, name := range []string{taskCopyBranchEnv, taskCopyRevisionEnv, taskCheckoutRequestEnv, taskCheckoutBaseEnv} {
 		spec := workerSpec(t)
 		spec.Env = map[string]string{name: "not-a-runtime-request"}
 		if _, err := g.r.prepare(spec); err == nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -144,6 +145,9 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 			var missing runtime.MissingCheckout
 			if errors.As(err, &missing) {
 				return launcher.RoleInitMissingCheckoutExit
+			}
+			if errors.Is(err, workspace.ErrWorkspaceUnopenable) {
+				return launcher.RoleInitWorkspaceUnopenableExit
 			}
 			return launcher.RoleInitSetupFailedExit
 		}

@@ -1387,8 +1387,10 @@ func startOnlyNames(t *testing.T, r *Runtime, carried map[string]bool) []string 
 	trial := workerSpec(t)
 	trial.Prompt.VariantInstructions = []runtime.VariantInstruction{{Experiment: "trial", Arm: "fileless", LiveTrial: true}}
 	var names []string
+	placed := withTaskPlace(workerSpec(t), runtime.PlaceWorktree, "test")
+	placed.Checkout = runtime.TaskCheckout{RequestID: "confirmed-place", Base: taskCheckoutBase}
 	for which, spec := range map[string]runtime.SpawnSpec{
-		"a placed launch":  withTaskPlace(workerSpec(t), runtime.PlaceWorktree, "test"),
+		"a placed launch":  placed,
 		"a live trial arm": trial,
 	} {
 		spec.Env, spec.Secrets = nil, nil

@@ -12,7 +12,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -55,21 +54,40 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 }
 
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
-	names := []string{r.sandboxOf(token)}
-	for _, obj := range r.sandboxes.GetStore().List() {
-		if name := obj.(*unstructured.Unstructured).GetName(); KeyedSandbox(token, name) {
-			names = append(names, name)
+	shared := r.sandboxOf(token)
+	names := []string{shared}
+	if issue, ok := token.Issue(); ok {
+		selector := labelProject + "=" + r.project + "," + labelIssue + "=" + labelValue(issue)
+		objects, err := r.sandboxClient().List(ctx, metav1.ListOptions{LabelSelector: selector})
+		if err != nil {
+			return runtime.Locator{}, false, fmt.Errorf("find dedicated task Sandboxes of %s: %w", token, err)
+		}
+		for _, object := range objects.Items {
+			if name := object.GetName(); name != shared && KeyedSandbox(token, name) {
+				names = append(names, name)
+			}
 		}
 	}
+	var recovered runtime.Locator
 	var unread []error
 	for _, name := range names {
 		loc, found, err := r.findTaskProcessIn(ctx, name, token, generation)
-		if found {
-			return loc, true, nil
+		if err != nil {
+			unread = append(unread, err)
+			continue
 		}
-		unread = append(unread, err)
+		if !found {
+			continue
+		}
+		if recovered.Incarnation != "" {
+			return runtime.Locator{}, false, fmt.Errorf("more than one pod reported task process %s generation %d", token, generation)
+		}
+		recovered = loc
 	}
-	return runtime.Locator{}, false, errors.Join(unread...)
+	if recovered.Incarnation == "" {
+		return runtime.Locator{}, false, errors.Join(unread...)
+	}
+	return recovered, true, nil
 }
 
 func (r *Runtime) findTaskProcessIn(ctx context.Context, name string, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
@@ -93,7 +111,8 @@ func (r *Runtime) findTaskProcessIn(ctx context.Context, name string, token clai
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
 		slot, _ := token.Slot()
-		return r.locatorForPod(launch{name: name, spec: runtime.SpawnSpec{Claim: token, Role: claim.Role(slot), Generation: generation}}, pod.UID), true, nil
+		l := launch{name: name, spec: runtime.SpawnSpec{Claim: token, Role: claim.Role(slot), Generation: generation}}
+		return r.locatorForPod(l, pod.UID), true, nil
 	}
 	return runtime.Locator{}, false, nil
 }
@@ -235,6 +254,9 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		detail, ranOutOfMemory := r.ended(ctx, v, container, role, initName, initExit)
 		ended := observe(runtime.Gone, "%s", detail)
 		ended.initFailed = initExit != nil && pod.DeletionTimestamp == nil
+		if workspaceInitUnopenable(initName, initExit) {
+			ended.Cause.Kind = runtime.DeathWorkspaceUnopenable
+		}
 		ended.markOutOfMemory(pod, ranOutOfMemory)
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
 		return ended
@@ -304,6 +326,11 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended := observe(runtime.Gone, "pod %s (uid %s) role %s could not prepare the requested checkout for generation %d",
 			name, pod.UID, role, loc.Sandbox.Generation)
 		ended.Cause.Kind = runtime.DeathMissingCheckout
+		return ended
+	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitWorkspaceUnopenable:
+		ended := observe(runtime.Gone, "pod %s (uid %s) role %s could not open its working copy for generation %d; last lines of %s:\n%s",
+			name, pod.UID, role, loc.Sandbox.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
+		ended.Cause.Kind = runtime.DeathWorkspaceUnopenable
 		return ended
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",

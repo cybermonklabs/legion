@@ -270,21 +270,25 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 		if found && launch.EndedAt == nil && launch.ProcessGeneration == c.Generation && !c.ProcessEndedAt().IsZero() {
-			outside := isOutsideTaskLaunch(launch)
-			if outside {
-				if err := w.endObservedTaskLaunch(ctx, launch, c.ProcessEnded.At); err != nil {
-					return err
-				}
+			var setupFailure runtime.DeathCauseKind
+			if c.EndedWork.Generation == c.Generation && runtime.IsWorkspaceSetupFailure(c.EndedWork.Death) && launch.Session == "" {
+				setupFailure = c.EndedWork.Death
 			}
-			if c.EndedWork.Generation == c.Generation && c.EndedWork.Death == runtime.DeathMissingCheckout && launch.Session == "" {
-				if err := w.bootStore.RecordTaskCheckoutMismatch(ctx, launch, c.Generation); err != nil {
-					return err
-				}
+			var recordErr error
+			switch {
+			case isOutsideTaskLaunch(launch):
+				setupFailure, recordErr = w.endObservedTaskLaunch(ctx, launch, c.ProcessEnded.At, setupFailure)
+			case setupFailure != "":
+				recordErr = w.bootStore.RecordTaskSetupFailure(ctx, launch, c.Generation, setupFailure)
+			default:
+				recordErr = w.bootStore.RecordTaskProcessExit(ctx, launch)
+			}
+			if recordErr != nil {
+				return recordErr
+			}
+			if setupFailure != "" {
 				launch.ProcessGeneration = 0
-			} else if !outside {
-				if err := w.bootStore.RecordTaskProcessExit(ctx, launch); err != nil {
-					return err
-				}
+				launch.EndResult = string(setupFailure)
 			}
 			launch.EndedAt = &c.ProcessEnded.At
 			if w.life != nil {
@@ -297,15 +301,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return err
 			}
 			if observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess {
-				if err := w.recordObservedTaskLaunchExit(ctx, launch, observed); err != nil {
+				setupFailure, err := w.recordObservedTaskLaunchExit(ctx, launch, observed)
+				if err != nil {
 					return err
 				}
 				launch.EndedAt = &observed.At
 				if w.life != nil {
 					go w.wakeTaskClaimSlot(w.life, c)
 				}
-				if observed.Cause.Kind == runtime.DeathMissingCheckout && launch.Session == "" {
+				if setupFailure != "" {
 					launch.ProcessGeneration = 0
+					launch.EndResult = string(setupFailure)
 				}
 			}
 		}
@@ -454,7 +460,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	readyProcess := taskProcessReady(c)
 	endedProcess := c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
 	outside := issue != snapshot.Issue
-	architectInIssue := readyProcess && taskProcessIsArchitect(c, name, launch)
+	architectInIssue := readyProcess && taskProcessIsArchitect(c, name, launch) &&
+		binding.Repository != "" && strings.EqualFold(recordedWorkingRepository(c), binding.Repository)
 	if readyProcess && !architectInIssue {
 		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere &&
 			(!outside || live.Issue == launch.Issue && live.Task == launch.Task && outsideTaskSessionOwnsLaunch(c, live, attempt.TeamRun)) {
@@ -509,6 +516,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if binding.PullRequest > 0 && (confirmed.Placement.PullRequest != binding.PullRequest ||
 		!strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
+		return store.ErrTaskCustodyChanged
+	}
+	if binding.Session != "" && architectInIssue &&
+		!strings.EqualFold(confirmed.Placement.Repository, recordedWorkingRepository(c)) {
 		return store.ErrTaskCustodyChanged
 	}
 	runs, err := taskPlace(*confirmed.Placement, launch.Task, issue)
@@ -573,6 +584,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
+	launchSpec.CheckoutRequestID = launch.BindingID
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
@@ -620,13 +632,24 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	var mismatch runtime.MissingCheckout
-	if !errors.As(err, &mismatch) || confirmed.Placement.Revision == "" || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision {
+	var setupFailure runtime.DeathCauseKind
+	switch {
+	case errors.Is(err, runtime.ErrWorkspaceUnopenable):
+		setupFailure = runtime.DeathWorkspaceUnopenable
+		if w.log != nil {
+			w.log.Warn("the task workspace cannot be opened", "issue", launch.Issue, "task", launch.Task, "launch", launch.Launch, "err", err)
+		}
+	case errors.As(err, &mismatch) && confirmed.Placement.Revision != "" &&
+		mismatch.CheckoutMismatchRevision() == confirmed.Placement.Revision:
+		setupFailure = runtime.DeathMissingCheckout
+	default:
 		return err
 	}
-	if err := w.bootStore.RecordTaskCheckoutMismatch(ctx, launch, m.View().Claim.Generation); err != nil {
+	if err := w.bootStore.RecordTaskSetupFailure(ctx, launch, m.View().Claim.Generation, setupFailure); err != nil {
 		return err
 	}
-	retired, err := w.endTaskCheckoutMismatch(ctx, launch)
+	launch.EndResult = string(setupFailure)
+	retired, err := w.endTaskSetupFailure(ctx, launch)
 	if retired.Receipt != nil && w.life != nil {
 		go w.wakeTaskObservation(w.life, snapshot.Issue)
 	}
@@ -839,6 +862,13 @@ func outsideTaskSessionOwnsLaunch(c supervise.Claim, launch store.SavedTaskLaunc
 		launch.ProcessLocator.Claim == c.Locator.Claim && launch.ProcessLocator.Incarnation == c.Locator.Incarnation
 }
 
+func recordedWorkingRepository(c supervise.Claim) string {
+	if c.WorkingRepository == nil {
+		return ""
+	}
+	return c.WorkingRepository.StringOrEmpty()
+}
+
 func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise.Claim, held []store.SavedTaskLaunch,
 	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt, repository string,
 ) bool {
@@ -853,7 +883,8 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 		}
 		want = &report.Placement{Workspace: workspace, PlaceKey: key}
 	}
-	if c.WorkingRepository != nil && !strings.EqualFold(c.WorkingRepository.String(), repository) {
+	recorded := recordedWorkingRepository(c)
+	if recorded != "" && !strings.EqualFold(recorded, repository) {
 		return false
 	}
 	for _, previous := range held {
@@ -876,7 +907,7 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 	}
 	return c.Issue == snapshot.Issue && cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect &&
 		want.Workspace == "issue" && want.PlaceKey == snapshot.Issue &&
-		(c.WorkingRepository != nil || repository == "")
+		strings.EqualFold(recorded, repository)
 }
 
 func taskBindingPlace(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunch) *report.Placement {
@@ -1045,6 +1076,15 @@ func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.Tas
 		if saved.BindingID == "" || saved.EndedAt == nil || ended.BindingID != "" && ended.BindingID != saved.BindingID {
 			return fmt.Errorf("release %s has no local process proof for attempt %s launch %d", closed.ReleaseID, ended.Attempt, ended.Number)
 		}
+		if saved.EndResult != "" {
+			retired, err := w.endTaskSetupFailure(ctx, saved)
+			if err != nil {
+				return err
+			}
+			if retired.Result == saved.EndResult {
+				continue
+			}
+		}
 		ended.BindingID = saved.BindingID
 		proof = append(proof, ended)
 	}
@@ -1065,29 +1105,60 @@ func isOutsideTaskLaunch(launch store.SavedTaskLaunch) bool {
 	return ok && issue != launch.Issue
 }
 
-func (w *workflowRuntime) endObservedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch, at time.Time) error {
+func (w *workflowRuntime) endObservedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch, at time.Time, cause runtime.DeathCauseKind) (runtime.DeathCauseKind, error) {
 	if launch.ProcessLocator == nil {
-		return fmt.Errorf("release of %s task %s has no exact process locator", launch.Issue, launch.Task)
+		return "", fmt.Errorf("release of %s task %s has no exact process locator", launch.Issue, launch.Task)
 	}
 	return w.recordObservedTaskLaunchExit(ctx, launch, runtime.Observation{
 		Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: at,
+		Cause: runtime.DeathCause{Kind: cause},
 	})
 }
 
-func (w *workflowRuntime) recordObservedTaskLaunchExit(ctx context.Context, launch store.SavedTaskLaunch, observed runtime.Observation) error {
+func (w *workflowRuntime) recordObservedTaskLaunchExit(ctx context.Context, launch store.SavedTaskLaunch, observed runtime.Observation) (runtime.DeathCauseKind, error) {
 	if isOutsideTaskLaunch(launch) {
 		if err := w.stopOutsideTaskScope(ctx, launch); err != nil {
 			saved, readErr := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
 			if readErr == nil && saved.BindingID == launch.BindingID && saved.EndedAt != nil {
-				return nil
+				if runtime.IsWorkspaceSetupFailure(observed.Cause.Kind) {
+					return observed.Cause.Kind, w.bootStore.RecordTaskSetupFailure(ctx, launch, launch.ProcessGeneration, observed.Cause.Kind)
+				}
+				return runtime.DeathCauseKind(saved.EndResult), nil
 			}
 			if readErr != nil {
-				return errors.Join(err, readErr)
+				return "", errors.Join(err, readErr)
 			}
-			return err
+			return "", err
 		}
 	}
-	return w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
+	return w.recordProvenTaskExit(ctx, launch, observed)
+}
+
+func (w *workflowRuntime) recordProvenTaskExit(ctx context.Context, launch store.SavedTaskLaunch, observed runtime.Observation) (runtime.DeathCauseKind, error) {
+	if isOutsideTaskLaunch(launch) && launch.Session == "" && observed.Cause.Kind == "" {
+		exit, err := w.outbox.supervisor.deps.Runtime.Probe(ctx, observed.Locator)
+		if err != nil {
+			return "", err
+		}
+		if exit.Kind == runtime.Gone && exit.Locator.Claim == observed.Locator.Claim &&
+			exit.Locator.Incarnation == observed.Locator.Incarnation && runtime.IsWorkspaceSetupFailure(exit.Cause.Kind) {
+			observed.Cause = exit.Cause
+		}
+	}
+	if err := w.bootStore.RecordObservedTaskExit(ctx, launch, observed); err != nil {
+		return "", err
+	}
+	if launch.Session != "" || !runtime.IsWorkspaceSetupFailure(observed.Cause.Kind) {
+		return "", nil
+	}
+	saved, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+	if err != nil {
+		return "", err
+	}
+	if saved.BindingID != launch.BindingID || saved.EndedAt == nil {
+		return "", store.ErrTaskCustodyChanged
+	}
+	return runtime.DeathCauseKind(saved.EndResult), nil
 }
 
 func (w *workflowRuntime) stopOutsideTaskScope(ctx context.Context, launch store.SavedTaskLaunch) error {
@@ -1150,7 +1221,17 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 			launch = saved
 		}
 		if moving == nil {
-			return w.endObservedTaskLaunch(ctx, launch, w.clockNow())
+			if exists && launch.Session == "" && launch.ProcessLocator != nil {
+				c := m.View().Claim
+				if endedAt := c.ProcessEndedAt(); !endedAt.IsZero() && c.Generation == launch.ProcessGeneration &&
+					c.ProcessEnded.Incarnation == launch.ProcessLocator.Incarnation && c.EndedWork.Generation == c.Generation &&
+					runtime.IsWorkspaceSetupFailure(c.EndedWork.Death) {
+					_, err := w.endObservedTaskLaunch(ctx, launch, endedAt, c.EndedWork.Death)
+					return err
+				}
+			}
+			_, err := w.endObservedTaskLaunch(ctx, launch, w.clockNow(), "")
+			return err
 		}
 		if err := w.stopOutsideTaskScope(ctx, launch); err != nil {
 			return err
@@ -1158,9 +1239,10 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 		if err := moving.StopTaskProcess(ctx, launch.ProcessGeneration); err != nil {
 			return err
 		}
-		return w.bootStore.RecordObservedTaskExit(ctx, launch, runtime.Observation{
+		_, err := w.recordProvenTaskExit(ctx, launch, runtime.Observation{
 			Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: w.clockNow(),
 		})
+		return err
 	}
 	var c supervise.Claim
 	if exists {

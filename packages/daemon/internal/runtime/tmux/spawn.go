@@ -128,6 +128,9 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if spec.Checkout.RequestID != "" {
+		return dir, nil
+	}
 	if spec.Repository.IsZero() {
 		if err := r.pane.Modes().MakeDirForPaneUser(dir, r.pane.Modes().SharedDir()); err != nil {
 			return "", fmt.Errorf("the workspace: %w", err)
@@ -399,11 +402,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	workDir := issueDir
-	if spec.Place.Kind == runtime.PlaceWorktree {
+	if spec.Place.Kind == runtime.PlaceWorktree || spec.Checkout.RequestID != "" {
 		if r.provisionTask == nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: the tmux runtime has no task workspace provisioner", spec.Claim)
 		}
-		workDir, err = r.provisionTask(ctx, issueDir, spec.Place)
+		workDir, err = r.provisionTask(runtime.WithTaskCheckout(ctx, spec.Checkout), issueDir, spec.Place)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: provision task %s: %w", spec.Claim, spec.Place.Task, err)
 		}

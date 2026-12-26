@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -160,6 +161,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	pod := r.storedPod(s.Name)
 	if taskPod && (pod == nil || string(pod.UID) != spec.TaskPodUID || !r.livePod(s, pod) || beforeLaunchers(pod)) {
 		return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
+	}
+	if ownsKeptVolume(s) && ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil {
+		if name, exit := failedInit(pod); workspaceInitUnopenable(name, exit) && r.matchesWorkspaceInit(pod, l.spec) {
+			return fail("open the checkout on its kept volume", r.workspaceInitOpenError(bounded, pod))
+		}
 	}
 	liveness := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
 	live := liveness.live
@@ -463,7 +469,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if taskPod {
 		loc.Sandbox.TaskRepository = spec.Repository.String()
 	}
-	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s), ownsKeptVolume(s))
+	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s), ownsKeptVolume(s), l.spec)
 	if err != nil {
 		return fail("wait for its role launcher", err)
 	}
@@ -753,12 +759,13 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 }
 
 func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
-	if !l.reviewRole() {
+	head, _ := l.reviewObjects()
+	if !l.reviewRole() && head == "" {
 		return nil
 	}
 	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
 	reason, below := r.contracts.ReviewRolesGap(made, l.spec.Role)
-	if !below && len(l.spec.ReviewHead) == 64 {
+	if !below && len(head) == 64 {
 		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
 	}
 	if !below {
@@ -868,7 +875,7 @@ func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
 	return r.bootTimeout
 }
 
-func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, start time.Duration, keptVolume bool) (bool, time.Time, error) {
+func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, start time.Duration, keptVolume bool, spec runtime.SpawnSpec) (bool, time.Time, error) {
 	what := "role launcher " + string(loc.Claim)
 	began := r.clock.Now()
 	deadline := began.Add(start)
@@ -876,7 +883,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 	ended := false
 	unserved := ""
 	backstop := launcherBackstop(start, r.bootTimeout, r.ProvisionBound())
-	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
+	err := r.await(ctx, backstop, what, func(ctx context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
 		if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 			return false, nil
@@ -884,7 +891,22 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 		if err != nil {
 			return false, err
 		}
-		_, initExit := failedInit(view.pod)
+		initName, initExit := failedInit(view.pod)
+		if view.pod != nil && string(view.pod.UID) == loc.Sandbox.PodUID {
+			if workspaceInitUnopenable(initName, initExit) {
+				if r.matchesWorkspaceInit(view.pod, spec) {
+					return false, r.workspaceInitOpenError(ctx, view.pod)
+				}
+				if spec.Checkout.RequestID != "" {
+					return false, runtime.ErrTaskPodHeld
+				}
+			}
+			if launchCheckoutInitFailed(view.pod, spec) {
+				return false, &workspace.MissingReviewHead{Head: spec.Place.At,
+					Err: fmt.Errorf("pod %s (uid %s) exited during %s:\n%s",
+						view.pod.Name, view.pod.UID, initContainer, r.logTail(ctx, view.pod.Name, initContainer))}
+			}
+		}
 		if view.pod == nil || string(view.pod.UID) != loc.Sandbox.PodUID || terminal(view.pod) || initExit != nil {
 			ended = true
 			return true, nil
@@ -914,6 +936,11 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 		return false, nil
 	})
 	return ended, deadline, err
+}
+
+func (r *Runtime) workspaceInitOpenError(ctx context.Context, pod *corev1.Pod) error {
+	return fmt.Errorf("pod %s (uid %s): %w; last lines of %s:\n%s", pod.Name, pod.UID,
+		workspace.ErrWorkspaceUnopenable, initContainer, r.logTail(ctx, pod.Name, initContainer))
 }
 
 const cacheSeenFailing = "was seen failing"
