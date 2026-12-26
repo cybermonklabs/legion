@@ -2505,7 +2505,10 @@ func TestTheApplyOrderTestRetainsWholeEvidenceAfterReplayBudgetStops(t *testing.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	pairs := []applyOrderPair{{}}
-	got := divergentPair(t, ctx, pairs, applyOrderEvidence{summary: "the rows of t differ"}, nil)
+	got := divergentPair(t, ctx, pairs, applyOrderEvidence{summary: "the rows of t differ"}, func(context.Context, applyOrderPair) (applyOrderEvidence, error) {
+		t.Fatal("replay started after the budget expired")
+		return applyOrderEvidence{}, nil
+	})
 	if want := "Pair replay stopped after attempting 0 of 1 pairs (context canceled). Whole-set difference: the rows of t differ"; got != want {
 		t.Errorf("replay report = %q, want %q", got, want)
 	}
