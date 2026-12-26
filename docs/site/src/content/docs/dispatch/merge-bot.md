@@ -187,7 +187,8 @@ An unqueued pull request holds by rank only if its issue is not in Backlog, its 
 qualifies for rank and, where the bot's mode is not off, the bot would take its current head.
 An approval on an older head grants rank only when verified merges of the default branch are
 the only changes from that head to the current one.
-A member of a group the bot tests or merges holds a conflicting pull request at any rank, since it merges first.
+At its recorded head, a member of an active group the bot tests or merges can hold an unqueued conflicting pull request at any rank if the member may land on the default branch.
+It does not hold a pull request in its own stack, or one that shares its head with the member or with another pull request in the member's stack.
 A fact of the bot's that the window cannot read, such as an issue's results or design gate whose read failed, leaves each verdict it could change not judged.
 The groups the bot records hold, as members or left
 out, only the pull requests that are not drafts and that are queued, hold the approval evidence of
