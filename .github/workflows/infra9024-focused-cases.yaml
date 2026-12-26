@@ -1,8 +1,8 @@
-name: INFRA-9024 filtered observation diagnostics
+name: INFRA-9024 focused observation diagnostics
 
 on:
   push:
-    branches: [scratch/infra-9024-thousand-cycle-plan250]
+    branches: [scratch/infra-9024-collection-part-plan254]
 
 permissions:
   contents: read
@@ -67,7 +67,7 @@ jobs:
       - name: Start isolated test Docker
         run: python3 "$PROOF_HOME/focused.py" docker-start
 
-      - name: List compiled partition and run each required name once
+      - name: List compiled partition and run each selected target once
         timeout-minutes: 20
         run: bash "$PROOF_HOME/run.sh"
 
@@ -75,7 +75,7 @@ jobs:
         if: always() && steps.source.outcome == 'success'
         run: python3 "$PROOF_HOME/focused.py" cleanup
 
-      - name: Collect filtered diagnostic evidence
+      - name: Collect diagnostic evidence
         if: always() && steps.binding.outcome == 'success'
         timeout-minutes: 4
         run: python3 "$PROOF_HOME/focused.py" finish

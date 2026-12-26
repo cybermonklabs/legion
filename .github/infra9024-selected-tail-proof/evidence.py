@@ -98,11 +98,22 @@ def graph_binding(module):
                 and args[0] == '60' and 'deadline:60' in tags, 'public graph selector/deadline differs')
         require({'requires-docker', 'requires-network', 'no-remote-exec'} <= set(tags)
                 and any('ci_nats_2_15_4_alpine' in tag for tag in tags), 'public graph isolation/image differs')
-        require(not any(word.startswith(('-test.run', '-test.skip')) for word in args), 'public graph has static filter')
+        require(module.binary_args(args, inner) == module.shard_args(), 'public graph shard filters other cases than the parts own')
         require(attrs(label)['size']['stringValue'] == 'small' and attrs(label)['timeout']['stringValue'] == 'short',
                 'public graph budget differs')
         public[str(index + 1)] = label
     require(public == held['public'], 'original graph/state public labels differ')
+    require(held['parts'] == module.PARTS, 'graph/state part targets differ')
+    for label, name in held['parts'].items():
+        require(label in rules and rules[label]['ruleClass'] == 'sh_test', 'part graph target missing')
+        args, tags = strings(label, 'args'), strings(label, 'tags')
+        require('--shard' not in args and '--tagged' not in args and module.binary_args(args, inner) == module.part_args(name)
+                and args[0] == '60' and 'deadline:60' in tags, 'part graph selector/deadline differs')
+        require({'requires-docker', 'requires-network', 'no-remote-exec'} <= set(tags)
+                and any('ci_nats_2_15_4_alpine' in tag for tag in tags), 'part graph isolation/image differs')
+        require(attrs(label)['size']['stringValue'] == 'small' and attrs(label)['timeout']['stringValue'] == 'short', 'part graph budget differs')
+    require({label for label in rules if inner in strings(label, 'data')} == {module.INVENTORY, *public.values(), *held['parts']},
+            'graph has another target that runs the compiled binary')
     declarations = load(work / 'source-declarations.json')
     require([row['name'] for row in declarations] == held['source_names']
             and len(set(held['source_names'])) == len(held['source_names']), 'source declarations/state names differ')

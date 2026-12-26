@@ -15,13 +15,14 @@ sys.dont_write_bytecode = True
 HOME = Path(__file__).resolve().parent
 SHARED = HOME.parent / 'infra9024-selected-tail-proof'
 BASE = '//packages/envoy/internal/catchup:catchup_natslive_sharded_test'
-FORBIDDEN = 'TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations'
-THOUSAND_CYCLE = dict(branch='refs/heads/scratch/infra-9024-thousand-cycle-plan250', source_sha='cb5e0861b795506a31e378b391198d509aedfef8')
+COLLECTION = 'TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations'
+PAGE = 'TestAPageThatEndsAtItsSendsBeforeItsGapsCopyAnswersUnavailable'
+COMPLETE_BRANCH = 'refs/heads/scratch/infra-9024-collection-part-plan254'
 BASELINE = 'cabfb900dbff5584d2337073909d245d33dd319d'
 REPOSITORY_URL = 'https://github.com/cybermonklabs/legion'
 WORKFLOW = '.github/workflows/infra9024-focused-cases.yaml'
-SHARED_HASHES = {'proof.py': 'a2a2f9d71cbea663dd3003b1733eb3df3c2f2c1a688dd0e8ee763fa8f638b265',
-                 'evidence.py': '5767928f6169ac904328168cc6747b57d53537d9682ae9ecef986e89b5832228'}
+SHARED_HASHES = {'proof.py': 'e58f9e8b0d1d6736817d3968aed76ab5351ce76c28350c1392f2a29d05c245a7',
+                 'evidence.py': '0ac5648fcb42c8911b9b5d743c1d18a76c49c05a1adc22f5b568cdd4fb4c1ab4'}
 LIMITS = dict(job_minutes=45, run_minutes=20, bazel_seconds=1190, collection_minutes=4, public_seconds=60)
 ERRORS = (ValueError, OSError, KeyError, IndexError, TypeError, RuntimeError, ET.ParseError)
 
@@ -49,22 +50,22 @@ def read_rows(path):
     return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
 
 
-def thousand_cycle(held):
-    return held.get('branch') == THOUSAND_CYCLE['branch']
+def complete_targets(held):
+    return held.get('branch') == COMPLETE_BRANCH
 
 
-def required_cases(names, diagnostic=False):
+def required_cases(names, complete=False):
     require(names and len(names) == len(set(names)), 'required cases are empty or repeated')
     require(all(re.fullmatch(r'Test[A-Za-z0-9_]+', name) for name in names), 'required cases must be exact top-level Test names')
-    if diagnostic:
-        require(names == [FORBIDDEN], 'the thousand-cycle diagnostic runs only its one case')
+    if complete:
+        require(names == [COLLECTION, PAGE], 'this branch runs exactly the collection case and then the page case')
     else:
-        require(FORBIDDEN not in names, 'unresolved thousand-cycle case must not execute')
+        require(COLLECTION not in names, 'the collection case must not execute outside its own branch')
     return names
 
 
 def bound_cases(held):
-    return required_cases(held['required_cases'], thousand_cycle(held))
+    return required_cases(held['required_cases'], complete_targets(held))
 
 
 def import_file(name, path):
@@ -111,8 +112,10 @@ def invocation(proof, identifier, name=None):
     if name is None:
         require(identifier == 'inventory', 'unknown nonbehavior invocation')
         return argv + [proof.INVENTORY]
-    required_cases([name], thousand_cycle(proof.binding()))
-    return argv + [proof.state()['labels'][name], f'--test_arg=-test.run=^{name}$', '--test_arg=-test.count=1']
+    held = proof.binding()
+    require(name in bound_cases(held), 'unbound case')
+    argv.append(proof.state()['labels'][name])
+    return argv if complete_targets(held) else argv + [f'--test_arg=-test.run=^{name}$', '--test_arg=-test.count=1']
 
 
 def collect(proof, identifier):
@@ -166,9 +169,12 @@ def judge(proof, evidence, identifier, name):
         command = command_binding(proof, identifier, name)
         code = command['exit_code']
         require(code in (0, 3), 'command did not complete as a test verdict')
-        label = proof.state()['labels'][name]
+        held = proof.state()
+        label = held['labels'][name]
         bep_binding(proof, evidence, identifier, label, failed=code == 3)
         attempt = load(directory / 'attempts.json')[0]
+        verdict['public_seconds'] = int(attempt['result']['testAttemptDurationMillis']) / 1000
+        require(verdict['public_seconds'] <= LIMITS['public_seconds'], 'target ran past its public limit')
         reports = (directory / attempt['directory']).resolve()
         require(reports.is_relative_to(directory.resolve()), 'report path escapes invocation')
         records = list(reports.rglob('casecap/go-*.jsonl'))
@@ -188,8 +194,11 @@ def judge(proof, evidence, identifier, name):
             if row['status'] == 'skip':
                 verdict['classification'] = 'skipped'
             require(row['status'] == ('pass' if code == 0 else 'fail'), 'Go ledger status differs')
-        require(not list(reports.rglob('declared-tests.txt')) and not list(reports.rglob('shard-tests.txt')),
-                'filtered invocation unexpectedly has whole-shard local inventories')
+        lists = [[path.read_text().splitlines() for path in reports.rglob(filename)] for filename in ('declared-tests.txt', 'shard-tests.txt')]
+        if complete_targets(proof.binding()) and label not in held['parts']:
+            require(lists == [[held['source_names']], [held['deal'][label]]], 'shard lists are missing, repeated or differ from the compiled raw deal')
+        else:
+            require(lists == [[], []], 'a target that runs one selected case has shard lists')
         xml_path = reports / 'test.xml'
         xml = ET.parse(xml_path).getroot()
         require(xml.tag == 'testsuites', 'XML is not a Go runner report')
@@ -212,7 +221,8 @@ def judge(proof, evidence, identifier, name):
         require(not re.search(r'panic:|fatal error:|test timed out|ran past its deadline|testwait: the test binary still runs|no tests to run', log, re.I),
                 'test has a panic, deadline or empty-selection diagnostic')
         verdict.update(classification='behavioral_pass' if code == 0 else 'completed_test_failure', qualified=code == 0,
-                       label=label, cases=cases, xml_sha256=sha(xml_path), ledger_sha256=sha(records[0]), log_sha256=sha(reports / 'test.log'))
+                       label=label, raw_deal=held['deal'].get(label), cases=cases,
+                       xml_sha256=sha(xml_path), ledger_sha256=sha(records[0]), log_sha256=sha(reports / 'test.log'))
     except ERRORS as error:
         verdict['reason'] = str(error)
         if (directory / 'ci-failed-targets.json').is_file():
@@ -228,6 +238,13 @@ def judge(proof, evidence, identifier, name):
                 verdict['classification'] = 'skipped'
     save(directory / 'focused-result.json', verdict)
     return verdict
+
+
+def started(proof, identifier):
+    """Bazel exits 3 both for a failed case and for a target whose own setup failed. Go writes \\x16 before each line it frames."""
+    directory = proof.OUT / 'runs' / identifier
+    log = (directory / load(directory / 'attempts.json')[0]['directory'] / 'test.log').read_text()
+    require(f'\x16=== RUN   {case_name(proof, identifier)}\n' in log, 'target failed before its case started')
 
 
 def source(proof):
@@ -249,20 +266,25 @@ def inventory(proof, evidence):
             and all(names == held['source_names'][index - 1::held['shards']] for index, names in deal.items()),
             'compiled inventory and current source declaration deal differ')
     labels = {name: held['public'][str(index)] for index, names in deal.items() for name in names}
-    names = bound_cases(proof.binding())
+    labels.update(proof.owned_by_parts(held, labels))
+    complete, names = complete_targets(proof.binding()), bound_cases(proof.binding())
     require(set(names) <= set(labels) and set(names) <= set(held['tagged_names']), 'a required case is missing or not natslive')
     held.update(labels=labels, deal={held['public'][str(index)]: names for index, names in deal.items()})
+    if complete:
+        require(COLLECTION in held['deal'][labels[PAGE]], 'the page shard is not dealt the collection case, so it cannot show that its skip works')
+        require(proof.owed_cases(held, labels[PAGE]) == {PAGE}, 'the page case is not the only tagged case that its shard owes')
     save(proof.OUT / 'state.json', held)
     save(proof.OUT / 'compiled-deal.json', dict(shards=held['shards'], declared=held['source_names'], deal=held['deal']))
-    (proof.OUT / 'selections.tsv').write_text(''.join(f'case-{index:03d}\t{name}\t{labels[name]}\n' for index, name in enumerate(names)))
+    save(proof.OUT / 'effective-owners.json', {label: sorted(proof.owed_cases(held, label)) for label in [*held['public'].values(), *held['parts']]})
+    (proof.OUT / 'selections.tsv').write_text(''.join(f"case-{index:03d}\t{name}\t{labels[name]}\t{'complete' if complete else 'filtered'}\n"
+                                                      for index, name in enumerate(names)))
 
 
 def bind(proof):
     held = load(HOME / 'binding.json')
-    names = required_cases((HOME / 'required-cases.txt').read_text().splitlines(), thousand_cycle(held))
+    names = required_cases((HOME / 'required-cases.txt').read_text().splitlines(), complete_targets(held))
     require(held['schema'] == 1 and held['required_cases'] == names and sha(HOME / 'required-cases.txt') == held['required_cases_sha256'], 'bound required-case file differs')
     require(re.fullmatch('[a-f0-9]{40}', held['source_sha']) and held['source_sha'] != BASELINE, 'changed source SHA is required')
-    require(not thousand_cycle(held) or held['source_sha'] == THOUSAND_CYCLE['source_sha'], 'the thousand-cycle diagnostic is bound to another source')
     event, orchestration = load(os.environ['GITHUB_EVENT_PATH']), os.environ['GITHUB_SHA']
     require(os.environ['GITHUB_EVENT_NAME'] == 'push' and os.environ['GITHUB_REF'] == held['branch']
             and event['ref'] == held['branch'] and event['after'] == orchestration, 'only the bound scratch push may execute')
@@ -321,7 +343,10 @@ def lifecycle(proof):
 
 
 def finish(proof, evidence):
-    result = dict(qualified=False, scope='Filtered plan232 named-case diagnostics only. No complete-shard, full-suite, model, recording, matrix or acceptance verdict.', outcomes={})
+    scope = ('The complete collection part and the complete page shard, once each and alone on one runner. No concurrent-load, full-suite, model, recording, matrix or acceptance verdict.'
+             if complete_targets(proof.binding()) else
+             'Filtered plan232 named-case diagnostics only. No complete-shard, full-suite, model, recording, matrix or acceptance verdict.')
+    result = dict(qualified=False, scope=scope, outcomes={})
     if (proof.OUT / 'runs').is_dir():
         for directory in sorted((proof.OUT / 'runs').iterdir()):
             if directory.is_dir() and (directory / 'bep.json').is_file():
@@ -384,6 +409,8 @@ def main():
         proof.command_end(*args)
     elif action == 'collect':
         collect(proof, args[0])
+    elif action == 'started':
+        started(proof, args[0])
     elif action == 'cleanup':
         return proof.cleanup()
     elif action == 'finish':

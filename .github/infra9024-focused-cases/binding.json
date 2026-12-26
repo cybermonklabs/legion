@@ -1,11 +1,16 @@
 {
   "baseline_sha": "cabfb900dbff5584d2337073909d245d33dd319d",
-  "branch": "refs/heads/scratch/infra-9024-thousand-cycle-plan250",
+  "branch": "refs/heads/scratch/infra-9024-collection-part-plan254",
   "changed_paths": [
+    "bazel/go/go-name-lists.test.sh",
+    "bazel/go/go_name_lists.py",
     "packages/envoy/.changes/unreleased/native-go-library-Added-20261212-053808.yaml",
+    "packages/envoy/internal/catchup/BUILD.bazel",
     "packages/envoy/internal/catchup/collect_live_test.go",
     "packages/envoy/internal/catchup/contexts_live_test.go",
     "packages/envoy/internal/catchup/readers_live_test.go",
+    "packages/envoy/internal/catchup/rig_live_test.go",
+    "packages/envoy/modelreplay/deliverypromise/BUILD.bazel",
     "packages/envoy/modelreplay/nativeclient/driver_test.go",
     "packages/envoy/testwait/run_test.go",
     "packages/envoy/testwait/stacks.go",
@@ -14,6 +19,10 @@
     "tests/models/delivery-promise/delivery_promise.qnt",
     "tests/models/delivery-promise/delivery_promise_checks.qnt",
     "tests/models/delivery-promise/faults/registration-not-landed-again.patch",
+    "tests/models/delivery-promise/restart_restore_direct_older_registered_copy_kept_k3_up_row.qnt",
+    "tests/models/delivery-promise/restore_streams_again_tick_unspent_k2_publish_spent_row.qnt",
+    "tests/models/delivery-promise/restore_streams_again_tick_unspent_k2_publish_unspent_row.qnt",
+    "tests/models/manifest.json",
     "tools/models/internal/checker/capture.go",
     "tools/models/internal/checker/capture_test.go",
     "tools/models/internal/checker/server.go",
@@ -36,10 +45,10 @@
     "run_minutes": 20
   },
   "orchestration_files": {
-    ".github/infra9024-focused-cases/controls.py": "2f4f5e7c0e8dc7b7b8373f3b408acbca885c48f608621eb88ec28c42fb2803a7",
-    ".github/infra9024-focused-cases/focused.py": "1a3eec8614a961ae72ff3c5197c5eac85549570737fe5d464a4b0307063c3ed8",
-    ".github/infra9024-focused-cases/prepare.py": "690c93cbe07780aa49a2a6d1d4acff13160f095983cf411b8076a47cf6782449",
-    ".github/infra9024-focused-cases/run.sh": "66503d2e0fea23cf4ad7abaca05b36d1c86b38fdb868bc49212c4d3b9e21d0b7",
+    ".github/infra9024-focused-cases/controls.py": "3e58209d66b7034272861c797f5e70f3fa2b9786df2698357e46f43b8fe66960",
+    ".github/infra9024-focused-cases/focused.py": "daa61816c8b424a2056247996c0a37f98887677d0998ac5efa9d526cd34e89c5",
+    ".github/infra9024-focused-cases/prepare.py": "8fa3ecc4cf51b41fb522f9d9af7eb35e3d4a856d75503b20dca7cee1d8823b8e",
+    ".github/infra9024-focused-cases/run.sh": "f5ff7414c37cbe7f0326a94164ab9715397cd7d36fa35187445a3b53267759a4",
     ".github/infra9024-focused-cases/source-controls/all-replicas-both-recorders.patch": "8e04fb8a5bb1d9d9ac158687d5d5d7f9507f354ef2ed4a2e59333f396c9b217f",
     ".github/infra9024-focused-cases/source-controls/all-replicas-first-only.patch": "3162ab61b74d865bd1efead4549594202e947c67b4df0cdf216bbb7e9ff2b38f",
     ".github/infra9024-focused-cases/source-controls/all-replicas-original-members-only.patch": "0e2c4e5957b29d34cafe1f24ec064e99c05584ee3f8c91b8e52fa7c9d24cb368",
@@ -52,14 +61,15 @@
     ".github/infra9024-focused-cases/source-controls/lost-ack-duplicate-text-proxy.patch": "b75950a5a977da5fff088852e42b1bc3a96eaebf3c74f2b38a9dc2e07bca6c77",
     ".github/infra9024-focused-cases/source-controls/lost-ack-forbidden-overwritten-pinned.patch": "82248e7c8a7a95020578075447153a3eb385288255c3937042f8a2fec1ad1e80",
     ".github/infra9024-focused-cases/source-controls/lost-ack-forbidden-overwritten-proxy.patch": "a2c5885c04bd4c125f7824deae3a20af343b0f605f278de4278baf054738d2c4",
-    ".github/infra9024-selected-tail-proof/evidence.py": "5767928f6169ac904328168cc6747b57d53537d9682ae9ecef986e89b5832228",
-    ".github/infra9024-selected-tail-proof/proof.py": "a2a2f9d71cbea663dd3003b1733eb3df3c2f2c1a688dd0e8ee763fa8f638b265",
-    ".github/workflows/infra9024-focused-cases.yaml": "57f3d342ff3b18802b0632ce35e091192a4d031cc479d37451aedf455e35912d"
+    ".github/infra9024-selected-tail-proof/evidence.py": "0ac5648fcb42c8911b9b5d743c1d18a76c49c05a1adc22f5b568cdd4fb4c1ab4",
+    ".github/infra9024-selected-tail-proof/proof.py": "e58f9e8b0d1d6736817d3968aed76ab5351ce76c28350c1392f2a29d05c245a7",
+    ".github/workflows/infra9024-focused-cases.yaml": "56c5392303db4872644d99fdce6c4a3c616fe7808f23487a4f83a183761700d6"
   },
   "required_cases": [
-    "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations"
+    "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations",
+    "TestAPageThatEndsAtItsSendsBeforeItsGapsCopyAnswersUnavailable"
   ],
-  "required_cases_sha256": "b01653156dac9610c9705c73f3f90bb56891f56cb859bb2dc39d836282825c92",
+  "required_cases_sha256": "b2c51ed8e2071c317c6159656d04a936d457a7e0e1b785a0093255463bb4d26c",
   "schema": 1,
   "source_controls": [],
   "source_inputs": {
@@ -87,10 +97,10 @@
     "bazel/go/coverage_binary.bzl": "b238b4412ec3065e4826dbdc6be9e5ac9d916670a70d807f201edcf0896551d5",
     "bazel/go/defs.bzl": "4aa4c10ea54b94e10dd8d9a10737c557221ae8638e84d6ad6e668701eb82b637",
     "bazel/go/export_data.bzl": "52bd3196f6b0d2cfbfd885e6677815c0b39d4dd307da6cbac67d60bab194481d",
-    "bazel/go/go-name-lists.test.sh": "4356d299476e0f48463fc7de5251a9d0658de3bac9edae45f97414fcc6166c15",
+    "bazel/go/go-name-lists.test.sh": "6941d50ffd7ed15ee7a9477f8a71165476bc5789d087916ea2baa0d489a31236",
     "bazel/go/go-vet-tool.sh": "f72312fc5ae4469d9e2236733f4e3759d0d4cabdf6decd0ecc5db5e551854385",
     "bazel/go/go_build_tags.py": "acbbd664b746aa3c318642319b4aba616a6170a1815edd550978a8c9c346aa80",
-    "bazel/go/go_name_lists.py": "ad36e9b36568c9961eab7619c5bbffe9ede6e48a7f810f2e95698d479c0ab323",
+    "bazel/go/go_name_lists.py": "e28cedb068073062a868499ad9aa97c7131f7e3ed58773c31f46d1d4422f54de",
     "bazel/go/go_rule_records.bzl": "397bbe7c980f3ab10edb9f52c9851aafe20bb42352464a86d45a10e462f5e27d",
     "bazel/go/gofmt-check.sh": "23afafda84547f42fe41a47bc05af748fd03351566d0575b10d690181db70661",
     "bazel/go/gofmt.bzl": "9c81b981eef5b8759df7bc644ff5df341a470f9ccbb1b9de0e8edb4c9642bf0a",
@@ -184,7 +194,7 @@
     "go.work.sum": "7b5845417984037010f04b2b0ddf2fbc68234de2da6b975675214bda824e3ace",
     "packages/envoy/go.mod": "1c0ec97a796b67c1823997c65ba55cbd63516cc1c597212af654f2d50a4cfe4a",
     "packages/envoy/go.sum": "a23cff313df89d16d833e754dfd701ee382e1db9398f63ded4b0646234312a16",
-    "packages/envoy/internal/catchup/BUILD.bazel": "b059475395c63b1f5834a223771db2ccbfd1ddcb13abfc355663690240a9c690",
+    "packages/envoy/internal/catchup/BUILD.bazel": "b992e4045260a82d438990dc55ccd02c7f76023d95ac56ed6c9c387647672faf",
     "packages/envoy/internal/catchup/absence_anchor_live_test.go": "a9441e5ff72e92dbdab24b313415d1a9cf8c9d8e00efed684114488f7d51b4eb",
     "packages/envoy/internal/catchup/absence_collection_scan_live_test.go": "37454949065f451c8cffded020ee06af5eea390ce9bd3fc55b7f8c4becf6bba0",
     "packages/envoy/internal/catchup/absence_creation_live_test.go": "857c126af737c2c092eee6bdaa639110d0fa9e9bf9e0e48c628f3a36174f7b21",
@@ -237,7 +247,7 @@
     "packages/envoy/internal/catchup/closing_send_live_test.go": "4f7e3e9ca21c95243d5b96cd2d8ecc3305d2ab421b75798ca0c6732c27421d10",
     "packages/envoy/internal/catchup/collect.go": "dc17400a094436da408f694c649866e9f025c90302ff4dbe6f42c25cf5b1bc92",
     "packages/envoy/internal/catchup/collect_export_test.go": "8068944229e2c203b3bc56d8a3cdeabd1c7e252c0983b4523d5ff3fa1cc42bba",
-    "packages/envoy/internal/catchup/collect_live_test.go": "d11d1922f2a89fa78122b202129d86d9092ac7241019342959d3894ad0580d47",
+    "packages/envoy/internal/catchup/collect_live_test.go": "e74331b3cb441eb20eac73c2123a29830eea66c7cc9f886d11ad5179c8f68299",
     "packages/envoy/internal/catchup/collect_read_error_live_test.go": "cd17fbfac45b161b3943c150484814d209cbe62be0b46ff81669eb01b892b86c",
     "packages/envoy/internal/catchup/collector_absence_live_test.go": "9aeab2d4734cbbaa6477bd93ffda1bd7f4da5bd15c09c28fb0c3b1f9a2b370ca",
     "packages/envoy/internal/catchup/collector_notifications_restore_live_test.go": "49beadc738dc9cdbafc9c450bc81c7530aabe9ff54e8766d828ffecc3295efd4",
@@ -263,7 +273,7 @@
     "packages/envoy/internal/catchup/contextbudget_live_test.go": "ee617bcfceaccf98035529a867bfbbbd472c6392c50665ae91012f7507d7bc38",
     "packages/envoy/internal/catchup/contextbudget_test.go": "e397d1ae1f396ef4253dc15ba58f8b190c73282f70494b1253a61c5fa1eccc0b",
     "packages/envoy/internal/catchup/contexts.go": "cb93e2d549eee3e9cf4baab6ef9eb036101cf80e2426124dac45a844adb5a31d",
-    "packages/envoy/internal/catchup/contexts_live_test.go": "34303fc9b0dab3618e67b436eeb7806040f493a782f80cfd2f7009c23eacb485",
+    "packages/envoy/internal/catchup/contexts_live_test.go": "aa24b21abab68e4f46aabcd77a535721b5c2b6056da66304f3a70ce6b2337894",
     "packages/envoy/internal/catchup/controlwalk_odatrace.go": "c9a52afad587cc52570b24b327b4ce84963f87ece97e2e4b437a8086119f0df9",
     "packages/envoy/internal/catchup/controlwalk_odatrace_test.go": "99ae7607719f8e0617610fc4729d51b644f6644fef02c42b2ac93e05a02ee6a5",
     "packages/envoy/internal/catchup/controlwalk_seam_test.go": "f4a197e987fd762f65bb9e2816d2da1097f4a09514b7be62828ce38961ad8de6",
@@ -463,7 +473,7 @@
     "packages/envoy/internal/catchup/retirements.go": "494cf556ac00a100df6f4bbc8cdee0df9b6578be9b234627954ee66722f3c196",
     "packages/envoy/internal/catchup/retirements_live_test.go": "25c9b07586bd58d48659231b67363bc9da15ceb17e7dd4018a30ea78d56015e8",
     "packages/envoy/internal/catchup/retirements_test.go": "20b28ea3c3efdb1d18f6d49229aee93172f732e254347b996ebed7ce29c7e25a",
-    "packages/envoy/internal/catchup/rig_live_test.go": "c9d8bbb3cc4cfb37f45ca34a584c906cc3f4a833a94fcce3892a33560c638267",
+    "packages/envoy/internal/catchup/rig_live_test.go": "ad0a7dfda69d2162cfbd2783072df60958e02a24cacc805e393d749f9b72a67e",
     "packages/envoy/internal/catchup/role_leases_live_test.go": "7e574510e98e9f0085ef1fea04cc35dbddf3a1e675feee39b860d114cb883467",
     "packages/envoy/internal/catchup/role_watermark_live_test.go": "704b72f0f5c23e15a1483ae8cb5fc9f43e9ec73f6873d3fa448fe404cf11ec7f",
     "packages/envoy/internal/catchup/scope.go": "3535ba6430e246d9217f26354521281f277b02133cd4f7772e87e53f1e178757",
@@ -654,6 +664,6 @@
     "packages/envoy/internal/testnats/timing.go": "a266b98fd715a10e3846e718c8407476651603015f1a8683bcccb4f242e12230",
     "packages/envoy/internal/testnats/unanswered_relay.go": "59b12450d65a8965501e4aeba2b40313e6f74f39b8cf2e61c162e88c74a76e93"
   },
-  "source_sha": "cb5e0861b795506a31e378b391198d509aedfef8",
-  "source_tree": "32a70103c1494439c2ffcaad013f3a0c6777e76c"
+  "source_sha": "90fd64d2d086d9b17c360dbf0fea12671e552d14",
+  "source_tree": "e14f08fc621a19745c202224d4eec0e2e9e1abd5"
 }

@@ -50,12 +50,14 @@ run_test() {
 run_test inventory //packages/envoy/internal/catchup:catchup_natslive_sharded_test_shards_test
 proof inventory
 failed=0
-while IFS=$'\t' read -r id name label; do
+while IFS=$'\t' read -r id name label mode; do
   proof source
-  status=0
-  run_test "$id" "$label" "--test_arg=-test.run=^$name\$" --test_arg=-test.count=1 || status=$?
-  if ((status != 0)); then failed=1; fi
-  if ((status != 0 && status != 3)); then break; fi
+  filter=() status=0
+  if [[ $mode == filtered ]]; then filter=("--test_arg=-test.run=^$name\$" --test_arg=-test.count=1); fi
+  run_test "$id" "$label" "${filter[@]}" || status=$?
+  if ((status == 0)); then continue; fi
+  failed=1
+  if ((status != 3)) || ! proof started "$id"; then break; fi
 done < "$PROOF_OUT/selections.tsv"
 proof source
 exit "$failed"

@@ -23,6 +23,7 @@ RECORDED_ROOT = ROOT
 PACKAGE = 'packages/envoy/internal/catchup'
 BASE = f'//{PACKAGE}:catchup_natslive_sharded_test'
 INVENTORY = BASE + '_shards_test'
+PARTS = {f'//{PACKAGE}:catchup_natslive_collection_cycles_test': 'TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations'}
 BRANCH = 'refs/heads/scratch/infra-9024-selected-tail-proof-20261225'
 SEEDS = [
     'TestAQuietContextsTailIgnoresOtherSessionsMail',
@@ -122,6 +123,25 @@ def inventory_evidence(identifier, mode, name, label, reports, held, pending):
                 'selected test is absent from joined compiled declarations or shard deal')
         pending[label] = joined
     return ledgers
+
+
+def binary_args(args, inner):
+    at = args.index('$(rootpath :' + inner.partition(':')[2] + ')')
+    require(not any(word.startswith(('-test.run', '-test.skip')) for word in args[:at]), 'a test filter stands before the compiled binary')
+    return args[at + 1:]
+
+
+def shard_args():
+    return ['-test.paniconexit0'] + (['-test.skip', '^(' + '|'.join(PARTS.values()) + ')$$'] if PARTS else [])
+
+
+def part_args(name):
+    return ['-test.paniconexit0', '-test.run', f'^({name})$$']
+
+
+def target_order(label):
+    number = re.search(r'_shard_([0-9]+)$', label)
+    return int(number[1]) if number else 1, label
 
 
 def require(condition, message):
@@ -288,9 +308,19 @@ def graph():
         require(args[0] == '60' and 'deadline:60' in strings(label, 'tags'), f'public shard deadline differs: {label}')
         require({'requires-docker', 'requires-network', 'no-remote-exec'} <= set(strings(label, 'tags')), f'public shard lost Docker isolation: {label}')
         require(any('ci_nats_2_15_4_alpine' in tag for tag in strings(label, 'tags')), f'public shard lost its image input: {label}')
-        require(not any(word.startswith(('-test.run', '-test.skip')) for word in args), f'public shard has a static test filter: {label}')
+        require(binary_args(args, inner) == shard_args(), f'public shard filters other cases than the parts own: {label}')
         require(attrs(label)['size']['stringValue'] == 'small' and attrs(label)['timeout']['stringValue'] == 'short', f'public shard budget differs: {label}')
         public[str(index + 1)] = label
+    for label, name in PARTS.items():
+        require(label in rules and rules[label]['ruleClass'] == 'sh_test', f'part target is missing: {label}')
+        args, tags = strings(label, 'args'), strings(label, 'tags')
+        require('--shard' not in args and '--tagged' not in args and binary_args(args, inner) == part_args(name),
+                f'part target runs other cases than its own: {label}')
+        require(args[0] == '60' and 'deadline:60' in tags and {'requires-docker', 'requires-network', 'no-remote-exec'} <= set(tags)
+                and any('ci_nats_2_15_4_alpine' in tag for tag in tags), f'part target deadline, isolation or image differs: {label}')
+        require(attrs(label)['size']['stringValue'] == 'small' and attrs(label)['timeout']['stringValue'] == 'short', f'part target budget differs: {label}')
+    runners = {label for label in rules if inner in strings(label, 'data')}
+    require(runners == {INVENTORY, *public.values(), *PARTS}, 'a target beside the shards and the parts runs the compiled binary')
     require('natslive' in strings(inner, 'gotags'), 'compiled inner lacks natslive')
     require(not strings(inner, 'embedsrcs'), 'compiled inner unexpectedly embeds data as source')
     sys.path[:0] = [str(ROOT / 'bazel/go'), str(ROOT / 'bazel')]
@@ -333,7 +363,7 @@ def graph():
     require(set(SEEDS) <= set(tagged), 'a required baseline test is missing, renamed or not natslive')
     save(OUT / 'source-declarations.json', listed)
     save(OUT / 'compiled-source-files.json', sorted(built))
-    save(OUT / 'state.json', dict(shards=count, public=public, source_names=[row['name'] for row in listed], tagged_names=tagged))
+    save(OUT / 'state.json', dict(shards=count, public=public, parts=PARTS, source_names=[row['name'] for row in listed], tagged_names=tagged))
 
 
 def testlogs():
@@ -412,7 +442,18 @@ def reached_targets(held, names):
             'reached tests are missing, repeated or not natslive')
     selected = set(held['baseline'])
     return sorted({held['labels'][name] for name in names} - selected,
-                  key=lambda label: 1 if label == BASE else int(label.rsplit('_', 1)[1]))
+                  key=target_order)
+
+
+def owned_by_parts(held, labels):
+    require(set(held['parts'].values()) <= set(labels) & set(held['tagged_names']), 'a part target names a case the binary lacks')
+    return {name: label for label, name in held['parts'].items()}
+
+
+def owed_cases(held, label):
+    if label in held['parts']:
+        return {held['parts'][label]}
+    return (set(held['deal'][label]) & set(held['tagged_names'])) - set(held['parts'].values())
 
 
 def inventory():
@@ -445,7 +486,8 @@ def inventory():
         for name in names:
             require(name not in labels, f'compiled inventory repeated {name}')
             labels[name] = held['public'][str(number)]
-    baseline = sorted({labels[name] for name in SEEDS}, key=lambda label: 1 if label == BASE else int(label.rsplit('_', 1)[1]))
+    labels.update(owned_by_parts(held, labels))
+    baseline = sorted({labels[name] for name in SEEDS}, key=target_order)
     save(OUT / 'required-baseline-cases.json', [dict(name=name, label=labels[name]) for name in SEEDS])
     held.update(labels=labels, baseline=baseline, deal={held['public'][str(number)]: names for number, names in deal.items()})
     reached_names = binding().get('reached_tests')
@@ -566,7 +608,7 @@ def inspect(identifier, mode, index=None, name=None):
                 records = records[:-1]
             require(all(set(row) == {'case', 'status', 'seconds'} and isinstance(row['seconds'], (int, float))
                         and 0 <= row['seconds'] <= 60 for row in records), 'Go case ledger has an invalid or over-budget case')
-            expected = set(held['deal'][label]) & set(held['tagged_names']) if complete else {name}
+            expected = owed_cases(held, label) if complete else {name}
             require(collections.Counter(row.get('case') for row in records) == collections.Counter(expected), 'Go case ledger names missing or unexpected cases')
             require(all(row['status'] == ('fail' if mode == 'mutant' else 'pass') for row in records), 'Go case ledger has a skipped or unexpected status')
             xml = ET.parse(reports / 'test.xml').getroot()
