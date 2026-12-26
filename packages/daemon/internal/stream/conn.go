@@ -147,18 +147,17 @@ type ackedPrompt struct {
 
 func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog.Logger, events *eventQueue) *Conn {
 	return &Conn{
-		claim:           token,
-		nc:              nc,
-		writer:          shimwire.NewWriter(connWriter{nc: nc, timeout: rpcTimeout}),
-		rpcTimeout:      rpcTimeout,
-		log:             log,
-		events:          events,
-		pending:         map[string]pendingRequest{},
-		sent:            map[string]struct{}{},
-		unanswered:      map[string]string{},
-		done:            make(chan struct{}),
-		workspaceAsking: make(chan struct{}, 1),
-		negotiation:     make(chan struct{}, 1),
+		claim:       token,
+		nc:          nc,
+		writer:      shimwire.NewWriter(connWriter{nc: nc, timeout: rpcTimeout}),
+		rpcTimeout:  rpcTimeout,
+		log:         log,
+		events:      events,
+		pending:     map[string]pendingRequest{},
+		sent:        map[string]struct{}{},
+		unanswered:  map[string]string{},
+		done:        make(chan struct{}),
+		negotiation: make(chan struct{}, 1),
 	}
 }
 
@@ -310,74 +309,9 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 	return c.write(shimwire.Shutdown{})
 }
 
-func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	release, err := c.takeWorkspaceRead(ctx)
-	if err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	defer release()
-	id := rand.Text()
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(timeout.Milliseconds()), MergedHeads: mergedHeads}
-	if err := frame.Validate(); err != nil {
-		return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
-	}
-	answer, err := c.request(ctx, frame, id, "", timeout+c.rpcTimeout)
-	if err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	switch answer := answer.(type) {
-	case shimwire.WorkspaceWorkResult:
-		c.mu.Lock()
-		c.workspaceAnswered = true
-		c.mu.Unlock()
-		work, refused, err := runtime.WorkspaceWorkOf(answer)
-		switch {
-		case err != nil:
-			return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
-		case refused != "":
-			return runtime.WorkspaceWork{}, c.refusal(shimwire.TypeWorkspaceWork, refused, "")
-		}
-		return work, nil
-	case shimwire.Response:
-		if !answer.Success {
-			refused := c.refusal(shimwire.TypeWorkspaceWork, answer.Error, answer.Code)
-			c.mu.Lock()
-			if c.workspaceUnread == nil {
-				c.workspaceUnread = fmt.Errorf("%w: %w", refused, runtime.ErrShimCannotReadWorkspace)
-			}
-			unread := c.workspaceUnread
-			c.mu.Unlock()
-			return runtime.WorkspaceWork{}, unread
-		}
-	}
-	return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeWorkspaceWork, answer.FrameType())
-}
-
-func (c *Conn) takeWorkspaceRead(ctx context.Context) (release func(), err error) {
-	c.mu.Lock()
-	unread, answered := c.workspaceUnread, c.workspaceAnswered
-	c.mu.Unlock()
-	switch {
-	case unread != nil:
-		return nil, unread
-	case answered:
-		return func() {}, nil
-	}
-	select {
-	case c.workspaceAsking <- struct{}{}:
-	case <-ctx.Done():
-		return nil, fmt.Errorf("worker-stream: %s %s waited for the read in flight: %w", c.claim, shimwire.TypeWorkspaceWork, context.Cause(ctx))
-	}
-	c.mu.Lock()
-	unread = c.workspaceUnread
-	c.mu.Unlock()
-	if unread != nil {
-		<-c.workspaceAsking
-		return nil, unread
-	}
-	return func() { <-c.workspaceAsking }, nil
-}
-
+// AgentSecretsEnrollment hands the shim the broker's enrollment id for its pod; the shim writes it
+// beside the key and starts the lease renewer, and answers. Bounded by the RPC timeout: a file
+// write, not a command.
 func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error {
 	id := rand.Text()
 	frame := shimwire.AgentSecretsEnrollment{ID: id, EnrollmentID: enrollmentID}
@@ -664,10 +598,6 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 	case shimwire.AgentSecretsEnrollmentResult:
 		c.answerShim(frame.ID, frame)
 	case shimwire.AgentSecretsTokenResult:
-		c.answerShim(frame.ID, frame)
-	case shimwire.ReadUnpushedResult:
-		c.answerShim(frame.ID, frame)
-	case shimwire.WorkspaceWorkResult:
 		c.answerShim(frame.ID, frame)
 	case shimwire.ModelTotalsResult:
 		c.answerShim(frame.ID, frame)

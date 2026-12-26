@@ -25,7 +25,7 @@ func TestAReplacedWorkerWhoseTaskIsCompleteWorksAgainInTheReplacementPod(t *test
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(worker, podUpdateRound)
-	rig.signal(worker, "a1b2c3d")
+	rig.signal(worker)
 	rig.replacedAndBack(worker)
 	rig.reportsNothingRunning(worker)
 	rig.drain()

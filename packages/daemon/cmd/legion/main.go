@@ -564,11 +564,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 			rounds[key] = &issueRound{issue: issue, round: view.UpdateRound}
 			keys = append(keys, key)
 		}
-		named := label
-		if view.UpdateHead != "" {
-			named += " answered at " + strconv.Quote(view.UpdateHead)
-		}
-		rounds[key].roles = append(rounds[key].roles, named)
+		rounds[key].roles = append(rounds[key].roles, label)
 	}
 	eachStateClaim(issues, add)
 	slices.Sort(keys)

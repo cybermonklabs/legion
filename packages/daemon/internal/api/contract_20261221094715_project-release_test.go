@@ -114,10 +114,6 @@ func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 		"unknown", "operator", "controller", "daemon", "exit", "released",
 		ReleasedClaimStopped,
 		ReleasedClaimUnrecorded}
-	asked := make([]ReleasedAsk, 0, len(roles))
-	for _, role := range roles {
-		asked = append(asked, ReleasedAsk{Token: claim.Token(fmt.Sprintf("legion-values-values-1-%s", role)), Role: role})
-	}
 	claims := make([]ReleasedClaim, 0, len(ends))
 	for i, ended := range ends {
 		role := claimRoles[i%len(claimRoles)]
@@ -132,22 +128,15 @@ func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 		}
 		claims = append(claims, line)
 	}
-	answered, finished, ended := at.Add(10*time.Minute), at.Add(31*time.Minute), at.Add(2*time.Hour)
-	lost, changed := 2, true
+	finished, ended := at.Add(31*time.Minute), at.Add(2*time.Hour)
 	return &ProjectReleaseResponse{
 		ID: 9, StartedAt: at, BoundAt: at.Add(30 * time.Minute), Bound: (30 * time.Minute).String(),
 		FinishedAt: &finished, EndedAt: &ended, EndedBy: store.ProjectReleaseEndedByBoot,
 		Result: ProjectReleaseResult{
 			Sandboxes: []ReleasedSandbox{
-				{Name: "legion-values-values-1", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-1", Outcome: ReleaseWaiting, Asked: asked},
-				{Name: "legion-values-values-2", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-2", Outcome: ReleaseDeletedClean},
-				{Name: "legion-values-values-3", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-3", Outcome: ReleaseDeletedUnread},
-				{Name: "legion-values-values-4", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-4", Outcome: ReleaseDeletedLost,
-					Commits: &lost, WorkingCopyChanged: &changed,
-					Asked: []ReleasedAsk{{Token: "legion-values-values-4-implementer", Role: claim.RoleImplementer, AnsweredAt: &answered}}},
-				{Name: "legion-values-values-5", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-5", Outcome: ReleaseDeletedReadRefused,
-					Refusal: "Unknown command: read-unpushed", OtherImage: true,
-					Asked: []ReleasedAsk{{Token: "legion-values-values-5-tester", Role: claim.RoleTester, Bound: true}}},
+				{Name: "legion-values-values-1", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-1", Outcome: ReleaseWaiting},
+				{Name: "legion-values-values-4", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-4", Outcome: ReleaseDeleted},
+				{Name: "legion-values-values-5", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-5", Outcome: ReleaseDeleted, OtherImage: true},
 				{Name: "legion-values-controller", Kind: runtime.ProjectSandboxController, Outcome: ReleaseDeleted},
 				{Name: "legion-values-cache-acme-widgets", Kind: runtime.ProjectSandboxCache, Outcome: ReleaseLeft, Reason: "its delete was refused"},
 				{Name: "legion-values-probe", Kind: runtime.ProjectSandboxProbe, Outcome: ReleaseDeleted},
@@ -161,9 +150,7 @@ func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 
 func goldenProjectRelease() ProjectReleaseResponse {
 	started := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
-	answered, finished := started.Add(4*time.Minute), started.Add(31*time.Minute)
-	one, changed, unchanged := 1, true, false
-	none := 0
+	finished := started.Add(31 * time.Minute)
 	return ProjectReleaseResponse{
 		ID: 7, StartedAt: started, BoundAt: started.Add(30 * time.Minute), Bound: (30 * time.Minute).String(), FinishedAt: &finished,
 		Result: ProjectReleaseResult{
@@ -171,17 +158,12 @@ func goldenProjectRelease() ProjectReleaseResponse {
 				{Name: "legion-legion-cache-legion-legion", Kind: "cache", Outcome: ReleaseLeft,
 					Reason: "sandbox runtime: refused to delete a Sandbox whose volume holds session files"},
 				{Name: "legion-legion-controller", Kind: "controller", Outcome: ReleaseDeleted},
-				{Name: "legion-legion-legion-208", Kind: "issue", Issue: "LEGION-208", Outcome: ReleaseDeletedClean,
-					Commits: &none, WorkingCopyChanged: &unchanged},
-				{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: ReleaseDeletedLost,
-					Commits: &one, WorkingCopyChanged: &changed,
-					Asked: []ReleasedAsk{{Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer, AnsweredAt: &answered}}},
-				{Name: "legion-legion-legion-210", Kind: "issue", Issue: "LEGION-210", Outcome: ReleaseDeletedReadRefused,
-					Refusal: "Unknown command: read-unpushed", OtherImage: true,
-					Asked: []ReleasedAsk{{Token: "legion-legion-legion-210-tester", Role: claim.RoleTester, Bound: true}}},
-				{Name: "legion-legion-legion-211", Kind: "issue", Issue: "LEGION-211", Outcome: ReleaseDeletedUnread},
+				{Name: "legion-legion-legion-208", Kind: "issue", Issue: "LEGION-208", Outcome: ReleaseDeleted},
+				{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: ReleaseDeleted},
+				{Name: "legion-legion-legion-210", Kind: "issue", Issue: "LEGION-210", Outcome: ReleaseDeleted, OtherImage: true},
+				{Name: "legion-legion-legion-211", Kind: "issue", Issue: "LEGION-211", Outcome: ReleaseDeleted},
 				{Name: "legion-legion-legion-212", Kind: "issue", Issue: "LEGION-212", Outcome: ReleaseLeft,
-					Reason: "the ask to its running roles could not be written"},
+					Reason: "its delete failed: the API server answered 503"},
 			},
 			Claims: []ReleasedClaim{
 				{Token: "legion-legion-controller", Role: claim.RoleController, Session: "ses_controller", Ended: "project_release", BootStarts: true},
@@ -217,7 +199,7 @@ func TestProjectReleaseWordsGolden(t *testing.T) {
 		Ended:    ReleasedClaimEnds,
 	}
 	want := projectReleaseWords{
-		Outcomes: []ReleaseOutcome{"waiting", "deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused", "deleted", "left"},
+		Outcomes: []ReleaseOutcome{"waiting", "deleted", "left"},
 		EndedBy:  []store.ProjectReleaseEnder{"boot"},
 		Ended: []ReleasedClaimEnd{"queued", "launching", "shim_connected", "registered", "ready", "working", "idle",
 			"failed", "project_release", "unrecorded"},
@@ -239,7 +221,7 @@ func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
 	if !recorded {
 		t.Fatalf("no record holds the state answer at the entry's number %d", at)
 	}
-	for _, keyPath := range []string{"projectRelease.result.sandboxes.*.asked.*.role", "projectRelease.result.claims.*.role"} {
+	for _, keyPath := range []string{"projectRelease.result.claims.*.role"} {
 		if field, held := fieldAt(EnumeratedFields(), AnswerState, keyPath); held {
 			t.Errorf("EnumeratedFields holds a row of the state's `%s` with the values %+v, want none: the field "+
 				"takes any role of the grammar", keyPath, field.Values)
@@ -252,8 +234,7 @@ func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
 
 	release := goldenProjectRelease()
 	release.Result.Sandboxes = append(release.Result.Sandboxes, ReleasedSandbox{Name: "legion-legion-legion-213",
-		Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-213", Outcome: ReleaseWaiting,
-		Asked: []ReleasedAsk{{Token: "legion-legion-legion-213-checker", Role: "checker"}}})
+		Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-213", Outcome: ReleaseWaiting})
 	release.Result.Claims = append(release.Result.Claims, ReleasedClaim{Token: "legion-legion-legion-213-checker",
 		Issue: "LEGION-213", Role: "checker", Session: "ses_checker",
 		Ended: ReleasedClaimStopped, BootStarts: true})
@@ -266,6 +247,6 @@ func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
 	body, _ := stateNarrowedStating(t, state, "192.0.2.1:41000", nil, at)
 	if served := keysOf(t, body)["projectRelease"]; !bytes.Equal(served, want) {
 		t.Errorf("a caller at the entry's number %d was served projectRelease %s, want the release with the "+
-			"checker's ask and claim %s", at, served, want)
+			"checker's claim %s", at, served, want)
 	}
 }

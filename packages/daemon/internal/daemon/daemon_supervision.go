@@ -168,42 +168,45 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
+	if p.wrapRuntime != nil {
+		rt = p.wrapRuntime(rt)
+	}
 	var sessionStops sessionStopsInFlight
-	launch := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
+	launch := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), planRole)
 	if pods, ok := rt.(runtime.IssuePodReader); ok && cfg.Runtime.Name == "kubernetes" {
 		launch.issueClaims, launch.issuePod = sup.IssueClaims, pods.IssuePod
 	}
 	conns, specs := stagedSupervision(listener, launch, sup, log)
 	sup.deps = supervise.Deps{
-		Runtime:                 rt,
-		Conns:                   conns,
-		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                   specs,
-		WorkerEvent:             p.workerEvent,
-		WorkerEventsWith:        p.workerEventsWith,
-		WorkerPrompt:            p.workerPrompt,
-		WorkerRelease:           p.workerRelease,
-		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
-		ReviewHead:              p.reviewHead,
-		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
-		Secrets:                 p.secretsEnroller,
-		Registrar:               p.secretsRegistrar,
-		StepStands:              p.stepStands,
-		RecordStartFailure:      p.recordStartFailure,
-		WaitHolds:               p.waitHolds,
-		WaitTaskCurrent:         p.waitTaskCurrent,
-		LookHolds:               p.lookHolds,
-		RetroWakeHolds:          p.retroWakeHolds,
-		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
-		PhaseRole:               p.phaseRole,
-		WaitsOnChildren:         p.waitsOnChildren,
-		RootHears:               p.rootHears,
-		RootTask:                p.rootTask,
-		DesignNews:              p.designNews,
-		TaskText:                p.taskText,
-		ReportTaskText:          p.reportTaskText,
-		TaskClaim:               st.HasTaskClaim,
-		TaskProcessHeld:         st.TaskProcessHeld,
+		Runtime:              rt,
+		Conns:                conns,
+		Store:                pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Specs:                specs,
+		WorkerEvent:          p.workerEvent,
+		WorkerEventsWith:     p.workerEventsWith,
+		WorkerPrompt:         p.workerPrompt,
+		WorkerRelease:        p.workerRelease,
+		RoleCommits:          roleCommits(cfg.Deployment(), planRole),
+		ReviewHead:           p.reviewHead,
+		FirstMessageKeepEnds: p.firstMessageKeepEnds,
+		Secrets:              p.secretsEnroller,
+		Registrar:            p.secretsRegistrar,
+		StepStands:           p.stepStands,
+		RecordStartFailure:   p.recordStartFailure,
+		WaitHolds:            p.waitHolds,
+		WaitTaskCurrent:      p.waitTaskCurrent,
+		LookHolds:            p.lookHolds,
+		RetroWakeHolds:       p.retroWakeHolds,
+		RetroAfterCloseHolds: p.retroAfterCloseHolds,
+		PhaseRole:            p.phaseRole,
+		WaitsOnChildren:      p.waitsOnChildren,
+		RootHears:            p.rootHears,
+		RootTask:             p.rootTask,
+		DesignNews:           p.designNews,
+		TaskText:             p.taskText,
+		ReportTaskText:       p.reportTaskText,
+		TaskClaim:            st.HasTaskClaim,
+		TaskProcessHeld:      st.TaskProcessHeld,
 		HeldRefreshPending: func(ctx context.Context, issue string) (bool, error) {
 			return store.ReadOnly(ctx, st.Pool(), "read the root's pending held refresh", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 				return record.NewStore().HeldRefreshPending(ctx, tx, issue)

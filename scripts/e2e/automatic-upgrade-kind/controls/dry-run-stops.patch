@@ -1,0 +1,30 @@
+diff --git a/packages/daemon/internal/daemon/projectrelease_dryrun.go b/packages/daemon/internal/daemon/projectrelease_dryrun.go
+--- a/packages/daemon/internal/daemon/projectrelease_dryrun.go
++++ b/packages/daemon/internal/daemon/projectrelease_dryrun.go
+@@ -50,6 +50,26 @@
+ 		line.Ended, line.BootStarts = api.ReleasedClaimStopped, !bootLeaves[line.Token]
+ 	}
++	defer func() {
++		for _, entry := range stop {
++			m, ok := r.machines.Machine(entry.Token)
++			if !ok {
++				continue
++			}
++			view := m.View()
++			if view.Role != claim.RoleImplementer || view.Locator == nil || view.Gone() {
++				continue
++			}
++			mutant := &releaseRun{bound: r.now()}
++			pending := r.stopClaims(ctx, mutant, []claim.Token{entry.Token}, "the dry-run stop control")
++			if why, failed := pending[entry.Token]; failed {
++				r.log.Error("control dry-run-stops could not stop a live claim", "claim", entry.Token, "reason", why)
++				return
++			}
++			r.log.Info("control dry-run-stops stopped a live claim", "claim", entry.Token)
++			return
++		}
++	}()
+ 	finished := r.now().UTC()
+ 	return api.ProjectReleaseResponse{DryRun: true, StartedAt: startedAt, BoundAt: run.bound, Bound: bound.String(),
+ 		FinishedAt: &finished, Result: run.result.Listed()}, nil
+ }

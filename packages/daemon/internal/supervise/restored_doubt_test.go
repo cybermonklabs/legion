@@ -1536,7 +1536,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		h.reach(StateReady)
 		doubt := restartedInDoubt(h, deliver)
 		h.openUpdate(testRound, testReasons)
-		h.signalUpdate("c0ffee")
+		h.signalUpdate()
 		before := len(h.prompts())
 
 		h.advance(pastARestartsBound)

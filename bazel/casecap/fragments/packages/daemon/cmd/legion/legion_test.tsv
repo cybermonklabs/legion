@@ -102,7 +102,6 @@
 ["TestAVisibilityReadHandsOverOnlyWhatNoLineCarried"]	300
 ["TestAWarningJJPrintsOnEveryCommandPrintsAsOftenAsJJAlonePrintsIt"]	300
 ["TestAWarningJJPrintsOnceReachesTheRoleOnce"]	300
-["TestAWorkerReportedHeadIsPrintedQuoted"]	300
 ["TestAWriteDuringThePushWaitsForTheNextCommand"]	300
 ["TestAWriteOfTheRecordOfFinishedReadsKeepsAnEarlierWritersMarker"]	300
 ["TestAnAddCommentTheRelayCannotRebuildIsPostedUnkeyed"]	300
@@ -176,7 +175,6 @@
 ["TestConfigCheckValidatesAndStartsNothing"]	300
 ["TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm"]	300
 ["TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero"]	300
-["TestConfirmPodReleaseCommandDrivesTheDaemonOperation"]	300
 ["TestDirectCurlReadsKeepTheirProcessOwnerAndSession"]	300
 ["TestDoneGivesTheAttemptBackWhileAForkedChildHoldsItsLockFile"]	300
 ["TestEitherCallerValidatorBypassesTheCacheWithoutTouchingIt"]	300
@@ -420,11 +418,8 @@
 ["TestProjectReleaseExitsOneForALeftPod"]	300
 ["TestProjectReleaseExitsOneWhenTheDaemonRefuses"]	300
 ["TestProjectReleaseExitsOneWhenTheWaitEndsFirst"]	300
-["TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace"]	300
 ["TestProjectReleaseFindsTheDaemonAsLegionStateDoes"]	300
 ["TestProjectReleaseMoveJobContract"]	300
-["TestProjectReleaseNamesKeyedAgentsBesideTheirRole"]	300
-["TestProjectReleaseNamesTheReadAPodsCountIsFrom"]	300
 ["TestProjectReleasePrintsOneJSONObject"]	300
 ["TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim"]	300
 ["TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead"]	300
@@ -524,9 +519,7 @@
 ["TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads"]	300
 ["TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads"]	300
 ["TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads"]	300
-["TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads"]	300
 ["TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads"]	300
-["TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads"]	300
 ["TestTheLeakCheckHandsTheScriptItsLinesAndRef"]	300
 ["TestTheLineOfADryRunTheStepCannotReadNamesJJsError"]	300
 ["TestTheListReaderReadsOnlyTheFixedPath"]	300

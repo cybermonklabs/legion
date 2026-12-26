@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -24,7 +23,7 @@ var ErrProjectReleaseRunsNoPod = errors.New(ProjectReleaseRunsNoPod)
 const projectReleaseNoPod = "PROJECT_RELEASE_NO_POD"
 
 const ProjectReleaseRunsNoWorkflow = "this daemon cannot release its project: it runs no workflow (legion.yaml names no dispatch_url), " +
-	"so it has no outbox to ask a pod's roles to push their work through and no boot step that starts the claims a release stops; nothing changed"
+	"so it has no boot step that starts the claims a release stops; nothing changed"
 
 var ErrProjectReleaseRunsNoWorkflow = errors.New(ProjectReleaseRunsNoWorkflow)
 
@@ -33,8 +32,6 @@ const projectReleaseNoWorkflow = "PROJECT_RELEASE_NO_WORKFLOW"
 type ProjectRelease interface {
 	Start(ctx context.Context, bound time.Duration, dryRun bool) (view ProjectReleaseResponse, started bool, err error)
 	Read(ctx context.Context) (ProjectReleaseResponse, bool, error)
-	AskRound() string
-	Answer(ctx context.Context, token claim.Token, session string, generation uint64, head string) error
 }
 
 type ProjectReleaseRequest struct {
@@ -63,40 +60,47 @@ type ProjectReleaseResult struct {
 type ReleaseOutcome string
 
 const (
-	ReleaseWaiting            ReleaseOutcome = "waiting"
-	ReleaseDeletedClean       ReleaseOutcome = "deleted_clean"
-	ReleaseDeletedUnread      ReleaseOutcome = "deleted_unread"
-	ReleaseDeletedLost        ReleaseOutcome = "deleted_lost"
-	ReleaseDeletedReadRefused ReleaseOutcome = "deleted_read_refused"
-	ReleaseDeleted            ReleaseOutcome = "deleted"
-	ReleaseLeft               ReleaseOutcome = "left"
+	ReleaseWaiting ReleaseOutcome = "waiting"
+	ReleaseDeleted ReleaseOutcome = "deleted"
+	ReleaseLeft    ReleaseOutcome = "left"
 )
 
-var ReleaseOutcomes = []ReleaseOutcome{ReleaseWaiting, ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost,
-	ReleaseDeletedReadRefused, ReleaseDeleted, ReleaseLeft}
-
-var releaseDeletedOutcomes = []ReleaseOutcome{ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost, ReleaseDeletedReadRefused, ReleaseDeleted}
+var ReleaseOutcomes = []ReleaseOutcome{ReleaseWaiting, ReleaseDeleted, ReleaseLeft}
 
 type ReleasedSandbox struct {
-	Name               string                     `json:"name"`
-	Kind               runtime.ProjectSandboxKind `json:"kind"`
-	Issue              string                     `json:"issue,omitempty"`
-	Outcome            ReleaseOutcome             `json:"outcome"`
-	Reason             string                     `json:"reason,omitempty"`
-	Commits            *int                       `json:"commits,omitempty"`
-	WorkingCopyChanged *bool                      `json:"workingCopyChanged,omitempty"`
-	Refusal            string                     `json:"refusal,omitempty"`
-	OtherImage         bool                       `json:"otherImage,omitempty"`
-	Asked              []ReleasedAsk              `json:"asked,omitempty"`
+	Name       string                     `json:"name"`
+	Kind       runtime.ProjectSandboxKind `json:"kind"`
+	Issue      string                     `json:"issue,omitempty"`
+	Outcome    ReleaseOutcome             `json:"outcome"`
+	Reason     string                     `json:"reason,omitempty"`
+	OtherImage bool                       `json:"otherImage,omitempty"`
 }
 
-func (s ReleasedSandbox) Deleted() bool { return slices.Contains(releaseDeletedOutcomes, s.Outcome) }
+func (s ReleasedSandbox) Deleted() bool { return s.Outcome == ReleaseDeleted }
 
-type ReleasedAsk struct {
-	Token      claim.Token `json:"token"`
-	Role       claim.Role  `json:"role"`
-	AnsweredAt *time.Time  `json:"answeredAt,omitempty"`
-	Bound      bool        `json:"bound,omitempty"`
+// UnmarshalJSON normalizes stored reports and responses from older daemons without changing
+// the original release record. The old deleted outcomes differ only in their checkout report.
+func (s *ReleasedSandbox) UnmarshalJSON(data []byte) error {
+	type wireSandbox ReleasedSandbox
+	var line wireSandbox
+	if err := json.Unmarshal(data, &line); err != nil {
+		return err
+	}
+	if legacyReleaseOutcome(line.Outcome) {
+		line.Outcome = ReleaseDeleted
+		line.Reason = ""
+	}
+	*s = ReleasedSandbox(line)
+	return nil
+}
+
+func legacyReleaseOutcome(outcome ReleaseOutcome) bool {
+	switch outcome {
+	case "deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused":
+		return true
+	default:
+		return false
+	}
 }
 
 type ReleasedClaimEnd string
@@ -214,7 +218,7 @@ func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
 	view := pauseViewOf(refused.Pause)
 	return PauseFailure{
 		Failure: Failure{Code: projectPaused, Error: "project release refused: the project is paused (" + describePause(refused.Pause) +
-			"). A release reads a pod in which no role runs only through its launcher, which does not count every commit its roles did not push, and deletes it with no role asked to push, so it does not run while the project is paused; nothing was recorded, stopped or deleted. Resume the project first (legion project resume), then run the release again"},
+			"); nothing was recorded, stopped or deleted. Resume the project first (legion project resume), then run the release again"},
 		Pause: &view,
 	}
 }

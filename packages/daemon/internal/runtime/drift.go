@@ -26,7 +26,6 @@ const (
 	DriftGhNarrowedOwner        DriftKind = "gh_narrowed_owner"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
-	DriftMergedHeads            DriftKind = "merged_heads"
 )
 
 type DriftDeclaration struct {
@@ -61,8 +60,7 @@ var driftDeclarations = []DriftDeclaration{
 		"name no role has (its slot, PlanSlotsDrift) cannot start in it: a start with a row waits on that row " +
 		"(roleWaitsForItsPod), and a launch with no row is refused with a wait that names the pod and is charged " +
 		"nothing (AwaitsPodUpdate); neither writes anything. So the drift opens a round only where a start or a " +
-		"claim of such an agent waits, or where the plan names such an agent, and that round, whose read keeps a " +
-		"pod that holds work, asks each role to push first."},
+		"claim of such an agent waits, or where the plan names such an agent, and that round asks each role to push first."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +
@@ -103,11 +101,6 @@ var driftDeclarations = []DriftDeclaration{
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +
 		"it."},
-	{Kind: DriftMergedHeads, Reason: "A pod made below the workspace-merged-heads entry runs a shim and a " +
-		"launcher that ignore the merged heads of the workspace-work frame for its whole life, so its " +
-		"read of the workspace counts a squash-merged pull request's final head as work that origin " +
-		"does not hold, a commit no role's push can land, and that read keeps the pod for ever. Only a " +
-		"pod made on the current image reads the heads."},
 }
 
 func DriftDeclarations() []DriftDeclaration {

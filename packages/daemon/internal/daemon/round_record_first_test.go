@@ -57,7 +57,6 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-			rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)
 			rig.answerRound(podUpdateDrift, claim.RoleImplementer, claim.RoleTester)
 
 			letGo := rig.holdRecordWrites()
@@ -106,20 +105,18 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 	}
 }
 
-func TestAPodTheRuntimeFindsGoneAtTheReplacementIsTold(t *testing.T) {
+func TestAPodTheRuntimeFindsGoneAtReplacementSettlesWithoutActing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	rig.rt.FindNoPodToReplace(true)
 	rig.answerRound(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		rig.awaitSwept(role, "its round to end as the replacement it made", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}
-	rig.wantToldOnce("once the runtime found no pod to replace")
 	if asked := rig.rt.CallsOf("ReplacePodNoPod"); len(asked) != 1 {
 		t.Fatalf("the runtime was asked %d times for a replacement it found no pod for, want once", len(asked))
 	}
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records of the replacement once its notice is queued, want none", records)
+		t.Fatalf("pending replacements after the runtime found no target = %d, want none", records)
 	}
 }

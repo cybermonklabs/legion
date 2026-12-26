@@ -213,30 +213,22 @@ func TestAStopEndsTheWaitOfItsGenerationsStartForItsCredential(t *testing.T) {
 	requireNeverRan(t, marker)
 }
 
-func TestAStopEndsTheWaitOfItsGenerationsStartPastAWorkspaceReadBetweenThem(t *testing.T) {
+func TestAStopEndsTheWaitOfItsGenerationsStartPastAQueuedLeakCheck(t *testing.T) {
 	t.Parallel()
-	g := newSessionRig(t, Config{Workspace: t.TempDir()})
+	g := newSessionRig(t, Config{})
 	marker := filepath.Join(t.TempDir(), "marker")
 	start := waitingStart(g, 1, marker)
 	g.send(start)
-	read := shimwire.WorkspaceWork{ID: "read-1", Issue: "LEGION-208", TimeoutMs: 120_000}
-	g.send(read)
+	check := shimwire.LauncherLeakCheck{ID: "check-1"}
+	g.send(check)
 	stop := shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000}
 	g.send(stop)
 	requireStoppedStart(t, g.reply(), start.ID, 1)
-	var answeredRead, answeredStop bool
-	for range 2 {
-		switch got := g.reply().(type) {
-		case shimwire.WorkspaceWorkResult:
-			answeredRead = got.ID == read.ID
-		case shimwire.LauncherStopResult:
-			answeredStop = got.OK && got.ID == stop.ID
-		default:
-			t.Fatalf("the launcher answered %#v, want the read's answer and the stop's", got)
-		}
+	if got, ok := g.reply().(shimwire.LauncherLeakCheckResult); !ok || got.ID != check.ID || got.OK {
+		t.Fatalf("leak check result = %#v, want the invalid slice refused", got)
 	}
-	if !answeredRead || !answeredStop {
-		t.Fatalf("the read answered: %t, the stop obeyed: %t; want both", answeredRead, answeredStop)
+	if got, ok := g.reply().(shimwire.LauncherStopResult); !ok || got.ID != stop.ID || !got.OK {
+		t.Fatalf("stop result = %#v, want the stop obeyed with no child to end", got)
 	}
 	requireNeverRan(t, marker)
 }

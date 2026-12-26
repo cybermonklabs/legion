@@ -18,9 +18,8 @@ func (h *harness) readyForUpdate(body claim.ReadyForUpdateRequest) *httptest.Res
 	return h.request(http.MethodPost, "/legion/v1/claims/ready-for-update", body, nil)
 }
 
-func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
+func readyInUpdateRound(t *testing.T, h *harness) (*supervise.Machine, claim.ReadyForUpdateRequest) {
+	t.Helper()
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
 	registration := h.registered(boot, session)
@@ -37,11 +36,16 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 	if err := machine.Handle(h.ctx, round); err != nil {
 		t.Fatalf("open the update round: %v", err)
 	}
-	answer := claim.ReadyForUpdateRequest{
+	return machine, claim.ReadyForUpdateRequest{
 		ClaimToken: token, SessionID: session, Secret: registration.Secret,
 		Generation: registration.Generation, Round: testUpdateRound,
-		Head: "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
 	}
+}
+
+func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	machine, answer := readyInUpdateRound(t, h)
 
 	noRound := answer
 	noRound.Round = ""
@@ -59,7 +63,7 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 			"The daemon sends that ask as a message on the role's own topic. "+
 			"Answer with the round that the newest such message names. "+
 			"If no such message names round \""+testUpdateRound+"\", the daemon has nothing to ask you now. End your turn")
-	if c := machine.Claim(); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+	if c := machine.Claim(); c.UpdateSignalledAt != nil {
 		t.Fatalf("claim after the answer for another round = %+v, want nothing of it recorded", c)
 	}
 
@@ -67,8 +71,35 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 		t.Fatalf("the answer for the open round = %d, want 204; body %s", recorder.Code, recorder.Body)
 	}
 	c := machine.Claim()
-	if c.UpdateSignalledAt == nil || c.UpdateHead != answer.Head {
-		t.Fatalf("claim after the open round's own answer = %+v, want the answer and the head recorded", c)
+	if c.UpdateSignalledAt == nil {
+		t.Fatalf("claim after the open round's own answer = %+v, want the answer recorded", c)
+	}
+}
+
+func TestReadyForUpdateReadsAnOldPluginsHeadAndKeepsNothingOfIt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	machine, answer := readyInUpdateRound(t, h)
+	answer.Head = "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35"
+
+	if recorder := h.readyForUpdate(answer); recorder.Code != http.StatusNoContent {
+		t.Fatalf("the answer that names a head = %d, want 204; body %s", recorder.Code, recorder.Body)
+	}
+	stored := h.stored(answer.ClaimToken)
+	if stored.UpdateSignalledAt == nil {
+		t.Fatalf("the stored claim after the answer = %+v, want the answer recorded", stored)
+	}
+	for what, view := range map[string]map[string]any{
+		"the operator's claim listing":               listedClaimKeys(t, h, answer.ClaimToken),
+		"the state's view of the claim in memory":    servedClaimView(t, machine.Claim()),
+		"the state's view of the claim as it stored": servedClaimView(t, stored),
+	} {
+		if view["updateRound"] != testUpdateRound {
+			t.Errorf("%s carries the round %v, want %q", what, view["updateRound"], testUpdateRound)
+		}
+		if head, carried := view["updateHead"]; carried {
+			t.Errorf("%s carries the head %v, want none: the daemon reads the answer's head and keeps nothing of it", what, head)
+		}
 	}
 }
 
@@ -103,7 +134,6 @@ func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t 
 	answer := claim.ReadyForUpdateRequest{
 		ClaimToken: token, SessionID: session, Secret: registration.Secret,
 		Generation: registration.Generation, Round: round,
-		Head: "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
 	}
 	wantRefusal(t, h.readyForUpdate(answer), http.StatusConflict,
 		"ready_for_update refused: the answer names an update round this claim is not in. "+
@@ -112,7 +142,7 @@ func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t 
 
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	c := machine.Claim()
-	if c.UpdateRound != "" || c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+	if c.UpdateRound != "" || c.UpdateSignalledAt != nil {
 		t.Errorf("the claim after the refused answer = %+v, want nothing of the round or the answer recorded", c)
 	}
 	if c.State != state {

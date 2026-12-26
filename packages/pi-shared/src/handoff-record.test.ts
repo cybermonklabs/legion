@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { lstat, mkdir, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, realpath, symlink, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { LEGION_ROLES, type LegionRole } from "@legion/contracts";
 import {
@@ -21,7 +21,6 @@ import {
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import {
   findHandoffReport,
-  findPushedBranchHead,
   type HandoffReport,
   type JjRunner,
   pathJj,
@@ -905,31 +904,6 @@ test("a failing jj surfaces its command and stderr", async () => {
   );
 });
 
-test("the branch head is the issue bookmark at origin, and empty when the remote has no such branch", async () => {
-  const calls: string[][] = [];
-  const answer = async (head: string) => {
-    const jj: JjRunner = async (args, cwd) => {
-      expect(cwd).toBe(env.LEGION_WORKSPACE);
-      calls.push([...args]);
-      return head;
-    };
-    return findPushedBranchHead({ env, jj });
-  };
-  await expect(answer(TIP)).resolves.toBe(TIP);
-  expect(calls).toEqual([READ_BRANCH]);
-  await expect(answer("")).resolves.toBe("");
-
-  await expect(
-    findPushedBranchHead({ env: { ...env, LEGION_ISSUE: "../x" }, jj: async () => TIP })
-  ).rejects.toThrow(new Error('LEGION_ISSUE "../x" is not a Dispatch issue key like LEGION-1'));
-  await expect(
-    findPushedBranchHead({ env: { ...env, LEGION_WORKSPACE: "" }, jj: async () => TIP })
-  ).rejects.toThrow(
-    new Error(
-      "LEGION_WORKSPACE is not set, so ready_for_update cannot find the branch head to report"
-    )
-  );
-});
 const withoutJj = skipWithout("jj");
 
 restoreEnvironment([...versionControlNames, "PATH"]);
@@ -1024,8 +998,7 @@ test.skipIf(withoutJj)(
     });
     const step = stepCopy(pane, record, "legion-legion-legion-208-implementer-2");
     const taskReport = body(taskHead);
-    const pushed = await findPushedBranchHead({ env: pane, step });
-    const [report] = await Promise.allSettled([
+    await expect(
       findHandoffReport({
         phase: record.phase,
         completionPhase: record.completionPhase,
@@ -1033,12 +1006,8 @@ test.skipIf(withoutJj)(
         env: pane,
         step,
         report: taskReport,
-      }),
-    ]);
-    expect({ pushed, report }).toEqual({
-      pushed: taskHead,
-      report: { status: "fulfilled", value: { commit: taskHead, report: taskReport } },
-    });
+      })
+    ).resolves.toEqual({ commit: taskHead, report: taskReport });
 
     const legacy = stepCopy(
       pane,
@@ -1062,7 +1031,6 @@ test.skipIf(withoutJj)(
         report: earlier,
       })
     ).resolves.toEqual({ commit: issueHead, report: earlier });
-    await expect(findPushedBranchHead({ env: pane, step: legacy })).resolves.toBe(issueHead);
   },
   60_000
 );
@@ -1104,30 +1072,10 @@ test.skipIf(withoutJj)(
     await expect(report()).rejects.toThrow(
       `the commit this workspace stands on, ${change}, is not on legion/${ISSUE}@origin`
     );
-    await expect(findPushedBranchHead({ env: paneEnv })).resolves.toBe("");
 
     await jj(workspace, childEnv, "bookmark", "set", `legion/${ISSUE}`, "-r", "@-");
     await jj(workspace, childEnv, "git", "push", "--bookmark", `legion/${ISSUE}`);
     await expect(report()).resolves.toEqual({ commit: change, report: body(change) });
-
-    const workspaceHead = () =>
-      jj(
-        workspace,
-        childEnv,
-        "log",
-        "--ignore-working-copy",
-        "-r",
-        "@",
-        "--no-graph",
-        "-T",
-        "commit_id"
-      );
-    const before = await workspaceHead();
-    const pendingEdit = path.join(workspace, "pending-edit.txt");
-    await writeFile(pendingEdit, "an unsnapshotted change\n");
-    await expect(findPushedBranchHead({ env: paneEnv })).resolves.toBe(change);
-    expect(await workspaceHead()).toBe(before);
-    await rm(pendingEdit);
 
     head = "0123456789abcdef0123456789abcdef01234567";
     await expect(report()).rejects.toThrow(

@@ -47,7 +47,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready,
 	c.turn_outcomes, c.abandoned_session, c.ended_work, c.end_kept_task, c.release_stopped, c.session_run,
 	c.update_round, c.update_reasons, c.update_repository, c.update_repository_round,
-	c.update_opened_at, c.update_tasked_at, c.update_signalled_at, c.update_head, c.update_told_at,
+	c.update_opened_at, c.update_tasked_at, c.update_signalled_at, c.update_told_at,
 	c.update_left_round, c.provider_error_run, c.death_charged,
 	c.step_at, c.turn_started_at, c.step_tool, c.step_call_id, c.step_args_bytes,
 	c.step_args_hash, c.step_started_at, c.step_ended_at,
@@ -410,7 +410,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	}
 	var over bool
 	err = tx.QueryRow(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
-		select $1::text, $6::bigint, nullif($87::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
+		select $1::text, $6::bigint, nullif($86::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
 		insert into claims (token, project, tree, issue, role, generation, tree_epoch,
 		session, session_file, locator, state, failure, launch_failures, deaths, prompt_failures, prompt_retires,
 		boot_token_hash, capability_hash, uncertain_streak, last_start_row,
@@ -420,7 +420,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		last_turn_start, last_turn_end,
 		last_death_cause, last_start_failure, last_ready, turn_outcomes, abandoned_session,
 		update_round, update_reasons, update_opened_at, update_tasked_at, update_signalled_at,
-		update_head, update_told_at,
+		update_told_at,
 		update_left_round, provider_error_run, serving_check_look, serving_check_opened_at, serving_retro_run, death_charged,
 		pod_end, failure_cause, failed_at, pending_cause, leak_check_cause, ended_work,
 		handshake_entry, handshake_generation, handshake_queued_at, handshake_confirmed_at,
@@ -433,11 +433,11 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
 		release_stopped, terminal_capability_hash, terminal_capability_generation)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
-		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
-		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
-		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($88::text, ''),
+		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52,
+		$53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74::jsonb, $75, $76,
+		case when $11 = any($77::text[]) then now() end,
+		$78, $79, $80, $81, $82, $83, $84, $85, $89, $90::jsonb, $91::jsonb, $92::jsonb, $93, $94, $95)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -468,8 +468,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
 		-- one of them from a state that is none of them, the moment already held on a move between
 		-- two of them, and nothing once it is ready, in a turn or stopped (this function's doc).
-		starting_since = case when excluded.state <> all($78::text[]) then null
-			when claims.state = any($78::text[]) then claims.starting_since else now() end,
+		starting_since = case when excluded.state <> all($77::text[]) then null
+			when claims.state = any($77::text[]) then claims.starting_since else now() end,
 		serving_generation = excluded.serving_generation,
 		given_entry = excluded.given_entry,
 		served_entry = excluded.served_entry,
@@ -487,8 +487,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		message_mark_at = case when excluded.state = 'queued' and claims.state <> 'queued' then null else claims.message_mark_at end,
 		-- The row stays as the tombstone of an ended mark, which no retry of that row marks again
 		-- (markClaimSignOffTx). The time ends where the machine ended the mark of the row the store
-		-- still holds ($88): never a newer mark it has not read.
-		sign_off_mark_at = case when claims.sign_off_mark_row = nullif($88::bigint, 0) then null else claims.sign_off_mark_at end,
+		-- still holds ($87): never a newer mark it has not read.
+		sign_off_mark_at = case when claims.sign_off_mark_row = nullif($87::bigint, 0) then null else claims.sign_off_mark_at end,
 		last_death_cause = excluded.last_death_cause, last_death_at = excluded.last_death_at,
 		last_death_digest = excluded.last_death_digest,
 		last_start_failure = excluded.last_start_failure, last_start_failure_at = excluded.last_start_failure_at,
@@ -497,7 +497,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		abandoned_session = excluded.abandoned_session,
 		update_round = excluded.update_round, update_reasons = excluded.update_reasons,
 		update_opened_at = excluded.update_opened_at, update_tasked_at = excluded.update_tasked_at,
-		update_signalled_at = excluded.update_signalled_at, update_head = excluded.update_head,
+		update_signalled_at = excluded.update_signalled_at,
 		update_told_at = excluded.update_told_at,
 		update_left_round = excluded.update_left_round,
 		update_repository = excluded.update_repository,
@@ -590,7 +590,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		instant(c.LastTurnStart), instant(c.LastTurnEnd),
 		c.LastDeathCause, c.LastStartFailure, instant(c.LastReady), outcomes, abandoned,
 		c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt, c.UpdateTaskedAt, c.UpdateSignalledAt,
-		c.UpdateHead, c.UpdateToldAt,
+		c.UpdateToldAt,
 		c.UpdateLeftRound, c.ProviderErrorRun, c.ServingCheckLook.Look, instant(c.ServingCheckLook.OpenedAt), int64(c.ServingRetroRun), c.DeathCharged,
 		c.PodEnd, string(c.FailureCause), instant(c.FailedAt), string(c.PendingCause), c.LeakCheckCause, endedWork,
 		c.Handshake.Entry, int64(c.Handshake.Generation), instant(c.Handshake.QueuedAt), instant(c.Handshake.ConfirmedAt),
@@ -1389,7 +1389,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
 		&outcomes, &abandoned, &endedWork, &c.EndKeptTask, &c.ProjectReleaseStopped, &sessionRun,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
-		&c.UpdateHead, &updateTold,
+		&updateTold,
 		&c.UpdateLeftRound, &c.ProviderErrorRun, &c.DeathCharged,
 		&stepAt, &turnStarted, &c.Step.Tool, &c.Step.CallID, &c.Step.ArgsBytes,
 		&c.Step.ArgsHash, &stepStarted, &stepEnded,

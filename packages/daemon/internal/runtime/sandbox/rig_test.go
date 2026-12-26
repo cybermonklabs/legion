@@ -80,8 +80,6 @@ var (
 
 var testLeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("example-org/deployment"), ManifestSHA256: strings.Repeat("5e", 32)}
 
-const testSlowCommandTimeout = 7 * time.Minute
-
 func testOptions() Options {
 	return Options{
 		Namespace:       testNamespace,
@@ -107,12 +105,10 @@ func testOptions() Options {
 		TerminationGrace:      200 * time.Millisecond,
 		ProbeInterval:         time.Hour,
 		GitHubRefreshInterval: time.Duration(math.MaxInt64),
-		SlowCommandTimeout:    testSlowCommandTimeout,
 		Tokens:                staticTokens{},
 		GitHubBundles:         appauth.BundlesOf(staticCredential),
 		ControllerCredential:  staticControllerCredential,
 		GitHubDirs:            func(ghrepo.Repository, []appauth.AppRole) []string { return staticDirs },
-		Conns:                 fake.NewConns(),
 		RepositoryCache: RepositoryCache{
 			Volume: resource.MustParse("20Gi"), Refresh: 10 * time.Minute, Retain: 168 * time.Hour,
 			Resources: reservations().Controller,
@@ -666,8 +662,6 @@ type rig struct {
 	causelessLeakCheck    bool
 	deafLauncher          bool
 	resumesBySession      bool
-	readsWorkspace        bool
-	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
@@ -723,24 +717,6 @@ func withCauselessLeakCheck() rigOption {
 }
 
 func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resumesBySession = true } }
-
-func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
-	return withWorkspaceReadOf(func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult { return answer })
-}
-
-func withWorkspaceReadOf(answer func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
-	return withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
-		result := answer(request)
-		if result.OK {
-			result.SideHeads = true
-		}
-		return result
-	})
-}
-
-func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
-	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, read }
-}
 
 func withHeldStops(release <-chan struct{}) rigOption {
 	return func(g *rig, _ *Options) { g.heldStops = release }
@@ -955,7 +931,6 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	opts := testOptions()
 	opts.BootTimeout = 0
-	opts.Conns = g.conns
 	opts.Now = func() time.Time { return *g.now.Load() }
 	for _, option := range options {
 		option(g, &opts)
@@ -1566,7 +1541,7 @@ func (g *rig) reportLauncher(token claim.Token, state shimwire.LauncherState) {
 	if pod == nil {
 		g.t.Fatal("cannot report launcher state without its pod")
 	}
-	s := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{LauncherID: "test-" + string(token), PodUID: string(pod.UID)})
+	s := g.r.launchers.accept(token, launcherIssue(token), shimwire.LauncherHello{LauncherID: "test-" + string(token), PodUID: string(pod.UID)})
 	s.mu.Lock()
 	s.state = state
 	close(s.ready)
@@ -1790,10 +1765,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 
 func (g *rig) connectIn(name string, token claim.Token, running uint64) {
 	pod := g.pod(name)
-	session := g.r.launchers.accept(token, launcherIssue(token), keptVolumeSince(g.sandbox(name)), shimwire.LauncherHello{
+	session := g.r.launchers.accept(token, launcherIssue(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace,
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.serveRigLauncher(session, token, running)
@@ -1867,13 +1841,6 @@ func (g *rig) serveRigLauncher(session *launcherSession, token claim.Token, runn
 					installed = installed || len(checks[command.ID]) == command.Count
 					_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: command.ID, Index: command.Index, OK: true, Installed: installed})
 				}
-			case shimwire.WorkspaceWork:
-				var answer shimwire.WorkspaceWorkResult
-				if g.workspaceAnswer != nil {
-					answer = g.workspaceAnswer(command)
-				}
-				answer.ID = command.ID
-				_ = writer.WriteFrame(answer)
 			}
 		}
 	}()
@@ -1885,22 +1852,6 @@ func (g *rig) serveRigLauncher(session *launcherSession, token claim.Token, runn
 	case <-timer.C:
 		g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
 	}
-}
-
-func (g *rig) keptSince(token claim.Token) time.Time {
-	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, SandboxName(token))
-	if err != nil {
-		return time.Time{}
-	}
-	u, ok := object.(*unstructured.Unstructured)
-	if !ok {
-		return time.Time{}
-	}
-	s, err := decodeSandbox(u)
-	if err != nil {
-		return time.Time{}
-	}
-	return keptVolumeSince(s)
 }
 
 func (g *rig) issueLaunchers(token claim.Token) {
@@ -1918,20 +1869,6 @@ func (g *rig) sent(token claim.Token) []shimwire.Frame {
 	g.commandsMu.Lock()
 	defer g.commandsMu.Unlock()
 	return slices.Clone(g.commands[token])
-}
-
-func (g *rig) workspaceReadsSent() []shimwire.WorkspaceWork {
-	g.commandsMu.Lock()
-	defer g.commandsMu.Unlock()
-	var reads []shimwire.WorkspaceWork
-	for _, token := range slices.Sorted(maps.Keys(g.commands)) {
-		for _, frame := range g.commands[token] {
-			if read, ok := frame.(shimwire.WorkspaceWork); ok {
-				reads = append(reads, read)
-			}
-		}
-	}
-	return reads
 }
 
 func sandboxObject(t *testing.T, name, uid, mode string, labels map[string]string, conditions ...metav1.Condition) *unstructured.Unstructured {

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -95,57 +94,17 @@ func debugLogged(w *workflowRuntime) *syncBuffer {
 
 func TestAnIdleTickThatWritesNoRowTakesNoFactLock(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		rig    func(t *testing.T) *idleRig
-		streak bool
-		want   []string
-	}{
-		{name: "the close of a left pod whose disk a decline says holds work", rig: func(t *testing.T) *idleRig {
-			rig := newLeftPodRig(t, true)
-			rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
-			if _, err := rig.pool.Exec(context.Background(), `update claims set state = 'failed', locator = null where token = $1`,
-				string(rig.token)); err != nil {
-				t.Fatalf("fail the planner: %v", err)
-			}
-			if _, err := rig.pool.Exec(context.Background(), `insert into idle_release_declines
-				(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid)
-				values ('legion', $1, now() - interval '1 hour', now() - interval '1 hour', 'planner', $2, $3, 1, false, 0, 'pod-a')`,
-				rig.issue.Key, pods.DeclineUnpushedWork, idleRigUnpushed.Head); err != nil {
-				t.Fatalf("record the decline: %v", err)
-			}
-			return rig
-		}, want: []string{workflow.IdleHoldUnownedUnpushedWork.String()}},
-		{name: "the close of a left pod whose workspace check is queued", rig: func(t *testing.T) *idleRig {
-			rig := newLeftPodRig(t, true)
-			if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, []string{"issue_bundle"}) {
-				t.Fatalf("the first pass queued %v, want the close's workspace check", queued)
-			}
-			return rig
-		}, streak: true, want: []string{workflow.IdleHoldBackgroundWork.String() + ":ended"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := tc.rig(t)
-			seedHistory(t, rig.pool, true)
-			if tc.streak {
-				openStreak(t, rig.st, rig.issue.Key)
-			}
-			before := rig.outboxRows(t)
-			endsUnderTheFactLock(t, rig.pool, func() { idlePasses(rig) })
-			if after := rig.outboxRows(t); !slices.Equal(after, before) {
-				t.Errorf("outbox rows after the tick = %v, want %v: a decision that writes nothing queues nothing", after, before)
-			}
-			if got := holdRows(t, rig.pool, rig.issue.Key); !slices.Equal(got, tc.want) {
-				t.Errorf("the pod's holds after the tick = %q, want %q", got, tc.want)
-			}
-		})
+	rig := newLeftPodRig(t, true)
+	pauseLegion(t, rig)
+	seedHistory(t, rig.pool, true)
+	before := rig.outboxRows(t)
+	endsUnderTheFactLock(t, rig.pool, func() { idlePasses(rig) })
+	if after := rig.outboxRows(t); !slices.Equal(after, before) {
+		t.Errorf("outbox rows after the tick = %v, want %v: a decision that writes nothing queues nothing", after, before)
 	}
-}
-
-type sandboxGoneFor struct {
-	issuePods
-	gone map[string]bool
+	if got, want := holdRows(t, rig.pool, rig.issue.Key), []string{workflow.IdleHoldPaused.String()}; !slices.Equal(got, want) {
+		t.Errorf("the pod's holds after the tick = %q, want %q", got, want)
+	}
 }
 
 func (s *sandboxGoneFor) IssueSandbox(issue string) (string, bool) {
@@ -153,6 +112,11 @@ func (s *sandboxGoneFor) IssueSandbox(issue string) (string, bool) {
 		return "", false
 	}
 	return s.issuePods.IssueSandbox(issue)
+}
+
+type sandboxGoneFor struct {
+	issuePods
+	gone map[string]bool
 }
 
 func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead(t *testing.T) {
@@ -172,9 +136,9 @@ func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead(t *testing.T) {
 		t.Fatalf("seed the standing child's planner: %v", err)
 	}
 	if _, err := rig.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('issue_bundle', $1, jsonb_build_object('tree', $2::text, 'generation', 1, 'treeGeneration', 1, 'closeRoles', jsonb_build_array('planner')),
+		values ('supervise', $1, jsonb_build_object('op', 'end_session', 'tree', $2::text, 'role', 'planner', 'generation', 1),
 		0, now() + interval '1 hour', '')`, standing, rig.issue.Tree); err != nil {
-		t.Fatalf("queue the standing child's close check: %v", err)
+		t.Fatalf("queue the standing child's close stop: %v", err)
 	}
 	seedHistory(t, rig.pool, true)
 	rig.w.idleRuntime = &sandboxGoneFor{issuePods: rig.rt, gone: map[string]bool{gone: true}}
@@ -203,17 +167,17 @@ func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead(t *testing.T) {
 	if !viewed {
 		t.Errorf("the pass read no claim of %s, whose Sandbox stands: it is still decided", standing)
 	}
-	begins := 0
+	snapshots := 0
 	for _, statement := range after {
-		if strings.HasPrefix(strings.ToLower(statement.SQL), "begin") {
-			begins++
-			if !strings.Contains(strings.ToLower(statement.SQL), "read only") {
-				t.Errorf("the pass began a write transaction for a kept pod:\n%s", statement.SQL)
-			}
+		if sql := strings.ToLower(statement.SQL); strings.HasPrefix(sql, "begin") && strings.Contains(sql, "read only") {
+			snapshots++
 		}
 	}
-	if begins != 1 {
-		t.Errorf("the pass began %d transactions after the candidate answer, want one, the standing child's snapshot", begins)
+	if snapshots != 1 {
+		t.Errorf("the pass began %d read-only snapshots after the candidate answer, want one, the standing child's", snapshots)
+	}
+	if got, want := holdRows(t, rig.pool, standing), []string{workflow.IdleHoldTreeNotLive.String()}; !slices.Equal(got, want) {
+		t.Errorf("the standing child's holds = %q, want %q: its queued close stop keeps it", got, want)
 	}
 	if got := holdRows(t, rig.pool, gone); len(got) != 0 {
 		t.Errorf("the gone child's holds = %q, want none", got)
@@ -264,7 +228,7 @@ func TestALeftPodCloseWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	}{
 		{name: "a pause committed while the close waits", beside: pauseLegion},
 		{name: "a turn started while the close waits", beside: turnStarts},
-		{name: "nothing changed", want: []string{"issue_bundle"}},
+		{name: "nothing changed", want: []string{"issue_suspend"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -289,7 +253,7 @@ func TestALeftPodCloseReportsOnlyItsLastDecision(t *testing.T) {
 	if got, want := holdRows(t, rig.pool, rig.issue.Key), []string{workflow.IdleHoldBackgroundWork.String()}; !slices.Equal(got, want) {
 		t.Errorf("the pod's holds = %q, want %q: a Sandbox gone at the second read records nothing and ends nothing", got, want)
 	}
-	if strings.Contains(logs.String(), "left pod close: reading the workspace") || strings.Contains(logs.String(), "left pod close: the pod is kept") {
+	if strings.Contains(logs.String(), "left pod close:") {
 		t.Errorf("the close logged a line for a pod whose Sandbox went at its second read:\n%s", logs.String())
 	}
 }

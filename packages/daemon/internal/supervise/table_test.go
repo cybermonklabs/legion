@@ -249,7 +249,7 @@ func fenced(ev Event, c Claim) Event {
 	case TurnPastBound:
 		return TurnPastBound{Claim: c.Token, Bound: time.Hour, TurnStart: c.LastTurnStart}
 	case PodUpdateSignalled:
-		return PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: session, Head: "deadbeef"}
+		return PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: session}
 	case PodUpdateOpen:
 		return PodUpdateOpen{Claim: c.Token, Round: PodRound("a-pod-uid"), Reasons: "image"}
 	case PodUpdateEnded:

@@ -68,7 +68,6 @@ review_permission_test.go 2 convertible INFRA-7828: 2 waits: TestAReviewersPermi
 rig_smoke_live_test.go 1 pending
 role_holders_real_sessions_live_test.go 18 pending
 role_profile_live_test.go 10 pending
-round_read_full_checkout_live_test.go 1 convertible INFRA-7828: two sweeps of the restarted daemon: the live test sleeps two fullCheckoutSweep periods to see no adoption, refused adoption or relaunch of the pod in the daemon's log; check that the log holds none of those lines over the same span with testwait.Holds.
 session_conflicts_test.go 2 convertible INFRA-7828: 2 waits: TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt (until): The loop waits for a readable fact (a boot statement blocked on holderPID), not for a server timeout, and it runs off the test goroutine while startDaemon blocks, so it needs Holds with the test's own failure text.; TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt (until): This loop runs only after heldClock.fire has fired a deadline (the failing case) and waits for a readable fact, the fake runtime's Resume call, so the failure names it; it is off the test goroutine.
 shared_review_live_test.go 1 pending
 sub_architect_live_test.go 1 pending

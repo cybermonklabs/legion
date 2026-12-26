@@ -6,27 +6,16 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const pauseStopPodVersion = 20261222022812
 
 const pauseStopPodRelease = "the release that names a pause stop's pod"
 
-func migrateAllBut(t *testing.T, store *Store, version int) {
+func migratePauseStopPod(t *testing.T, store *Store) {
 	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if migration.Version == version {
-			continue
-		}
-		if _, err := store.apply(context.Background(), migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
+	if applied := migrateThrough(t, store, pauseStopPodVersion); applied != 1 {
+		t.Fatalf("apply the pause stop pod migration: applied %d migrations, want 1", applied)
 	}
 }
 
@@ -34,8 +23,8 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateAllBut(t, store, pauseStopPodVersion)
-	if _, err := store.pool.Exec(ctx, `update project_pause_stops set pod_uid = ''`); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	migrateThrough(t, store, branchStartMarkRemovedVersion)
+	if _, err := store.pool.Exec(ctx, `update project_pause_stops set pod_uid = ''`); err == nil || !strings.Contains(err.Error(), "SQLSTATE 42703") {
 		t.Fatalf("update project_pause_stops set pod_uid before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
 	if _, err := store.pool.Exec(ctx, `with pause as (
@@ -52,9 +41,7 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 		from project_pause_stops order by issue`
 	const index = `select count(*)::text from pg_indexes where indexname = 'project_pause_stops_stopped_pods'`
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the pause stop's pod: %v", err)
-	}
+	migratePauseStopPod(t, store)
 	if got := rowsAsText(t, store, shape); len(got) != 2 || got[0] != "LEGION-208 stopped <null>" || got[1] != "LEGION-209 open <null>" {
 		t.Fatalf("the stop rows after the upgrade = %q, want both as they were, naming no pod", got)
 	}
@@ -65,7 +52,7 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 	if _, err := store.pool.Exec(ctx, wayBackOf(t, pauseStopPodVersion, pauseStopPodRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}
-	if _, err := store.pool.Exec(ctx, `update project_pause_stops set pod_uid = ''`); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	if _, err := store.pool.Exec(ctx, `update project_pause_stops set pod_uid = ''`); err == nil || !strings.Contains(err.Error(), "SQLSTATE 42703") {
 		t.Fatalf("update project_pause_stops set pod_uid after the way back = %v, want the column gone", err)
 	}
 	if got := rowsAsText(t, store, index); got[0] != "0" {
@@ -78,9 +65,7 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 		t.Fatalf("stop rows after the way back = %s, want the two it found", got[0])
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
+	migratePauseStopPod(t, store)
 	if got := rowsAsText(t, store, shape); len(got) != 2 || got[0] != "LEGION-208 stopped <null>" || got[1] != "LEGION-209 open <null>" {
 		t.Fatalf("the stop rows after the roll forward = %q, want both naming no pod again", got)
 	}
@@ -90,9 +75,9 @@ func TestMigrationPauseStopPodSetsTheToldReasonOfEachRowThatToldTheControllerOfW
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateAllBut(t, store, pauseStopPodVersion)
+	migrateThrough(t, store, branchStartMarkRemovedVersion)
 	const setToldReason = `update idle_release_declines set told_reason = reason`
-	if _, err := store.pool.Exec(ctx, setToldReason); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	if _, err := store.pool.Exec(ctx, setToldReason); err == nil || !strings.Contains(err.Error(), "SQLSTATE 42703") {
 		t.Fatalf("%s before the migration = %v, want the column unknown: the fixture is not the old shape", setToldReason, err)
 	}
 	if _, err := store.pool.Exec(ctx, `insert into idle_release_declines
@@ -112,9 +97,7 @@ func TestMigrationPauseStopPodSetsTheToldReasonOfEachRowThatToldTheControllerOfW
 		"LEGION-4 controller unpushed_work unpushed_work",
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the told reason: %v", err)
-	}
+	migratePauseStopPod(t, store)
 	if got := rowsAsText(t, store, shape); !slices.Equal(got, upgraded) {
 		t.Fatalf("the decline rows after the upgrade = %q, want %q: only the controller's row of a told pod whose reason is work takes its reason as told", got, upgraded)
 	}
@@ -125,16 +108,14 @@ func TestMigrationPauseStopPodSetsTheToldReasonOfEachRowThatToldTheControllerOfW
 			t.Fatalf("run the way back a %s time: %v", run, err)
 		}
 	}
-	if _, err := store.pool.Exec(ctx, setToldReason); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	if _, err := store.pool.Exec(ctx, setToldReason); err == nil || !strings.Contains(err.Error(), "SQLSTATE 42703") {
 		t.Fatalf("%s after the way back = %v, want the column gone", setToldReason, err)
 	}
 	if got := rowsAsText(t, store, `select count(*)::text from idle_release_declines`); got[0] != "4" {
 		t.Fatalf("decline rows after the way back = %s, want the four it found", got[0])
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
+	migratePauseStopPod(t, store)
 	if got := rowsAsText(t, store, shape); !slices.Equal(got, upgraded) {
 		t.Fatalf("the decline rows after the roll forward = %q, want %q again", got, upgraded)
 	}

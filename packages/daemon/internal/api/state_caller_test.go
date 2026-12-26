@@ -612,7 +612,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 	fullWakes, fullCarried := wakesServed(t, full)
 	fullCalls, _ := stepsServed(t, full)
 	fullCount, fullCounted := claimsToRefreshServed(t, full)
-	if !strings.Contains(string(full), `"updateRound"`) || !strings.Contains(string(full), `"updateHead"`) ||
+	if !strings.Contains(string(full), `"updateRound"`) ||
 		len(fullCalls) == 0 || !fullCarried || len(fullWakes) == 0 || !fullCounted || fullCount == 0 {
 		t.Fatalf("the fixture's state %s carries no update round, no step record, no waiting wake or no claim left to refresh; this test proves nothing", full)
 	}
@@ -838,7 +838,6 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 					}
 					if !tc.rounds {
 						delete(view, "updateRound")
-						delete(view, "updateHead")
 					}
 					if !tc.stall {
 						delete(view, "step")
@@ -1068,7 +1067,7 @@ func TestTheStateServedToAPodAContractBehindLeavesTheNextCallersStateWhole(t *te
 	if strings.Contains(string(behind), `"updateRound"`) {
 		t.Fatalf("the pod a contract behind was served %s, want no updateRound", behind)
 	}
-	if !strings.Contains(string(operator), `"updateRound"`) || !strings.Contains(string(operator), `"updateHead"`) {
+	if !strings.Contains(string(operator), `"updateRound"`) {
 		t.Fatalf("the operator after it was served %s, want the update rounds the source answered", operator)
 	}
 }

@@ -72,3 +72,7 @@ func (s *supervision) finishPodOpeningHolds(ctx context.Context, issues map[stri
 		}
 	}
 }
+
+func readError(failed error) string {
+	return farSideQuoted(failed.Error())
+}

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -468,7 +467,7 @@ func TestKeyedPodLaunchersKeepBothConnections(t *testing.T) {
 	t.Parallel()
 	d := testLaunchers()
 	connect := func(uid string) *launcherSession {
-		s := d.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: uid})
+		s := d.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: uid})
 		close(s.ready)
 		t.Cleanup(s.close)
 		return s
@@ -534,18 +533,6 @@ func TestAKeyedPodIsReadAndReplacedByItsIssueUnderItsOwnName(t *testing.T) {
 	}
 	if pod := g.pod(shared.Sandbox.Name); pod == nil || string(pod.UID) != shared.Sandbox.PodUID {
 		t.Errorf("replacement displaced the issue's pod %s", shared.Sandbox.PodUID)
-	}
-}
-
-func TestPlacedPodWorkspaceReadUsesTheRequestedPod(t *testing.T) {
-	t.Parallel()
-	g, keyed := keyedPodFixture(t)
-	shared := g.spawn(rootSpec(t))
-	sharedReads := readingLauncher(t, g, rootToken, shared.Sandbox.PodUID)
-	taskReads := readingLauncher(t, g, workerToken, keyed.Sandbox.PodUID)
-	work, err := g.r.PodWorkspaceWorkOf(g.ctx, testTree, keyed.Sandbox.PodUID, nil)
-	if err != nil || work.PodUID != keyed.Sandbox.PodUID || taskReads.Load() != 1 || sharedReads.Load() != 0 {
-		t.Errorf("task pod workspace read = %+v, %v with %d task reads and %d issue reads; want one task read only", work, err, taskReads.Load(), sharedReads.Load())
 	}
 }
 

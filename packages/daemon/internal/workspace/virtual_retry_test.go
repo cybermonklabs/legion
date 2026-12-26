@@ -179,16 +179,11 @@ func TestAVirtualRetryStartsNoBranchDeletedBeforeRegistration(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the retry: %v", err)
 			}
-			if virtual {
-				readableVirtual(t, working)
+			if parent := commitOf(t, working.Dir, "parents(@)"); parent != base {
+				t.Errorf("the retry starts at %s, want the default branch's %s", parent, base)
 			}
-			parent := strings.TrimSpace(runSetup(t, working.Dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if parent != base || slices.Contains(work, deleted) {
-				t.Errorf("the retry starts at %s with work %v, want the default branch's %s and none of %s, the deleted branch's commit", parent, work, base, deleted)
+			if ancestor := commitOf(t, working.Dir, "::@ & present("+byCommitID(deleted)+")"); ancestor != "" {
+				t.Errorf("the retry starts above %s, the deleted branch's commit", ancestor)
 			}
 		})
 	}
@@ -234,25 +229,26 @@ func TestProvisionRetryAfterOriginDeletesAnUnregisteredBranch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if parent, base := commitOf(t, working.Dir, "@-"), commitOf(t, working.Clone, "main@origin"); parent != base {
+			if parent, base := commitOf(t, working.Dir, "parents(@)"), commitOf(t, working.Clone, "main@origin"); parent != base {
 				t.Errorf("retry parent = %s, want default branch %s", parent, base)
 			}
 			rows, err := readBookmark(t.Context(), run, working, working.Bookmark)
 			if err != nil || rows.local.present || rows.local.conflict || rows.origin.present || rows.origin.conflict {
 				t.Errorf("retry bookmark = %+v, %v; want the deleted branch absent", rows, err)
 			}
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
+			if ancestor := commitOf(t, working.Dir, "::@ & present("+byCommitID(deleted)+")"); ancestor != "" {
+				t.Errorf("the retry starts above %s, the deleted branch's commit", ancestor)
 			}
-			if slices.Contains(work, deleted) != row.prune || (own != "" && !slices.Contains(work, own)) || (own == "" && len(work) != 0) {
-				t.Errorf("retry work = %v, want deleted commit %s counted only without provenance (%t), preserving local side head %q", work, deleted, row.prune, own)
+			if own != "" {
+				if got := commitOf(t, working.Dir, "visible() & "+byCommitID(own)); got != own {
+					t.Errorf("the retry lost local side head %s, visible result %q", own, got)
+				}
 			}
 		})
 	}
 }
 
-func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
+func TestProvisionRetryKeepsLocalSideHeadAfterOperationPruning(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"retain-initial-drop-local-creation", "drop-only-initial-import", "drop-all-provenance", "reparent-later-import"} {
 		t.Run(mode, func(t *testing.T) {
@@ -267,7 +263,7 @@ func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
 			}
 			initialTemplate := `if(description == "import git refs" && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`
 			initial := strings.TrimSpace(runSetup(t, ws.Dir, "jj", "op", "log", "--ignore-working-copy", "--no-graph", "-T", initialTemplate))
-			if !operationID.MatchString(initial) {
+			if initial == "" || strings.Contains(initial, "\n") {
 				t.Fatalf("no unique initial import: %q", initial)
 			}
 			runSetup(t, ws.Dir, "jj", "new", "main@origin")
@@ -293,17 +289,20 @@ func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
 				runSetup(t, ws.Clone, "git", "update-ref", "-d", "refs/remotes/origin/later-import")
 				runSetup(t, ws.Dir, "jj", "git", "import", "--ignore-working-copy")
 			}
+			at := commitOf(t, ws.Dir, "@")
 			runSetup(t, run.remote, "git", "update-ref", "-d", "refs/heads/"+ws.Bookmark)
 			ws, err = Provision(t.Context(), run, req)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, changed, work, err := ReadWork(readsIn(ws.Dir), "jj", ws.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
+			if head := commitOf(t, ws.Dir, "@"); head != at {
+				t.Errorf("the retry moved the working copy from %s to %s", at, head)
 			}
-			if changed || !slices.Contains(work, own) {
-				t.Errorf("the release read lost local side-head work %s: work=%v changed=%t", own, work, changed)
+			if got := commitOf(t, ws.Dir, "visible() & "+byCommitID(own)); got != own {
+				t.Fatalf("the retry lost local side head %s, visible result %q", own, got)
+			}
+			if got := runSetup(t, ws.Dir, "jj", "file", "show", "--ignore-working-copy", "-r", own, "unpublished.txt"); got != "real local side-head work\n" {
+				t.Errorf("local side head %s contains %q, want the unpublished work", own, got)
 			}
 		})
 	}

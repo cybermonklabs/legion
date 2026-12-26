@@ -75,28 +75,27 @@ func readyWorker(role claim.Role) podUpdateRole {
 }
 
 type podUpdateRig struct {
-	t         *testing.T
-	ctx       context.Context
-	s         *supervision
-	sup       *supervisor
-	rt        *fake.Runtime
-	pool      *store.Pool
-	records   record.Store
-	clock     *heldClock
-	conns     *fake.Conns
-	workers   map[claim.Role]*fake.Conn
-	tokens    map[claim.Role]claim.Token
-	st        *store.Store
-	logs      *syncBuffer
-	log       *slog.Logger
-	engine    *workflow.Engine
-	listener  *holderPublisher
-	lane      *outbox
-	asked     map[int64]askedRow
-	second    map[string]bool
-	keptSince time.Time
-	wakePace  func(supervise.Clock) supervise.WakePace
-	pod       podFacts
+	t        *testing.T
+	ctx      context.Context
+	s        *supervision
+	sup      *supervisor
+	rt       *fake.Runtime
+	pool     *store.Pool
+	records  record.Store
+	clock    *heldClock
+	conns    *fake.Conns
+	workers  map[claim.Role]*fake.Conn
+	tokens   map[claim.Role]claim.Token
+	st       *store.Store
+	logs     *syncBuffer
+	log      *slog.Logger
+	engine   *workflow.Engine
+	listener *holderPublisher
+	lane     *outbox
+	asked    map[int64]askedRow
+	second   map[string]bool
+	wakePace func(supervise.Clock) supervise.WakePace
+	pod      podFacts
 }
 
 type askedRow struct {
@@ -443,9 +442,9 @@ func (r *podUpdateRig) awaitSwept(role claim.Role, what string, want func(superv
 	return r.claimOf(role)
 }
 
-func (r *podUpdateRig) signal(role claim.Role, head string) {
+func (r *podUpdateRig) signal(role claim.Role) {
 	r.t.Helper()
-	r.answersWithoutReport(role, head)
+	r.answersWithoutReport(role)
 	r.reportsNothingRunning(role)
 }
 
@@ -483,19 +482,8 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 		}
 	}
 	r.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)})
-	r.launcherStarts(pod)
 	r.handle(role, supervise.RequestSpawn{Claim: token})
 	r.registerInto(role, pod)
-}
-
-func (r *podUpdateRig) launcherStarts(pod string) {
-	r.t.Helper()
-	if r.keptSince.IsZero() {
-		return
-	}
-	if err := r.st.StartKeptPod(r.ctx, podUpdateProject, podUpdateIssue, pod, r.keptSince); err != nil {
-		r.t.Fatalf("the launcher of pod %s asked the store to record its start in a pod of the kept volume: %v", pod, err)
-	}
 }
 
 func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
@@ -509,7 +497,6 @@ func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
 	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)})
-	r.launcherStarts(pod)
 	r.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Displaced: true,
 	}})
@@ -630,17 +617,14 @@ func TestPodUpdateReplacesThePodOnlyOnceEveryBlockingClaimHasAnswered(t *testing
 		t.Fatalf("ReplacePod called %d times before any worker answered", len(calls))
 	}
 
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.tick()
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times while the tester had not answered", len(calls))
 	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateHead != "a1b2c3d" {
-		t.Errorf("the implementer's reported head = %q, want a1b2c3d", c.UpdateHead)
-	}
 
-	rig.signal(claim.RoleTester, "")
+	rig.signal(claim.RoleTester)
 	rig.tick()
 
 	calls := rig.replacements()
@@ -679,7 +663,7 @@ func TestPodUpdateWaitsForAClaimThatLeftAnEarlierRound(t *testing.T) {
 		t.Errorf("the tester in this round left %q, want the earlier round's record cleared with it", c.UpdateLeftRound)
 	}
 
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 	rig.tick()
 
 	calls := rig.awaitReplacement(1, "once the claim the round had not reached answered")
@@ -711,14 +695,14 @@ func TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodAnswers(t *testing
 		t.Errorf("the degraded architect was asked for %q, want the drift its pod was kept for %q", degraded.UpdateReasons, want)
 	}
 
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.tick()
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times while the degraded architect had not answered", len(calls))
 	}
 
-	rig.signal(claim.RoleArchitect, "e4f5a6b")
+	rig.signal(claim.RoleArchitect)
 	rig.tick()
 
 	calls := rig.awaitReplacement(1, "once the degraded architect answered")
@@ -743,8 +727,8 @@ func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
+	rig.signal(claim.RoleTester)
 	rig.tick()
 
 	if calls := rig.replacements(); len(calls) != 0 {
@@ -774,7 +758,7 @@ func TestPodUpdateReplacesThePodWithoutWaitingForAFailedClaim(t *testing.T) {
 	rig.tick()
 	for _, role := range answering {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "")
+		rig.signal(role)
 	}
 	if planner := rig.claimOf(claim.RolePlanner); planner.State != supervise.StateFailed || planner.UpdateSignalledAt != nil {
 		t.Fatalf("the planner = %s with answer %v, want it failed and never answering", planner.State, planner.UpdateSignalledAt)
@@ -800,7 +784,7 @@ func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *test
 
 	before := len(rig.rt.Calls())
 	for _, role := range roles {
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	rig.awaitReplacement(1, "once every role answered with the ready_for_update call")
 	rig.drifts()
@@ -817,19 +801,13 @@ func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *test
 		t.Errorf("the replacement was refused inside ReplacePod %d times, want none", len(notDue))
 	}
 	var asked []string
-	reads := 0
 	for _, call := range rig.rt.Calls()[before:] {
 		asked = append(asked, call.Method)
 		switch call.Method {
-		case "WorkspaceWork":
-			reads++
 		case "ReplacePod", "PodDrift", "PodRepository", "Probe", "Observe", "ReconcileOrphans":
 		default:
-			t.Errorf("the runtime was called %s for the round, want nothing but the sweep's reads, one read of the workspace and one ReplacePod: %v", call.Method, asked)
+			t.Errorf("unexpected runtime call %s after update answers: %v", call.Method, asked)
 		}
-	}
-	if reads != 1 {
-		t.Errorf("the workspace was read %d times for the round, want once before the replacement: %v", reads, asked)
 	}
 	if lines := loggedLines(t, rig.logs.String(), podUpdateBoundLine); len(lines) != 0 {
 		t.Errorf("the sweep logged a bounded end %+v for a round its answers ended", lines)
@@ -854,7 +832,7 @@ func TestPodUpdateCarriesAnAccountDriftedPodToItsReplacement(t *testing.T) {
 			t.Errorf("%s UpdateReasons = %q, want the account reason %q and nothing else",
 				role, asked.UpdateReasons, want)
 		}
-		rig.signal(role, "")
+		rig.signal(role)
 		rig.awaitClaim(role, "its answer to the round the account opened", func(c supervise.Claim) bool {
 			return c.UpdateRound == podUpdateRound && c.UpdateSignalledAt != nil
 		})
@@ -878,7 +856,7 @@ func TestPodUpdateReplacesThePodWhenTheDriftClearsUnderAnOpenRound(t *testing.T)
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 
 	rig.drifts()
 	rig.tick()
@@ -889,7 +867,7 @@ func TestPodUpdateReplacesThePodWhenTheDriftClearsUnderAnOpenRound(t *testing.T)
 	})
 }
 
-func TestPodUpdateWritesOnTheIssueWhenThePodWentWithoutItsRound(t *testing.T) {
+func TestPodUpdateEndsAnUnansweredRoundWhenItsPodDisappears(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -897,22 +875,17 @@ func TestPodUpdateWritesOnTheIssueWhenThePodWentWithoutItsRound(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 
 	rig.tickBackIn(podUpdateReplacementPod)
 
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
+	ended := loggedLines(t, rig.logs.String(), podWentOverLine)
+	if len(ended) != 1 || ended[0]["round"] != podUpdateRound {
+		t.Fatalf("round ends = %+v, want one for %s", ended, podUpdateRound)
 	}
-	if !strings.Contains(messages[0], podUpdateRound) {
-		t.Errorf("the message does not name the round %s: %s", podUpdateRound, messages[0])
-	}
-	if !strings.Contains(messages[0], string(claim.RoleImplementer)) {
-		t.Errorf("the message does not name the implementer, which had not answered: %s", messages[0])
-	}
-	if strings.Contains(messages[0], string(claim.RoleTester)) {
-		t.Errorf("the message names the tester, which had answered and lost nothing: %s", messages[0])
+	wantField(t, ended[0], "unansweredMembers", claim.RoleImplementer)
+	if messages := rig.messages(); len(messages) != 0 {
+		t.Errorf("the issue received an unexpected message after pod disappearance: %q", messages)
 	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		rig.awaitClaim(role, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
@@ -922,109 +895,51 @@ func TestPodUpdateWritesOnTheIssueWhenThePodWentWithoutItsRound(t *testing.T) {
 	}
 }
 
-func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
+func TestAPodDisappearanceReportsOnlyTheRetainedVolume(t *testing.T) {
 	t.Parallel()
-	moved := keptVolumeMovedTo(podUpdateCorrectedRepo)
 	before, after := podUpdateStart.Add(-time.Hour), podUpdateStart.Add(time.Minute)
 	for _, tc := range []struct {
 		name               string
 		created            time.Time
 		drifted, corrected bool
-		disk               string
+		kept               bool
 	}{
-		{"a kept volume made before the round opened", before, true, false, podUpdateKeptVolumeStays},
-		{"a kept volume made after the round opened", after, true, false, podUpdateDiskLost},
-		{"an ephemeral volume", time.Time{}, true, false, podUpdateDiskLost},
-		{"a kept volume of a repository the issue has left", before, false, true, moved},
-		{"a kept volume of a repository the issue has left, with another drift",
-			before, true, true, moved},
-		{"an ephemeral volume of a repository the issue has left", time.Time{}, false, true, podUpdateDiskLost},
+		{"a kept volume made before the round opened", before, true, false, true},
+		{"a kept volume made after the round opened", after, true, false, false},
+		{"an ephemeral volume", time.Time{}, true, false, false},
+		{"a kept volume of a repository the issue has left", before, false, true, true},
+		{"a kept volume of a repository the issue has left, with another drift", before, true, true, true},
+		{"an ephemeral volume of a repository the issue has left", time.Time{}, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-			var reasons []string
 			if tc.drifted {
 				rig.drifts(podUpdateDrift)
-				reasons = append(reasons, runtime.BreakingDrift+podUpdateDrift)
 			}
 			if tc.corrected {
 				rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
-				reasons = append(reasons, podUpdateRepositoryReason)
 			}
 			if !tc.created.IsZero() {
 				rig.rt.ScriptKeptVolume(podUpdateIssue, tc.created)
 			}
-			pushed := podUpdateAtOrigin
-			if tc.corrected {
-				pushed = pushedMovedTo(podUpdateCorrectedRepo)
-			}
-			want := implementerLostWith(runtime.RoundReasons(reasons), tc.disk, pushed)
-
 			rig.tick()
 			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 			rig.awaitRound(claim.RoleTester, podUpdateRound)
-			rig.signal(claim.RoleTester, "a1b2c3d")
+			rig.signal(claim.RoleTester)
 			rig.tickBackIn(podUpdateReplacementPod)
 
-			messages := rig.messages()
-			if len(messages) != 1 {
-				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
+			ended := loggedLines(t, rig.logs.String(), podWentOverLine)
+			if len(ended) != 1 || (ended[0]["keptVolume"] == true) != tc.kept {
+				t.Fatalf("disappearance = %+v, want one report with retained volume = %t", ended, tc.kept)
 			}
-			if messages[0] != want {
-				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
+			if messages := rig.messages(); len(messages) != 0 {
+				t.Fatalf("the issue received an unexpected message after pod disappearance: %q", messages)
 			}
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 				rig.awaitClaim(role, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 			}
 		})
 	}
-}
-
-const podUpdateOldWorkspace = "/legion/workspaces/acme/widgets/legion-484"
-
-const (
-	podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volume is still there. " +
-		"Work that these roles did not push is on that volume. " +
-		"The next pod of this issue mounts the volume."
-	podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
-	podUpdateAtOrigin = "Each role must read its issue branch at origin " +
-		"to see the work that it pushed."
-)
-
-func implementerLostWith(reasons, disk, pushed string) string {
-	return "The pod that ran this issue's roles is gone. " +
-		"The daemon opened an update round over that pod (" + podUpdateRound + "). " +
-		"The reasons were: " + reasons + ". " +
-		"The pod went before the round was over.\n\n" +
-		"These roles did not answer the update round before the pod went: " +
-		"implementer legion-legion-legion-484-implementer (ready). " + disk +
-		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
-}
-
-func keptVolumeMovedTo(to string) string {
-	return "The pod's disk is a kept volume, and the volume is still there. " +
-		keptWorkMovedTo("Work that these roles did not push", to)
-}
-
-func keptWorkMovedTo(unpushed, to string) string {
-	return "This issue moved from the repository `" + podUpdateRepo + "` " +
-		"to the repository `" + to + "`. " +
-		unpushed + " is on that volume, " +
-		"in the workspace of `" + podUpdateRepo + "` at `" + podUpdateOldWorkspace + "`. " +
-		"The next pod of this issue mounts the volume. " +
-		"That pod makes a new workspace of `" + to + "`. " +
-		"Every role works in that new workspace. " +
-		"No role works in the workspace of `" + podUpdateRepo + "` again. " +
-		"To keep that work, read it at `" + podUpdateOldWorkspace + "` in the next pod. " +
-		"Put that work on the issue branch in the new workspace. Then push the issue branch."
-}
-
-func pushedMovedTo(to string) string {
-	return "Work that each role pushed before the pod went " +
-		"is on the issue branch of the repository `" + podUpdateRepo + "`. " +
-		"In the new pod, origin is the repository `" + to + "`. " +
-		"To see that work, each role must read the issue branch of the repository `" +
-		podUpdateRepo + "`."
 }
 
 func (r *podUpdateRig) tickBackIn(pod string) {
@@ -1065,26 +980,14 @@ func TestPodUpdateEndsTheRoundAtTheFirstReadOfAGonePod(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 	conn := rig.workers[claim.RoleTester]
 	before := len(conn.Prompts())
 
 	rig.podGone()
 	rig.tick()
 
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times at the sweep that read the pod gone, want once for the pod that went", len(messages))
-	}
-	if !strings.Contains(messages[0], podUpdateRound) {
-		t.Errorf("the message does not name the round %s: %s", podUpdateRound, messages[0])
-	}
-	if !strings.Contains(messages[0], string(claim.RoleImplementer)) {
-		t.Errorf("the message does not name the implementer, which had not answered: %s", messages[0])
-	}
-	if strings.Contains(messages[0], string(claim.RoleTester)) {
-		t.Errorf("the message names the tester, which had answered and lost nothing: %s", messages[0])
-	}
+	rig.wantRoundGone(podNotThereOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times for a pod that is not there", len(calls))
 	}
@@ -1103,15 +1006,13 @@ func TestPodUpdateEndsTheRoundAtTheFirstReadOfAGonePod(t *testing.T) {
 		t.Fatal("the implementer is not supervised")
 	}
 	if err := m.Handle(rig.ctx, supervise.PodUpdateSignalled{
-		Claim: back.Token, Generation: back.Generation, Session: back.Session, Round: podUpdateRound, Head: "e4f5a6b",
+		Claim: back.Token, Generation: back.Generation, Session: back.Session, Round: podUpdateRound,
 	}); err == nil {
 		t.Fatal("an answer naming the round of the pod that went was accepted; that round ended with its pod")
 	}
 	rig.tickBackIn(podUpdateReplacementPod)
 
-	if after := rig.messages(); len(after) != 1 {
-		t.Fatalf("the issue was written on %d times once a worker answered in the pod that replaced the round's own, want the one report the gone read decided", len(after))
-	}
+	rig.wantRoundGone(podNotThereOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt != nil {
 		t.Errorf("the implementer records an answer at %s to a round that is over", c.UpdateSignalledAt)
 	}
@@ -1126,7 +1027,7 @@ func TestPodUpdateEndsAGonePodsRoundWithNoMessageWhenEveryWorkerAnswered(t *test
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 
 	rig.podGone()
@@ -1137,10 +1038,10 @@ func TestPodUpdateEndsAGonePodsRoundWithNoMessageWhenEveryWorkerAnswered(t *test
 			func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}
 	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written %q; every worker of the round had answered, so the pod took nothing unpushed with it", messages)
+		t.Fatalf("the issue received an unexpected message after pod disappearance: %q", messages)
 	}
 	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v of a round that ended with nothing lost", notices)
+		t.Fatalf("the controller was told %+v of a settled round", notices)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times for a pod that is not there", len(calls))
@@ -1181,13 +1082,13 @@ func (r *podUpdateRig) resumeInPod(role claim.Role) {
 
 func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testing.T) {
 	t.Parallel()
-	const overAGonePod = "supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over"
+	const overAGonePod = "supervise: the pod of this issue's update round is not there; the round is over"
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.settleAll()
 	rig.clockAt(podUpdateBound.Add(time.Hour))
 
@@ -1203,10 +1104,10 @@ func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testin
 		t.Fatalf("the sweep ended the round over a gone pod %d times, want once: %+v", len(lines), lines)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written %q; every worker of the round had answered, so the pod took nothing unpushed with it", messages)
+		t.Fatalf("the issue received an unexpected message after pod disappearance: %q", messages)
 	}
 	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v of a round that ended with nothing lost", notices)
+		t.Fatalf("the controller was told %+v of a settled round", notices)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times for a pod that is not there", len(calls))
@@ -1253,7 +1154,7 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 			for _, role := range tc.roles {
 				rig.awaitRound(role.role, podUpdateRound)
 			}
-			rig.signal(claim.RoleImplementer, "a1b2c3d")
+			rig.signal(claim.RoleImplementer)
 			conn := rig.workers[claim.RoleImplementer]
 			before := len(conn.Prompts())
 
@@ -1280,7 +1181,7 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 	rig.tick()
 	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 	rig.awaitAsked(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 
 	next := rig.restart()
 
@@ -1290,7 +1191,7 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 			t.Fatalf("%s after the restart = %+v, want its open round read back from the store", role, c)
 		}
 	}
-	if c := next.claimOf(claim.RoleImplementer); c.UpdateSignalledAt == nil || c.UpdateHead != "a1b2c3d" {
+	if c := next.claimOf(claim.RoleImplementer); c.UpdateSignalledAt == nil {
 		t.Fatalf("the implementer's answer did not survive the restart: %+v", c)
 	}
 
@@ -1299,7 +1200,7 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 	if calls := next.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times while the tester had not answered", len(calls))
 	}
-	next.signal(claim.RoleTester, "a1b2c3d")
+	next.signal(claim.RoleTester)
 	next.tick()
 
 	next.awaitReplacement(1, "by the daemon that resumed the round")
@@ -1357,7 +1258,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	}
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
-		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, pod: r.pod}
+		listener: r.listener, asked: r.asked, second: r.second, wakePace: r.wakePace, pod: r.pod}
 	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	next.s = s
 	return next
@@ -1392,7 +1293,7 @@ func TestPodUpdateIgnoresTheLeftoverRoundOfAClaimTheRoundPassesOver(t *testing.T
 		}
 		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.signal(claim.RoleImplementer)
 		rig.tick()
 
 		rig.awaitReplacement(1, "once the live worker answered")
@@ -1421,11 +1322,13 @@ func TestPodUpdateIgnoresTheLeftoverRoundOfAClaimTheRoundPassesOver(t *testing.T
 		rig.drifts(podUpdateDrift)
 
 		rig.tick()
-		messages := rig.messages()
-		if len(messages) != 1 || !strings.Contains(messages[0], "These roles did not answer the update round before the pod went:") ||
-			!strings.Contains(messages[0], "implementer (") || !strings.Contains(messages[0], "tester (queued)") {
-			t.Fatalf("the issue was written on %q, want the end of the live claim's round whose pod went, naming the implementer and the queued tester as not having answered",
-				messages)
+		ended := loggedLines(t, rig.logs.String(), podWentOverLine)
+		if len(ended) != 1 || ended[0]["round"] != live.round {
+			t.Fatalf("round ends = %+v, want one for the shared old round %s", ended, live.round)
+		}
+		rig.awaitClaim(claim.RoleImplementer, "its old round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+		if messages := rig.messages(); len(messages) != 0 {
+			t.Fatalf("the issue received an unexpected message after pod disappearance: %q", messages)
 		}
 	})
 }
@@ -1482,7 +1385,7 @@ func TestPodUpdateRevivesNoSuspendedClaimForTheRound(t *testing.T) {
 		t.Fatalf("the pod was replaced %d times before the implementer answered", len(calls))
 	}
 
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.awaitReplacement(1, "once the one worker the round asks answered")
 	for _, at := range clocks() {
 		if !at.Before(podUpdateBound) {
@@ -1537,7 +1440,7 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
 	rig.tick()
 
@@ -1575,7 +1478,7 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 		contract: api.DaemonAPIVersion(), round: podUpdateRound,
 		reasons: recordedReasons(podUpdateTwoReasons),
 	})
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
 	rig.tick()
 	rig.awaitReplacement(1, "for the one attempt the runtime refused")
@@ -1629,9 +1532,9 @@ func TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod(t *testing.T) {
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	token := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
-	rig.signal(claim.RoleTester, "e4f5a6b")
+	rig.signal(claim.RoleTester)
 
 	snapshot, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
@@ -1730,7 +1633,7 @@ func TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld(t *testing.T) {
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 
 	group := rig.snapshotWithout(claim.RoleTester)
 
@@ -1760,7 +1663,7 @@ func TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld(t *testing.T) {
 		t.Fatalf("the pod was replaced %d times while the role of the next phase had not answered", len(calls))
 	}
 
-	rig.signal(claim.RoleTester, "e4f5a6b")
+	rig.signal(claim.RoleTester)
 	rig.tick()
 
 	rig.awaitReplacement(1, "once every worker of the issue answered")
@@ -1776,9 +1679,9 @@ func TestPodUpdateDoesNotCutATurnThatStartsWhileTheReplacementWaits(t *testing.T
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	token := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
-	rig.signal(claim.RoleTester, "e4f5a6b")
+	rig.signal(claim.RoleTester)
 
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)
@@ -1886,7 +1789,7 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.handle(claim.RoleImplementer, supervise.RequestEnd{
 		Claim: rig.tokens[claim.RoleImplementer],
 	})
@@ -1925,8 +1828,8 @@ func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *t
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 
 	released := make(chan struct{})
@@ -2037,7 +1940,7 @@ func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, 
 	return release
 }
 
-func TestPodUpdateNamesOnlyTheRoundsOwnMembersAsHavingLostWork(t *testing.T) {
+func TestPodDisappearanceNamesOnlyUnansweredWorkersOfTheOldPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
@@ -2049,7 +1952,7 @@ func TestPodUpdateNamesOnlyTheRoundsOwnMembersAsHavingLostWork(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
@@ -2071,20 +1974,8 @@ func TestPodUpdateNamesOnlyTheRoundsOwnMembersAsHavingLostWork(t *testing.T) {
 
 	rig.tick()
 
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times, want once for the pod that went: %q", len(messages), messages)
-	}
-	if !strings.Contains(messages[0], string(claim.RoleImplementer)) {
-		t.Errorf("the message does not name the implementer, which had not answered when the pod went: %s", messages[0])
-	}
-	if strings.Contains(messages[0], string(claim.RoleTester)) {
-		t.Errorf("the message names the tester, which answered before the pod went and whose round has already ended: %s", messages[0])
-	}
-	if strings.Contains(messages[0], string(claim.RoleReviewer)) {
-		t.Errorf("the message names the reviewer, which was first started in the pod that replaced the round's own: %s", messages[0])
-	}
-	rig.awaitClaim(claim.RoleImplementer, "its round to end with the report",
+	rig.wantRoundGone(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
+	rig.awaitClaim(claim.RoleImplementer, "its round to end with the old pod",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times for a pod that is already gone", len(calls))
@@ -2122,16 +2013,14 @@ func TestPodUpdateRefusesALateAnswerFromAClaimEndedAfterItLeftTheRound(t *testin
 		t.Fatal("the implementer is not supervised")
 	}
 	err := m.Handle(rig.ctx, supervise.PodUpdateSignalled{
-		Claim: token, Generation: suspended.Generation, Session: suspended.Session,
-		Round: podUpdateRound, Head: "e4f5a6b",
+		Claim: token, Generation: suspended.Generation, Session: suspended.Session, Round: podUpdateRound,
 	})
 
 	if !errors.Is(err, supervise.ErrLeftPodRound) {
 		t.Fatalf("the late answer from the ended claim returned %v, want the refusal of a claim that left the round", err)
 	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
-		t.Fatalf("the claim after the refused answer = answered %v head %q, want nothing of that answer recorded",
-			c.UpdateSignalledAt, c.UpdateHead)
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt != nil {
+		t.Fatalf("the claim after the refused answer = answered %v, want nothing of that answer recorded", c.UpdateSignalledAt)
 	}
 }
 
@@ -2154,7 +2043,7 @@ func TestPodUpdateDecidesAGonePodsRoundRatherThanWaitForATurnInThePodThatReplace
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	rig.settleAll()
 
@@ -2292,7 +2181,6 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 	const (
 		waits = "supervise: no claim of this issue records a pod; its update round waits for one to run again"
 		ended = "supervise: no claim of this issue records a pod, and the issue's Sandbox no longer holds the pod its update round was opened over"
-		lost  = "supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed"
 	)
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	for name, now := range map[string]string{
@@ -2343,16 +2231,12 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 				t.Errorf("the sweep logged the podless round's reading %d times, want once naming the pod %q the Sandbox holds: %+v",
 					len(lines), now, lines)
 			}
-			if lines := loggedLines(t, rig.logs.String(), lost); len(lines) != 1 || lines[0]["pod"] != podUpdatePod {
+			if lines := loggedLines(t, rig.logs.String(), podNotThereOverLine); len(lines) != 1 || lines[0]["pod"] != podUpdatePod {
 				t.Errorf("the sweep logged the end of the podless round %d times, want once naming the round's own pod %s: %+v",
 					len(lines), podUpdatePod, lines)
 			}
-			messages := rig.messages()
-			if len(messages) != 1 {
-				t.Fatalf("the issue was written on %d times, want once for the pod that went: %q", len(messages), messages)
-			}
-			if !strings.Contains(messages[0], string(claim.RoleImplementer)) || strings.Contains(messages[0], string(claim.RoleTester)) {
-				t.Errorf("the message does not name the implementer alone, the one member that had not answered: %s", messages[0])
+			if messages := rig.messages(); len(messages) != 0 {
+				t.Fatalf("the issue received an unexpected message after pod disappearance: %q", messages)
 			}
 			if calls := rig.replacements(); len(calls) != 0 {
 				t.Errorf("ReplacePod called %d times for a pod that is already gone", len(calls))
@@ -2422,7 +2306,7 @@ func TestPodUpdateTellsTheIssueNothingWhenAnAnsweredWorkerTakesATurnInTheNewPod(
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	rig.settleAll()
 
@@ -2444,7 +2328,7 @@ func TestPodUpdateTellsTheIssueNothingWhenAnAnsweredWorkerTakesATurnInTheNewPod(
 		t.Fatalf("the issue was written %q; every worker of the round had answered before its pod went", messages)
 	}
 	if notices := rig.notices(); len(notices) != 0 {
-		t.Errorf("the controller was told %+v of a round that ended with nothing lost", notices)
+		t.Errorf("the controller was told %+v of a settled round", notices)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Errorf("ReplacePod called %d times for a pod that is already gone", len(calls))
@@ -2464,7 +2348,7 @@ func TestPodUpdateTellsTheIssueNothingWhenTheReplacementTimesOutAfterItsSuspensi
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	rig.rt.FailReplacePod(fmt.Errorf("wait for the pod of the suspended sandbox to go: %w", context.DeadlineExceeded))
 
@@ -2499,7 +2383,7 @@ func TestPodUpdateTellsTheIssueNothingWhenTheReplacementTimesOutAfterItsSuspensi
 	}
 }
 
-func TestPodUpdateTellsTheIssueOnceOfAWorkerThatAnswersOnlyInTheNewPod(t *testing.T) {
+func TestPodUpdateEndsAnOldRoundOnceWhenAWorkerAnswersInTheNewPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -2509,7 +2393,7 @@ func TestPodUpdateTellsTheIssueOnceOfAWorkerThatAnswersOnlyInTheNewPod(t *testin
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
 	}
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 
 	for _, role := range roles {
@@ -2521,40 +2405,28 @@ func TestPodUpdateTellsTheIssueOnceOfAWorkerThatAnswersOnlyInTheNewPod(t *testin
 		t.Fatal("the implementer is not supervised")
 	}
 	err := m.Handle(rig.ctx, supervise.PodUpdateSignalled{
-		Claim: back.Token, Generation: back.Generation, Session: back.Session, Round: podUpdateRound, Head: "e4f5a6b",
+		Claim: back.Token, Generation: back.Generation, Session: back.Session, Round: podUpdateRound,
 	})
 	if !errors.Is(err, supervise.ErrLeftPodRound) {
 		t.Fatalf("the answer from the pod that replaced the round's own returned %v, want the refusal of a claim that left the round", err)
 	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
-		t.Fatalf("the claim after the refused answer = answered %v head %q, want nothing of that answer recorded",
-			c.UpdateSignalledAt, c.UpdateHead)
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt != nil {
+		t.Fatalf("the claim after the refused answer = answered %v, want nothing of that answer recorded", c.UpdateSignalledAt)
 	}
 	rig.settleAll()
 
 	rig.tick()
 
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times, want once for the pod that went: %q", len(messages), messages)
-	}
-	if !strings.Contains(messages[0], string(claim.RoleImplementer)) {
-		t.Errorf("the message does not name the implementer, which had answered nothing when the pod went: %s", messages[0])
-	}
-	if strings.Contains(messages[0], string(claim.RoleTester)) {
-		t.Errorf("the message names the tester, which answered before the pod went: %s", messages[0])
-	}
+	rig.wantRoundGone(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Errorf("ReplacePod called %d times for a pod that is already gone", len(calls))
 	}
 	for _, role := range roles {
-		rig.awaitClaim(role, "its round to end with the report",
+		rig.awaitClaim(role, "its round to end with the old pod",
 			func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}
 
 	rig.tick()
 
-	if after := rig.messages(); len(after) != 1 {
-		t.Fatalf("the issue was written on %d times over two sweeps, want the one report the round's end decided: %q", len(after), after)
-	}
+	rig.wantRoundGone(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
 }

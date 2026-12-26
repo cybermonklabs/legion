@@ -639,14 +639,11 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 	want := recordedReasons(podUpdateDrift)
 	for _, tc := range []struct {
 		name       string
-		read       func(rig *podUpdateRig)
 		controller bool
 		replaced   int
 	}{
-		{"a clean workspace", func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean) }, false, 1},
-		{"a workspace that holds an unpushed commit", func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed) }, false, 1},
-		{"a workspace that cannot be read", func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, errRoundRead) }, false, 1},
-		{"control: the controller's round over an unpushed commit", func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed) }, true, 0},
+		{name: "breaking drift restored at boot", replaced: 1},
+		{name: "explicit request restored at boot", controller: true, replaced: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -656,7 +653,6 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 			}
 			rig := newPodUpdateRig(t, member(claim.RoleImplementer), member(claim.RoleTester))
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-			tc.read(rig)
 			token := rig.tokens[claim.RoleImplementer]
 			rig.intoPod(claim.RoleImplementer, podUpdatePod)
 			rig.sup.post(token, supervise.RequestSpawn{Claim: token, Exempt: true})

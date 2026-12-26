@@ -156,9 +156,11 @@ A reused agent runs one task at a time.
 The project default runs a planner, then an implementer, then a tester and reviewer together, then the architect's acceptance.
 A custom plan runs the tasks it names.
 
-Under Kubernetes, the daemon keeps the issue's pod between turns.
+Under Kubernetes, idle time does not end the pod of an issue still in the workflow, whether or not a claim is live.
 A worker can keep its saved session across assignments and pod replacements.
 When a claim is over, it is `queued` and no longer holds its role.
+When a child leaves the workflow while its tree runs on, the daemon closes the child's pod once no turn, delivery or background work of it is left.
+Each role pushes its own work because local files go with an ephemeral volume.
 
 An architect can ask the Legion tool to `take_task` on another issue by giving the original issue key and task key.
 The taking team uses its existing capacity, and the task, worker reports and results stay on the original issue.

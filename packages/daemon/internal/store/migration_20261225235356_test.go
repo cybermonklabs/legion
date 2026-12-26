@@ -27,9 +27,7 @@ func TestTheUpgradeDropsEveryQueuedReleaseRowAndTheReleaseTables(t *testing.T) {
 		`insert into pod_releases (project, issue, generation, at, issue_release_id)
 		select 'legion', 'LEGION-1', 1, now(), id from issue_releases`)
 
-	if _, err := st.Migrate(t.Context()); err != nil {
-		t.Fatalf("upgrade the store: %v", err)
-	}
+	migrateThrough(t, st, unownedReleaseRemovedVersion)
 
 	if got, want := rowsAsText(t, st, `select id || ' ' || kind from outbox order by id`),
 		[]string{"13 issue_bundle", "14 issue_bundle", "15 supervise"}; !reflect.DeepEqual(got, want) {

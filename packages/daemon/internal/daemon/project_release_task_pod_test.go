@@ -82,8 +82,8 @@ func TestProjectReleaseDeletesTheTaskPodItReportsDeleted(t *testing.T) {
 		r.pods = &taskPodReleasePods{releasePods: pods, rt: rt}
 	})
 
-	if len(result.Sandboxes) != 1 || result.Sandboxes[0].Outcome != api.ReleaseDeletedUnread {
-		t.Fatalf("the task pod's line is %+v, want it deleted with no read", result.Sandboxes)
+	if len(result.Sandboxes) != 1 || result.Sandboxes[0].Outcome != api.ReleaseDeleted {
+		t.Fatalf("the task pod's line is %+v, want it deleted", result.Sandboxes)
 	}
 	pods.mu.Lock()
 	deleted := slices.Clone(pods.deleted)

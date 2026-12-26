@@ -12,10 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,8 +29,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -75,51 +71,32 @@ type idleRigMessage struct {
 }
 
 type idleRigPlan struct {
-	HoldsTurn                   bool                 `json:"holdsTurn"`
-	TakeTurn                    bool                 `json:"takeTurn"`
-	Topics                      []string             `json:"topics"`
-	Background                  []string             `json:"background"`
-	HoldsStop                   bool                 `json:"holdsStop"`
-	ExitsAsReleasedInProduction bool                 `json:"exitsAsReleasedInProduction"`
-	HoldsBeforeEnvoy            bool                 `json:"holdsBeforeEnvoy"`
-	HoldTurn                    bool                 `json:"holdTurn"`
-	WorkspaceChanged            bool                 `json:"workspaceChanged"`
-	ExitBeforeReady             bool                 `json:"exitBeforeReady"`
-	Unpushed                    *idleRigReadUnpushed `json:"unpushed,omitempty"`
-	RefuseRead                  string               `json:"refuseRead,omitempty"`
-	AnswerRelease               bool                 `json:"answerRelease,omitempty"`
-	PushOnRelease               bool                 `json:"pushOnRelease,omitempty"`
-	StayInTurn                  bool                 `json:"stayInTurn,omitempty"`
-	WithholdRole                bool                 `json:"withholdRole,omitempty"`
-	ImageContract               int                  `json:"imageContract,omitempty"`
+	HoldsTurn                   bool     `json:"holdsTurn"`
+	TakeTurn                    bool     `json:"takeTurn"`
+	Topics                      []string `json:"topics"`
+	Background                  []string `json:"background"`
+	HoldsStop                   bool     `json:"holdsStop"`
+	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
+	HoldsBeforeEnvoy            bool     `json:"holdsBeforeEnvoy"`
+	HoldTurn                    bool     `json:"holdTurn"`
+	ImageContract               int      `json:"imageContract,omitempty"`
+	ExitBeforeReady             bool     `json:"exitBeforeReady"`
+	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
+	WithholdRole                bool     `json:"withholdRole,omitempty"`
 }
-
-type idleRigReadUnpushed struct {
-	Commits            int  `json:"commits"`
-	WorkingCopyChanged bool `json:"workingCopyChanged"`
-}
-
-type idleRigWorkspaceAnswer struct {
-	Dir   string   `json:"dir"`
-	Issue string   `json:"issue"`
-	Env   []string `json:"env"`
-}
-
-var idleRigReleaseAsk = regexp.MustCompile(`round: \\?"(release:[0-9]+)\\?"`)
 
 type idleRigAgents struct {
 	t    *testing.T
 	url  string
 	pool *store.Pool
 
-	mu        sync.Mutex
-	private   map[string]string
-	roles     map[string]*idleRigRole
-	plans     map[string]idleRigPlan
-	turns     map[string]chan struct{}
-	held      map[string]int
-	plan      idleRigPlan
-	workspace func(pod string) (idleRigWorkspaceAnswer, bool)
+	mu      sync.Mutex
+	private map[string]string
+	roles   map[string]*idleRigRole
+	plans   map[string]idleRigPlan
+	turns   map[string]chan struct{}
+	held    map[string]int
+	plan    idleRigPlan
 }
 
 func newIdleRigAgents(t *testing.T, pool *store.Pool) *idleRigAgents {
@@ -159,12 +136,6 @@ func (a *idleRigAgents) planOf(pod, role string) idleRigPlan {
 		plan = a.plan
 	}
 	return plan
-}
-
-func (a *idleRigAgents) setWorkspaces(lookup func(pod string) (idleRigWorkspaceAnswer, bool)) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.workspace = lookup
 }
 
 func (a *idleRigAgents) role(pod, role string) idleRigRole {
@@ -212,8 +183,6 @@ func (a *idleRigAgents) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.record(w, r)
 	case "/agent/plan":
 		a.servePlan(w, r)
-	case "/agent/workspace":
-		a.serveWorkspace(w, r)
 	case "/agent/stopping":
 		a.stopping(w, r)
 	case "/agent/turn":
@@ -221,22 +190,6 @@ func (a *idleRigAgents) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
 	}
-}
-
-func (a *idleRigAgents) serveWorkspace(w http.ResponseWriter, r *http.Request) {
-	a.mu.Lock()
-	lookup := a.workspace
-	a.mu.Unlock()
-	if lookup == nil {
-		http.Error(w, "the rig's pods have no workspace", http.StatusNotFound)
-		return
-	}
-	answer, ok := lookup(r.URL.Query().Get("pod"))
-	if !ok {
-		http.Error(w, "the pod "+r.URL.Query().Get("pod")+" runs no workspace", http.StatusNotFound)
-		return
-	}
-	writeIdleRigJSON(w, answer)
 }
 
 func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
@@ -895,98 +848,8 @@ func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
 			fmt.Fprintf(os.Stderr, "idle rig role process: record a message for %s: %v\n", p.session, err)
 			return
 		}
-		go p.answerRelease(item.text())
 	}
 	p.reply(msg, idleRigRelayDone)
-}
-
-func (p *idleRigRoleProcess) answerRelease(text string) {
-	asked := idleRigReleaseAsk.FindStringSubmatch(text)
-	if asked == nil {
-		return
-	}
-	plan, err := p.plan()
-	if err != nil || !plan.AnswerRelease {
-		return
-	}
-	if plan.PushOnRelease {
-		if err := p.push(); err != nil {
-			fmt.Fprintf(os.Stderr, "idle rig role process: push the work the release's ask %s names: %v\n", asked[1], err)
-			return
-		}
-	}
-	if err := p.post(p.daemon+"/legion/v1/claims/ready-for-update", claim.ReadyForUpdateRequest{
-		ClaimToken: p.claimToken, SessionID: p.session, Secret: p.secret, Generation: p.generation, Round: asked[1],
-	}, nil); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: answer the release's ask %s: %v\n", asked[1], err)
-	}
-}
-
-func (p *idleRigRoleProcess) workspace() (idleRigWorkspaceAnswer, bool, error) {
-	var answer idleRigWorkspaceAnswer
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, p.rig+"/agent/workspace?pod="+p.pod, nil)
-	if err != nil {
-		return answer, false, err
-	}
-	response, err := p.client.Do(request)
-	if err != nil {
-		return answer, false, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return answer, false, nil
-	}
-	if response.StatusCode != http.StatusOK {
-		read, _ := io.ReadAll(io.LimitReader(response.Body, 1<<16))
-		return answer, false, fmt.Errorf("GET /agent/workspace = %d %s", response.StatusCode, read)
-	}
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return answer, false, err
-	}
-	for _, entry := range answer.Env {
-		if path, ok := strings.CutPrefix(entry, "PATH="); ok {
-			if err := os.Setenv("PATH", path); err != nil {
-				return answer, false, err
-			}
-		}
-	}
-	return answer, true, nil
-}
-
-func (p *idleRigRoleProcess) push() error {
-	ws, ok, err := p.workspace()
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("the pod runs no workspace to push from")
-	}
-	jj := func(args ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "jj", append([]string{"-R", ws.Dir}, args...)...)
-		cmd.Dir, cmd.Env = ws.Dir, ws.Env
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return "", fmt.Errorf("jj %s: %v\n%s", strings.Join(args, " "), err, out)
-		}
-		return strings.TrimSpace(string(out)), nil
-	}
-	changed, err := jj("log", "--no-graph", "-r", "@ & ~empty()", "-T", "commit_id")
-	if err != nil {
-		return err
-	}
-	if changed != "" {
-		if _, err := jj("commit", "-m", "The "+p.role+"'s work, pushed when the project release asked"); err != nil {
-			return err
-		}
-	}
-	branch := "legion/" + ws.Issue
-	if _, err := jj("bookmark", "set", branch, "-r", "@-"); err != nil {
-		return err
-	}
-	_, err = jj("git", "push", "--bookmark", branch)
-	return err
 }
 
 func (p *idleRigRoleProcess) firstSighting(sequence uint64) bool {
@@ -1254,54 +1117,10 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			if err := p.prompted(f); err != nil {
 				return err
 			}
-		case shimwire.WorkspaceWork:
-			plan, err := p.plan()
-			if err != nil {
-				return err
-			}
-			if err := p.write(shimwire.WorkspaceWorkResult{
-				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.WorkspaceChanged, SideHeads: true,
-			}); err != nil {
-				return err
-			}
-		case shimwire.ReadUnpushed:
-			go func() {
-				if err := p.readUnpushed(f); err != nil {
-					fmt.Fprintf(os.Stderr, "idle rig role process: answer the read of %s's workspace: %v\n", p.pod, err)
-				}
-			}()
 		case shimwire.Shutdown:
 			return nil
 		}
 	}
-}
-
-func (p *idleRigRoleProcess) readUnpushed(read shimwire.ReadUnpushed) error {
-	plan, err := p.plan()
-	if err != nil {
-		return err
-	}
-	if plan.RefuseRead != "" {
-		return p.write(shimwire.Response{ID: read.ID, Command: shimwire.TypeReadUnpushed, Success: false, Error: plan.RefuseRead})
-	}
-	answer := shimwire.ReadUnpushedResult{ID: read.ID, OK: true}
-	if plan.Unpushed != nil {
-		answer.Commits, answer.WorkingCopyChanged = plan.Unpushed.Commits, plan.Unpushed.WorkingCopyChanged
-		return p.write(answer)
-	}
-	ws, ok, err := p.workspace()
-	switch {
-	case err != nil:
-		answer.OK, answer.Error = false, err.Error()
-	case ok:
-		work, err := workershim.ReadUnpushed(context.Background(), procgroup.NoReaper, ws.Dir, ws.Env, read)
-		if err != nil {
-			answer.OK, answer.Error = false, err.Error()
-		} else {
-			answer.Commits, answer.WorkingCopyChanged = work.Commits, work.WorkingCopyChanged
-		}
-	}
-	return p.write(answer)
 }
 
 func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {

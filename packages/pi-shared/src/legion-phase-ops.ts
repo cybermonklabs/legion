@@ -564,9 +564,8 @@ export function legionToolDescription(host: {
     "Push every commit you want kept to your task's branch " +
     "first. Then let each subagent and each background job that you started finish, or stop it. Commit and push what it made " +
     "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
-    "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
-    "finds work that origin does not hold, it keeps the pod and says so; push that work. A round over a drift that breaks the " +
-    "pod replaces the pod anyway. The round ends at the moment the message " +
+    "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. " +
+    "The round ends at the moment the message " +
     "names. It can end earlier, once every role has answered, no role is in a turn and each role's last report names no running " +
     "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
     "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
@@ -599,7 +598,6 @@ export interface PhaseOpRuntime {
   readonly build: PluginBuild;
   readonly env?: NodeJS.ProcessEnv;
   readonly handoffReport: HandoffReporter;
-  readonly branchHead: (step: StepCopy) => Promise<string>;
   readonly onWaitDeclared?: (id: string) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
   readonly dispatch?: () => Promise<DispatchClient | undefined>;
@@ -760,34 +758,15 @@ export async function executePhaseOp(
       });
       return {};
     }
-    case "ready_for_update": {
-      let head = "";
-      let failure: string | undefined;
-      try {
-        const record = await recordFrom(daemon, claim, claim.issue);
-        head = await runtime.branchHead(claimStep(runtime, record));
-      } catch (error) {
-        failure = error instanceof Error ? error.message : String(error);
-      }
+    case "ready_for_update":
       await daemon.readyForUpdate({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
         secret: claim.secret,
         generation: claim.generation,
         round: args.round,
-        ...(head === "" ? {} : { head }),
       });
-      return failure === undefined
-        ? {}
-        : {
-            note:
-              "The daemon has your ready_for_update signal. The signal reports no branch head, " +
-              "because the branch-head lookup (the issue's record, your step's working copy and " +
-              "branch, then jj) failed. The daemon checks no head, so your signal " +
-              "counts without one. Repair what the lookup's message names before your next jj " +
-              `command. The lookup said: ${failure}`,
-          };
-    }
+      return {};
     case "report_defect":
       return daemon.reportDefect({
         grantId: await mintClaimGrant(daemon, claim),

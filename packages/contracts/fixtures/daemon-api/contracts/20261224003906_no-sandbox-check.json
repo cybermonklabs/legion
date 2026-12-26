@@ -1,0 +1,137 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "removeKeyPaths": [
+        "claims.*.claim.updateHead",
+        "podReleaseRecords",
+        "podReleaseRecords.confirmations",
+        "podReleaseRecords.confirmations.*",
+        "podReleaseRecords.confirmations.*.caller",
+        "podReleaseRecords.confirmations.*.caller.kind",
+        "podReleaseRecords.confirmations.*.caller.session",
+        "podReleaseRecords.confirmations.*.confirmedAt",
+        "podReleaseRecords.confirmations.*.confirmedBy",
+        "podReleaseRecords.confirmations.*.id",
+        "podReleaseRecords.confirmations.*.podUid",
+        "podReleaseRecords.confirmations.*.reason",
+        "podReleaseRecords.confirmations.*.source",
+        "podReleaseRecords.confirmations.*.startedRow",
+        "podReleaseRecords.confirmations.*.turnStart",
+        "podReleaseRecords.confirmations.*.usedAct",
+        "podReleaseRecords.confirmations.*.usedAt",
+        "podReleaseRecords.observations",
+        "podReleaseRecords.observations.*",
+        "podReleaseRecords.observations.*.architectNotice",
+        "podReleaseRecords.observations.*.architectNotice.attempts",
+        "podReleaseRecords.observations.*.architectNotice.deliveredAt",
+        "podReleaseRecords.observations.*.architectNotice.lastError",
+        "podReleaseRecords.observations.*.architectNotice.nextAt",
+        "podReleaseRecords.observations.*.architectNotice.outboxId",
+        "podReleaseRecords.observations.*.architectNotice.outcome",
+        "podReleaseRecords.observations.*.architectNotice.queued",
+        "podReleaseRecords.observations.*.controllerNotice",
+        "podReleaseRecords.observations.*.controllerNotice.attempts",
+        "podReleaseRecords.observations.*.controllerNotice.deliveredAt",
+        "podReleaseRecords.observations.*.controllerNotice.lastError",
+        "podReleaseRecords.observations.*.controllerNotice.nextAt",
+        "podReleaseRecords.observations.*.controllerNotice.outboxId",
+        "podReleaseRecords.observations.*.controllerNotice.outcome",
+        "podReleaseRecords.observations.*.controllerNotice.queued",
+        "podReleaseRecords.observations.*.evidence",
+        "podReleaseRecords.observations.*.evidence.*",
+        "podReleaseRecords.observations.*.lastEvidence",
+        "podReleaseRecords.observations.*.lastEvidence.*",
+        "podReleaseRecords.observations.*.lastReadAt",
+        "podReleaseRecords.observations.*.observedAt",
+        "podReleaseRecords.observations.*.operation",
+        "podReleaseRecords.observations.*.podUid",
+        "workers.*.claim.updateHead"
+      ]
+    },
+    {
+      "answer": "pod-release-records",
+      "change": "remove"
+    },
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "issues.*.claims.*.claim.updateHead",
+        "issues.*.podReleaseRecords",
+        "issues.*.podReleaseRecords.confirmations",
+        "issues.*.podReleaseRecords.confirmations.*",
+        "issues.*.podReleaseRecords.confirmations.*.caller",
+        "issues.*.podReleaseRecords.confirmations.*.caller.kind",
+        "issues.*.podReleaseRecords.confirmations.*.caller.session",
+        "issues.*.podReleaseRecords.confirmations.*.confirmedAt",
+        "issues.*.podReleaseRecords.confirmations.*.confirmedBy",
+        "issues.*.podReleaseRecords.confirmations.*.id",
+        "issues.*.podReleaseRecords.confirmations.*.podUid",
+        "issues.*.podReleaseRecords.confirmations.*.reason",
+        "issues.*.podReleaseRecords.confirmations.*.source",
+        "issues.*.podReleaseRecords.confirmations.*.startedRow",
+        "issues.*.podReleaseRecords.confirmations.*.turnStart",
+        "issues.*.podReleaseRecords.confirmations.*.usedAct",
+        "issues.*.podReleaseRecords.confirmations.*.usedAt",
+        "issues.*.podReleaseRecords.observations",
+        "issues.*.podReleaseRecords.observations.*",
+        "issues.*.podReleaseRecords.observations.*.architectNotice",
+        "issues.*.podReleaseRecords.observations.*.architectNotice.attempts",
+        "issues.*.podReleaseRecords.observations.*.architectNotice.deliveredAt",
+        "issues.*.podReleaseRecords.observations.*.architectNotice.lastError",
+        "issues.*.podReleaseRecords.observations.*.architectNotice.nextAt",
+        "issues.*.podReleaseRecords.observations.*.architectNotice.outboxId",
+        "issues.*.podReleaseRecords.observations.*.architectNotice.outcome",
+        "issues.*.podReleaseRecords.observations.*.architectNotice.queued",
+        "issues.*.podReleaseRecords.observations.*.controllerNotice",
+        "issues.*.podReleaseRecords.observations.*.controllerNotice.attempts",
+        "issues.*.podReleaseRecords.observations.*.controllerNotice.deliveredAt",
+        "issues.*.podReleaseRecords.observations.*.controllerNotice.lastError",
+        "issues.*.podReleaseRecords.observations.*.controllerNotice.nextAt",
+        "issues.*.podReleaseRecords.observations.*.controllerNotice.outboxId",
+        "issues.*.podReleaseRecords.observations.*.controllerNotice.outcome",
+        "issues.*.podReleaseRecords.observations.*.controllerNotice.queued",
+        "issues.*.podReleaseRecords.observations.*.evidence",
+        "issues.*.podReleaseRecords.observations.*.evidence.*",
+        "issues.*.podReleaseRecords.observations.*.lastEvidence",
+        "issues.*.podReleaseRecords.observations.*.lastEvidence.*",
+        "issues.*.podReleaseRecords.observations.*.lastReadAt",
+        "issues.*.podReleaseRecords.observations.*.observedAt",
+        "issues.*.podReleaseRecords.observations.*.operation",
+        "issues.*.podReleaseRecords.observations.*.podUid",
+        "issues.*.workers.*.claim.updateHead",
+        "projectRelease.result.sandboxes.*.asked",
+        "projectRelease.result.sandboxes.*.asked.*",
+        "projectRelease.result.sandboxes.*.asked.*.answeredAt",
+        "projectRelease.result.sandboxes.*.asked.*.bound",
+        "projectRelease.result.sandboxes.*.asked.*.role",
+        "projectRelease.result.sandboxes.*.asked.*.token",
+        "projectRelease.result.sandboxes.*.commits",
+        "projectRelease.result.sandboxes.*.refusal",
+        "projectRelease.result.sandboxes.*.workingCopyChanged"
+      ],
+      "removeValues": {
+        "projectRelease.result.sandboxes.*.outcome": [
+          "deleted_clean",
+          "deleted_lost",
+          "deleted_read_refused",
+          "deleted_unread"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/ready-for-update",
+      "removeFieldPaths": [
+        "head"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/issues/pod-release-confirmation",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

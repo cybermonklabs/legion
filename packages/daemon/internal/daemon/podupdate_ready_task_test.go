@@ -60,7 +60,7 @@ func (r *podUpdateRig) answersInsideItsTask(role claim.Role, open func()) {
 	open()
 	r.tick()
 	r.awaitRound(role, podUpdateRound)
-	r.signal(role, "a1b2c3d")
+	r.signal(role)
 	r.handle(role, supervise.StreamTurnEnd{Claim: token})
 	r.handle(role, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
 	r.awaitClaim(role, "the turn's end to retire the task", func(c supervise.Claim) bool {
@@ -111,7 +111,7 @@ func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(worker, podUpdateRound)
-	rig.signal(worker, "a1b2c3d")
+	rig.signal(worker)
 	stored, found, err := rig.st.ReadClaim(rig.ctx, token)
 	if err != nil || !found || stored.Pending == nil || stored.Pending.PhaseAssignmentRevision == stored.WorkRevision {
 		t.Fatalf("after the answer the stored claim is %+v, found %v, error %v; want the assignment at an earlier work revision", stored, found, err)
@@ -144,7 +144,7 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(worker, podUpdateRound)
-	rig.signal(worker, "a1b2c3d")
+	rig.signal(worker)
 	stored, found, err := rig.st.ReadClaim(rig.ctx, token)
 	if err != nil || !found || stored.Pending == nil || stored.Pending.PhaseAssignmentRevision == stored.WorkRevision {
 		t.Fatalf("the answer before the turn frame left %+v, found %v, error %v; want the assignment at an earlier work revision", stored, found, err)
@@ -180,7 +180,7 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 		rig.drifts(podUpdateDrift)
 		rig.tick()
 		rig.awaitRound(worker, podUpdateRound)
-		rig.signal(worker, "a1b2c3d")
+		rig.signal(worker)
 		after, found, err := rig.st.ReadClaim(rig.ctx, token)
 		if err != nil || !found || after.Pending != nil || after.WorkRevision != before.WorkRevision ||
 			after.CompletedPhase != before.CompletedPhase ||
@@ -247,26 +247,5 @@ func (r *podUpdateRig) movesTo(to phase.Phase) {
 		return err
 	}); err != nil {
 		r.t.Fatalf("move %s to %s: %v", podUpdateIssue, to, err)
-	}
-}
-
-func TestAnUpdateThatKeepsItsPodSendsItsWorkerNothing(t *testing.T) {
-	t.Parallel()
-	rig, _ := aWorkerWithItsPhasesTask(t)
-	worker := claim.RoleImplementer
-	conn := rig.workers[worker]
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	rig.answersInsideItsTask(worker, func() {
-		newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
-	})
-	rig.roundEndsKept("over the unpushed commit", worker)
-
-	rig.drain()
-	rig.settle(worker)
-	if got := rig.starts(); len(got) != 0 {
-		t.Fatalf("the supervise rows of %s = %+v, want none: the pod and its worker's process are kept", podUpdateIssue, got)
-	}
-	if sent := conn.Prompts(); len(sent) != 1 {
-		t.Fatalf("the worker was sent %d prompts, want only the task it took before the round: %+v", len(sent), sent)
 	}
 }

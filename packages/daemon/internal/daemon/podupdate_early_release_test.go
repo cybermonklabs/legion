@@ -19,7 +19,7 @@ func TestPodUpdateEarlyReleaseAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t 
 	rig.tick()
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	token := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
@@ -63,7 +63,7 @@ func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	conn := rig.workers[claim.RoleImplementer]
 	before := len(conn.Prompts())
 
@@ -80,7 +80,7 @@ func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *
 		}
 	}
 
-	rig.signal(claim.RoleTester, "e4f5a6b")
+	rig.signal(claim.RoleTester)
 	rig.awaitReplacement(1, "once the tester answered too")
 	rig.awaitSwept(claim.RoleImplementer, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	rig.settle(claim.RoleImplementer)
@@ -121,7 +121,7 @@ func TestPodUpdateEarlyReleaseAnAnswerReleasesTheRoundAndSilenceDelaysNothingPas
 
 			rig.clockAt(podUpdateStart.Add(10 * time.Minute))
 			for _, role := range tc.answers {
-				rig.signal(role, "a1b2c3d")
+				rig.signal(role)
 			}
 			if tc.at.After(rig.clock.Now()) {
 				rig.clockAt(tc.at.Add(-time.Minute))

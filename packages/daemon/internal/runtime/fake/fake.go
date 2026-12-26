@@ -12,15 +12,13 @@ import (
 )
 
 var (
-	_ runtime.Runtime             = (*Runtime)(nil)
-	_ runtime.IssuePodReader      = (*Runtime)(nil)
-	_ runtime.IssuePodReplacer    = (*Runtime)(nil)
-	_ runtime.LaunchSessionNamer  = (*Runtime)(nil)
-	_ runtime.WorkspaceWorkReader = (*Runtime)(nil)
-	_ runtime.PodWorkspaceReader  = (*Runtime)(nil)
-	_ runtime.IssueVolumeReader   = (*Runtime)(nil)
-	_ runtime.ActReader           = (*Runtime)(nil)
-	_ runtime.GatewayClassWriter  = (*Runtime)(nil)
+	_ runtime.Runtime            = (*Runtime)(nil)
+	_ runtime.IssuePodReader     = (*Runtime)(nil)
+	_ runtime.IssuePodReplacer   = (*Runtime)(nil)
+	_ runtime.LaunchSessionNamer = (*Runtime)(nil)
+	_ runtime.IssueVolumeReader  = (*Runtime)(nil)
+	_ runtime.ActReader          = (*Runtime)(nil)
+	_ runtime.GatewayClassWriter = (*Runtime)(nil)
 )
 
 type Call struct {
@@ -36,7 +34,6 @@ type Call struct {
 	Issue        string
 	PodUID       string
 	Token        claim.Token
-	MergedHeads  []string
 	GatewayClass runtime.GatewayClassTarget
 	BootID       int64
 }
@@ -79,7 +76,6 @@ type Runtime struct {
 	issuePods             map[string]string
 	keptVolumes           map[string]time.Time
 	sessions              map[claim.Token]string
-	work                  map[string]runtime.WorkspaceWork
 	holdReplace           func()
 	replaceNoPod          bool
 	holdIssue             func()
@@ -121,7 +117,6 @@ func NewRuntime() *Runtime {
 		issuePods:     map[string]string{},
 		keptVolumes:   map[string]time.Time{},
 		sessions:      map[claim.Token]string{},
-		work:          map[string]runtime.WorkspaceWork{},
 		replaced:      map[string]string{},
 		suspendedOver: map[string]bool{},
 		took:          map[string]bool{},
@@ -253,62 +248,9 @@ func (r *Runtime) LaunchSession(loc runtime.Locator) (string, bool) {
 	return session, named
 }
 
-func (r *Runtime) ScriptWorkspaceWork(issue string, work runtime.WorkspaceWork) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.work[issue] = work
-}
-
-func (r *Runtime) FailWorkspaceWork(issue string, err error) { r.fail("WorkspaceWork:"+issue, err) }
-
-func (r *Runtime) WorkspaceWork(_ context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	r.reading()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Token: token, MergedHeads: slices.Clone(mergedHeads)})
-	return r.workspaceWork(issue)
-}
-
-func (r *Runtime) OnWorkspaceWork(during func()) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.onRead = during
-}
-
-func (r *Runtime) reading() {
-	r.mu.Lock()
-	during := r.onRead
-	r.mu.Unlock()
-	if during != nil {
-		during()
-	}
-}
-
-func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	r.reading()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, MergedHeads: slices.Clone(mergedHeads)})
-	pod := ""
-	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
-		if now, live := r.podNow(scripted); live {
-			pod = now
-		}
-	}
-	work, err := r.workspaceWork(issue)
-	work.PodUID = pod
-	return work, err
-}
-
-func (r *Runtime) workspaceWork(issue string) (runtime.WorkspaceWork, error) {
-	if err := r.failures["WorkspaceWork:"+issue]; err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	work := r.work[issue]
-	work.Commits = append([]string(nil), work.Commits...)
-	return work, nil
-}
-
+// ScriptGatewayClassWrite makes every later WriteGatewayClass of target, whatever uid the call
+// names, answer write and err, until a later call sets another answer for it. A target no call set
+// is answered as a Sandbox runtime that wrote it answers (WriteGatewayClass).
 func (r *Runtime) ScriptGatewayClassWrite(target runtime.GatewayClassTarget, write runtime.GatewayClassWrite, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

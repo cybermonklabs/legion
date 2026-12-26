@@ -230,14 +230,6 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 			roundTrip: SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: keyed},
 		},
 		{
-			name:      "a release's workspace check",
-			kind:      OutboxKindIssueBundle,
-			named:     `{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"tester","claim":"` + string(keyed) + `"}`,
-			unnamed:   `{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"tester"}`,
-			claimOf:   func(p OutboxPayload) claim.Token { return p.(IssueWorkspaceCheck).Claim },
-			roundTrip: IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Role: claim.RoleTester, Claim: keyed},
-		},
-		{
 			name:      "an update round's ask",
 			kind:      OutboxKindUpdateAsk,
 			named:     `{"role":"tester","round":"r1","text":"Push.","claim":"` + string(keyed) + `"}`,
@@ -294,9 +286,6 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 		{"a supervise request", func(named claim.Token) OutboxPayload {
 			return SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: named}
 		}},
-		{"a release's workspace check", func(named claim.Token) OutboxPayload {
-			return IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Role: claim.RoleTester, Claim: named}
-		}},
 		{"an update round's ask", func(named claim.Token) OutboxPayload {
 			return UpdateAsk{Role: claim.RoleTester, Round: "r1", Text: "Push.", Claim: named}
 		}},
@@ -334,9 +323,6 @@ func TestARowThatSpeaksForNoClaimOfARoleRefusesAClaim(t *testing.T) {
 		}},
 		{"a controller notice of a stalled tree", func(named claim.Token) OutboxPayload {
 			return ControllerNotice{Kind: TreeStalledNotice, Claim: named, Reason: "LEGION-208's tree has stopped"}
-		}},
-		{"a workspace check the pod's launcher reads", func(named claim.Token) OutboxPayload {
-			return IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Launcher: true, Claim: named}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

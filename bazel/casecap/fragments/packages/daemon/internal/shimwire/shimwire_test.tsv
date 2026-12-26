@@ -20,8 +20,6 @@
 ["TestALineSurvivesEveryByteOffsetSplitOfAMultiByteCharacter"]	300
 ["TestALineThatIsNotAJSONObjectIsRefused"]	300
 ["TestAPromptResultDecodesTheBinarysOwnLineWhole"]	300
-["TestAReadOfUnpushedWorkRefusesItsMalformedForms"]	300
-["TestAReadsScopeIsEveryHeadOnlyWhereItReadEveryHead"]	300
 ["TestAReassembledPayloadThatIsNotAFrameIsRefusedByName"]	300
 ["TestASequenceJoinedAfterItsStartWhileAnotherIsBuiltIsOneErrorNamingBoth"]	300
 ["TestASequenceWhoseOwnChunkIsRefusedIsDroppedOnce"]	300
@@ -31,12 +29,7 @@
 ["TestATrailingPartialLineIsNeverDeliveredAsAFrame"]	300
 ["TestAVolumeReportOverAListCapIsRefused"]	300
 ["TestAVolumeReportWithNoSizesEncodesAnEmptyArray"]	300
-["TestAWorkspaceWorkAnswerCrossesOldAndNewReaders"]	300
-["TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads"]	300
-["TestAWorkspaceWorkFrameNeitherEndCanActOnIsRefused"]	300
-["TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole"]	300
 ["TestAnInterruptedSequenceIsDroppedByName"]	300
-["TestAnOlderDaemonsAdoptionAndStartFramesDecodeAsUnknownFrames"]	300
 ["TestAnOlderLaunchersAckDecodesAnAckWithAgentKills"]	300
 ["TestAnUnknownFrameTypeDecodesToItsRawJSON"]	300
 ["TestBlankAndPaddedLinesAreTrimmedAndSkipped"]	300
@@ -45,7 +38,6 @@
 ["TestEnrollmentFramesRoundTrip"]	300
 ["TestEveryBrokenChunkSequenceIsRefusedByName"]	300
 ["TestEveryExchangedFrameRoundTripsItsWireLine"]	300
-["TestEveryReaderAnswersAWorkspaceReadAlike"]	300
 ["TestHello2RoundTripsWithAndWithoutAnIdentity"]	300
 ["TestHello2ValidateNamesWhatIsMissing"]	300
 ["TestHelloAckEncodesKernelKillsOnlyWhenTrue"]	300

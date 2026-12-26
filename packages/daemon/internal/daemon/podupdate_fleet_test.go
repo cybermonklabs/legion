@@ -271,12 +271,12 @@ func (r *fleetRig) awaitRound(issue string, role claim.Role) supervise.Claim {
 	return r.claimOf(issue, role)
 }
 
-func (r *fleetRig) signal(issue string, role claim.Role, head string) {
+func (r *fleetRig) signal(issue string, role claim.Role) {
 	r.t.Helper()
 	m := r.machineOf(issue, role)
 	c := m.Claim()
 	if err := m.Handle(r.ctx, supervise.PodUpdateSignalled{
-		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,
+		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound,
 	}); err != nil {
 		r.t.Fatalf("%s's %s answered the update round: %v", issue, role, err)
 	}
@@ -536,7 +536,7 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	}
 	rig.assertNoRootLeftTheWorkflow(fleetIssueA, fleetIssueB)
 
-	rig.signal(fleetIssueB, claim.RolePlanner, "b1b1b1b")
+	rig.signal(fleetIssueB, claim.RolePlanner)
 	rig.tick()
 
 	if calls := rig.replacements(); len(calls) != 0 {
@@ -544,7 +544,7 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	}
 
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
-		rig.signal(fleetIssueA, role, "a1a1a1a")
+		rig.signal(fleetIssueA, role)
 	}
 	rig.tick()
 
@@ -565,7 +565,7 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	}
 	rig.drifts(fleetIssueA)
 
-	rig.signal(fleetIssueB, claim.RoleArchitect, "b2b2b2b")
+	rig.signal(fleetIssueB, claim.RoleArchitect)
 	rig.tick()
 
 	if calls := rig.replacementsOf(fleetPodB); len(calls) != 1 {

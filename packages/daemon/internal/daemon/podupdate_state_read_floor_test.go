@@ -84,7 +84,7 @@ func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t
 		clocks := rig.replacementClocks()
 		rig.tick()
 		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.signal(claim.RoleImplementer)
 		rig.awaitReplacement(1, "once the implementer answered")
 		for _, at := range clocks() {
 			if !at.Before(podUpdateBound) {

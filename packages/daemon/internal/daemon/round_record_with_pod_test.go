@@ -1,19 +1,14 @@
 package daemon
 
 import (
-	"errors"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-const launchWithPodSentence = "The Sandbox ran pod " + podUpdatePod + ", and the pod went with it."
 
 func podlessKeptVolumeRound(t *testing.T) *podUpdateRig {
 	t.Helper()
@@ -21,45 +16,37 @@ func podlessKeptVolumeRound(t *testing.T) *podUpdateRig {
 		contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
 	rig.drifts(roundBreakingDrift)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	rig.rt.ScriptKeptVolume(podUpdateIssue, podUpdateStart.Add(-time.Hour))
 	return rig
 }
 
 func withPodTaken(r *podUpdateRig, operation string) runtime.TakenPod {
 	return runtime.TakenPod{Operation: operation, Claim: r.tokens[claim.RoleImplementer], Issue: podUpdateIssue, PodUID: podUpdatePod,
-		Why: "the issue's Sandbox has a disk shape that this launch does not render", Act: runtime.VolumeAct(keptSandboxUID), WithPod: true,
-		Work: runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{launchReadCommit}, Count: 1}}
+		Why: "the issue's Sandbox has a disk shape that this launch does not render", Act: runtime.VolumeAct(keptSandboxUID), WithPod: true}
 }
 
-func (r *podUpdateRig) recordRoundOverAFailedRead() {
+func (r *podUpdateRig) recordRoundByIssue() {
 	r.t.Helper()
-	read := workspaceRead{round: podUpdateRound, by: viaIssue, at: r.clock.Now(), err: errRoundRead}
-	if _, ok := r.s.recordRoundReplacement(r.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); !ok {
+	replace := podReplacement{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: roundBreakingDrift, by: viaIssue}
+	if _, ok := r.s.recordRoundReplacement(r.ctx, replace); !ok {
 		r.t.Fatal("record the round's replacement by issue")
 	}
 }
 
-func (r *podUpdateRig) wantToldOnceByTheLaunch(what string) {
+func (r *podUpdateRig) wantLaunchSettlement(what string) {
 	r.t.Helper()
 	for range roundSweeps {
 		r.tick()
 	}
-	told := r.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "deleted the Sandbox of "+podUpdateIssue+" (uid "+keptSandboxUID+")") ||
-		!strings.Contains(told[0].Reason, launchWithPodSentence) || !strings.Contains(told[0].Reason, launchReadCommit) {
-		r.t.Fatalf("the architect was told %+v %s, want one workspace-taken notice, the launch's, naming the Sandbox it deleted, the pod that went with it and the commit %s its read found",
-			told, what, launchReadCommit)
-	}
 	if messages := r.messages(); len(messages) != 0 {
-		r.t.Fatalf("the issue was written %q %s, want nothing: the launch's notice is the one word of the act", messages, what)
+		r.t.Fatalf("unexpected pod disappearance was reported %s: %q", what, messages)
 	}
 	if records := r.replacementRecords(); records != 0 {
 		r.t.Fatalf("the store holds %d records %s, want none", records, what)
 	}
 }
 
-func TestALaunchThatFailedAfterItTookARoundsPodTellsTheArchitectOnce(t *testing.T) {
+func TestARoundYieldsToTheLaunchUntilTheSandboxIsGone(t *testing.T) {
 	t.Parallel()
 	rig := podlessKeptVolumeRound(t)
 	taken := withPodTaken(rig, "launch-volume-1")
@@ -85,40 +72,36 @@ func TestALaunchThatFailedAfterItTookARoundsPodTellsTheArchitectOnce(t *testing.
 	for range roundSweeps {
 		rig.tick()
 	}
-	if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
-		t.Fatalf("the architect was told %+v while the Sandbox and its kept volume stand, want nothing yet: the act is the launch's, and its record tells once the Sandbox is gone", told)
-	}
 	if records := rig.replacementRecords(); records != 1 {
-		t.Fatalf("the store holds %d records while the Sandbox and its kept volume stand, want the launch's alone: the round's call yielded to it, and its read moved onto it where it weighed more", records)
+		t.Fatalf("pending replacements while the Sandbox still exists = %d, want the launch's record alone", records)
 	}
 
 	rig.rt.ScriptSandboxGone(keptSandboxUID)
-	rig.wantToldOnceByTheLaunch("once the Sandbox is gone")
+	rig.wantLaunchSettlement("once the Sandbox is gone")
 }
 
-func TestALaunchThatStoppedAfterItsDeleteTellsTheArchitectOnceAfterARestart(t *testing.T) {
+func TestASandboxDeletionSettlesItsRoundAfterARestart(t *testing.T) {
 	t.Parallel()
 	rig := podlessKeptVolumeRound(t)
 	if err := rig.s.recordLaunchTakes(rig.ctx, withPodTaken(rig, "launch-volume-1")); err != nil {
 		t.Fatalf("record the launch's act: %v", err)
 	}
-	rig.recordRoundOverAFailedRead()
+	rig.recordRoundByIssue()
 
 	next := rig.restart()
 	next.rt.ScriptIssuePod(podUpdateIssue, "")
 	next.rt.ScriptSuspendedOver(podUpdatePod)
 	next.rt.ScriptSandboxGone(keptSandboxUID)
 	next.awaitSwept(claim.RoleImplementer, "its round to end with the launch's act", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	next.wantToldOnceByTheLaunch("after the restart")
+	next.wantLaunchSettlement("after the restart")
 }
 
 const unfinishedHoldLine = "supervise: the record of a replacement of this issue's pod stands unfinished; no update round of the issue is decided this sweep"
 
-func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T) {
+func TestAPendingSandboxDeletionDoesNotHoldTheWalkAfterTheRoundYields(t *testing.T) {
 	t.Parallel()
 	rig := podlessKeptVolumeRound(t)
 	taken := withPodTaken(rig, "launch-volume-1")
-	taken.Work, taken.Err = runtime.WorkspaceWork{}, errors.New("the pod's launchers are not bound to it, so no launcher of the pod can read the workspace")
 	launched := false
 	rig.rt.HoldReplaceIssuePod(func() {
 		if launched {
@@ -142,7 +125,7 @@ func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T)
 		rig.tick()
 	}
 	if records := rig.replacementRecords(); records != 1 {
-		t.Errorf("the store holds %d records while the Sandbox and its kept volume stand, want the launch's alone, holding the round's read", records)
+		t.Errorf("pending replacements after the round yielded = %d, want the launch's record alone", records)
 	}
 	if held := loggedLines(t, rig.logs.String(), unfinishedHoldLine); len(held) != 0 {
 		t.Errorf("the sweep held the issue's rounds %d times for a standing record, want never: no record of the round stands", len(held))
@@ -152,21 +135,15 @@ func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T)
 	for range roundSweeps {
 		rig.tick()
 	}
-	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "deleted the Sandbox of "+podUpdateIssue+" (uid "+keptSandboxUID+")") ||
-		!strings.Contains(told[0].Reason, passedOverCommit) || strings.Contains(told[0].Reason, "No read of the workspace could be made") {
-		t.Fatalf("the architect was told %+v, want one workspace-taken notice, the launch's, naming the commit %s the round's read found, and not that no read could be made",
-			told, passedOverCommit)
-	}
 	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written %q, want nothing: the launch's notice is the one word of the act", messages)
+		t.Fatalf("unexpected pod disappearance was reported: %q", messages)
 	}
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records once the notice is queued, want none", records)
+		t.Fatalf("pending records after the suspended Sandbox resumed = %d, want none", records)
 	}
 }
 
-func TestARoundsCallThatYieldedToALaunchsActThatWasNotMadeTellsNobody(t *testing.T) {
+func TestARoundThatYieldsDoesNotRetryAfterTheSandboxResumes(t *testing.T) {
 	t.Parallel()
 	rig := podlessKeptVolumeRound(t)
 	launched := false
@@ -196,9 +173,6 @@ func TestARoundsCallThatYieldedToALaunchsActThatWasNotMadeTellsNobody(t *testing
 	for range roundSweeps {
 		rig.tick()
 	}
-	if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
-		t.Fatalf("the architect was told %+v, want nothing: the launch's delete was not made, the Sandbox's new pod mounts the kept volume, and the round's call took nothing", told)
-	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written %q, want nothing", messages)
 	}
@@ -213,13 +187,12 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 		name    string
 		rig     func(*testing.T) *podUpdateRig
 		write   func(*podUpdateRig)
-		says    string
 		records int
 		open    bool
 	}{
 		{
-			name: "gone", says: launchWithPodSentence,
-			rig: func(t *testing.T) *podUpdateRig { return newPodUpdateRig(t, readyWorker(claim.RoleImplementer)) },
+			name: "gone",
+			rig:  func(t *testing.T) *podUpdateRig { return newPodUpdateRig(t, readyWorker(claim.RoleImplementer)) },
 			write: func(r *podUpdateRig) {
 				if err := r.s.recordLaunchTakes(r.ctx, volumeResetTaken(r, "launch-reset-1", "")); err != nil {
 					r.t.Fatalf("record the earlier launch's act: %v", err)
@@ -237,15 +210,14 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 				if err := r.s.recordLaunchTakes(r.ctx, withPodTaken(r, "launch-volume-1")); err != nil {
 					r.t.Fatalf("record the launch's act: %v", err)
 				}
-				r.recordRoundOverAFailedRead()
+				r.recordRoundByIssue()
 				r.rt.ScriptSuspendedOver(podUpdatePod)
 			},
 		},
 		{
-			name: "the_walk's", says: launchReadCommit, rig: podlessBreakingRound,
+			name: "settled by the walk", rig: podlessBreakingRound,
 			write: func(r *podUpdateRig) {
-				r.recordRoundOverAFailedRead()
-				r.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{launchReadCommit}, Count: 1})
+				r.recordRoundByIssue()
 				if ends, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil || !ends {
 					r.t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 				}
@@ -254,12 +226,12 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 			},
 		},
 		{
-			name: "another_round's", says: launchWithPodSentence, rig: podlessBreakingRound,
+			name: "takes the round's record", rig: podlessBreakingRound,
 			write: func(r *podUpdateRig) {
 				if err := r.s.recordLaunchTakes(r.ctx, withPodTaken(r, "launch-volume-1")); err != nil {
 					r.t.Fatalf("record the launch's act: %v", err)
 				}
-				r.recordRoundOverAFailedRead()
+				r.recordRoundByIssue()
 				r.rt.ScriptSuspendedOver(podUpdatePod)
 				r.rt.ScriptSandboxGone(keptSandboxUID)
 				r.rt.ScriptIssuePod(podUpdateIssue, "")
@@ -277,10 +249,6 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 				rig.tick()
 			}
 			rig.settleAll()
-			told := rig.architectNotices(record.WorkspaceTakenNotice)
-			if want := map[bool]int{true: 1, false: 0}[tc.says != ""]; len(told) != want || want == 1 && !strings.Contains(told[0].Reason, tc.says) {
-				t.Fatalf("the architect was told %+v, want %d workspace-taken notice(s), naming %q", told, want, tc.says)
-			}
 			if records := rig.replacementRecords(); records != tc.records {
 				t.Fatalf("the store holds %d records after the sweeps, want %d", records, tc.records)
 			}

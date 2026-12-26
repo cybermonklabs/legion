@@ -56,7 +56,6 @@ import {
   LegionObservedStateResponse,
   LegionOperatorClaimResponse,
   LegionOperatorClaimsResponse,
-  LegionOperatorPodReleaseConfirmationRequest,
   LegionOperatorProjectP0BoundRequest,
   LegionOperatorProjectPauseRequest,
   LegionOwedRequest,
@@ -66,8 +65,6 @@ import {
   LegionPhaseBackwardRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
-  LegionPodReleaseConfirmationRequest,
-  LegionPodReleaseRecordsResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
   LegionProjectP0BoundRequest,
@@ -338,7 +335,6 @@ const schemas: Record<string, z.ZodType> = {
   "intake-discard.json": LegionIntakeDiscardResponse,
   "defect-report.json": LegionDefectReportResponse,
   "defect-withdraw.json": LegionDefectWithdrawResponse,
-  "pod-release-confirmation.json": LegionPodReleaseRecordsResponse,
   "released-contracts.json": z.array(z.number().int().positive()).min(1),
   "stall-defaults.json": z.strictObject({
     callGraceMs: z.number().int().positive(),
@@ -594,7 +590,6 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "pod-update": [LegionPodUpdateResponse],
   "defect-report": [LegionDefectReportResponse],
   "defect-withdraw": [LegionDefectWithdrawResponse],
-  "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
   "claim-task": [LegionClaimTaskResponse],
   "task-take": [LegionTaskTakeResponse],
@@ -654,6 +649,10 @@ function walkSchema(
 ): void {
   if (node instanceof z.ZodOptional || node instanceof z.ZodNullable) {
     walkSchema(root, node.def.innerType, visit, steps);
+    return;
+  }
+  if (node instanceof z.ZodPipe && node.def.in instanceof z.ZodTransform) {
+    walkSchema(root, node.def.out, visit, steps);
     return;
   }
   visit(node, steps);
@@ -734,10 +733,16 @@ test("every enumerated field the daemon declares holds this build's own values",
   expect(members.size).toBeGreaterThan(0);
   const ownPaths = new Set<string>();
   const earlierPaths = new Set<string>();
+  const domains = new Map<string, readonly string[]>();
   for (const record of build.records) {
     const paths = record.contract === build.contract ? ownPaths : earlierPaths;
     for (const keyPath of record.keyPaths) {
       paths.add(`${record.answer} ${keyPath}`);
+    }
+    if (record.contract === build.contract) {
+      for (const [keyPath, values] of Object.entries(record.domains)) {
+        domains.set(`${record.answer} ${keyPath}`, values);
+      }
     }
   }
 
@@ -765,8 +770,13 @@ test("every enumerated field the daemon declares holds this build's own values",
     if (read === undefined) {
       continue;
     }
+    const history = row.values.map(({ value }) => value);
+    const current = domains.get(field) ?? history;
+    for (const value of current) {
+      expect(history, `the daemon serves unregistered value ${value} at ${field}`).toContain(value);
+    }
     expect(
-      row.values.map((value) => value.value).sort(),
+      [...current].sort(),
       `the daemon's \`${row.keyPath}\` of the ${row.answer} answer and this build's enumeration name different values`
     ).toEqual([...read].sort());
   }
@@ -893,6 +903,65 @@ test("the build's table serves no answer on a route an entry removed", () => {
   for (const route of removed) {
     expect(composedRow?.routes).toContain(route);
   }
+});
+
+test("one sandbox check contract retires consent and checkout reports, preserving history", () => {
+  const build = daemonApiRecords(fixtureDir);
+  const added = build.entries.find((entry) =>
+    entry.name.endsWith("_workspace-release-confirmation")
+  );
+  const retired = build.entries.find((entry) => entry.name.endsWith("_no-sandbox-check"));
+  const release = build.entries.find((entry) => entry.name.endsWith("_project-release"));
+  if (added === undefined || retired === undefined || release === undefined) {
+    throw new Error(
+      "the daemon contract history must contain the consent, project release and removal entries"
+    );
+  }
+
+  const answer = "pod-release-records";
+  const route = "POST /legion/v1/issues/pod-release-confirmation";
+  const historical = build.records.filter((record) => record.contract === added.number);
+  const current = build.records.filter((record) => record.contract === retired.number);
+  expect(
+    build.requests.find((request) => request.contract === added.number && request.route === route)
+      ?.fieldPaths
+  ).toContain("podUid");
+  expect(historical.find((record) => record.answer === answer)?.keyPaths).toContain("observations");
+  expect(
+    build.requests.some((request) => request.contract === retired.number && request.route === route)
+  ).toBeFalse();
+  expect(current.some((record) => record.answer === answer)).toBeFalse();
+  expect(build.answers.find((row) => row.id === answer)?.routes).toEqual([]);
+
+  for (const [id, root] of [
+    ["issue-record", "podReleaseRecords"],
+    ["state", "issues.*.podReleaseRecords"],
+  ] as const) {
+    expect(historical.find((record) => record.answer === id)?.keyPaths).toContain(root);
+    const keys = current.find((record) => record.answer === id)?.keyPaths;
+    expect(keys).toContain(id === "state" ? "issues.*.key" : "key");
+    expect(keys?.some((key) => key === root || key.startsWith(`${root}.`))).toBeFalse();
+  }
+
+  const previousReport = build.records.find(
+    (record) => record.contract === release.number && record.answer === "state"
+  );
+  const currentReport = current.find((record) => record.answer === "state");
+  const sandboxes = "projectRelease.result.sandboxes.*";
+  for (const name of ["commits", "workingCopyChanged", "refusal"]) {
+    expect(previousReport?.keyPaths).toContain(`${sandboxes}.${name}`);
+    expect(currentReport?.keyPaths).not.toContain(`${sandboxes}.${name}`);
+  }
+  expect(previousReport?.domains[`${sandboxes}.outcome`]).toContain("deleted_lost");
+  expect(currentReport?.domains[`${sandboxes}.outcome`]).toEqual(["deleted", "left", "waiting"]);
+  expect(previousReport?.keyPaths).toContain(`${sandboxes}.asked.*.role`);
+  expect(currentReport?.keyPaths).not.toContain(`${sandboxes}.asked`);
+  expect(
+    build.requests.find(
+      (request) =>
+        request.contract === retired.number && request.route === "POST /legion/v1/issues/pod-update"
+    )?.fieldPaths
+  ).toEqual(["grantId", "issue"]);
 });
 
 test("an entry row that opens no row, or an open one, is refused, naming the entry", () => {
@@ -1743,23 +1812,6 @@ test("every request the plugin sends parses and names its required fields", () =
         secret: CLAIM_SECRET,
       },
     ],
-    [
-      "pod release confirmation",
-      LegionPodReleaseConfirmationRequest,
-      {
-        grantId: "controller-grant-1",
-        issue: "LEGION-208",
-        podUid: "pod-a",
-        reason: "The person answered the ask and lets the workspace go.",
-        confirmedBy: "a person",
-        source: "dispatch://ACME-1115/ask/7",
-      },
-    ],
-    [
-      "operator pod release confirmation",
-      LegionOperatorPodReleaseConfirmationRequest,
-      { issue: "LEGION-208", podUid: "pod-a", reason: "The operator lets the workspace go." },
-    ],
   ];
 
   for (const [name, schema, request] of requests) {
@@ -1830,41 +1882,6 @@ test("a defect answer is read with every field optional and its state as a word"
   expect(LegionDefectWithdrawResponse.parse({})).toEqual({});
   expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, state: "" }).success).toBeFalse();
   expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, defect: 41 }).success).toBeFalse();
-});
-
-test("the pod release records are read with every field optional and each word as a string", () => {
-  const records = fixture("pod-release-confirmation.json") as {
-    observations: Record<string, unknown>[];
-    confirmations: Record<string, unknown>[];
-  };
-  expect(LegionPodReleaseRecordsResponse.parse(records)).toEqual(records);
-  expect(LegionPodReleaseRecordsResponse.parse({})).toEqual({});
-  expect(
-    LegionPodReleaseRecordsResponse.parse({ observations: [{}], confirmations: [{}] })
-  ).toEqual({
-    observations: [{}],
-    confirmations: [{}],
-  });
-  const later = {
-    observations: [{ operation: "a_later_act", architectNotice: { outcome: "a later outcome" } }],
-    confirmations: [{ caller: { kind: "a_later_caller" }, usedAct: "a_later_act" }],
-  };
-  expect(LegionPodReleaseRecordsResponse.parse(later)).toEqual(later);
-  for (const wrong of [
-    { observations: [{ podUid: "" }] },
-    { observations: [{ observedAt: "not a time" }] },
-    { observations: [{ lastReadAt: "not a time" }] },
-    { observations: [{ lastEvidence: "one line" }] },
-    { observations: [{ architectNotice: { outboxId: 0 } }] },
-    { confirmations: [{ id: "3" }] },
-    { confirmations: [{ confirmedBy: "" }] },
-    { confirmations: [{ startedRow: -1 }] },
-  ]) {
-    expect(
-      LegionPodReleaseRecordsResponse.safeParse(wrong).success,
-      JSON.stringify(wrong)
-    ).toBeFalse();
-  }
 });
 
 const CLOSE_WAIT = {
@@ -2228,8 +2245,38 @@ test("the state reader accepts the project release", () => {
   );
 });
 
-test("a project release's asked role and stopped claim take any role of the step grammar", () => {
-  const release = (asked: string, stopped: string) => ({
+test("the state reader normalizes old release reports and drops their push requests", () => {
+  const projectRelease = {
+    result: {
+      sandboxes: [
+        { name: "one", outcome: "deleted_clean", commits: 0 },
+        { name: "two", outcome: "deleted_unread", reason: "launcher refused" },
+        { name: "three", outcome: "deleted_lost", commits: 2, workingCopyChanged: true },
+        {
+          name: "four",
+          outcome: "deleted_read_refused",
+          refusal: "shim refused",
+          otherImage: true,
+          asked: [{ role: "tester", bound: true }],
+        },
+        { name: "five", outcome: "left", reason: "delete failed" },
+        { name: "six", outcome: "waiting" },
+      ],
+    },
+  };
+  const got = LegionStateResponse.parse({ ...fixtureBody("state.json"), projectRelease });
+  expect(JSON.parse(JSON.stringify(got.projectRelease?.result?.sandboxes))).toEqual([
+    { name: "one", outcome: "deleted" },
+    { name: "two", outcome: "deleted" },
+    { name: "three", outcome: "deleted" },
+    { name: "four", outcome: "deleted", otherImage: true },
+    { name: "five", outcome: "left", reason: "delete failed" },
+    { name: "six", outcome: "waiting" },
+  ]);
+});
+
+test("a project release's stopped claim takes any role of the step grammar or the controller", () => {
+  const release = (stopped: string) => ({
     result: {
       sandboxes: [
         {
@@ -2237,60 +2284,15 @@ test("a project release's asked role and stopped claim take any role of the step
           kind: "issue",
           issue: "LEGION-213",
           outcome: "waiting",
-          asked: [{ token: `legion-legion-legion-213-${asked}`, role: asked }],
         },
       ],
       claims: [{ role: stopped, ended: "project_release", bootStarts: true }],
     },
   });
-  for (const [asked, stopped] of [
-    ["checker", "checker"],
-    ["implementer", "controller"],
-  ] as const) {
-    expect(
-      LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
-      `${asked} asked, ${stopped} stopped`
-    ).toBeTrue();
+  for (const stopped of ["checker", "controller"]) {
+    expect(LegionProjectReleaseResponse.safeParse(release(stopped)).success, stopped).toBeTrue();
   }
-  for (const [asked, stopped] of [
-    ["controller", "checker"],
-    ["Checker", "checker"],
-    ["checker", "Checker"],
-  ] as const) {
-    expect(
-      LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
-      `${asked} asked, ${stopped} stopped`
-    ).toBeFalse();
-  }
-});
-
-test("a project release's asked entry takes an optional non-empty claim token", () => {
-  const release = (asked: unknown[]) => ({
-    result: {
-      sandboxes: [
-        {
-          name: "legion-legion-legion-214",
-          kind: "issue",
-          issue: "LEGION-214",
-          outcome: "waiting",
-          asked,
-        },
-      ],
-      claims: [],
-    },
-  });
-  expect(
-    LegionProjectReleaseResponse.safeParse(
-      release([
-        { token: "legion-legion-legion-214-implementer-1", role: "implementer" },
-        { token: "legion-legion-legion-214-implementer-2", role: "implementer", bound: true },
-        { role: "implementer" },
-      ])
-    ).success
-  ).toBeTrue();
-  expect(
-    LegionProjectReleaseResponse.safeParse(release([{ token: "", role: "implementer" }])).success
-  ).toBeFalse();
+  expect(LegionProjectReleaseResponse.safeParse(release("Checker")).success).toBeFalse();
 });
 
 test("a replay or a discard names one form of selection, and a discard names its reason", () => {

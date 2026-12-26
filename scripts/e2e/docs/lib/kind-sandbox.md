@@ -1,7 +1,7 @@
 # lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `task-placement-kind.sh`, `own-worktree-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `issue-create-production-kind.sh` and `round-read-full-checkout-kind.sh` source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `task-placement-kind.sh`, `own-worktree-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh` and `issue-create-production-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -32,6 +32,12 @@ Each item below names a function, then what it does.
   On every host where `/dev/kmsg` is absent, whatever the reason (the Docker daemon beside an engineering microVM pod has none), an `extraMounts` entry puts the host's `/dev/null` at the node's `/dev/kmsg`, and a note says so;
   the kubelet then starts, and kind's node reads no out-of-memory message from the kernel, so its kubelet reports no node OOM event; a container the kernel kills for memory still ends `OOMKilled`.
   Where the host has it, the node reads the host's own, and without `VOLUMES` the cluster is made with no configuration file
+
+- `kind_sandbox_route_pods`
+
+  routes the node's pod range (`spec.podCIDR`) on the host through the node's address on the kind network, from a busybox container on the host's network with `NET_ADMIN`, so a container on the kind network, which a Docker host does not route into the cluster, reaches a pod's address;
+  it adds that route only where the host has none for the range: a route already through the node stays as it was, and a route through anything else stops the run, since the harness changes no route it did not add.
+  `automatic-upgrade-kind.sh` calls it, since its daemon reads a repository cache's health at the cache pod's address, and `kind_sandbox_teardown` removes only a route it added
 
 - `kind_k ARGS…`
 
@@ -88,7 +94,7 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_teardown STATUS EVIDENCE`
 
-  when `STATUS` is not 0, writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then deletes the cluster.
+  removes the route `kind_sandbox_route_pods` added; when `STATUS` is not 0, writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then deletes the cluster.
   It does nothing before `kind_sandbox_create` named a cluster, or once kind lists the cluster as gone;
   a listing that fails says neither, and the cluster is deleted all the same.
   kind's whole cluster list is read before the name is matched, for the reason the gvisor check's log is: kind writes a line per cluster, and a lookup that killed kind before its last line would leave the cluster running as one already gone

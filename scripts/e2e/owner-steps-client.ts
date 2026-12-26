@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import type { StepCopy } from "../../packages/pi-shared/src/handoff-record";
 
 interface Request {
   readonly daemon: string;
@@ -134,8 +133,6 @@ async function hostReminder(host: string): Promise<{
 async function hostTool(host: string, input: unknown): Promise<unknown> {
   const reminder = await hostReminder(host);
   const handoffReport = handoffModule.paneHandoffReport(process.env);
-  const branchHead = (step: StepCopy) =>
-    handoffModule.findPushedBranchHead({ env: process.env, step });
   if (host === "omp") {
     const { createLegionTool } = await import(resolve(root, "packages/pi-legion/src/tools.ts"));
     const tool = createLegionTool({
@@ -152,7 +149,6 @@ async function hostTool(host: string, input: unknown): Promise<unknown> {
       onWaitDeclared: (_context: unknown, id: string) => reminder.waitDeclared(id),
       env: process.env,
       handoffReport,
-      branchHead,
       dispatch: async () => undefined,
     });
     const result = await tool.execute("owner-steps-client", input, undefined, undefined, {});
@@ -163,7 +159,7 @@ async function hostTool(host: string, input: unknown): Promise<unknown> {
     resolve(root, "packages/claude-envoy/src/legion-tool.ts")
   );
   return answerLegionTool(
-    { daemon: client, claim: () => claim, env: process.env, handoffReport, branchHead },
+    { daemon: client, claim: () => claim, env: process.env, handoffReport },
     input,
     {
       updateAnswered: () => undefined,
@@ -197,8 +193,6 @@ async function call(): Promise<unknown> {
           build: phaseOps.pluginBuildOf(manifest.default, resolve(root, "packages/pi-legion")),
           env: process.env,
           handoffReport: handoffModule.paneHandoffReport(process.env),
-          branchHead: (step: StepCopy) =>
-            handoffModule.findPushedBranchHead({ env: process.env, step }),
         },
         { op: "handoff_complete", ...args }
       );

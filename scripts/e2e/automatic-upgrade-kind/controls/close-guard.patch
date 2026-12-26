@@ -1,0 +1,27 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3526,6 +3526,23 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
+ 	if !ok {
+ 		return nil
+ 	}
++	pod, _ := r.issuePodUID(row.Issue)
++	confirmed, err := store.ReadOnly(ctx, r.pool, "control close-guard: read the close's confirmation", func(ctx context.Context, tx pgx.Tx) (bool, error) {
++		var tableExists, confirmed bool
++		if err := tx.QueryRow(ctx, `select to_regclass('workspace_release_confirmations') is not null`).Scan(&tableExists); err != nil || !tableExists {
++			return false, err
++		}
++		err := tx.QueryRow(ctx, `select exists (select 1 from workspace_release_confirmations where project = $1 and issue = $2 and pod_uid = $3 and used_at is null)`,
++			r.project, row.Issue, pod).Scan(&confirmed)
++		return confirmed, err
++	})
++	if err != nil {
++		return err
++	}
++	if !confirmed {
++		r.log.Info("control close-guard is waiting for a confirmation", "issue", row.Issue, "pod", pod)
++		return wait.Errorf("suspend issue %s: control close-guard is waiting for a confirmation of pod %s", row.Issue, pod)
++	}
+ 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
+ 		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
+ 	ended := true

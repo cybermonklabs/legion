@@ -68,7 +68,6 @@ type specs struct {
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
-	mergedHeads             func(ctx context.Context, issue string) ([]string, error)
 	issueClaims             func(context.Context, string) ([]supervise.Claim, error)
 	issuePod                func(string) (string, bool)
 }
@@ -231,11 +230,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	if !exact && s.mergedHeads != nil {
-		if spec.MergedHeads, err = s.mergedHeads(ctx, c.Issue); err != nil {
-			return runtime.SpawnSpec{}, fmt.Errorf("the merged heads of %s: %w", c.Token, err)
-		}
-	}
 	issue := c.Issue
 	if exact && task.Outside {
 		issue = task.Snapshot.Issue
@@ -250,7 +244,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 				break
 			}
 		}
-	} else if !exact && reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
+	} else if reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
 		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token, c.OwedStartSince())
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)

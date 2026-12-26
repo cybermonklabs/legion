@@ -1310,7 +1310,6 @@
 ["TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge"]	300
 ["TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace"]	300
 ["TestTheCloseOfACheckAtALeaveQueuesNothingOfItsOwn"]	300
-["TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst"]	300
 ["TestTheCloseReadsABeforeMergeCheckAtTheFilledHead"]	300
 ["TestTheCloseReadsTheChildrenFromDispatch"]	300
 ["TestTheCloseUsesTheNewestMergeWhenAnOlderMergeMovesItIntoVerifying"]	300
@@ -1328,7 +1327,6 @@
 ["TestTheDefaultStepsGiveNoAgentANameAKeyHeld"]	300
 ["TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork"]	300
 ["TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork"]	300
-["TestTheDiskHoldOfAPodNoRoleRuns"]	300
 ["TestTheEchoOfANextChangesTodoReentersNothing"]	300
 ["TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone"]	300
 ["TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere"]	300

@@ -160,7 +160,6 @@ type keyedPodsRuntime struct {
 	*fake.Runtime
 	name     string
 	mu       sync.Mutex
-	reads    []string
 	replaced []string
 }
 
@@ -169,16 +168,6 @@ func (r *keyedPodsRuntime) KeyedPod(issue, podUID string) (string, bool) {
 		return "", false
 	}
 	return r.name, true
-}
-
-func (r *keyedPodsRuntime) PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	r.mu.Lock()
-	r.reads = append(r.reads, podUID)
-	r.mu.Unlock()
-	if _, held := r.KeyedPod(issue, podUID); held {
-		return runtime.WorkspaceWork{PodUID: podUID}, nil
-	}
-	return r.Runtime.PodWorkspaceWork(ctx, issue, mergedHeads)
 }
 
 func (r *keyedPodsRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
@@ -194,10 +183,10 @@ func (r *keyedPodsRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID st
 	return nil
 }
 
-func (r *keyedPodsRuntime) seen() (reads, replaced []string) {
+func (r *keyedPodsRuntime) seen() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.reads), slices.Clone(r.replaced)
+	return slices.Clone(r.replaced)
 }
 
 func TestAKeyedRoundWithNoMemberProcessIsReadAndReplacedAsItsOwnPod(t *testing.T) {
@@ -211,10 +200,9 @@ func TestAKeyedRoundWithNoMemberProcessIsReadAndReplacedAsItsOwnPod(t *testing.T
 	rig.s.runtime = keyed
 
 	rig.tick()
-	reads, replaced := keyed.seen()
-	want := []string{podUpdateKeyedPod}
-	if !slices.Equal(reads, want) || !slices.Equal(replaced, want) {
-		t.Fatalf("the keyed round read %v and replaced %v by issue, want %s read and replaced once", reads, replaced, podUpdateKeyedPod)
+	replaced := keyed.seen()
+	if want := []string{podUpdateKeyedPod}; !slices.Equal(replaced, want) {
+		t.Fatalf("the keyed round replaced %v by issue, want %s replaced once", replaced, podUpdateKeyedPod)
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" || podOf(c.Locator) != podUpdatePod {
 		t.Errorf("the shared implementer records round %q and pod %s, want no round and pod %s", c.UpdateRound, podOf(c.Locator), podUpdatePod)

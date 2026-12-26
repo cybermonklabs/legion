@@ -3,16 +3,13 @@ package sandbox
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net"
 	"os"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -52,7 +49,6 @@ type launchers struct {
 	leakCheck        LeakCheckReader
 	leakCheckHop     time.Duration
 	beforeStart      func(ctx context.Context, token claim.Token)
-	keptStart        runtime.KeptPodStart
 	memoryKills      memoryKillQueues
 	volume           runtime.VolumeReported
 	reported         func(token claim.Token)
@@ -63,11 +59,9 @@ type launcherSession struct {
 	owner            *launchers
 	token            claim.Token
 	issue            string
-	keptSince        time.Time
 	id               string
 	podUID           string
 	resumesBySession bool
-	readsWorkspace   bool
 	credentialWait   bool
 
 	mu                 sync.Mutex
@@ -81,17 +75,17 @@ type launcherSession struct {
 	leakCheckInstalled bool
 }
 
-func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
+func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, guardKilled runtime.MemoryGuardKilled,
 	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, log *slog.Logger) *launchers {
 	return &launchers{sessions: map[launcherSlot]*launcherSession{}, leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
-		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
+		memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
 }
 
-func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *launcherSession {
-	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
+func (d *launchers) accept(token claim.Token, issue string, hello shimwire.LauncherHello) *launcherSession {
+	s := &launcherSession{owner: d, token: token, issue: issue, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	slot := launcherSlot{token, s.podUID}
 	old := d.sessions[slot]
@@ -146,8 +140,6 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		case shimwire.LauncherStopResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherRefreshGitHubResult:
-			s.deliver(value.ID, value)
-		case shimwire.WorkspaceWorkResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherLeakCheckResult:
 			s.deliver(sliceWaiter(value.ID, value.Index), value)
@@ -234,133 +226,6 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	return !session.closed && session.resumesBySession
-}
-
-func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession, silent []claim.Token) {
-	d.mu.Lock()
-	candidates := make([]*launcherSession, 0, len(d.sessions))
-	for _, session := range d.sessions {
-		if session.issue == issue && session.podUID == podUID {
-			candidates = append(candidates, session)
-		}
-	}
-	d.mu.Unlock()
-	slices.SortFunc(candidates, func(a, b *launcherSession) int { return strings.Compare(string(a.token), string(b.token)) })
-	for _, session := range candidates {
-		session.mu.Lock()
-		closed := session.closed
-		session.mu.Unlock()
-		if closed {
-			continue
-		}
-		select {
-		case <-session.ready:
-		default:
-			continue
-		}
-		switch {
-		case !session.readsWorkspace:
-			silent = append(silent, session.token)
-		case reader == nil:
-			reader = session
-		}
-	}
-	return reader, silent
-}
-
-var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
-var _ runtime.PodWorkspaceOfReader = (*Runtime)(nil)
-
-func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	pod, read := r.IssuePod(issue)
-	switch {
-	case !read:
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime cannot say which pod holds it", issue)
-	case pod == "":
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
-	}
-	return r.launcherWorkspaceWork(ctx, issue, pod, mergedHeads)
-}
-
-func (r *Runtime) PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	return r.launcherWorkspaceWork(ctx, issue, podUID, mergedHeads)
-}
-
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
-	if err != nil {
-		return work, err
-	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceRead(ctx, issue, pod, heads)
-	}), nil
-}
-
-func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	session, silent := r.launchers.podLaunchers(issue, pod)
-	if session == nil {
-		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
-	}
-	return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
-}
-
-func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
-	switch {
-	case len(silent) == 0:
-		err := fmt.Errorf("read %s's workspace: no launcher of pod %s is connected and ready, so the daemon cannot tell yet if the pod has a reader", issue, pod)
-		if len(shims) > 0 {
-			err = fmt.Errorf("%w: %s", err, strings.Join(shims, "; "))
-		}
-		return err
-	case len(shims) == 0 && len(unasked) > 0:
-		names := make([]string, 0, len(unasked))
-		for _, token := range unasked {
-			names = append(names, string(token))
-		}
-		return fmt.Errorf("read %s's workspace: no launcher of pod %s reads a workspace, and the shim of %s in that pod could not be asked, so the daemon cannot tell yet if the pod has a reader",
-			issue, pod, strings.Join(names, ", "))
-	}
-	evidence := slices.Clone(shims)
-	for _, token := range silent {
-		evidence = append(evidence, fmt.Sprintf("launcher %s of pod %s did not say in its hello that it reads a workspace", token, pod))
-	}
-	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence, ShimRefused: len(shims) > 0}
-}
-
-func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	none := runtime.WorkspaceWork{PodUID: pod}
-	id := rand.Text()
-	budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(budget.Milliseconds()), AllHeads: allHeads, MergedHeads: mergedHeads}
-	if err := frame.Validate(); err != nil {
-		return none, fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	bounded, cancel := context.WithTimeout(ctx, budget+apiTimeout)
-	defer cancel()
-	answer, _, err := r.launchers.requestSession(bounded, session, frame, id)
-	if err != nil {
-		return none, fmt.Errorf("read %s's workspace through launcher %s of pod %s: %w", issue, session.token, pod, err)
-	}
-	result, ok := answer.(shimwire.WorkspaceWorkResult)
-	if !ok {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: answered by a %s frame", issue, session.token, answer.FrameType())
-	}
-	if result.OK && allHeads && !result.AllHeads {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher answered clean without counting side heads and did not make the all-head read asked in its place: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
-	}
-	work, refused, err := runtime.WorkspaceWorkOf(result)
-	switch {
-	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) && !allHeads:
-		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
-	case err != nil:
-		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
-	case refused != "" && !allHeads && refusedSideHeadWidth(refused):
-		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
-	case refused != "":
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
-	}
-	work.PodUID = pod
-	return work, nil
 }
 
 func (d *launchers) await(ctx context.Context, token claim.Token, podUID string) (*launcherSession, error) {
@@ -580,20 +445,6 @@ func (d *launchers) serveLeakCheck(ctx context.Context, token claim.Token, podUI
 		return session, nil
 	}
 	return nil, refuse(fmt.Sprintf("the pod's launcher took every slice of %s without installing it", tag), nil)
-}
-
-const keptPodRecordBound = 2 * time.Minute
-
-func (d *launchers) recordKeptPod(ctx context.Context, session *launcherSession) error {
-	if d.keptStart == nil || session.issue == "" || session.keptSince.IsZero() {
-		return nil
-	}
-	recording, cancel := context.WithTimeout(ctx, keptPodRecordBound)
-	defer cancel()
-	if err := d.keptStart(recording, session.issue, session.podUID, session.keptSince); err != nil {
-		return runtime.KeptPodUnrecorded{PodUID: session.podUID, KeptSince: session.keptSince, Err: err}
-	}
-	return nil
 }
 
 func (d *launchers) earlierRestoreReport(s *launcherSession, report shimwire.LauncherRestored) {

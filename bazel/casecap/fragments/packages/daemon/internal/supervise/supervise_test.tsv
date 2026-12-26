@@ -176,7 +176,6 @@
 ["TestALaunchRecordsTheRepositoryItsProcessWorks"]	300
 ["TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits"]	300
 ["TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched"]	300
-["TestALaunchRefusedForAnUnrecordedKeptPodIsChargedAndNamesThePodAndItsVolume"]	300
 ["TestALaunchThatFailsPastTheLimitWaitsOutTheWindow"]	300
 ["TestALaunchThatMeetsTheWindowIsMadeAfterIt"]	300
 ["TestALaunchTheLeakCheckRefusedCarriesItsCause"]	300

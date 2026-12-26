@@ -1282,8 +1282,8 @@ The role acts on GitHub as the implement App where its type is `implementation`,
 Under `runtime: kubernetes` an issue pod is built with a launcher and a role Secret for each agent of the issue's plan in force whose name none of Legion's roles has, the agent of a role the plan defines among them.
 An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
 Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
-Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
-Where no claim records the pod, no round opens, and no idle time ends the pod; the project's controller is told once where the decline of the pod on record holds it ([Releasing a pod nothing uses](kubernetes/releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
+Where a claim records the pod, the wait opens an update round that asks running roles to push and replaces the pod when due.
+Where no claim records the pod, no round opens and no idle time ends the pod: the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
 
 ## Phase workers on Claude Code
 
@@ -2495,14 +2495,17 @@ Without that key it refuses every claim whose recorded process is a pod, and doe
 The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits at least 90 seconds for the first daemon to let the project go, and then stops ([One daemon of a project on a database](kubernetes/one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
 The instance lock of `legion start` is still a file on each machine, claim records are written by whichever daemon wrote last, and an issue pod, which outlives its daemon, is outside the hold and still the operator's to stop (step 1), so the order matters:
 
-1. Stop the Kubernetes daemon. Its issue pods outlive it: push every issue's unpushed work, the
-   issue's working copy and each task's, as
-   [Carrying unpushed work out of an issue's pod](kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod)
-   says, then
-   delete the project's Sandboxes (`kubectl -n <namespace> delete sandbox -l
-   'legion.dev/project=<project>'`), which takes each pod and each pod's disk, and wait until none
-   of the project's Sandboxes or pods is left. A pod still running beside the tmux daemon is a
-   second agent on the same claim and branch.
+1. Stop the Kubernetes daemon.
+   Its Sandboxes can outlive it.
+   Before deleting a Sandbox, copy any work you need from its pod, including work in task copies.
+   See
+   [Carrying unpushed work out of an issue's pod](kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod).
+   If a Sandbox has a kept volume but no pod, recover the work from that volume first.
+   Keep the Sandbox until you have the files or choose to discard them.
+   Then run
+   `kubectl -n <namespace> delete sandbox -l 'legion.dev/project=<project>'`.
+   Wait for the Sandboxes and pods to disappear.
+   A pod still running beside the tmux daemon is a second agent on the same claim and branch.
 2. Put each claim's session file where its pane's Oh My Pi keeps sessions, in a folder one level
    down, under its recorded file name (`<timestamp>_<session id>.jsonl`): either at the recorded
    path itself, or in one of the two sessions directories a launch searches.

@@ -95,11 +95,9 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	now := w.clockNow().UTC()
 	var decision workflow.IdleDecision
 	var holding bool
-	podUID := w.runningPod(issue)
 	var gone bool
 	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.PodUID = podUID
-		decision = workflow.LeftPodClose(view, now)
+		decision = workflow.LeftPodClose(view)
 		holding = view.Holding
 		gone = false
 		if !decision.Close {
@@ -109,7 +107,11 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 			gone = true
 			return store.IdleReleaseMark{}, nil
 		}
-		return leftPodCloseRows(view, decision, now)
+		pod, known := w.idleRuntime.IssuePod(issue)
+		if !known {
+			return store.IdleReleaseMark{}, fmt.Errorf("identify the pod of %s: runtime metadata is unavailable", issue)
+		}
+		return leftPodStopRows(view, decision, now, view.NewestTurnStart(), pod)
 	}, func(ctx context.Context) error {
 		return w.closedLeftPod(ctx, issue, decision, holding)
 	})
@@ -132,24 +134,11 @@ func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decis
 	}
 	claims := len(decision.Claims)
 	pg.OnCommit(ctx, func() {
-		if claims > 0 {
-			w.log.Info("left pod close: reading the workspace of the pod of an issue that left the workflow while its tree runs on, before its close stops a live role",
-				"issue", issue, "roles", claims)
-		} else {
-			w.log.Info("left pod close: reading the workspace of the pod of an issue that left the workflow while its tree runs on through the pod's launcher, before its close deletes the disk; no role process runs there",
-				"issue", issue, "roles", claims)
-		}
+		w.log.Info("left pod close: queued cleanup for the pod of an issue that left the workflow",
+			"issue", issue, "roles", claims)
 		w.wakeOutbox(issue, record.OutboxKindIssueSuspend)
 	})
 	return nil
-}
-
-func (w *workflowRuntime) runningPod(issue string) string {
-	pod, read := w.idleRuntime.IssuePod(issue)
-	if !read {
-		return ""
-	}
-	return pod
 }
 
 func recordableHold(hold workflow.IdleHold) bool {
@@ -183,16 +172,6 @@ func endIdleHolds(ctx context.Context, st *store.Store, project, issue string, l
 	}
 }
 
-func checkOf(view pods.IdleView, live []store.ReleasedClaim) (record.IssueWorkspaceCheck, error) {
-	told := live[0]
-	named, err := record.SuperviseClaimNamed(view.Project, view.Issue, told.Role, told.Token)
-	if err != nil {
-		return record.IssueWorkspaceCheck{}, fmt.Errorf("name the claim %s's workspace check reads through: %w", view.Issue, err)
-	}
-	return record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, Role: told.Role, Claim: named, PodUID: view.PodUID}, nil
-}
-
 type markRows struct {
 	issue, act string
 	now        time.Time
@@ -208,41 +187,6 @@ func (m *markRows) add(payload record.OutboxPayload) error {
 	return nil
 }
 
-func leftPodCloseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
-	var check record.IssueWorkspaceCheck
-	if decision.Read {
-		check = launcherCheck(view)
-		check.Close = true
-	} else {
-		var err error
-		if check, err = checkOf(view, decision.Claims); err != nil {
-			return store.IdleReleaseMark{}, err
-		}
-		check.CloseRoles = decision.Roles()
-	}
-	check.TurnStart = view.NewestTurnStart()
-	rows := markRows{issue: view.Issue, act: "close", now: now}
-	if err := rows.add(check); err != nil {
-		return store.IdleReleaseMark{}, err
-	}
-	return store.IdleReleaseMark{Rows: rows.rows}, nil
-}
-
-func launcherCheck(view pods.IdleView) record.IssueWorkspaceCheck {
-	return record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, Launcher: true, PodUID: view.PodUID}
-}
-
-func leftPodStopsAfterCheck(now, turnStart time.Time, pod string) func(pods.IdleView) (store.IdleReleaseMark, error) {
-	return func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		decision := workflow.LeftPodCloseAfterCheck(view, turnStart)
-		if !decision.Close {
-			return store.IdleReleaseMark{}, nil
-		}
-		return leftPodStopRows(view, decision, now, turnStart, pod)
-	}
-}
-
 func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, turnStart time.Time, pod string) (store.IdleReleaseMark, error) {
 	rows := markRows{issue: view.Issue, act: "close", now: now}
 	fence := &turnStart
@@ -253,7 +197,7 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 			return store.IdleReleaseMark{}, fmt.Errorf("name the claim whose session %s's close ends for its %s: %w", view.Issue, c.Role, err)
 		}
 		if err := rows.add(record.SuperviseRequest{Op: "end_session", Tree: view.Tree, Role: c.Role, Claim: named,
-			Generation: view.Generation, Reason: reason, TurnStart: fence}); err != nil {
+			Generation: view.Generation, Reason: reason, TurnStart: fence, PodUID: pod}); err != nil {
 			return store.IdleReleaseMark{}, err
 		}
 	}

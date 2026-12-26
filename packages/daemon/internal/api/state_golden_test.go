@@ -408,7 +408,6 @@ func TestPauseRouteGoldens(t *testing.T) {
 	since := apifixture.Pause(false).Since
 	running := store.ProjectRelease{ID: 3, Project: "legion", StartedAt: since.Add(-10 * time.Minute),
 		BoundAt: since.Add(20 * time.Minute)}
-	refusing := &store.ProjectPausedError{Project: "legion", Pause: apifixture.Pause(false)}
 	for name, tc := range map[string]struct {
 		opts   Options
 		target string
@@ -424,13 +423,20 @@ func TestPauseRouteGoldens(t *testing.T) {
 			body: SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer}},
 		"project-pause-releasing.json": {opts: Options{Pause: stubPauses{pauseErr: fmt.Errorf("pause LEGION: %w",
 			&store.ProjectReleasingError{Release: running})}}, target: pauseRoute, body: reason},
-		"project-release-paused.json": {opts: Options{ProjectRelease: &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", refusing)}},
-			target: ProjectReleaseRoute, body: ProjectReleaseRequest{}},
 	} {
 		var refused PauseFailure
 		operatorRouteAnswer(t, tc.opts, tc.target, tc.body, http.StatusConflict, &refused)
 		golden(t, name, refused)
 	}
+
+	refusing := &store.ProjectPausedError{Project: "legion", Pause: apifixture.Pause(false)}
+	release := &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", refusing)}
+	var refused PauseFailure
+	operatorRouteAnswer(t, Options{ProjectRelease: release}, ProjectReleaseRoute, ProjectReleaseRequest{}, http.StatusConflict, &refused)
+	if refused.Code != "PROJECT_PAUSED" || refused.Pause == nil || refused.Pause.ID != refusing.Pause.ID {
+		t.Fatalf("POST %s answered %+v, want PROJECT_PAUSED naming pause %d", ProjectReleaseRoute, refused, refusing.Pause.ID)
+	}
+	golden(t, "project-release-paused.json", refused)
 }
 
 func golden(t *testing.T, name string, value any) {
@@ -483,7 +489,6 @@ func TestReadyForUpdateRequestGolden(t *testing.T) {
 		Secret:     "U3VwZXJ2aXNlZEJ5TGVnaW9u",
 		Generation: 5,
 		Round:      "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
-		Head:       "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
 	})
 }
 
@@ -612,7 +617,6 @@ func operatorClaim() OperatorClaim {
 			LastSendError:     "prompt the agent: context deadline exceeded",
 		},
 		UpdateRound:   "plugin:43",
-		UpdateHead:    "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
 		LaunchProfile: "rebuilt",
 		Step: StepViewOf(supervise.StepRecord{
 			At:            time.Date(2026, 9, 22, 9, 31, 22, 0, time.UTC),

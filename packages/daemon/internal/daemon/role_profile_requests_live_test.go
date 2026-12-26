@@ -331,21 +331,20 @@ func (s *roleProfileStandin) last() int {
 }
 
 func ownTopic(system string, registered func(string) bool) string {
-	opening := "`" + notify.RoleTopicPrefix
-	for rest := system; ; {
-		at := strings.Index(rest, opening)
-		if at < 0 {
-			return ""
-		}
-		rest = rest[at+len(opening):]
-		end := strings.IndexByte(rest, '`')
-		if end < 0 {
-			return ""
-		}
-		if token := rest[:end]; registered(token) {
-			return token
-		}
+	opening := "your role topic is `" + notify.RoleTopicPrefix
+	at := strings.Index(system, opening)
+	if at < 0 {
+		return ""
 	}
+	rest := system[at+len(opening):]
+	end := strings.IndexByte(rest, '`')
+	if end < 0 {
+		return ""
+	}
+	if token := rest[:end]; registered(token) {
+		return token
+	}
+	return ""
 }
 
 type roleProfileContribution struct {

@@ -85,9 +85,6 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 			if err != nil {
 				return fmt.Errorf("record the release: %w", err)
 			}
-			if err = finishQueuedCloseChecks(ctx, tx, project); err != nil {
-				return err
-			}
 			stop, err = projectReleaseStopSet(ctx, tx, project)
 			return err
 		})
@@ -131,14 +128,6 @@ func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (Pr
 		return ProjectRelease{}, false, err
 	}
 	return release, true, nil
-}
-
-func finishQueuedCloseChecks(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'issue_bundle'
-		and lower(split_part(issue, '-', 1)) = $1`, project); err != nil {
-		return fmt.Errorf("finish the queued close checks of %s: %w", project, err)
-	}
-	return nil
 }
 
 func (s *Store) ProjectReleaseStopSet(ctx context.Context, project string) ([]ProjectReleaseClaim, error) {

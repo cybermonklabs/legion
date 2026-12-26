@@ -26,7 +26,6 @@ const (
 	inventoryTesterShim
 	inventoryTesterAgent
 	inventoryTesterRenewer
-	inventoryTesterWorkspaceRead
 	inventoryTesterWarmUpNode
 	inventoryTesterWarmUpScript
 	inventoryTesterCopyBuild
@@ -99,7 +98,6 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		guardProcess{pid: inventoryTesterShim, ppid: inventoryTesterInit, exe: exe, args: []string{"legion", shimArgument, "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterAgent, ppid: inventoryTesterShim, exe: agent, args: []string{link, "--mode", "rpc"}, ns: testerNamespace, anon: 2 * guardGiB},
 		guardProcess{pid: inventoryTesterRenewer, ppid: inventoryTesterShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
-		guardProcess{pid: inventoryTesterWorkspaceRead, ppid: inventoryTesterShim, exe: "/usr/local/bin/jj", args: []string{"jj", "log", "-R", "/workspace", "-r", "@", "--no-graph", "-T", "commit_id"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterWarmUpNode, ppid: inventoryTesterShim, exe: node, args: []string{node, "--liftoff-only", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterWarmUpScript, ppid: inventoryTesterShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", "/opt/codegraph/bin/codegraph", "init", "-i"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterCopyBuild, ppid: inventoryTesterInit, exe: exe, args: []string{exe, shimArgument, "host", "warm-codegraph-pod-run", "/workspace.d"}, ns: testerNamespace},
@@ -142,7 +140,6 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		{inventoryTesterShim, true, false, "a shim"},
 		{inventoryTesterAgent, true, true, "the agent, once its start wrapper exec'd it"},
 		{inventoryTesterRenewer, true, false, "the secrets renewer"},
-		{inventoryTesterWorkspaceRead, true, false, "the jj of a workspace read"},
 		{inventoryTesterWarmUpNode, false, false, "the CodeGraph warm-up, node on codegraph.js"},
 		{inventoryTesterWarmUpScript, false, false, "the CodeGraph warm-up, its script under its shell"},
 		{inventoryTesterCopyBuild, false, false, "a task's working copy's detached build, which the role-init took over"},

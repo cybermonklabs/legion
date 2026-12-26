@@ -11,13 +11,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWork(t *testing.T) {
+func TestProjectReleaseWaitsForALoneReviewerWhoseReportNamesBackgroundWork(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	reviewer := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
@@ -26,8 +25,7 @@ func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWor
 		Locator: workingPane(reviewer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}}); err != nil {
 		t.Fatal(err)
 	}
-	rel := releaseOverReports(t, sup, "LEGION-209", nil, time.Minute)
-	rel.awaitAnswered(t, "its reviewer, in no turn, reports a running subagent")
+	rel := releaseOverReports(t, sup, "LEGION-209", time.Minute)
 	rel.heldWhileReported(t, "its reviewer reports a running subagent")
 
 	reportOf(t, sup, reviewer, time.Now())
@@ -36,16 +34,15 @@ func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWor
 		t.Errorf("the release finished at %s, at or after its bound %s, want it finished once the reviewer's report ended",
 			at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
 	}
-	line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-209")
-	if len(line.Asked) != 1 || line.Asked[0].Token != reviewer || line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
-		t.Errorf("the pod's line is %s, want its reviewer asked and answered before the bound", lineJSON(line))
+	if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-209"); line.Outcome != api.ReleaseDeleted {
+		t.Errorf("the pod's line is %s, want it deleted", lineJSON(line))
 	}
 	if deleted := rel.deleted(); !slices.Equal(deleted, []string{"legion-legion-legion-209"}) {
 		t.Errorf("the release deleted the Sandboxes %v, want LEGION-209's pod", deleted)
 	}
 }
 
-func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *testing.T) {
+func TestProjectReleaseHoldsAPodWhileARoleReportsBackgroundWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -66,13 +63,12 @@ func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			rel := releaseOverReports(t, sup, "LEGION-208", &runtime.UnpushedWork{}, tc.bound)
-			rel.awaitAnswered(t, "its implementer is in a turn")
+			rel := releaseOverReports(t, sup, "LEGION-208", tc.bound)
 			if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: implementer}); err != nil {
 				t.Fatalf("end the implementer's turn: %v", err)
 			}
 			m.Wait()
-			rel.heldWhileReported(t, "its implementer, which answered and ended its turn, reports a running subagent")
+			rel.heldWhileReported(t, "its implementer, which ended its turn, reports a running subagent")
 
 			if tc.ends {
 				reportOf(t, sup, implementer, time.Now())
@@ -87,9 +83,8 @@ func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *test
 					at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
 			}
 			line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-208")
-			if line.Outcome != api.ReleaseDeletedClean || len(line.Asked) != 1 || line.Asked[0].Token != implementer ||
-				line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
-				t.Errorf("the pod's line is %s, want deleted_clean with its implementer answered before the bound", lineJSON(line))
+			if line.Outcome != api.ReleaseDeleted {
+				t.Errorf("the pod's line is %s, want it deleted", lineJSON(line))
 			}
 			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"legion-legion-legion-208"}) {
 				t.Errorf("the release deleted the Sandboxes %v, want LEGION-208's pod", deleted)
@@ -99,51 +94,30 @@ func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *test
 }
 
 type reportRelease struct {
-	records  *releaseRecord
-	pods     *releasePods
-	answered atomic.Int64
-	reads    atomic.Int64
-	boundAt  time.Time
+	records *releaseRecord
+	pods    *releasePods
+	reads   atomic.Int64
+	boundAt time.Time
 }
 
-func releaseOverReports(t *testing.T, sup *supervisor, issue string, unpushed *runtime.UnpushedWork, bound time.Duration) *reportRelease {
+func releaseOverReports(t *testing.T, sup *supervisor, issue string, bound time.Duration) *reportRelease {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	rel := &reportRelease{pods: &releasePods{
 		sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-" + strings.ToLower(issue), Kind: runtime.ProjectSandboxIssue,
 			Issue: issue, Tree: issue, PodUID: "uid-" + issue, ConfiguredImage: true}},
-		unpushed: unpushed, launcherAnswers: []launcherAnswer{{work: runtime.WorkspaceWork{Head: passedOverHead}}},
 	}}
 	rel.records = &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
 		activityRead: func(claim.Token) { rel.reads.Add(1) }}
 	r := testReleaser(ctx, &projectRelease{}, rel.records, sup, rel.pods)
 	r.reread = 10 * time.Millisecond
-	answerAtOnce(sup)(r)
-	answer := r.enqueue
-	r.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-		written, err := answer(ctx, issue, payloads...)
-		if err == nil {
-			rel.answered.Add(int64(len(payloads)))
-		}
-		return written, err
-	}
 	view, started, err := r.Start(ctx, bound, false)
 	if err != nil || !started {
 		t.Fatalf("Start = started %v, %v; want the release started", started, err)
 	}
 	rel.boundAt = view.BoundAt
 	return rel
-}
-
-func (rel *reportRelease) awaitAnswered(t *testing.T, why string) {
-	t.Helper()
-	testwait.Eventually(t, "the answers to the release's ask of the pod, or the release's finish", func() bool {
-		return rel.answered.Load() > 0 || rel.records.finishWrites() > 0
-	})
-	if rel.answered.Load() == 0 {
-		t.Fatalf("the release finished having asked the pod nothing, want it asked: %s", why)
-	}
 }
 
 func (rel *reportRelease) heldWhileReported(t *testing.T, why string) {

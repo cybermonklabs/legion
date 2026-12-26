@@ -79,7 +79,6 @@ internal/store Store.ClaimOfProjectTx 1 token
 internal/store Store.ClaimRole 1 token
 internal/store Store.ClaimStatesIn 1 issue
 internal/store Store.ClaimStep 1 token
-internal/store Store.ConfirmPodRelease 1 issue
 internal/store Store.GrantClaim 1 issue
 internal/store Store.HasLegacySandboxClaims 1 live
 internal/store Store.HoldPodReplacement 1 token
@@ -88,13 +87,10 @@ internal/store Store.IssueRunsElsewhere 1 issue
 internal/store Store.IssueSuspension 1 issue
 internal/store Store.IssueSuspension 2 issue
 internal/store Store.IssuesClaimsTx 1 issues
-internal/store Store.LeftPodTurned 1 issue
 internal/store Store.LeftPods 1 issue-probe
 internal/store Store.LiveClaimsTx 1 live
 internal/store Store.LongClaimIssues 1 shown
-internal/store Store.MergedHeads 1 issue
 internal/store Store.PlanAgents 1 token
-internal/store Store.PodKeepOf 1 token
 internal/store Store.PutClaimActivity 1 token
 internal/store Store.PutClaimStep 1 token
 internal/store Store.ReadClaim 1 token
@@ -108,7 +104,6 @@ internal/store Store.TreeLiveClaims 1 tree-live
 internal/store UnappliedLaunchesTx 1 launch-replay
 internal/store advancePhaseWork 1 token
 internal/store advancePhaseWork 2 token
-internal/store confirmationHolds 1 issue
 internal/store foldDesignNews 1 token
 internal/store holdKeptDecisions 1 token
 internal/store holdKeptDecisions 2 token
@@ -125,10 +120,6 @@ internal/store putBackARetakenConfirmation 1 token
 internal/store readIdleView 1 issue
 internal/store readIdleView 2 issue
 internal/store readIdleView 3 issue
-internal/store recordDecline 1 issue
-internal/store recordDecline 2 issue
-internal/store recordDecline 3 issue
-internal/store recordDecline 4 issue
 internal/store recordedNames 1 shown
 internal/store tellKeptDecisions 1 token
 internal/store upsertClaim 1 upsert

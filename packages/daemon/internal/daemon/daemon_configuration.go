@@ -38,6 +38,7 @@ import (
 
 type overrides struct {
 	runtime                 runtimeFactory
+	wrapRuntime             func(runtime.Runtime) runtime.Runtime
 	clock                   supervise.Clock
 	podStartClock           supervise.Clock
 	noWakeJitter            bool
@@ -189,6 +190,7 @@ type plan struct {
 	roleReferences          promptrefs.Names
 	stream                  string
 	newRuntime              runtimeFactory
+	wrapRuntime             func(runtime.Runtime) runtime.Runtime
 	gate                    func(ctx context.Context) error
 	launchGate              func(ctx context.Context) error
 	probe                   func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
@@ -321,6 +323,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		outboxLaneCount:         o.outboxLaneCount,
 		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
+		wrapRuntime: o.wrapRuntime,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,
 	}

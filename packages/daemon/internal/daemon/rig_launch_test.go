@@ -411,7 +411,7 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 		record.ProjectResumedNotice, record.IntakeGaveUpNotice:
 		return true, false
 	case "held", "worker-died", "worker-stalled", "session-store-fault",
-		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.ProviderErrorsNotice,
+		record.ProviderErrorsNotice,
 		record.ClaimWriteRefusedNotice:
 		return true, true
 	default:

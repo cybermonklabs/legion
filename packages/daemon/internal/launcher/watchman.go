@@ -52,6 +52,24 @@ const watchmanConfig = `{"ignore_vcs": [".git", ".svn", ".hg", ".jj"]}` + "\n"
 
 const watchmanConfigName = "watchman.json"
 
+const watchmanJJConfig = "jj-config.toml"
+
+func watchmanPrivateEnv(home, config string) []string {
+	return []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
+		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
+		"JJ_CONFIG=" + filepath.Join(home, watchmanJJConfig),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_GRAFT_FILE=" + filepath.Join(home, "no-grafts"),
+		"WATCHMAN_CONFIG_FILE=" + config,
+		"TMPDIR=" + home,
+	}
+}
+
 const (
 	watchmanSocketWait   = 30 * time.Second
 	watchmanCommandBound = 2 * time.Minute
@@ -254,7 +272,7 @@ func Watchman(cfg WatchmanConfig) error {
 	if err != nil {
 		return fmt.Errorf("watchman: no jj on PATH (%s) to make the first snapshot with", os.Getenv("PATH"))
 	}
-	home, release, err := containWorkspaceRead(cfg.RoleCover, cfg.Workspace, cfg.MicroVM)
+	home, release, err := containWatchman(cfg.RoleCover, cfg.Workspace, cfg.MicroVM)
 	if err != nil {
 		return fmt.Errorf("watchman: %w", err)
 	}
@@ -263,7 +281,7 @@ func Watchman(cfg WatchmanConfig) error {
 	if err := os.WriteFile(config, []byte(watchmanConfig), 0o644); err != nil {
 		return fmt.Errorf("watchman: write watchman's configuration: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(home, readUserConfig), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, watchmanJJConfig), nil, 0o600); err != nil {
 		return fmt.Errorf("watchman: write the first snapshot's empty jj configuration: %w", err)
 	}
 	listener := filepath.Join(cfg.StateDir, watchmanListenerName)
@@ -272,7 +290,7 @@ func Watchman(cfg WatchmanConfig) error {
 			return fmt.Errorf("watchman: remove the %s an earlier watchman left: %w", name, err)
 		}
 	}
-	env := append(launcherReadEnv(home), "WATCHMAN_CONFIG_FILE="+config, "TMPDIR="+home)
+	env := watchmanPrivateEnv(home, config)
 	server := exec.Command(program, append([]string{"--foreground", "--no-save-state"}, watchmanPaths(cfg.StateDir, home, listener)...)...)
 	server.Env = env
 	server.Stdout, server.Stderr = cfg.Stderr, cfg.Stderr
@@ -360,7 +378,7 @@ func primeWatchman(ctx context.Context, ended <-chan struct{}, crawled chan<- st
 		bounded, cancel := context.WithTimeout(ctx, bound)
 		defer cancel()
 		argv := append(append([]string{program, "--no-spawn", "--no-pretty"}, watchmanPaths(cfg.StateDir, home, sock)...), args...)
-		return workspace.RunCommand(bounded, nestedReadStarter, bound, time.Now(), env, "/", stdin, argv)
+		return workspace.RunCommand(bounded, watchmanStarter, bound, time.Now(), env, "/", stdin, argv)
 	}
 	began := time.Now()
 	out, err := client(watchmanCrawlBound, nil, "watch-project", cfg.Workspace)
@@ -402,15 +420,15 @@ func primeWatchman(ctx context.Context, ended <-chan struct{}, crawled chan<- st
 	cfg.say("watchman: the crawl of %s has ended; the wait for it after watch-project took %s", cfg.Workspace, time.Since(began).Round(time.Millisecond))
 	crawled <- struct{}{}
 	began = time.Now()
-	if err := guardRead(cfg.Workspace); err != nil {
+	if err := workspace.GuardJJ(cfg.Workspace); err != nil {
 		cfg.say("watchman: no first snapshot through watchman (%s); a role's first jj command walks the whole tree once", errLine(err))
 		return true
 	}
 	bounded, cancel := context.WithTimeout(ctx, watchmanPrimeBound)
 	defer cancel()
-	snapshot := append(append([]string{jj, `--config=fsmonitor.backend="watchman"`}, launcherReadConfig...),
-		"log", "--no-graph", "--color=never", "-r", "@", "-T", "commit_id")
-	if _, err := workspace.RunCommand(bounded, nestedReadStarter, watchmanPrimeBound, began, append(env, WatchmanSockVariable+"="+sock), cfg.Workspace, nil, snapshot); err != nil {
+	snapshot := []string{jj, `--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false",
+		"log", "--no-graph", "--color=never", "-r", "@", "-T", "commit_id"}
+	if _, err := workspace.RunCommand(bounded, watchmanStarter, watchmanPrimeBound, began, append(env, WatchmanSockVariable+"="+sock), cfg.Workspace, nil, snapshot); err != nil {
 		if ctx.Err() != nil {
 			cfg.say("watchman: the first snapshot through watchman stopped with the container")
 			return true

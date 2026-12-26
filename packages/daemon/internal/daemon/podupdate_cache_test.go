@@ -63,7 +63,7 @@ func TestPodUpdateWaitsForTheReplacementRepositoryCache(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(role, podUpdateRound)
 	rig.awaitAsked(role, podUpdateRound)
-	rig.signal(role, "")
+	rig.signal(role)
 	rig.awaitClaim(role, "the update round was answered", func(c supervise.Claim) bool {
 		return c.UpdateSignalledAt != nil
 	})
@@ -83,8 +83,8 @@ func TestPodUpdateWaitsForTheReplacementRepositoryCache(t *testing.T) {
 		caches.apiRefusal = errors.New("the cache Sandbox is being deleted")
 	})
 	rig.sweepsSettled(1)
-	if got := len(rig.rt.CallsOf("ReplacePodNotDue")); got != 1 {
-		t.Fatalf("replacement reached its final cache check %d times without replacing the pod, want once", got)
+	if got := len(rig.rt.CallsOf("ReplacePodNotDue")); got != 2 {
+		t.Fatalf("replacement reached its final cache check %d times without replacing the pod, want twice: once while the cache was cold and once when it went cold under the launch turn", got)
 	}
 	if got := rig.claimOf(role).UpdateRound; got != podUpdateRound || len(rig.replacements()) != 0 {
 		t.Fatalf("after the cache went cold under the launch turn, round = %q and replacements = %d; want the same round and no replacement", got, len(rig.replacements()))
@@ -134,21 +134,6 @@ func TestALaunchChecksTheCacheOfItsPreparedRepository(t *testing.T) {
 	}
 }
 
-func TestAColdCacheDoesNotHoldARoundThatKeepsItsPod(t *testing.T) {
-	t.Parallel()
-	role := claim.RoleImplementer
-	worker := readyWorker(role)
-	worker.round, worker.reasons, worker.signalled = podUpdateRound, requestedPodUpdateReasons, true
-	rig := newPodUpdateRig(t, worker)
-	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt}
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	rig.clockAt(podUpdateBound.Add(time.Minute))
-	rig.sweepsSettled(1)
-	if got := rig.claimOf(role).UpdateRound; got != "" || len(rig.replacements()) != 0 {
-		t.Fatalf("a cold cache held a round whose workspace read should keep the pod: round = %q, replacements = %d", got, len(rig.replacements()))
-	}
-}
-
 func TestAnUnreadRepositoryDoesNotSpendTheRoundsLateCacheNotice(t *testing.T) {
 	t.Parallel()
 	role := claim.RoleImplementer
@@ -158,7 +143,7 @@ func TestAnUnreadRepositoryDoesNotSpendTheRoundsLateCacheNotice(t *testing.T) {
 	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt, ready: ready}
 	rig.tick()
 	rig.awaitAsked(role, podUpdateRound)
-	rig.signal(role, "")
+	rig.signal(role)
 	rig.settleAll()
 
 	readRepository := rig.s.plan.recordedRepository

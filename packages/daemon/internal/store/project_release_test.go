@@ -131,13 +131,12 @@ func TestStartProjectReleaseFinishesTheQueuedCloseChecksAndAnswersItsStopSet(t *
 	seedProjectClaim(t, st, "legion", "LEGION-211", claim.RoleReviewer, supervise.StateQueued)
 	seedProjectClaim(t, st, "other", "OTHER-1", claim.RoleImplementer, supervise.StateWorking)
 
-	check := queueReleaseRow(t, st, "LEGION-209", "issue_bundle", `{"tree":"LEGION-208","generation":3,"treeGeneration":1,"role":"tester","closeRoles":["tester"]}`)
 	notice := queueReleaseRow(t, st, "LEGION-209", "notice", `{}`)
 	start := queueReleaseRow(t, st, "LEGION-209", "supervise", `{"op":"start","tree":"LEGION-208","role":"tester","generation":3}`)
-	closeCheck := queueReleaseRow(t, st, "LEGION-211", "issue_bundle",
-		`{"tree":"LEGION-208","generation":2,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
-	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_bundle",
-		`{"tree":"OTHER-1","generation":1,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
+	closeRow := queueReleaseRow(t, st, "LEGION-211", "issue_suspend",
+		`{"tree":"LEGION-208","generation":2,"treeGeneration":1}`)
+	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_suspend",
+		`{"tree":"OTHER-1","generation":1,"treeGeneration":1}`)
 
 	release, stop, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
 	if err != nil {
@@ -157,10 +156,9 @@ func TestStartProjectReleaseFinishesTheQueuedCloseChecksAndAnswersItsStopSet(t *
 		}
 	})
 
-	t.Run("the queued close checks", func(t *testing.T) {
-		if got, wantIDs := outboxIDs(t, st), []int64{notice, start, otherClose}; !slices.Equal(got, wantIDs) {
-			t.Fatalf("outbox rows after the start = %v, want the notice %d, the later start %d and the other project's close check %d (the project's close checks %d and %d gone)",
-				got, notice, start, otherClose, check, closeCheck)
+	t.Run("the queued rows", func(t *testing.T) {
+		if got, wantIDs := outboxIDs(t, st), []int64{notice, start, closeRow, otherClose}; !slices.Equal(got, wantIDs) {
+			t.Fatalf("outbox rows after the start = %v, want %v: the start of a release deletes no queued row", got, wantIDs)
 		}
 	})
 
@@ -292,7 +290,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	growing := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted_clean"}]}`)
+	growing := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted"}]}`)
 	if err := st.RecordProjectRelease(ctx, release.ID, growing); err != nil {
 		t.Fatalf("RecordProjectRelease: %v", err)
 	}
@@ -302,7 +300,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	}
 
 	finishedAt := releaseStart.Add(12 * time.Minute)
-	last := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted_clean"}],"claims":[]}`)
+	last := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted"}],"claims":[]}`)
 	if err := st.FinishProjectRelease(ctx, release.ID, last, finishedAt); err != nil {
 		t.Fatalf("FinishProjectRelease: %v", err)
 	}
@@ -352,7 +350,7 @@ func TestAProjectReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	st := migratedStore(t)
 	seedPauseClaims(t, st)
 	paused, _ := pauseLegion(t, st, pausedAt)
-	queueReleaseRow(t, st, "LEGION-210", "issue_bundle", `{"tree":"LEGION-208","generation":3,"treeGeneration":1,"role":"tester","closeRoles":["tester"]}`)
+	queueReleaseRow(t, st, "LEGION-210", "issue_suspend", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
 
 	for name, refused := range releaseRefusedBy(t, st, "LEGION") {
 		if refused.Project != "legion" || refused.Pause.ID != paused.ID {
@@ -362,8 +360,8 @@ func TestAProjectReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	if n := pauseCount(t, st, `select count(*) from project_releases`); n != 0 {
 		t.Fatalf("the refused release left %d records, want none", n)
 	}
-	if n := pauseCount(t, st, `select count(*) from outbox where issue = 'LEGION-210' and kind = 'issue_bundle'`); n != 1 {
-		t.Fatalf("the refused release finished the queued close check (%d left), want it untouched", n)
+	if n := pauseCount(t, st, `select count(*) from outbox where issue = 'LEGION-210' and kind = 'issue_suspend'`); n != 1 {
+		t.Fatalf("the refused release touched the queued suspension (%d left), want it untouched", n)
 	}
 
 	if _, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: pausedAt.Add(time.Minute)}); err != nil {

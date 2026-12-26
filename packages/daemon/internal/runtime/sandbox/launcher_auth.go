@@ -145,15 +145,8 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if err != nil || !r.sandboxNamesClaim(token, hello.Sandbox) {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
-		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind, hello), ""
+		return r.launchers.accept(token, credential.issue, hello), r.launcherHelloAck(kind, hello), ""
 	}
-}
-
-func keptVolumeSince(s *sandbox) time.Time {
-	if !ownsKeptVolume(s) {
-		return time.Time{}
-	}
-	return s.CreationTimestamp.Time
 }
 
 func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) shimwire.LauncherHelloAck {

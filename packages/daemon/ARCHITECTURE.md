@@ -264,8 +264,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
-- An admitted issue keeps its pod between turns.
-  The daemon closes the pod of a child that left the workflow while its tree runs on only once a read of the workspace finds no unpushed work; the close deletes the pod and its volume, so durable work belongs in pushed commits or Dispatch.
+- An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.
+  The daemon closes the pod of a child that left the workflow while its tree runs on, subject to the operation's claim, activity, project and pod identity checks; the close deletes the pod and its volume.
+  The daemon neither inspects checkouts nor asks for consent before an authorized close or replacement.
+  Durable work belongs in pushed commits or Dispatch; a Sandbox-owned microVM volume can outlive the pod, but not deletion of the Sandbox.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.
   The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
@@ -300,7 +302,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry or compact an agent, or give it a fresh session.
-  Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+  Its `set_status` is fenced to the Dispatch sequence it read.
+  Its `replace_pod` opens an update round for the current pod under the runtime's lifecycle and pod identity checks.
 
 - A failed role-lane delivery is the daemon's liveness signal.
   The outbox can retry the notice until it is delivered or a delivery rule ends it.

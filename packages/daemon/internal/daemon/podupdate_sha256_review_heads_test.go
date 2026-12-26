@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,10 +22,10 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 		digits int
 		waits  bool
 	}{
-		{name: "a 64-digit head and a pod made below the entry", made: madeAt(entry - 1), digits: 64, waits: true},
-		{name: "a 64-digit head and a pod recording no maker", made: madeWithNoRecord, digits: 64, waits: true},
-		{name: "a 40-digit head and a pod made below the entry", made: madeAt(entry - 1), digits: 40},
-		{name: "a 64-digit head and a pod made at the entry", made: madeAt(entry), digits: 64},
+		{name: "a 64-digit head and a pod made below the entry", made: sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(entry - 1), Present: true}, digits: 64, waits: true},
+		{name: "a 64-digit head and a pod recording no maker", made: sandbox.PodContract{Pod: podUpdatePod}, digits: 64, waits: true},
+		{name: "a 40-digit head and a pod made below the entry", made: sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(entry - 1), Present: true}, digits: 40},
+		{name: "a 64-digit head and a pod made at the entry", made: sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(entry), Present: true}, digits: 64},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -66,7 +67,8 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 
 func TestABootReadingGivesAPodBelowTheSHA256ReviewHeadsEntryTheReviewersWait(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPISHA256ReviewHeads() - 1)}})
+	made := sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(api.DaemonAPISHA256ReviewHeads() - 1), Present: true}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}})
 	waiting := waitingOn(t, claim.RoleReviewer, podUpdatePod, podUpdateRound, true)
 	waiting.ReviewLaunchHead = strings.Repeat("d", 64)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)

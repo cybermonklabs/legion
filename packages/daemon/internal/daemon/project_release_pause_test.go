@@ -152,7 +152,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	t.Parallel()
 	const check = "E18"
 	implementer := []claim.Role{claim.RoleImplementer}
-	answers := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2}, AnswerRelease: true}
+	quiet := idleRigPlan{TakeTurn: true}
 	rig := newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			pauseReleaseConfiguration(cfg)
@@ -161,7 +161,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		releaseTiming: projectReleaseTiming{reread: idleRigTick},
 		Clock:         supervise.RealClock{},
 	},
-		idleRigSeed{name: "waiting", roles: implementer, plan: &answers},
+		idleRigSeed{name: "waiting", roles: implementer, plan: &quiet},
 		idleRigSeed{name: "clean", roles: implementer, plan: &idleRigPlan{TakeTurn: true}})
 	legion := buildLegion(t)
 	rig.launchIssues(rig.issues...)
@@ -171,7 +171,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	idleRigEventually(t, "both roles' first turns to end", func() bool {
 		return rig.api.claim(token).LastTurnEnd != nil && rig.api.claim(rig.token(clean)).LastTurnEnd != nil
 	})
-	working := answers
+	working := quiet
 	working.Background = []string{"async-job"}
 	rig.agents.setPlan(waiting.key, string(waiting.role), working)
 	rig.awaitReported(token, "async-job")
@@ -187,7 +187,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		}
 		line, ok := releaseLineNow(running, waiting.pod)
 		cleanLine, listed := releaseLineNow(running, clean.pod)
-		return ok && line.Outcome == api.ReleaseWaiting && len(line.Asked) == 1 && line.Asked[0].AnsweredAt != nil && listed && cleanLine.Deleted()
+		return ok && line.Outcome == api.ReleaseWaiting && listed && cleanLine.Deleted()
 	})
 	running, _ := rig.readRelease()
 	before := rig.roleStates()
@@ -221,7 +221,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		t.FailNow()
 	}
 
-	rig.agents.setPlan(waiting.key, string(waiting.role), answers)
+	rig.agents.setPlan(waiting.key, string(waiting.role), quiet)
 	rig.awaitReported(token, "")
 	ran, finished := awaitReleaseCommand(t, done)
 	if finished.FinishedAt == nil || finished.ID != running.ID {

@@ -573,7 +573,7 @@ func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
 		}
 	}
 	for _, answer := range Answers() {
-		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords; got != want {
+		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords || answer.ID == AnswerPodReleaseRecords; got != want {
 			t.Errorf("the %s answer (routes %v) is retired: %t, want %t", answer.ID, answer.Routes, got, want)
 		}
 	}
@@ -772,7 +772,7 @@ func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][
 		}
 		admitted := []string{}
 		for _, value := range field.Values {
-			if value.Since <= contract {
+			if value.Since <= contract && !retiredReleaseOutcome(field, value, contract) {
 				admitted = append(admitted, value.Value)
 			}
 		}
@@ -780,6 +780,11 @@ func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][
 		domains[field.KeyPath] = admitted
 	}
 	return domains
+}
+
+func retiredReleaseOutcome(field EnumeratedField, value EnumeratedValue, contract int) bool {
+	return field.Answer == AnswerState && field.KeyPath == "projectRelease.result.sandboxes.*.outcome" &&
+		contract >= entryNumber(noSandboxCheckContract) && legacyReleaseOutcome(ReleaseOutcome(value.Value))
 }
 
 type callerKind struct {
@@ -1116,7 +1121,7 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if _, optional := optionalKeysNoLongerWritten[answerKeyPath{answer: key.answer, path: path}]; !carried[path] && !optional && !underEmptyArrayStandIn(path, carried) {
+		if !carried[path] && !optionalKeyNoLongerWritten(key.answer, path) && !underEmptyArrayStandIn(path, carried) {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
 			if !shaped && !ownRow {
@@ -1166,13 +1171,37 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 		"agentActionsContract takes the key as optional (z.literal(true).optional())",
 	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261225163407): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional",
-	{answer: AnswerRefusal, path: "heldPods"}:            heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*"}:          heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.issue"}:    heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.pause"}:    heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:   heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.claims"}:   heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}: heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods"}:                                           heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*"}:                                         heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.issue"}:                                   heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.pause"}:                                   heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:                                  heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims"}:                                  heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}:                                heldPodsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "podReleaseRecords"}:                              "the release records were optional",
+	{answer: AnswerState, path: "issues.*.podReleaseRecords"}:                           "the release records were optional",
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.commits"}:            "the checkout count was optional",
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.refusal"}:            "the checkout refusal was optional",
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.workingCopyChanged"}: "the checkout flag was optional",
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.asked"}: "no-sandbox-check (20261224003906): a project release asks no role; " +
+		"every reader since project-release (20261221094715) takes the list as optional (asked: z.array(...).optional())",
+	{answer: AnswerState, path: "issues.*.workers.*.claim.updateHead"}: updateHeadNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.claims.*.claim.updateHead"}:  updateHeadNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "workers.*.claim.updateHead"}:    updateHeadNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "claims.*.claim.updateHead"}:     updateHeadNoLongerWritten,
+}
+
+func optionalKeyNoLongerWritten(answer AnswerID, path string) bool {
+	for {
+		if _, ok := optionalKeysNoLongerWritten[answerKeyPath{answer: answer, path: path}]; ok {
+			return true
+		}
+		dot := strings.LastIndexByte(path, '.')
+		if dot < 0 {
+			return false
+		}
+		path = path[:dot]
+	}
 }
 
 const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause holds a pod after the project's resume, so no " +
@@ -1180,6 +1209,10 @@ const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause
 	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
 	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
 	"reads a refusal's code and sentence alone)"
+
+const updateHeadNoLongerWritten = "no-sandbox-check (20261224003906): the daemon keeps no head of a ready_for_update answer; " +
+	"every claim view since supervise.PodUpdateContract wrote updateHead only for a worker that reported one " +
+	"(ClaimView's `updateHead,omitempty`), and every reader takes it as optional (updateHead: nonEmptyString.optional())"
 
 func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
 	records := shapeRecordsOfBuild(t)
@@ -1333,7 +1366,7 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 				continue
 			}
 			asked++
-			if carriedValues[field.Answer][field.KeyPath][value.Value] {
+			if carriedValues[field.Answer][field.KeyPath][value.Value] || retiredReleaseOutcome(field, value, DaemonAPIVersion()) {
 				continue
 			}
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s` at `%s`, arriving at %d, and no fixture body carries that value there, so the value comparison never holds it to the records of the contracts below %d. Give a fixture body of the answer (answerFixtures) that value at that key path.",

@@ -84,7 +84,7 @@ func TestReregisterReleasingAPluginRoundRecordsABusyAgentWorking(t *testing.T) {
 
 	round := PluginRoundPrefix + "24"
 	h.openUpdate(round, "plugin drift")
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 5})
 	h.wantPrompts(0)
 

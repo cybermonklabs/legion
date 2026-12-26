@@ -393,7 +393,7 @@ intake fact's preparation, which reads the repository Dispatch resolves its issu
 rename pass, which reads a configured pair's installations), `credential_refresh` (the
 runtime's refresh of the pods' and panes' credentials), `orphan_sweep` (the repository cache pass
 after boot and at each orphan sweep tick), `controller_credential`
-(the API's build of an operator-run controller's GitHub credential), `pod_update` (the update round's workspace reads),
+(the API's build of an operator-run controller's GitHub credential),
 `handoff_pull_request`, `review_assign`, `review_submit`,
 `token_identity`, `leak_check`, `rate_reading`, and
 `other` for a call no code path names). A read inside a code path that names a narrower kind keeps
@@ -785,8 +785,8 @@ Dispatch read them, delete the files, then install every App from
   deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
   and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
   conversation, which the session database holds.
-  The daemon keeps admitted issues' pods between turns.
-  Before deleting the pod of an issue that left the workflow while its tree runs on, the daemon checks for unpushed work.
+  No idle time ends the pod of an issue still in the workflow, whether or not a claim of it is live.
+  The daemon closes the pod of a child that left the workflow while its tree runs on, once no turn, delivery or background work of it is left.
   It saves and restores nothing.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
@@ -1822,9 +1822,8 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-  `legion project`, `legion intake`, `legion issue status <issue> <status> --sequence <last_seq>`,
-  `legion issue confirm-pod-release` and `legion issue pod-release-records` from an operator's
-  shell. Make one long random string in a file only you can read:
+  `legion project`, `legion intake` and `legion issue status <issue> <status> --sequence <last_seq>`
+  from an operator's shell. Make one long random string in a file only you can read:
 
   ```sh
   openssl rand -hex 32 > operator-token && chmod 0600 operator-token
@@ -2769,27 +2768,6 @@ refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 
 A root in `icebox` stops its tree: its agents stop and the slots its issues held go to the next issues in line.
 `todo` admits a labelled root in `icebox` again: as one next change of it where its work merged, and as a new generation that starts from its architect where its work never merged ([The close](/legion/legion/concepts/#the-close)).
-
-## Confirm the release of a pod no reader can read
-
-These two commands read the records of an issue pod whose workspace no reader can read, and
-record a person's confirmation that its workspace may go.
-[A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)
-says when the daemon keeps such a pod, what its notice and its records hold, what ends the hold,
-when to confirm, what each refusal means, and what ends a confirmation. Read it before you
-confirm. [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read)
-says how to find such a pod.
-
-```sh
-legion issue pod-release-records WIDGETS-12 --config legion.yaml --operator-token-file operator-token
-legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its work is pushed, so the pod may go' \
-  --confirmed-by '<person>' --source 'dispatch://WIDGETS-12/ask/<id>' \
-  --config legion.yaml --operator-token-file operator-token
-```
-
-`--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
-without it the record names `operator`. `--source` is the reference to that word, such as the
-answered ask.
 
 ## Narrow a stopped daemon's GitHub consumer
 

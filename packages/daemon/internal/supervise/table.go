@@ -187,23 +187,11 @@ type PodUpdateOpen struct {
 
 func UpdateTask(round, reasons string, endsAt time.Time) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
-	read := "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
-		"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
-		"the round ends with no replacement, the pod and its disk stay, and every role keeps working in the pod on its old image and settings. " +
-		"This is also true when the pod's disk is a volume that the next pod of this issue mounts. " +
-		"If the read finds no such work, the daemon replaces the pod. It deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-	held := "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
-	if runtime.Breaks(reasons) {
-		read = "This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds. " +
-			"Before it replaces the pod, the daemon reads the workspace on the pod's disk. If the read finds work that no branch or tag on origin holds, or the read fails, the daemon tells the issue's architect what the read found. " +
-			"The daemon deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-		held = "The daemon holds your next task until your process runs again."
-	}
 	return "The daemon must replace the pod that runs this issue's roles. " +
 		fmt.Sprintf("The reasons are: %s.", reasons) +
 		fmt.Sprintf(`
 
-The round is %[1]s. The round ends at %[2]s (UTC). %[3]s The disk holds your workspace. Only your own push keeps your work. Work that you do not push before the pod goes is lost.
+The round is %[1]s. The round ends at %[2]s (UTC). The daemon does not inspect your checkout before replacement. If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume.
 
 If every role answers, the round can end before that moment. It then ends once each role's last report names no subagent and no background job that runs, and no role is in a turn. Your plugin sends that report at the end of each turn. If a role does not answer, the round still ends at %[2]s. A turn in progress does not delay that moment. A subagent or a background job that runs does not delay it either: when the daemon replaces the pod, the pod goes, whatever runs in it.
 
@@ -221,15 +209,9 @@ A service that you started with a name is not in the report. It does not delay t
 
 If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1, 2 and 3 now. Then end your turn. The round ends at %[2]s whatever you do.
 
-These things go with the pod when the daemon replaces it:
+Replacing the pod ends the running turn, subagents, background jobs and named services. A new volume also starts without the old volume's test database and caches.
 
-- The turn that is in progress.
-- Each subagent, each background job and each named service that still runs.
-- Each commit and each file that you did not push.
-- The pod's test database.
-- The pod's caches.
-
-The daemon starts your process again on the new pod, in this same session. %[4]s Do not start new work now.`, round, ends, read, held)
+The daemon holds your next task while the round is open. After replacement, your process starts on the new pod in this same session. Do not start new work now.`, round, ends)
 }
 
 type PodUpdateEnded struct {
@@ -247,7 +229,6 @@ type PodUpdateSignalled struct {
 	Generation uint64
 	Session    string
 	Round      string
-	Head       string
 }
 
 type RequestSpawn struct {
@@ -280,6 +261,8 @@ type RequestEnd struct {
 	Pause          int64
 	CutsTurn       bool
 	ProjectRelease bool
+	PodUID         string
+	TurnStart      *time.Time
 }
 
 type RequestFreshSession struct {
@@ -2328,7 +2311,7 @@ func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
 }
 
 func (m *Machine) clearUpdate() {
-	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateHead = "", "", ""
+	m.claim.UpdateRound, m.claim.UpdateReasons = "", ""
 	m.claim.UpdateRepository = ghrepo.Repository{}
 	m.claim.UpdateOpenedAt, m.claim.UpdateTaskedAt = nil, nil
 	m.claim.UpdateSignalledAt, m.claim.UpdateToldAt = nil, nil
@@ -2339,19 +2322,18 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	signal := ev.(PodUpdateSignalled)
 	if signal.Round != m.claim.UpdateRound {
 		m.log.Warn("supervise: the worker answered an update round this claim is not in; the answer is refused",
-			"answered", signal.Round, "round", m.claim.UpdateRound, "head", signal.Head)
+			"answered", signal.Round, "round", m.claim.UpdateRound)
 		return foreignRoundRefusal(m.claim, signal.Round)
 	}
 	if m.claim.LeftPodRound(m.claim.UpdateRound) {
 		m.log.Warn("supervise: this claim left its update round when the daemon started it again in another pod; the answer is refused",
-			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
+			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil)
 		return leftPodRoundRefusal(m.claim)
 	}
 	at := m.deps.Clock.Now()
 	m.claim.UpdateSignalledAt = &at
-	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
-		"round", m.claim.UpdateRound, "head", signal.Head)
+		"round", m.claim.UpdateRound)
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}

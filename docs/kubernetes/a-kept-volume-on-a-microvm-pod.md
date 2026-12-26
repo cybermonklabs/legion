@@ -56,11 +56,9 @@ These ends of a pod keep the Sandbox, so the issue's next pod mounts the same cl
 
 - The relabel of the Sandbox for the issue's new tree (`ensureSandbox`).
 
-When a kept pod goes before its update round is over, the message that Legion writes on the issue says that the work the roles did not push is still on the kept volume.
-It says so only where the issue's next launch keeps the volume.
-Where the Sandbox carries the reset mark `legion.dev/volume-reset` (below), or where its disk shape is not the one that the configuration now gives the issue, the next launch deletes the volume.
-There the message is the one for a pod with an ephemeral volume: the work that the roles did not push is lost.
-The round's message still tells each role to push its work, because the ends below delete the volume.
+The next pod cannot reuse the volume if its Sandbox carries the reset mark `legion.dev/volume-reset`, or if the configured disk shape has changed.
+Push work before an update, even on a retained volume.
+The ends below can delete that volume.
 
 **The ends that delete the volume.**
 Each of these ends deletes the Sandbox with foreground propagation.

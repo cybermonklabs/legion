@@ -1,0 +1,42 @@
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -2252,10 +2252,3 @@
+ func workingClaims(group []supervise.Claim) []string {
+-	var working []string
+-	for i := range group {
+-		c := &group[i]
+-		if c.State == supervise.StateWorking {
+-			working = append(working, roundClaimName(c.Role, c.Token))
+-		}
+-	}
+-	return working
++	return nil
+ }
+@@ -2294,9 +2287,13 @@
+ func backgroundClaims(group []supervise.Claim, round string) backgroundHold {
+ 	var hold backgroundHold
+ 	for _, c := range group {
+ 		if !inRoundPod(c, round) || reportWaivedByProcessEnd(c) {
+ 			continue
+ 		}
++		if c.State == supervise.StateWorking && !c.ActivityBackground && !c.ActivityAt.IsZero() &&
++			c.ActivityAt.Before(c.LastTurnStart) {
++			continue
++		}
+ 		hold.weigh(c)
+ 	}
+ 	return hold
+diff --git a/packages/daemon/internal/daemon/podkeep.go b/packages/daemon/internal/daemon/podkeep.go
+--- a/packages/daemon/internal/daemon/podkeep.go
++++ b/packages/daemon/internal/daemon/podkeep.go
+@@ -162,8 +162,8 @@
+ func turnsSince(group []supervise.Claim, at time.Time) []string {
+ 	var turned []string
+ 	for _, c := range group {
+-		if c.LastTurnStart.After(at) {
++		if c.State != supervise.StateWorking && c.LastTurnStart.After(at) {
+ 			turned = append(turned, string(c.Role))
+ 		}
+ 	}
+ 	return turned

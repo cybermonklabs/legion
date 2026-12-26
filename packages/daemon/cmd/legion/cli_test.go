@@ -135,7 +135,7 @@ var legionCommands = [][]string{
 	{"version"},
 	{"config"}, {"config", "check"}, {"config", "reference"},
 	{"start"}, {"stop"}, {"state"}, {"rank-readers"}, {"legions"}, {"status"},
-	{"issue"}, {"issue", "status"}, {"issue", "confirm-pod-release"}, {"issue", "pod-release-records"},
+	{"issue"}, {"issue", "status"},
 	{"restart"},
 	{"claims"}, {"claims", "spawn"}, {"claims", "deliver"},
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"},
@@ -153,7 +153,7 @@ var legionCommands = [][]string{
 
 var legionHidden = [][]string{
 	{"worker-shim"}, {"worker-shim", "host"},
-	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
+	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"},
 	{"claude-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},

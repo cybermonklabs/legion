@@ -365,7 +365,7 @@ func stateNarrowings() []stateNarrowing { return registry().stateNarrowings }
 
 var frozenStateNarrowings = []stateNarrowing{
 	{contract: supervise.PodUpdateContract, issue: withoutUpdateRounds,
-		dropped: "the claim views' updateRound and updateHead"},
+		dropped: "the claim views' updateRound"},
 	{contract: memoryContract, issue: withoutMemory,
 		dropped: "the issues' memoryGroup, memoryDrawMode and memoryDrawnAt"},
 	{contract: treeContract, state: withoutTrees, issue: withoutTree,
@@ -928,7 +928,7 @@ func withEachClaimView(issue Issue, change func(ClaimView) ClaimView) (Issue, bo
 
 func withoutUpdateRounds(issue Issue) (Issue, bool) {
 	return withEachClaimView(issue, func(view ClaimView) ClaimView {
-		view.UpdateRound, view.UpdateHead = "", ""
+		view.UpdateRound = ""
 		return view
 	})
 }

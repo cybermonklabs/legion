@@ -20,7 +20,7 @@ const (
 	backgroundNotDueLine  = "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open"
 )
 
-func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
+func (r *podUpdateRig) answersWithoutReport(role claim.Role) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(r.tokens[role])
 	if !ok {
@@ -29,7 +29,7 @@ func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
 	testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 	c := r.claimOf(role)
 	if err := m.Handle(r.ctx, supervise.PodUpdateSignalled{
-		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,
+		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound,
 	}); err != nil {
 		r.t.Fatalf("%s answered the update round: %v", role, err)
 	}
@@ -43,7 +43,7 @@ func (r *podUpdateRig) openRoundAnsweredBy(roles ...claim.Role) {
 		r.awaitRound(role, podUpdateRound)
 	}
 	for _, role := range roles {
-		r.answersWithoutReport(role, "a1b2c3d")
+		r.answersWithoutReport(role)
 	}
 }
 

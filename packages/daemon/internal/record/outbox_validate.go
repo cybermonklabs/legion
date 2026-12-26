@@ -89,22 +89,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
 		}
-	case IssueWorkspaceCheck:
-		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != value.Launcher {
-			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it")
-		}
-		if value.Launcher && len(value.CloseRoles) > 0 {
-			return fmt.Errorf("a workspace check the pod's launcher reads stops no role, so it names no close roles")
-		}
-		if value.Close && !value.Launcher {
-			return fmt.Errorf("a close's workspace check that stops no role is read by the pod's launcher")
-		}
-		if value.Launcher && value.Claim != "" {
-			return fmt.Errorf("a workspace check the pod's launcher reads is read by no claim's shim, so it names no claim")
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
-		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")

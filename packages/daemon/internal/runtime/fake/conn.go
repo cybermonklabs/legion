@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -23,35 +22,26 @@ type Prompt struct {
 	Message    string
 }
 
-type WorkspaceWorkRead struct {
-	Issue       string
-	Timeout     time.Duration
-	MergedHeads []string
-}
-
+// Compaction is one compaction the daemon asked Oh My Pi for.
 type Compaction struct {
 	CustomInstructions string
 	Bound              time.Duration
 }
 
 type Conn struct {
-	seq           uint64
-	mu            sync.Mutex
-	prompts       []Prompt
-	compactions   []Compaction
-	compactGate   chan struct{}
-	compactsHeld  int
-	workReads     []WorkspaceWorkRead
-	work          *runtime.WorkspaceWork
-	unpushedReads []runtime.UnpushedRead
-	unpushed      *runtime.UnpushedWork
-	enrollments   []string
-	podToken      string
-	tokenReads    int
-	shutdowns     int
-	state         runtime.ConnState
-	unresulted    string
-	failures      map[string]error
+	seq          uint64
+	mu           sync.Mutex
+	prompts      []Prompt
+	compactions  []Compaction
+	compactGate  chan struct{}
+	compactsHeld int
+	enrollments  []string
+	podToken     string
+	tokenReads   int
+	shutdowns    int
+	state        runtime.ConnState
+	unresulted   string
+	failures     map[string]error
 }
 
 func NewConn() *Conn {
@@ -159,61 +149,7 @@ func (r compactRefusal) RefusalReason() string { return r.reason }
 
 func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
 
-func (c *Conn) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, _ time.Duration) (runtime.UnpushedWork, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.unpushedReads = append(c.unpushedReads, read)
-	if c.unpushed == nil {
-		return runtime.UnpushedWork{}, errors.New("fake: the agent's side reads no workspace for unpushed work")
-	}
-	return *c.unpushed, nil
-}
-
-func (c *Conn) SetUnpushedWork(w runtime.UnpushedWork) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.unpushed = &w
-}
-
-func (c *Conn) UnpushedReads() []runtime.UnpushedRead {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.unpushedReads)
-}
-
-func (c *Conn) WorkspaceWork(_ context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	frame := shimwire.WorkspaceWork{ID: "fake", Issue: issue, TimeoutMs: int(timeout.Milliseconds()), MergedHeads: mergedHeads}
-	if err := frame.Validate(); err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.workReads = append(c.workReads, WorkspaceWorkRead{Issue: issue, Timeout: timeout, MergedHeads: slices.Clone(mergedHeads)})
-	if err := c.failures["WorkspaceWork"]; err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	if c.work == nil {
-		return runtime.WorkspaceWork{}, errors.New("fake: the shim was asked to read its workspace, and the test set no reading (SetWorkspaceWork)")
-	}
-	work := *c.work
-	work.Commits = slices.Clone(work.Commits)
-	return work, nil
-}
-
-func (c *Conn) SetWorkspaceWork(w runtime.WorkspaceWork) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.work = &w
-}
-
-func (c *Conn) WorkspaceWorkReads() []WorkspaceWorkRead {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.workReads)
-}
-
-func (c *Conn) FailWorkspaceWork(err error) { c.fail("WorkspaceWork", err) }
-
+// AgentSecretsEnrollment records the enrollment id the daemon asked the agent's shim to keep.
 func (c *Conn) AgentSecretsEnrollment(_ context.Context, enrollmentID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

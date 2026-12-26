@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type Scheduling struct {
@@ -184,7 +183,6 @@ type Options struct {
 	MarkClient                               rest.Interface
 	TerminationGrace                         time.Duration
 	ProbeInterval                            time.Duration
-	SlowCommandTimeout                       time.Duration
 	Tokens                                   ProvisionTokens
 	GitHubRefreshInterval                    time.Duration
 	GitHubBundles                            func() *appauth.Bundles
@@ -192,15 +190,12 @@ type Options struct {
 	ControllerCredential                     runtime.ControllerCredential
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	PrepushRepositories                      []string
-	Conns                                    runtime.Conns
 	RepositoryCache                          RepositoryCache
 	CacheRepositories                        func() []ghrepo.Repository
 	RepositoryRenames                        ghrepo.Renames
 	Paused                                   func() bool
 	GitBaseURL                               string
 	GitCA                                    []byte
-	OriginTips                               workspace.OriginTips
-	KeptPodStart                             runtime.KeptPodStart
 	MemoryGuardKilled                        runtime.MemoryGuardKilled
 	ControllerMemoryGuardKilled              runtime.ControllerMemoryGuardKilled
 	LeakCheckSetting                         leakguard.Setting

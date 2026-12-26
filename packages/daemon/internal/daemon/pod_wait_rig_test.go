@@ -94,34 +94,6 @@ func (r *idleWakeRig) checkerStartTried(issue idleRigIssue) bool {
 	return !untried
 }
 
-func (r *idleWakeRig) countPodWaitHeld(issue idleRigIssue) func() int {
-	r.t.Helper()
-	ctx := context.Background()
-	for _, statement := range []string{
-		`create table if not exists pod_wait_held_told (issue text not null, reason text not null)`,
-		`create or replace function pod_wait_held_told() returns trigger language plpgsql as $$
-		begin
-			if new.kind = 'controller_notice' and new.payload->>'kind' = 'pod-wait-held' then
-				insert into pod_wait_held_told (issue, reason) values (new.issue, coalesce(new.payload->>'reason', ''));
-			end if;
-			return new;
-		end $$`,
-		`drop trigger if exists pod_wait_held_told on outbox`,
-		`create trigger pod_wait_held_told after insert on outbox for each row execute function pod_wait_held_told()`,
-	} {
-		if _, err := r.pool.Exec(ctx, statement); err != nil {
-			r.t.Fatalf("record the pod-wait-held notices: %v", err)
-		}
-	}
-	return func() int {
-		var told int
-		if err := r.pool.QueryRow(ctx, `select count(*) from pod_wait_held_told where issue = $1`, issue.key).Scan(&told); err != nil {
-			r.t.Fatal(err)
-		}
-		return told
-	}
-}
-
 func TestAPodBuiltBeforeARoleIsKeptWhileItsStartWaits(t *testing.T) {
 	t.Parallel()
 	kept := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue, uid string) {

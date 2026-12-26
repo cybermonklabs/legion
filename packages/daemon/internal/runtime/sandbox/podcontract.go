@@ -11,7 +11,6 @@ import (
 )
 
 var (
-	_ runtime.IssuePodMergedHeads       = (*Runtime)(nil)
 	_ runtime.IssuePodReviewCommits     = (*Runtime)(nil)
 	_ runtime.IssuePodSHA256ReviewHeads = (*Runtime)(nil)
 )
@@ -19,9 +18,9 @@ var (
 const contractAnnotation = "legion.dev/daemon-api-version"
 
 type Contracts struct {
-	Daemon, Floor, FirstFloor, MergedHeads, ResumeInCWD, ReviewRoles int
-	GitHubNarrowed, GitHubInstallationWide                           int
-	SHA256ReviewHeads                                                int
+	Daemon, Floor, FirstFloor, ResumeInCWD, ReviewRoles int
+	GitHubNarrowed, GitHubInstallationWide              int
+	SHA256ReviewHeads                                   int
 }
 
 type PodContract struct {
@@ -54,10 +53,14 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
 }
 
-func (c Contracts) BelowMergedHeads(pod PodContract) bool {
-	return c.belowCapability(pod, c.MergedHeads)
-}
-
+// NarrowedGitHub is whether pod, whose template records its maker's contract, was made from c's
+// GitHubNarrowed up to c's GitHubInstallationWide: by a daemon whose role bundles held a gh
+// directory only for each owner of the claim's repositories. Such a pod's gh volumes project those
+// owners alone for its life, so a slot lacking an owner its App reaches now drifts on a kind that
+// breaks (runtime.DriftGhNarrowedOwner, Runtime.narrowedGhOwners) rather than on the owner kind,
+// which drains. A pod with no record, or one that cannot be read, is not read as narrowed: both
+// count below the floor (Below), which already stands above GitHubNarrowed. A zero bound holds no
+// pod in the window.
 func (c Contracts) NarrowedGitHub(pod PodContract) bool {
 	if c.GitHubNarrowed == 0 || c.GitHubInstallationWide == 0 || !pod.Present {
 		return false
@@ -119,14 +122,14 @@ func (c Contracts) belowCapability(pod PodContract, minimum int) bool {
 	return err != nil || made < minimum
 }
 
-func (r *Runtime) PodLacksMergedHeads(issue string) (string, bool) {
-	pod, live := r.IssuePodContract(issue)
-	if !live || !r.contracts.BelowMergedHeads(pod) {
-		return "", false
-	}
-	return pod.Pod, true
-}
-
+// PodLacksReviewCommits satisfies runtime.IssuePodReviewCommits: for role, the uid of the issue's
+// live pod (IssuePodContract) in which role would wait for a role-init that prepares its recorded
+// review commits were it a review role on issue, the one reason it would wait by, and true
+// (Contracts.ReviewRolesGap). It answers "", no reason and false for a role the rule holds no wait
+// for, the built-in reviewer among them, and where the issue has no Sandbox, no live pod, or a pod
+// recorded at or above the ReviewRoles capability. Whether role is a review role is its caller's to
+// read (internal/daemon's readPodPlanRoles), so it reads the informers' stores and the runtime's
+// clock alone, and no role's definition.
 func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
 	if role == claim.RoleReviewer || r.contracts.ReviewRoles <= 0 {
 		return "", runtime.DriftReason{}, false

@@ -1,0 +1,10 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/drift.go b/packages/daemon/internal/runtime/sandbox/drift.go
+--- a/packages/daemon/internal/runtime/sandbox/drift.go
++++ b/packages/daemon/internal/runtime/sandbox/drift.go
+@@ -432,5 +432,5 @@
+ 	v := r.viewOf(name, s)
+-	if podTaken(s, v.pod, podUID) {
++	if s == nil || s.mode() == modeSuspended || !ownedBy(v.pod, s.UID) {
+ 		return nil
+ 	}
+ 	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {

@@ -6,6 +6,8 @@ kind_context=
 kind_kubeconfig=
 kind_node=
 kind_node_image=
+kind_pod_cidr=
+kind_pod_via=
 
 kind_busybox=ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 kind_release_url=https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
@@ -60,6 +62,27 @@ EOF
   kind_k create namespace legion
   kind_k get storageclass standard -o name
   note "kind $("$kind_bin" version), node $(kind_k get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion} {.status.allocatable.cpu} cpu {.status.allocatable.memory} memory')${3:+, local-path volumes in $3}"
+}
+
+kind_sandbox_host_ip() {
+  docker run --rm --network host --cap-add NET_ADMIN --entrypoint ip "$kind_busybox" "$@"
+}
+
+kind_sandbox_route_pods() {
+  local cidr via held
+  cidr=$(kind_k get node "$kind_node" -o jsonpath='{.spec.podCIDR}')
+  via=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$kind_node")
+  [[ -n $cidr && -n $via ]] || fail "kind names no pod range (\"$cidr\") or no address on the kind network (\"$via\") for $kind_node"
+  held=$(kind_sandbox_host_ip route show "$cidr") || fail "the host's route of $cidr could not be read"
+  if [ -n "$held" ]; then
+    [[ " $held " == *" via $via "* ]] ||
+      fail "the host already routes the pods' range ($held), not through $kind_node at $via; the harness changes no route it did not add"
+    note "the host already routes the pods' range $cidr through $kind_node at $via; the harness leaves that route as it found it"
+    return 0
+  fi
+  kind_sandbox_host_ip route add "$cidr" via "$via" || fail "the host could not route $cidr through $kind_node at $via"
+  kind_pod_cidr=$cidr kind_pod_via=$via
+  note "the host routes the pods' range $cidr through $kind_node at $via, so a container on the kind network reaches a pod's address"
 }
 
 kind_sandbox_install_agent_sandbox() {
@@ -172,6 +195,11 @@ kind_sandbox_worker_image() {
 kind_sandbox_teardown() {
   local status=$1 evidence=$2
   [ -n "$kind_cluster" ] || return 0
+  if [ -n "$kind_pod_cidr" ]; then
+    kind_sandbox_host_ip route del "$kind_pod_cidr" via "$kind_pod_via" >/dev/null 2>&1 ||
+      echo "could not remove the host's route of $kind_pod_cidr through $kind_pod_via; remove it with: ip route del $kind_pod_cidr via $kind_pod_via" >&2
+    kind_pod_cidr='' kind_pod_via=''
+  fi
   local clusters
   if clusters=$("$kind_bin" get clusters 2>/dev/null); then
     grep -qx "$kind_cluster" <<<"$clusters" || return 0

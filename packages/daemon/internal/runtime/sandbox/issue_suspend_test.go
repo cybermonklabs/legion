@@ -828,3 +828,37 @@ func TestACloseWhoseSettleHookFailsWritesNothing(t *testing.T) {
 		t.Fatalf("IssueSandbox after the failed close = %q, %t; want %s present: nothing took it", got, present, name)
 	}
 }
+
+func TestSuspendingATaskSandboxEndsThatPodAndKeepsTheIssuePod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	g.issueLaunchers(workerToken)
+	shared := g.spawn(workerSpec(t))
+	task := taskSandboxOf(g, shared.Sandbox.Name)
+	g.eventually("the task pod of the issue to run", func() bool { return g.pod(task) != nil })
+	if err := g.r.SuspendIssueSandbox(g.ctx, task, testTree, testTree, authorized); err != nil {
+		t.Fatalf("suspend the task pod's Sandbox: %v", err)
+	}
+	if g.sandbox(task) != nil || g.pod(task) != nil {
+		t.Errorf("the task pod's Sandbox %s or its pod stands after the suspension deleted it", task)
+	}
+	if g.sandbox(shared.Sandbox.Name) == nil || g.pod(shared.Sandbox.Name) == nil {
+		t.Errorf("the suspension of the task pod took the issue's own pod %s", shared.Sandbox.Name)
+	}
+}
+
+func taskSandboxOf(g *rig, issuePod string) string {
+	g.t.Helper()
+	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, issuePod)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	task := object.(*unstructured.Unstructured).DeepCopy()
+	task.SetName(issuePod + "-pod-" + strings.Repeat("a1b2c3", 4))
+	task.SetUID("uid-sandbox-task")
+	task.SetResourceVersion("")
+	if err := g.dyn.Tracker().Create(sandboxGVR, task, testNamespace); err != nil {
+		g.t.Fatal(err)
+	}
+	return task.GetName()
+}

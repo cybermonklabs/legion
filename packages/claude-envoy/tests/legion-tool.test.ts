@@ -108,10 +108,6 @@ const paneEnv = {
   LEGION_REVIEW_HEAD: "b".repeat(40),
 }
 
-const noBranchHead = async (): Promise<never> => {
-  throw new Error("no branch-head lookup expected")
-}
-
 const noReport = async (): Promise<never> => {
   throw new Error("no handoff report lookup expected")
 }
@@ -139,7 +135,6 @@ test("answerLegionTool tells the host an update answered, after marking it in th
     claim: () => implementer,
     env: paneEnv,
     handoffReport: async () => ({ commit: "c0ffee" }),
-    branchHead: async () => "",
   }
   const hook = {
     updateAnswered: () => {
@@ -192,7 +187,6 @@ test("a refused ready_for_update marks nothing and tells the host nothing", asyn
     daemon: client,
     claim: () => implementer,
     handoffReport: async () => ({ commit: "c0ffee" }),
-    branchHead: async () => "",
   }
   await expect(
     answerLegionTool(
@@ -221,7 +215,6 @@ test("a marker that cannot be written is reported, and the answer and the host's
       daemon: client,
       claim: () => implementer,
       handoffReport: async () => ({ commit: "c0ffee" }),
-      branchHead: async () => "",
     },
     { op: "ready_for_update", round: "update-1" },
     {
@@ -283,7 +276,6 @@ test("report_defect does not close the phase", async () => {
       handoffReport: async (): Promise<never> => {
         throw new Error("a defect report reads no handoff")
       },
-      branchHead: noBranchHead,
     }
     await expect(answerLegionTool(runtime, DEFECT_REPORT, hook)).resolves.toEqual(DEFECT_RECORDED)
   }
@@ -299,7 +291,6 @@ test("a named look of a running issue reaches the daemon through executeLegionTo
     handoffReport: async (): Promise<never> => {
       throw new Error("look reads no handoff")
     },
-    branchHead: noBranchHead,
   }
   await expect(
     executeLegionTool(runtime, {
@@ -342,7 +333,6 @@ test("handoff_complete sends the report it is given and the commit the pane find
         lookups.push(`${issue.phase} ${role}`)
         return { commit: "a".repeat(40), ...(given === undefined ? {} : { report: given }) }
       },
-      branchHead: noBranchHead,
     },
     { op: "handoff_complete", summary: "Implemented it.", verdict: "pass", report },
   )
@@ -400,7 +390,6 @@ test("Claude sends a bound review using the head in the report, not the review c
       claim: () => ({ ...implementer, role: "reviewer", sessionID: "ses_reviewer" }),
       env,
       handoffReport: paneHandoffReport(env),
-      branchHead: noBranchHead,
       dispatch: async () =>
         new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
     },
@@ -469,7 +458,6 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
     claim: () => claim,
     env: { ...paneEnv, DISPATCH_STATE_DIR: scratch() },
     handoffReport: noReport,
-    branchHead: noBranchHead,
     dispatch: async () =>
       new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
   }
@@ -512,7 +500,6 @@ test("submit_review posts the review, its inline comments and the pull request i
       claim: () => reviewer,
       env: paneEnv,
       handoffReport: noReport,
-      branchHead: noBranchHead,
     },
     {
       op: "submit_review",
@@ -538,68 +525,27 @@ test("submit_review posts the review, its inline comments and the pull request i
   })
 })
 
-test("ready_for_update reads the running step's directory and branch from the daemon fixture", async () => {
-  const fixture = (await daemonFixture("task-dirs.json")) as {
-    cases: { name: string; workspace: string; branch: string; dir?: string }[]
-  }
-  const row = fixture.cases.find((row) => row.name === "a slug's second give")
-  if (row?.dir === undefined)
-    throw new Error("the task-dirs fixture has no directory for a second give")
-  const claim = {
-    ...implementer,
-    issue: "WIDGETS-42",
-    tree: "WIDGETS-42",
-    claimToken: "legion-widgets-widgets-42-implementer-2",
-  }
-  const state = {
-    issues: {
-      [claim.issue]: {
-        phase: "planning",
-        tasks: [
-          {
-            agent: "implementer-2",
-            claim: claim.claimToken,
-            state: "running",
-            wait: "join",
-            phase: "implementing",
-            branch: "legion/WIDGETS-42.a",
-          },
-          {
-            agent: "implementer-2",
-            claim: claim.claimToken,
-            state: "running",
-            phase: "implementing",
-            branch: row.branch,
-          },
-        ],
-      },
-    },
-  }
-  const { client, requests } = await daemon({ state })
-  const head = "c".repeat(40)
-  const copies: unknown[] = []
+test("ready_for_update posts its answer with no head and reads nothing first", async () => {
+  const { client, requests } = await daemon()
   await expect(
     executeLegionTool(
-      {
-        daemon: client,
-        claim: () => claim,
-        env: { LEGION_ISSUE: claim.issue, LEGION_WORKSPACE: row.workspace },
-        handoffReport: async () => {
-          throw new Error("no handoff expected")
-        },
-        branchHead: async (step) => {
-          copies.push(step)
-          return head
-        },
-      },
+      { daemon: client, claim: () => implementer, env: paneEnv, handoffReport: noReport },
       { op: "ready_for_update", round: "plugin:45" },
     ),
   ).resolves.toEqual({})
-  expect(copies).toEqual([{ workspace: row.dir, bookmark: row.branch, phase: "implementing" }])
-  expect(requests.at(-1)).toMatchObject({
-    path: "/legion/v1/claims/ready-for-update",
-    body: { claimToken: claim.claimToken, round: "plugin:45", head },
-  })
+  expect(requests).toEqual([
+    {
+      method: "POST",
+      path: "/legion/v1/claims/ready-for-update",
+      body: {
+        claimToken: implementer.claimToken,
+        sessionId: implementer.sessionID,
+        secret: implementer.secret,
+        generation: implementer.generation,
+        round: "plugin:45",
+      },
+    },
+  ])
 })
 
 test("the retro's handoff_complete sends its rating of the plan as planRating and planReason", async () => {
@@ -616,7 +562,6 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
         lookups.push(`${issue.phase} ${role}`)
         return { commit: standing }
       },
-      branchHead: noBranchHead,
     },
     { op: "handoff_complete", summary: "Retro done.", plan_rating: 3, plan_reason: reason },
   )
@@ -644,7 +589,6 @@ test("a tester's fail sends return_to as returnTo", async () => {
       claim: () => ({ ...implementer, role: "tester" }),
       env: paneEnv,
       handoffReport: async () => ({ commit: tested }),
-      branchHead: noBranchHead,
     },
     { op: "handoff_complete", summary: "Red.", verdict: "fail", return_to: 1 },
   )
@@ -674,7 +618,6 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
             "your implement report names no head: complete again with the report's `head` set to the commit you pushed as `@-`, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository",
           )
         },
-        branchHead: noBranchHead,
       },
       { op: "handoff_complete", summary: "Done.", report: "{}" },
     ),
@@ -704,7 +647,6 @@ test("the MCP request's cancellation ends a handoff_complete waiting out a daemo
         }),
         claim: () => implementer,
         handoffReport: async () => ({ commit: "a".repeat(40) }),
-        branchHead: noBranchHead,
       },
       { op: "handoff_complete", summary: "Done." },
       cancelled.signal,
@@ -724,7 +666,6 @@ test("read_record answers the issue's record, and request_backward_move posts wi
     handoffReport: async (): Promise<never> => {
       throw new Error("no handoff report expected")
     },
-    branchHead: noBranchHead,
   }
   const state = (await daemonFixture("state.json")) as { issues: Record<string, unknown> }
   await expect(
@@ -760,7 +701,6 @@ test("request_backward_move sends task when given, sends none when omitted, and 
     handoffReport: async (): Promise<never> => {
       throw new Error("no handoff report expected")
     },
-    branchHead: noBranchHead,
   }
   await expect(
     executeLegionTool(runtime, {
@@ -808,7 +748,7 @@ test("refuses before the claim registered, an operation a phase worker has not, 
   const handoffReport = async () => ({ commit: "c" })
   await expect(
     executeLegionTool(
-      { daemon: client, claim: () => undefined, handoffReport, branchHead: noBranchHead },
+      { daemon: client, claim: () => undefined, handoffReport },
       { op: "read_record", issue: "LEGION-208" },
     ),
   ).rejects.toThrow("this session has no Legion claim yet")
@@ -816,7 +756,6 @@ test("refuses before the claim registered, an operation a phase worker has not, 
     daemon: client,
     claim: () => implementer,
     handoffReport,
-    branchHead: noBranchHead,
   }
   await expect(
     executeLegionTool(runtime, { op: "set_status", issue: "LEGION-208" }),
@@ -851,7 +790,6 @@ test("read_build answers the package and version this process loaded, both contr
       handoffReport: async (): Promise<never> => {
         throw new Error("no handoff report expected")
       },
-      branchHead: noBranchHead,
     }
 
     await expect(executeFreshLegionTool(runtime, { op: "read_build" })).resolves.toEqual({
@@ -873,7 +811,6 @@ test("read_build says so where the daemon states no contract, and takes no field
     handoffReport: async (): Promise<never> => {
       throw new Error("no handoff report expected")
     },
-    branchHead: noBranchHead,
   }
 
   await expect(executeLegionTool(runtime, { op: "read_build" })).resolves.toMatchObject({

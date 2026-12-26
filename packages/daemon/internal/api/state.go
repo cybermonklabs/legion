@@ -477,8 +477,7 @@ type Issue struct {
 	SubmittedReviews      []SubmittedReviewView          `json:"submittedReviews,omitempty"`
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
 	startWaitsHidden      bool
-	Tasks                 []TaskView             `json:"tasks,omitempty"`
-	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+	Tasks                 []TaskView `json:"tasks,omitempty"`
 
 	branchRefusedForCaller bool
 }
@@ -699,7 +698,6 @@ type ClaimView struct {
 	ServingGeneration    uint64                 `json:"servingGeneration,omitempty"`
 	PluginContract       int                    `json:"pluginContract"`
 	UpdateRound          string                 `json:"updateRound,omitempty"`
-	UpdateHead           string                 `json:"updateHead,omitempty"`
 	UpdateReasons        string                 `json:"updateReasons,omitempty"`
 	UpdateState          UpdateState            `json:"updateState,omitempty"`
 	LastTurnStart        *time.Time             `json:"lastTurnStart,omitempty"`
@@ -770,7 +768,6 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		ServingGeneration:  c.ServingGeneration,
 		PluginContract:     c.PluginContract,
 		UpdateRound:        c.UpdateRound,
-		UpdateHead:         c.UpdateHead,
 		UpdateReasons:      c.UpdateReasons,
 		ProviderErrorRun:   c.ProviderErrorRun,
 		LaunchProfile:      c.LaunchProfile,
