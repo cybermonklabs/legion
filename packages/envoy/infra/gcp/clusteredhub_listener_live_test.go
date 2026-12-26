@@ -351,6 +351,11 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	require.Less(t, handover, clusteredHubListenerHandoverDeadline,
 		"the hand-over took %.1fs, at or past the %s this test allows it, at which a pod that took the lease and still cannot receive the durable answers /healthz 503:\n%s",
 		handover.Seconds(), clusteredHubListenerHandoverDeadline, second.Output.String())
+	select {
+	case <-second.Exited:
+		t.Fatalf("the second listener exited just after it took the hand-over:\n%s", second.Output.String())
+	default:
+	}
 
 	t.Logf("%d listener process(es) run, %d HTTP answer(s) read", listeners, answers)
 }

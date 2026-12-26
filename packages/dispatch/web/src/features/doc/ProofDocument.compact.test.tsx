@@ -52,7 +52,7 @@ test("ProofDocument keeps transport active without cursor decorations in the com
               owner={{ key: "CORE-1", kind: "issue" }}
               onVersionChange={() => {}}
               showDiff={false}
-              user={{ kind: "user", login: "alice" }}
+              user={{ event_head: "0", kind: "user", login: "alice" }}
             />
           </MarginProvider>
         </DocumentRuntime.Provider>
@@ -121,7 +121,7 @@ for (const { awareness, fontPx, layout, widthPx } of [
                   owner={{ key: "CORE-1", kind: "issue" }}
                   onVersionChange={() => {}}
                   showDiff={false}
-                  user={{ kind: "user", login: "alice" }}
+                  user={{ event_head: "0", kind: "user", login: "alice" }}
                 />
               </MarginProvider>
             </DocumentRuntime.Provider>

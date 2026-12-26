@@ -297,9 +297,6 @@ func (t *recordText) reportLine(record Record, p placed) string {
 	if p.line < 0 {
 		return head + "the path"
 	}
-	if record.Masked {
-		return head + "[redacted] on line " + strconv.Itoa(max(record.FirstLine, 1)+p.line)
-	}
 	shown := p.finding.Match
 	if len(shown) > maxMatchShown {
 		shown = shown[:runeBack(shown, maxMatchShown, 0)]

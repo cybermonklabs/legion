@@ -68,6 +68,7 @@ type FetchedRun struct {
 	HeadSHA             string
 	HeadCommitAt        time.Time
 	StartedAt           time.Time
+	RunStartedAt        *time.Time
 	CreatedAt           time.Time
 	CompletedAt         *time.Time
 	Conclusion          *string
@@ -99,11 +100,13 @@ type ReferencedWorkflow struct {
 // (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
 // id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
 // job ran at. Status is GitHub's status of the job (queued, in_progress, completed, ...), empty
-// where GitHub sent none.
+// where GitHub sent none. RunAttempt is the attempt of the run GitHub says the job belongs to, 0
+// where it sent none.
 type FetchedJob struct {
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
+	RunAttempt  int
 	Status      string
 	StartedAt   *time.Time
 	CompletedAt *time.Time
@@ -193,6 +196,7 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	}
 	if item.RunStartedAt != nil {
 		run.StartedAt = *item.RunStartedAt
+		run.RunStartedAt = item.RunStartedAt
 	}
 	if item.Status == "completed" {
 		completedAt := item.UpdatedAt
@@ -232,9 +236,9 @@ func nonEmpty(s string) *string {
 //
 // Each listing page asks for its own installation token before its request and retries.
 // Each page waits between its tries on waits.
-func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns, perPage int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
+func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
 	scope := fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
-	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, pageRetry(waits), beforePage, owner, repo, workflowPath, "", maxRuns, perPage), visit)
+	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, pageRetry(waits), beforePage, owner, repo, workflowPath, "", maxRuns), visit)
 }
 
 // ListWorkflowEventRuns answers every run of the workflow at workflowPath in owner/repo that event
@@ -248,7 +252,7 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 // one caller, passes none.
 func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
 	scope := fmt.Sprintf("%s %s runs for %s/%s", workflowPath, event, owner, repo)
-	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), nil, owner, repo, workflowPath, event, githubResultCap, githubapp.WorkflowRunsPageSize)
+	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), nil, owner, repo, workflowPath, event, githubResultCap)
 	named := 0
 	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		fetch, first := windows(since, until), true
@@ -275,7 +279,7 @@ func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner,
 	return runs, nil
 }
 
-func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, beforePage func() error, owner, repo, workflowPath, event string, maxRuns, perPage int) func(since, until time.Time) func() ([]FetchedRun, int, error) {
+func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, beforePage func() error, owner, repo, workflowPath, event string, maxRuns int) func(since, until time.Time) func() ([]FetchedRun, int, error) {
 	return func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		splitAt := wholeWindowLimit(since, until, maxRuns)
 		consumed := false
@@ -285,7 +289,7 @@ func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage 
 			}
 			consumed = true
 			var runs []FetchedRun
-			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, perPage, splitAt, beforePage, askPage, func(body []byte) (int, int, error) {
+			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, splitAt, beforePage, askPage, func(body []byte) (int, int, error) {
 				var payload workflowRunsPayload
 				if err := json.Unmarshal(body, &payload); err != nil {
 					return 0, 0, err
@@ -355,6 +359,7 @@ type jobItem struct {
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
+	RunAttempt  int        `json:"run_attempt"`
 	Status      string     `json:"status"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`
@@ -446,7 +451,7 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status,
+			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, RunAttempt: j.RunAttempt, Status: j.Status,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}
@@ -468,9 +473,10 @@ func checkRunOf(checkRunURL string) int64 {
 
 // FetchedArtifact is one artifact of a run, as GitHub's artifacts listing names it. Digest is
 // GitHub's `sha256:<hex>` of the artifact's zip, empty where it names none (GitHub's schema lets it
-// be null). RunID is the run GitHub says made it (workflow_run.id), zero where it names none.
-// ReadArtifactFile asks for the zip's download by the artifact's id under the client's own API
-// base.
+// be null). RunID is the run GitHub says made it (workflow_run.id), zero where it names none, and
+// HeadSHA that run's commit (workflow_run.head_sha), empty where it names none. CreatedAt is when
+// GitHub says the artifact was made, zero where it names none. ReadArtifactFile asks for the zip's
+// download by the artifact's id under the client's own API base.
 type FetchedArtifact struct {
 	ID          int64
 	Name        string
@@ -478,18 +484,22 @@ type FetchedArtifact struct {
 	Digest      string
 	Expired     bool
 	RunID       int64
+	HeadSHA     string
+	CreatedAt   time.Time
 }
 
 type artifactsPayload struct {
 	TotalCount int `json:"total_count"`
 	Artifacts  []struct {
-		ID          int64  `json:"id"`
-		Name        string `json:"name"`
-		SizeInBytes int64  `json:"size_in_bytes"`
-		Digest      string `json:"digest"`
-		Expired     bool   `json:"expired"`
+		ID          int64     `json:"id"`
+		Name        string    `json:"name"`
+		SizeInBytes int64     `json:"size_in_bytes"`
+		Digest      string    `json:"digest"`
+		Expired     bool      `json:"expired"`
+		CreatedAt   time.Time `json:"created_at"`
 		WorkflowRun struct {
-			ID int64 `json:"id"`
+			ID      int64  `json:"id"`
+			HeadSHA string `json:"head_sha"`
 		} `json:"workflow_run"`
 	} `json:"artifacts"`
 }
@@ -515,7 +525,7 @@ func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
 	for i, a := range payload.Artifacts {
 		artifacts[i] = FetchedArtifact{
 			ID: a.ID, Name: a.Name, SizeInBytes: a.SizeInBytes, Digest: a.Digest, Expired: a.Expired,
-			RunID: a.WorkflowRun.ID,
+			RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA, CreatedAt: a.CreatedAt,
 		}
 	}
 	return artifacts, payload.TotalCount, nil

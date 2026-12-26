@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -170,7 +169,7 @@ func walkTestTrees(t *testing.T) []namedTree {
 		if err != nil {
 			t.Fatal(err)
 		}
-		doc, err := Parse(lineending.ToLF(string(raw)))
+		doc, err := Parse(LineFeeds(string(raw)))
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
@@ -178,7 +177,7 @@ func walkTestTrees(t *testing.T) []namedTree {
 	}
 
 	for _, fx := range loadFixtures(t) {
-		doc, err := Parse(lineending.ToLF(fx.Markdown))
+		doc, err := Parse(LineFeeds(fx.Markdown))
 		if err != nil {
 			t.Fatalf("fixture %s: %v", fx.Name, err)
 		}
@@ -199,7 +198,7 @@ func walkTestTrees(t *testing.T) []namedTree {
 	if len(markdown) < 400_000 {
 		t.Fatalf("generated markdown is %d bytes, want at least 400,000", len(markdown))
 	}
-	generated, err := Parse(lineending.ToLF(markdown))
+	generated, err := Parse(LineFeeds(markdown))
 	if err != nil {
 		t.Fatalf("generated document: %v", err)
 	}
@@ -418,7 +417,7 @@ func blockquoteChains(depth, nodes int) *Node {
 var positionedWalkSink int
 
 func BenchmarkPositionedWalk(b *testing.B) {
-	generated, err := Parse(lineending.ToLF(generatedMarkdown()))
+	generated, err := Parse(LineFeeds(generatedMarkdown()))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -572,7 +571,7 @@ func TestWalkMatchesTheReferenceWalkOnACorpus(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		parsed, err := Parse(lineending.ToLF(string(raw)))
+		parsed, err := Parse(LineFeeds(string(raw)))
 		if err != nil {
 			refusals = append(refusals, name)
 			continue

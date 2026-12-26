@@ -25,7 +25,6 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -54,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -264,7 +264,6 @@ type Deps struct {
 	// SessionMoveConsumers are the service accounts that may consume or record a session move
 	// assignment, each a subject bound to its issuer. Empty refuses every caller.
 	SessionMoveConsumers   []ServiceSubject
-	SessionMoveLegacy      SessionMoveLegacy
 	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
@@ -272,7 +271,8 @@ type Deps struct {
 	// Zero, which every deployment that has not set it runs, is no hedge: a meaning statement that
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
-	SearchHedgeAfter time.Duration
+	SearchHedgeAfter  time.Duration
+	SearchAddedIssues bool
 	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), so a write reaches
 	// search_items within about a second of its commit. Where it is false, as for every server a
@@ -403,8 +403,8 @@ type Deps struct {
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
 	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for the check states settler before the cutover and
-	// after rollback. It is nil where the process has no NATS, and is never written by the settler.
+	// CIRecords reads the listener's CI bucket for verified fallback decisions and for check
+	// settlement before cutover or after rollback. It is nil where the process has no NATS.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
@@ -470,7 +470,8 @@ type Deps struct {
 	// and the slow-write hook's delay (slowedByTestHook). It runs the related-item check's meaning
 	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
 	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
-	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
+	// (searchEmbedTimeout), a hedged search's hedge and its keyword read's deadline
+	// (runHedgedMeaningSearch), and the near-copy gate and record bounds (duplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
 	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
@@ -495,11 +496,10 @@ type Deps struct {
 	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
 	// (parent_status_rule.go). The zero value holds in no project.
 	ParentStatusRule ParentStatusRule
-	// Telemetry reads the event store's views: the Legion board's numbers and each project's
-	// Delivery and Pipeline numbers (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside
-	// DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a deployment with no ClickHouse or no read
-	// user, shows current state alone and says "telemetry not configured" where the numbers would be
-	// (telemetryStatusOf).
+	// Telemetry reads the event store's views: the Legion board's numbers (cmd/dispatch:
+	// DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a
+	// deployment with no ClickHouse or no read user, shows current state alone and says "telemetry
+	// not configured" where the numbers would be (telemetryStatusOf).
 	Telemetry *telemetry.Reader
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), and every
@@ -687,10 +687,10 @@ type DepsInput struct {
 	ProjectRepositoryReaders []ServiceSubject
 	// SessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS. See Deps.SessionMoveConsumers.
 	SessionMoveConsumers   []ServiceSubject
-	SessionMoveLegacy      SessionMoveLegacy
 	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
-	SearchHedgeAfter time.Duration
+	SearchHedgeAfter  time.Duration
+	SearchAddedIssues bool
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -735,7 +735,7 @@ type DepsInput struct {
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
 	CIEvidence cievents.Reader
 	StagedCI   bool
-	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
+	// CIRecords is the reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
@@ -903,9 +903,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DeployRecorderRows:           input.DeployRecorderRows,
 		ProjectRepositoryReaders:     input.ProjectRepositoryReaders,
 		SessionMoveConsumers:         input.SessionMoveConsumers,
-		SessionMoveLegacy:            input.SessionMoveLegacy,
 		ExclusionRosterReaders:       input.ExclusionRosterReaders,
 		SearchHedgeAfter:             input.SearchHedgeAfter,
+		SearchAddedIssues:            input.SearchAddedIssues,
 		SearchItemsWorkerRuns:        input.SearchItemsWorkerRuns,
 		Files:                        input.Files,
 		PodView:                      input.PodView,
@@ -977,6 +977,7 @@ type server struct {
 	deps           Deps
 	goingRunEvents *GoingRunEventSignal
 	agentReads     http.Handler
+	goingWrites    *http.ServeMux
 	goingReaders   goingRunReaders
 	// telemetry is Deps.Telemetry, the reads of the event store's views, nil where the deployment
 	// configures none; each read takes a Scope of one project for one caller (telemetryScope).
@@ -1022,6 +1023,7 @@ type server struct {
 	// commentLists keeps each comment list a read built, so the next build reads only the comments
 	// written since (comment_list_rows.go).
 	commentLists *commentListCache
+	serverGoingState
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState
@@ -1036,15 +1038,6 @@ type server struct {
 	serverAuthState
 	serverIssueMapsState
 	serverSessionsState
-}
-
-// warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
-// production job names and optional apply step.
-type warnedProductionRun struct {
-	repo      string
-	runID     int64
-	jobNames  string
-	applyStep string
 }
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
@@ -1568,11 +1561,18 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.referenceReads = referenceReadsMux(s, routes)
 	agentReads := http.NewServeMux()
 	s.agentReads = agentReads
+	// Only command-write routes are mounted here, never the document socket or
+	// any other HTTP handler that would resolve the caller again.
+	goingWrites := http.NewServeMux()
+	s.goingWrites = goingWrites
 	for _, route := range routes {
 		handler := s.routeHandler(route)
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
 		if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
 			agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
+		}
+		if goingWriteRoute(route.Method, route.Pattern) {
+			goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
 		}
 	}
 	if websocket, ok := deps.Docs.(documentSocket); ok {
@@ -1606,17 +1606,17 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
-	// The access-log line is outermost but for the authentication time (timeAuth), the mount and
-	// the writers that answer nothing themselves - on /api/v1 the Link writer (linkSuccessor), and
-	// the caller's (NameCaller) - so it records what every layer answered - a keyed replay, a
-	// refused login, an early answer the drain held - and the caller the first of them resolved.
-	// Compression sits just inside it, with nothing between them but the conditional-read layer and
-	// the answers read's timing below, so every one of those answers is compressed for a caller that
-	// takes gzip and the line counts the bytes that went on the wire. The two websockets register
-	// mounts beside the table carry no compressed answer: the upgrade is not a body, and the frames
-	// after it are the socket's (compressAnswers). The route and its version are put on the request
-	// before any of them, so every layer that refuses answers for the version, and the code behind
-	// reads the route rather than the path (withMountedRoute).
+	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
+	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it
+	// records what every layer answered - a keyed replay, a refused login, an early answer the
+	// drain held - and the caller the first of them resolved. Compression sits just inside it,
+	// with nothing between them but the conditional-read layer and the answers read's timing
+	// below, so every one of those answers is compressed for a caller that takes gzip and the line
+	// counts the bytes that went on the wire. The two websockets register mounts beside the table
+	// carry no compressed answer: the upgrade is not a body, and the frames after it are the
+	// socket's (compressAnswers). The route and its version are put on the request before any of
+	// them, so every layer that refuses answers for the version, and the code behind reads the
+	// route rather than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.tagsItsAnswers() {
 		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
@@ -1638,15 +1638,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// its line is written, once, however many layers inside resolved its caller (timeAuth).
 	served = s.timeAuth(served)
 	if route.Version == apiV1 {
-		// Outermost of the writers but the caller's, so the Link it sets when the status is
-		// written follows every layer's answer - a refusal before the handler, a keyed replay, the
-		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
+		// Outermost of the writers, so the Link it sets when the status is written follows every
+		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
+		// reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	// Outermost of the writers, so the Dispatch-Caller it sets when the status is written follows
-	// every layer's answer, as the Link does, and names the caller whichever layer resolved it
-	// (caller_header.go).
-	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, NameCaller(served))
+	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the
@@ -1857,9 +1854,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // its check resolves that same credential again (callerStillResolves), and a broker-issued token
 // asks the broker as the document socket's check does (brokerTokenStillLive). What the socket
 // relays is held to no viewer yet, so the sight gate refuses it to a restricted member at the
-// upgrade and admits every full member (holdUntilPrivate). The caller's writer (NameCaller) is
-// outermost, as it is on a row, so a refusal and the upgrade's own answer each name the caller
-// the request resolved.
+// upgrade and admits every full member (holdUntilPrivate).
 //
 // The upgrade's time on authentication is marked just inside whileCallerResolves, so no check,
 // which resolves on a copy of the request taken outside it, adds to it, and is observed when the
@@ -1875,8 +1870,8 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
 		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
-	return NameCaller(accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
-		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares))
+	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
+		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
 // liveUpgradeResolvedKey carries, on a live socket's request, the channel serveLiveSocket closes
@@ -1941,17 +1936,18 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // whileCallerResolves serves a connection that outlives its request, a websocket, only while the
-// credential it was admitted with resolves: every CredentialCheck it asks stillResolves of the
-// request again, and once that refuses (a logout, a membership the sign-in issuer no longer
-// confirms, a revoked token) it cancels the connection's context, on which the document server and
-// the live socket close the socket. stillResolves is the mount's own admission asked again, never
-// a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is documentSocketStillResolves, which checks only the
-// selected credential: a broker-issued token, a personal bearer, a cookie, or an Identity-Aware
-// Proxy assertion. A different credential cannot keep the socket open once the selected one
-// ends. The check runs beside the handler, which
-// holds pooled connections of its own while it admits and serves the socket, so it takes a mark of
-// its own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
+// credential it was admitted with resolves: a CredentialCheck after the connection opens, and
+// after each check that found the caller still resolving, a CredentialCheck after that check
+// started, it asks stillResolves of the request again, and once that refuses (a logout, a
+// membership the sign-in issuer no longer confirms, a revoked token) it cancels the connection's
+// context, on which the document server and the live socket close the socket. stillResolves is the
+// mount's own admission asked again, never a wider one: the live socket's is callerStillResolves,
+// which resolves whichever credential admitted it, and the document socket's is
+// documentSocketStillResolves, which checks only the selected credential: a broker-issued token, a
+// personal bearer, a cookie, or an Identity-Aware Proxy assertion. A different credential cannot
+// keep the socket open once the selected one ends. The check runs beside the handler, which holds
+// pooled connections of its own while it admits and serves the socket, so it takes a mark of its
+// own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
 // hold: on the document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It
 // resolves on a context detached from the access-log line, which names the caller the socket was
 // admitted as (accesslog.Detached).
@@ -2086,10 +2082,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						return
 					}
 				case <-checks.C():
-					if kept != nil {
-						next = s.clock().Now().Add(s.deps.CredentialCheck)
-					}
-					checks.Reset(s.deps.CredentialCheck)
+					next = s.clock().Now().Add(s.deps.CredentialCheck)
 					// The check resolves the admission's credential from a detached copy of
 					// the request, which for a broker-issued token asks the broker's answer
 					// alone rather than the proof the upgrade already spent
@@ -2107,6 +2100,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						closeFor(err)
 						return
 					}
+					checks.ResetAt(next)
 					wakeAtKeptEnd()
 				}
 			}
@@ -2350,11 +2344,9 @@ func (s *server) pressesOnAPage(r *http.Request, page pageCaller) bool {
 // presentation is never retried as another kind. Which credential a request presents is
 // credentialOf's to say, which the read-only gate reads too (resolvePersonalToken). Each branch
 // names that caller on the request's access-log line (accesslog.Note), which costs the line what
-// the authentication already resolved and never a lookup of its own, and a caller that resolved
-// is held for the request's answer to name (holdCaller, caller_header.go), at no cost beyond that.
-// Its time, the read of what the request presents included, is the request's time on
-// authentication, under the credential the first resolution read (authTime); a caller already
-// decided costs a context read and adds none.
+// the authentication already resolved and never a lookup of its own. Its time, the read of what
+// the request presents included, is the request's time on authentication, under the credential the
+// first resolution read (authTime); a caller already decided costs a context read and adds none.
 func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	// The caller may already be decided: a keyed write resolves before its handler
 	// (keyedWrites), and a DPoP presentation is decided once a request however many layers
@@ -2363,16 +2355,6 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
 		return caller.actor, caller.human, caller.err
 	}
-	actor, human, err := s.resolveActor(r)
-	if err == nil {
-		holdCaller(r.Context(), actor, human)
-	}
-	return actor, human, err
-}
-
-// resolveActor is optionalActor's resolution of a caller nothing has decided yet, by the
-// credential r presents.
-func (s *server) resolveActor(r *http.Request) (model.Actor, bool, error) {
 	timed := authTimeOf(r.Context())
 	timed.start()
 	defer timed.stop()
@@ -2411,8 +2393,9 @@ func (s *server) resolveActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	// A person at a browser is the person (signedInPerson).
-	return signedInPerson(login), true, nil
+	// A person at a browser is the person, so their cookie holds every scope and names no agent
+	// that acted for them. The cookie proved the login, so the actor is Proven.
+	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
 }
 
 // credentialKind is the credential a request presents, as credentialOf names it.
@@ -2703,8 +2686,8 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 	}
 	origin := supplied.Origin
 	lined := *origin
-	lined.Host, lined.Machine, lined.Cwd = lineending.ToLF(origin.Host), lineending.ToLF(origin.Machine), lineending.ToLF(origin.Cwd)
-	lined.Tmux, lined.Pane, lined.SessionTitle = lineending.ToLF(origin.Tmux), lineending.ToLF(origin.Pane), lineending.ToLF(origin.SessionTitle)
+	lined.Host, lined.Machine, lined.Cwd = pmdoc.LineFeeds(origin.Host), pmdoc.LineFeeds(origin.Machine), pmdoc.LineFeeds(origin.Cwd)
+	lined.Tmux, lined.Pane, lined.SessionTitle = pmdoc.LineFeeds(origin.Tmux), pmdoc.LineFeeds(origin.Pane), pmdoc.LineFeeds(origin.SessionTitle)
 	if lined == *origin {
 		return supplied
 	}
@@ -3257,6 +3240,10 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 
 func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)
+	return s.actingResolvedPerson(w, r, actor, err)
+}
+
+func (s *server) actingResolvedPerson(w http.ResponseWriter, r *http.Request, actor model.Actor, err error) (model.Actor, bool) {
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
@@ -3283,6 +3270,9 @@ func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	personWithCredential := personActor(actor, session)
+	if goingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
+		personWithCredential.Act = actor.Act
+	}
 	personWithCredential.Credential = actor.Credential
 	return personWithCredential, true
 }

@@ -37,11 +37,16 @@
 // LegionAgentEntry is both: the daemon's registry writes send it and the registry's reads answer
 // it, so its fields the daemon leaves out are omitempty, and the listener writes each of them on
 // every answer it gives (recorded_at).
+//
+// It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
+// CheckMoveBackSender a move-back request's decoded header against its raw length, and
+// ParseStoredHeaderBlock, CheckStoredHeaderBlock, CheckOwnerEndKey and CheckOperatorEndKey a block
+// as a stream stores it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder
+// stops at a block's first empty line, past which nats-server appends a direct get's headers.
 package listenerwire
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/httpoutage"
@@ -256,35 +261,6 @@ type StoppedMoveOwner struct {
 	Person      string `json:"person,omitempty"`
 	NonPerson   bool   `json:"non_person,omitempty"`
 	Unsupported bool   `json:"unsupported,omitempty"`
-}
-
-const StoppedMoveRegistrationView = "stopped-move-registration"
-
-// StoppedMoveRegistration is visible only to Dispatch. An empty principal or key means the
-// stopped record has none, not that the listener could not read it.
-type StoppedMoveRegistration struct {
-	SessionID     string `json:"session_id"`
-	Principal     string `json:"principal"`
-	KeyThumbprint string `json:"key_thumbprint"`
-}
-
-func (r *StoppedMoveRegistration) UnmarshalJSON(data []byte) error {
-	type record StoppedMoveRegistration
-	var decoded record
-	wire := struct {
-		*record
-		Principal     *string `json:"principal"`
-		KeyThumbprint *string `json:"key_thumbprint"`
-	}{record: &decoded}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	if wire.Principal == nil || wire.KeyThumbprint == nil {
-		return errors.New("stopped move registration must report both the principal and the key thumbprint")
-	}
-	decoded.Principal, decoded.KeyThumbprint = *wire.Principal, *wire.KeyThumbprint
-	*r = StoppedMoveRegistration(decoded)
-	return nil
 }
 
 type SessionRegistration struct {

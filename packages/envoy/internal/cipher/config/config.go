@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -838,6 +839,9 @@ type Config struct {
 	// or its machine releases it, so taking an entry out stops that machine's new registrations
 	// at once and its old ones within 24 hours.
 	PaneRegistrars []identity.Account
+	// BROKER_ACTOR_PILOT: optional account=subject=actor-uid=registrar=owner=project=person=session=audience binding for one dedicated Google identity.
+	// The registrar must be an existing service login. Do not list the pilot account in a VM service.
+	ActorPilot *exchange.ActorPilot
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
@@ -909,8 +913,7 @@ type Config struct {
 	// and each renewal whether it accepts the pod's token now and whom the pod's label names, and
 	// admits the person only while the group of the pod's namespace lists them in a read two hours
 	// old or newer, at every decision. The pod's session is named for its UID, pod/<UID>, and its
-	// grants are bound to that UID, except where BROKER_PERSON_POD_ATTESTED_AFTER proves the
-	// session the pod runs. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
+	// grants are bound to that UID. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
 	// BROKER_PERSON_POD_ACCOUNT, BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the
 	// namespace trial. It refuses too a BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS,
 	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES,
@@ -925,10 +928,7 @@ type Config struct {
 	// and watch-only admission of the Sandbox's recorded session are in force: the broker then
 	// reads the Pod's controller Sandbox (BROKER_PERSON_POD_ACCOUNT needs get on
 	// sandboxes.agents.x-k8s.io there) and attests its UID for a trade under the session the watch
-	// recorded on it (podperson.Persons.PersonOfPodForExchange). The Pod's enrollment takes that
-	// session as its own name, and its grants follow its person, as the person's own session's
-	// grants do, so the session's live grants come with it from the person's dev box or an earlier
-	// pod of the session. Unset, the broker attests nothing.
+	// recorded on it (podperson.Persons.PersonOfPodForExchange). Unset, the broker attests nothing.
 	PersonPodAttestedAfter map[string]time.Time
 	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
 	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a
@@ -1024,13 +1024,6 @@ type Config struct {
 	// maps to a person, since a person's account shares no session name with another principal.
 	// Unset, blank and [] declare no handover.
 	SessionHandovers []oauthstore.SessionHandover
-	// BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes service-account subject whose live
-	// session-name binding an attested person's pod may take for the session its Sandbox records.
-	// Fixed and reserved names cannot move. Introspection carries keyed prior registration evidence
-	// only from that Sandbox, for the exact Envoy principal service:<subject>. Requires the
-	// destination's attestation cutoff and watch-only admission of the move annotation to take effect.
-	// Unset, no legacy session-name takeover or prior registration evidence is enabled.
-	SessionMoveLegacyAccount string
 	// BROKER_RESULT_GRANT_TEST_SECONDS: how long a result grant lasts, 1 to 900 seconds, in place
 	// of the production lifetime (fifteen minutes, or BROKER_ACCESS_TOKEN_SECONDS when that is
 	// shorter), so a local stack can watch a grant end. Unset, it is 0 and the production lifetime
@@ -3079,12 +3072,6 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.SessionHandovers, err = parseSessionHandovers("BROKER_SESSION_HANDOVERS", getenv("BROKER_SESSION_HANDOVERS")); err != nil {
 		return Config{}, err
 	}
-	const moveLegacySetting = "BROKER_SESSION_MOVE_LEGACY_ACCOUNT"
-	if account := getenv(moveLegacySetting); account != "" {
-		if cfg.SessionMoveLegacyAccount, err = boot.ParsePodAccount(moveLegacySetting, account, account); err != nil {
-			return Config{}, err
-		}
-	}
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
 	}
@@ -3131,6 +3118,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.ServiceLogins, err = serviceLogins(cfg.Identity, policyInputs.loginEntries); err != nil {
 		return Config{}, err
 	}
+	if cfg.ActorPilot, err = loadActorPilot(getenv("BROKER_ACTOR_PILOT"), cfg); err != nil {
+		return Config{}, err
+	}
 	if slices.Contains(cfg.Identity.Services(), podperson.LoginService) {
 		return Config{}, fmt.Errorf("BROKER_VM_SERVICES names the service %q, the login service of every person's pod, which no setting may name: a secret could then name it as its owner, so name another service", podperson.LoginService)
 	}
@@ -3158,6 +3148,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	callerKinds := map[identity.Kind]bool{}
 	for _, entry := range callers {
+		if cfg.ActorPilot != nil && entry.account.Kind == google.Kind && entry.account.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_API_ACCOUNTS")
+		}
 		account, known := api.AccountFor(entry.caller)
 		if !known {
 			return Config{}, fmt.Errorf("BROKER_API_ACCOUNTS names the caller %q, which this broker does not know, got %q: its callers are %s", entry.caller, entry.text, strings.Join(api.KnownCallers(), ", "))
@@ -3190,6 +3183,13 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
+	}
+	if cfg.ActorPilot != nil {
+		for _, service := range cfg.NATS.Services {
+			if service.Account.Kind == google.Kind && service.Account.Address == cfg.ActorPilot.Account {
+				return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_SERVICES")
+			}
+		}
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
@@ -3226,6 +3226,11 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
 		return Config{}, err
+	}
+	for _, registrar := range cfg.PaneRegistrars {
+		if cfg.ActorPilot != nil && registrar.Kind == google.Kind && registrar.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_PANE_REGISTRARS")
+		}
 	}
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {
 		return Config{}, err

@@ -51,6 +51,7 @@ type listenerDeps struct {
 	legionAgents                 *legionAgentRegistry
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
+	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
@@ -101,15 +102,17 @@ type kvCache interface {
 	NeedsRead() bool
 	Disconnected()
 	Ping() error
+	ReadErr() error
 	StopWatch()
 	EndWatch(context.Context)
 }
 
 type listenerCache struct {
-	name    string
-	cache   kvCache
-	buckets []string
-	missing *missingBuckets
+	name               string
+	cache              kvCache
+	buckets            []string
+	missing            *missingBuckets
+	readsReportedApart bool
 }
 
 func (c listenerCache) bucketMissing() bool {
@@ -123,7 +126,7 @@ func (c listenerCache) readsAnyOf(buckets []string) bool {
 func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
 	caches := []listenerCache{
 		{name: "interest", cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
-		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing},
+		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing, readsReportedApart: true},
 		{name: "session", cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
 	}
 	if ciStore != nil {
@@ -595,12 +598,14 @@ var (
 	sessionScanIdleBuild    string
 	sessionRereadDelayBuild string
 	listStaleBoundBuild     string
+	interestScanIdleBuild   string
 )
 
 var (
 	listenerSessionScanIdle    = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
 	listenerSessionRereadDelay = listenerBuildDuration("sessionRereadDelayBuild", sessionRereadDelayBuild, 0)
 	listenerListStaleBound     = listenerBuildDuration("listStaleBoundBuild", listStaleBoundBuild, 0)
+	listenerInterestScanIdle   = listenerBuildDuration("interestScanIdleBuild", interestScanIdleBuild, 0)
 )
 
 const ciSummaryTick = time.Second
@@ -707,6 +712,11 @@ func main() {
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
+	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
 	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
@@ -1019,6 +1029,7 @@ func main() {
 		store.WithRequestWait(storeRequestWait()),
 		store.WithReaperCounters(checkCounters.reaper()),
 		store.WithInterestStaleBound(listenerListStaleBound),
+		store.WithInterestScanIdleTimeout(listenerInterestScanIdle),
 		store.WithServiceSince(func() time.Time {
 			if deliveryLease != nil {
 				return deliveryLease.Status().ServiceSince
@@ -1150,11 +1161,9 @@ func main() {
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
 	wakesCtx, stopWakeReports := context.WithCancel(context.Background())
-	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(wakesCtx, client)
-		wakes.store = wakeStorage
 	}
 
 	var handoff *legionHandoff
@@ -1195,7 +1204,6 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
-		wakeStore:               wakeStorage,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		consumerHold:           consumerCopyHold,
@@ -1370,6 +1378,7 @@ func main() {
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
+		legionKeyPolicy:              legionKeys,
 	}
 	loops := &holderLoops{
 		deps:                         ready,

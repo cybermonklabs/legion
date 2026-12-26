@@ -93,7 +93,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, listPagesFrom(os.Getenv(listPagesTemplateBeforeTests)))
+	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
@@ -229,6 +229,7 @@ type testServerOptions struct {
 	lifetime                 context.Context
 	clock                    clock.Clock
 	credentialCheck          time.Duration
+	noCompactionQueue        bool
 	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
@@ -252,6 +253,7 @@ type testServerOptions struct {
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
+	searchAddedIssues            bool
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
@@ -267,7 +269,6 @@ type testServerOptions struct {
 	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
-	sessionMoveLegacy            SessionMoveLegacy
 	exclusionRosterReaders       map[string]string
 	parentStatusRuleProjects     []string
 	listenerRosterUncached       bool
@@ -423,7 +424,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
+		NoCompactionQueue: options.noCompactionQueue,
+		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
@@ -513,9 +515,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
-		SessionMoveLegacy:        options.sessionMoveLegacy,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
+		SearchAddedIssues:        options.searchAddedIssues,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,

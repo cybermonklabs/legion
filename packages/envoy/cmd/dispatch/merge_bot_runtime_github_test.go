@@ -341,8 +341,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
 	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
 		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	case path == runtimeCIResultsWorkflow("ci-results.yaml") || path == runtimeCIResultsWorkflow("ci-results-push.yaml"):
-		return encode(map[string]any{"state": "active"})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
 		pulls := []json.RawMessage{}
@@ -760,10 +758,6 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	return http.StatusOK, b
 }
 
-func runtimeCIResultsWorkflow(file string) string {
-	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file
-}
-
 func runtimeCIResultsListing(file string) string {
-	return runtimeCIResultsWorkflow(file) + "/runs"
+	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file + "/runs"
 }

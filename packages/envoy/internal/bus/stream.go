@@ -276,8 +276,7 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
 // the listener's own `listener_ready`. A report of a known project goes on that project's wake
-// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject), except from a
-// listener under ENVOY_LISTENER_ROLE=host, which stores the shared copy alone. Each is a leaf
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
 // under notifications.legion.>, which the stream already carries, so it is retained with no stream
 // change and no new grant. Only the listener sees these, and it does not know which daemon owns a
 // session: every Legion daemon consumes the topic on a durable of its own and acts only on a
@@ -285,21 +284,16 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 // callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
-const PrivateLegionWakeSubjects = contracts.PrivateLegionWakeSubjects
-
-// IsLegionWakeSubject reports whether topic is the shared wake or a project wake,
-// with or without a private project prefix. A wildcard in a project token still
-// counts as a wake so the listener's publish route refuses it too.
+// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
+// notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
+// a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
+// filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
+// daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
+// route refuses each to every caller. A topic with a token after the wake
+// (notifications.legion.wake.more) is another subject.
 func IsLegionWakeSubject(topic string) bool {
 	if topic == LegionWakeTopic {
 		return true
-	}
-	if scoped, ok := strings.CutPrefix(topic, "private."); ok {
-		project, subject, ok := strings.Cut(scoped, ".")
-		if !ok || project == "" {
-			return false
-		}
-		topic = subject
 	}
 	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	token, wake := strings.CutSuffix(rest, ".wake")
@@ -317,15 +311,15 @@ func IsLegionWakeSubject(topic string) bool {
 // and no session's grant any (natsgrant.Session), so a report there was stored by a listener user:
 // a shared listener's, an edge's of a project it serves, or a host user its sessions share, which
 // reaches every wake subject today too. The listener's publish route refuses it to every caller
-// (IsLegionReportSubject). The daemon's notice core reads it alone.
+// (IsLegionReportSubject).
 func LegionReportSubject(project string) string {
 	return contracts.LegionNoticeTopicPrefix + project + ".reports"
 }
 
 // IsLegionReportSubject reports whether topic is a project's report subject,
 // notifications.legion.<token>.reports for exactly one token, which is not empty, whatever the
-// token, a wildcard included, as IsLegionWakeSubject reads the wake subjects: a Legion daemon acts
-// on a report it reads there, so the listener's publish route refuses each to every caller.
+// token, a wildcard included, as IsLegionWakeSubject reads the wake subjects: the listener's
+// publish route refuses each to every caller, so no caller of the route stores a report there.
 func IsLegionReportSubject(topic string) bool {
 	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	token, report := strings.CutSuffix(rest, ".reports")
@@ -717,9 +711,7 @@ func listenerOwnLanePrefix(lane string) string {
 	return strings.TrimSuffix(lane, ">")
 }
 
-// The listener's fan-out must not consume the analytics reader's GitHub API reports or a
-// daemon's private wakes (consumerFilterSubjects, StreamSubjects).
-var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">", PrivateLegionWakeSubjects}
+var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
 
 // IsReaderOwnLane reports whether a subject belongs to a reader outside the listener.
 func IsReaderOwnLane(subject string) bool {
@@ -733,7 +725,6 @@ var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes
 var privateStreamSubjects = []string{
 	contracts.AgentTopicPrefix + ">",
 	contracts.LegionNoticeTopicPrefix + ">",
-	PrivateLegionWakeSubjects,
 	ExceptionTopicPrefix + contracts.AgentTopicPrefix + ">",
 	ExceptionTopicPrefix + "notifications.team.>",
 	KeptTopicPrefix + ">",
@@ -865,16 +856,14 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reports whether the stream retains a publish to topic.
+// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
+// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
+// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
+// the topic extends that prefix by at least one token, so no subject is split. A topic is read
+// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
+// publishes it as.
 func StreamCaptures(topic string) bool {
 	for _, subject := range streamCarriedSubjects {
-		if subject == PrivateLegionWakeSubjects {
-			if strings.HasPrefix(topic, "private.") && !strings.Contains(topic, "..") &&
-				subjectsCapture([]string{subject}, topic) {
-				return true
-			}
-			continue
-		}
 		prefix := strings.TrimSuffix(subject, ">")
 		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
 			return true
@@ -907,7 +896,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 10
+const streamConfigGeneration = 9
 
 const streamGenerationKey = "dispatch.stream-generation"
 

@@ -533,6 +533,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		if strings.HasPrefix(contracts.AgentSendDedupeKey(targetSession, ""), takenFrameKeyPrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "target_session is reserved for the listener's takeover copies", "target_session")
+			return
+		}
 		sourceSession := strings.TrimSpace(body.SourceSession)
 		aliasSource := isTaskSubagentAddress(sourceSession)
 		aliasTarget := isTaskSubagentAddress(targetSession)
@@ -630,7 +634,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if request.ConnectedOnly {
 				msgID = bus.StoredMsgID(item)
 				if body.IdempotencyKey != "" {
-					msgID = bus.ForwardMsgID(item.DedupeKey, item.Topic)
+					msgID = bus.KeyedMsgID(item, item.Topic)
 				}
 			}
 			if err := d.client.TooLargeToStore(item, msgID); err != nil {
@@ -714,6 +718,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			refuseHiddenSend(w, record, targetSession, hideErr)
 			return
 		}
+		wakeKey := bus.MsgIDKey(item)
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
 			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
 			if !live {
@@ -726,7 +731,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var entryRead legionEntryRead
 		wake := func() {
 			if wakeOwed {
-				reportAgentWake(d, logger, targetSession, item.DedupeKey, entryRead)
+				reportAgentWake(d, logger, targetSession, wakeKey, entryRead)
 				charge.woke()
 			}
 		}
@@ -1008,15 +1013,9 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
 
-var publisherSources = map[string]string{
-	"dispatch":      "Dispatch",
-	"github":        "the listener that receives GitHub's webhook",
-	"legion-daemon": "a Legion daemon, on its own NATS connection,",
-}
-
 func publisherSourceRefusal(source string) string {
 	source = strings.TrimSpace(source)
-	if publisher, ok := publisherSources[source]; ok {
+	if publisher, ok := contracts.PublisherOf(source); ok {
 		return "source " + source + " is refused: only " + publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
 	}
 	return ""
@@ -1136,6 +1135,17 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if strings.HasPrefix(request.DedupeKey, roleForwardDedupePrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
 			return
+		}
+		if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
+			return
+		}
+		if contracts.IsLegionDaemonKey(request.DedupeKey) {
+			record.legionKey = decideLegionKey(d.legionKeyPolicy, daemonCaller(r))
+			if record.legionKey.refuses() {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, legionKeyRefusal, "dedupe_key")
+				return
+			}
 		}
 		if request.DedupeKey != "" && request.Source == "dispatch" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key cannot be chosen for a dispatch envelope", "dedupe_key")
@@ -1519,37 +1529,13 @@ func writeStoppedMoveOwner(ctx context.Context, w http.ResponseWriter, r *http.R
 	default:
 		owner.Unsupported = true
 	}
-	writeStoppedMoveView(ctx, w, d, sessionID, owner)
-}
-
-func writeStoppedMoveRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
-	if d.dispatchPrincipal == "" || verifiedPrincipal(r) != d.dispatchPrincipal {
-		writeJSONError(w, http.StatusForbidden, "only Dispatch can read a stopped session's move registration")
-		return
-	}
-	known, found, err := d.known.ReadMoveRegistration(ctx, sessionID)
-	switch {
-	case err != nil:
-		writeBusUnavailable(w, err)
-	case !found || !known.PrincipalRecorded:
-		writeJSONError(w, http.StatusNotFound, "no stopped move registration is recorded")
-	case known.KeyThumbprint == "" && known.ProofHash != "":
-		writeBusUnavailable(w, errors.New("a registration proof hash has no recorded key"))
-	default:
-		writeStoppedMoveView(ctx, w, d, sessionID, listenerwire.StoppedMoveRegistration{
-			SessionID: sessionID, Principal: known.Principal, KeyThumbprint: known.KeyThumbprint,
-		})
-	}
-}
-
-func writeStoppedMoveView(ctx context.Context, w http.ResponseWriter, d *listenerDeps, sessionID string, view any) {
-	_, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
+	_, err = bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		writeBusUnavailable(w, err)
 	case errors.Is(err, nats.ErrKeyNotFound):
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, view)
+		writeJSON(w, http.StatusOK, owner)
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
@@ -1631,15 +1617,10 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			defer cancel()
 			writeStoppedMoveOwner(ctx, w, r, d, sessionID)
 			return
-		case listenerwire.StoppedMoveRegistrationView:
-			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
-			defer cancel()
-			writeStoppedMoveRegistration(ctx, w, r, d, sessionID)
-			return
 		case "":
 		default:
 			writeJSONError(w, http.StatusBadRequest, "view must be "+sessionRegistrationView+
-				", "+listenerwire.LiveMoveRegistrationView+", "+listenerwire.StoppedMoveOwnerView+" or "+listenerwire.StoppedMoveRegistrationView, "view")
+				", "+listenerwire.LiveMoveRegistrationView+" or "+listenerwire.StoppedMoveOwnerView, "view")
 			return
 		}
 		accept := sessionIsLive
@@ -3212,17 +3193,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		keyThumbprint := caller.KeyThumbprint
 		presentedProof := body.RegistrationProof
 		body.RegistrationProof = ""
-		var moves []session.RegistrationMove
-		if prior := caller.PriorRegistration; brokerToken && prior != nil {
-			if !caller.PersonPod || caller.Person == "" || caller.SandboxUID == "" || caller.Session != body.SessionID ||
-				keyThumbprint == "" || keyThumbprint == prior.KeyThumbprint {
-				writeJSONError(w, http.StatusForbidden, "a registration move requires the attested destination Sandbox and session")
-				return
-			}
-			moves = []session.RegistrationMove{{
-				PriorPrincipal: prior.Principal, PriorKey: prior.KeyThumbprint, SandboxUID: caller.SandboxUID,
-			}}
-		}
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func(held session.Admission) error {
@@ -3231,9 +3201,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				}
 				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
 				return nil
-			}, moves...)
-		if err != nil && (len(moves) != 0 || !errors.Is(err, session.ErrKnownSessionsUnavailable)) {
-			if errors.Is(err, errRegistrationContinuity) || errors.Is(err, session.ErrRegistrationMoveMismatch) {
+			})
+		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+			if errors.Is(err, errRegistrationContinuity) {
 				writeJSONError(w, http.StatusForbidden, err.Error())
 				return
 			}
@@ -3581,9 +3551,6 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 				answer.RegistrationProofBucket = bucket
 			}
 		}
-	case errors.Is(err, session.ErrKnownSessionsUnavailable) && admission.Moving():
-		writeBusUnavailable(w, err)
-		return false
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
 		warnKnownBucketNotOpen(logger, d.clk().Now(), record.SessionID)

@@ -14,7 +14,7 @@ export function startLoopTimer(write: (block: LoopBlock) => void): () => void {
     const now = Date.now();
     const ms = now - last;
     if (ms >= SHORTEST_BLOCK_MS) write({ at: last, ms });
-    if (now - beat >= 250) {
+    if (now - beat >= 1000) {
       write({ at: now, ms: 0 });
       beat = now;
     }

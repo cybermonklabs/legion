@@ -1279,7 +1279,8 @@ export function MentionComposer({
       source={textSourceOf(
         replyTo.parentKind,
         replyTo.id,
-        owner.kind === "issue" ? owner.issueKey : undefined
+        owner.kind === "issue" ? owner.issueKey : undefined,
+        replyTo.questionDocument
       )}
       to={replyTo.to}
     />
@@ -1990,7 +1991,6 @@ function ComposerControls({
       ) : null}
       <ComposerFoot
         compact={compact}
-        docked={docked}
         footId={controls.footId}
         held={controls.sending}
         hint={

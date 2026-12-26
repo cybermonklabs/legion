@@ -13,7 +13,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -128,14 +127,14 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 				now := time.Now()
 				report.At = now.UnixMilli()
 				key = followedWakeID(report.Session, report.Topic, now)
-				stored = wakeStore{}.storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
+				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
 				return
 			case wakeKindAgent:
-				key = agentWakeID(report.Session, id.New())
+				key = agentWakeID(report.Session, bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}))
 			default:
 				key = freshWakeID()
 			}
-			wakeStore{}.publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
+			publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
 		})
 		if stored != nil {
 			t.Fatalf("store the followed-topic wake: %v", stored)
@@ -205,8 +204,8 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
-		wakeStore{}.publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
-			wakeReport{Kind: wakeKindAgent, Session: "session-released"}, agentWakeID("session-released", id.New()), wakeProject{})
+		publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
+			wakeReport{Kind: wakeKindAgent, Session: "session-released"}, agentWakeID("session-released", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()})), wakeProject{})
 	}()
 
 	testwait.Next(t, "the report's first attempt to fail and say it is retried", logs.Stream(), func(line string) bool {
@@ -260,8 +259,8 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	t.Cleanup(stopListener)
 	started := time.Now()
 	testwait.Returns(t, "the refused report to be given up", func() {
-		wakeStore{}.publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
-			wakeReport{Kind: wakeKindAgent, Session: "session-denied"}, agentWakeID("session-denied", id.New()), wakeProject{})
+		publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
+			wakeReport{Kind: wakeKindAgent, Session: "session-denied"}, agentWakeID("session-denied", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()})), wakeProject{})
 	})
 	elapsed := time.Since(started)
 	output := logs.String()
@@ -297,12 +296,12 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	logger := logging.NewWithWriter("test", logs)
 
 	for i := range wakeReportsInFlight {
-		reportAgentWake(deps, logger, fmt.Sprintf("session-%d", i), id.New(), legionEntryRead{})
+		reportAgentWake(deps, logger, fmt.Sprintf("session-%d", i), bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}), legionEntryRead{})
 	}
 	if got := len(reporter.slots); got != wakeReportsInFlight {
 		t.Fatalf("%d reports are in flight after %d were raised, want every slot taken", got, wakeReportsInFlight)
 	}
-	reportAgentWake(deps, logger, "one-too-many", id.New(), legionEntryRead{})
+	reportAgentWake(deps, logger, "one-too-many", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}), legionEntryRead{})
 	if got := len(reporter.slots); got != wakeReportsInFlight {
 		t.Fatalf("a report past the cap left %d in flight, want it dropped at %d", got, wakeReportsInFlight)
 	}
@@ -323,7 +322,6 @@ var (
 		"notifications.legion.INFRA.wake",
 		"notifications.legion.*.wake",
 		"notifications.legion.>.wake",
-		"private.ACME.notifications.legion.acme.wake",
 	}
 	listedOtherSubjects = []string{
 		"notifications.legion.acme.state",
@@ -331,9 +329,6 @@ var (
 		"notifications.legion.acme.wake.more",
 		"notifications.legion.wake.more",
 		"notifications.team.acme.wake",
-		"private.ACME.notifications.legion.wake",
-		"private..notifications.legion.acme.wake",
-		"private.ACME.notifications.legion.acme.wake.more",
 	}
 )
 
@@ -384,7 +379,7 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 					what := fmt.Sprintf("a publish to %q under source %q", topic, source)
 					refused := publish(topic, source)
 					refusal := requireRefusalNaming(t, what, refused.Code, refused.Body.String(), http.StatusBadRequest, "topic")
-					notNotifications := !strings.HasPrefix(topic, bus.NotificationTopicPrefix) && refusal.Error == "topic must begin with "+bus.NotificationTopicPrefix
+					notNotifications := strings.HasPrefix(topic, " ") && refusal.Error == "topic must begin with "+bus.NotificationTopicPrefix
 					if !notNotifications && !strings.Contains(refusal.Error, "cannot publish to "+subject+";") {
 						t.Errorf("%s was refused %q, want the refusal to name %s", what, refusal.Error, subject)
 					}
@@ -561,7 +556,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "wake-row-refused-"+target)
 		sentBackUntilStored(t, rig.cfg(), target, item, wakeKindAgent, target)
 		requireOneWakeOnEachSubject(t, "the durable's agent wake sent back once", storedWakeCopies(t, client, wakeKindAgent, target),
-			wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, item.DedupeKey)}, wakeRowProjectSubject)
+			wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, bus.MsgIDKey(item))}, wakeRowProjectSubject)
 	})
 
 	t.Run("followed_wake.go reportFollowedWakes: the durable sends its message back until its project copy is stored", func(t *testing.T) {
@@ -621,9 +616,9 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectsWakeSubjectIsRetainedByTheStream(t *testing.T) {
 	t.Parallel()
-	for _, subject := range []string{bus.LegionWakeTopic, wakeRowProjectSubject, wakeRowOtherSubject, "private.ACME.notifications.legion.acme.wake"} {
-		if !slices.ContainsFunc(bus.StreamCarriedSubjects(), func(captured string) bool { return bus.SubjectContains(captured, subject) }) {
-			t.Errorf("no declared stream subject captures %s", subject)
+	for _, subject := range []string{bus.LegionWakeTopic, wakeRowProjectSubject, wakeRowOtherSubject} {
+		if !slices.ContainsFunc(bus.StreamSubjects(), func(captured string) bool { return bus.SubjectContains(captured, subject) }) {
+			t.Errorf("no subject of %v captures %s, so a daemon's durable would never read a wake there", bus.StreamSubjects(), subject)
 		}
 		if !bus.StreamCaptures(subject) {
 			t.Errorf("the stream does not retain %s", subject)
@@ -631,36 +626,5 @@ func TestEveryProjectsWakeSubjectIsRetainedByTheStream(t *testing.T) {
 		if (&bus.Client{}).UsesCoreTransport(subject) {
 			t.Errorf("%s travels over core NATS; a wake must be retained", subject)
 		}
-	}
-}
-
-func TestTheListenerCanStoreAPrivateWakeWithoutExposingTheLaneToPublish(t *testing.T) {
-	t.Parallel()
-	d, client := keptRoleDeps(t)
-	const subject = "private.ACME.notifications.legion.acme.wake"
-	response, _ := publishThrough(d, messageJSON(t, map[string]any{
-		"topic": subject, "message": "not a listener wake",
-	}, nil))
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("public route status = %d, want refusal", response.Code)
-	}
-	ctx := testwait.Context(t)
-	if held, err := readStored(ctx, client, subject); err != nil || len(held) != 0 {
-		t.Fatalf("after the refusal, the stream holds %d private wakes (error %v), want none", len(held), err)
-	}
-	log := logging.NewWithWriter("test", &lockedBuffer{})
-	const key = "private-wake-proof"
-	item, ok := wakeReportEnvelope(log, wakeReport{Kind: wakeKindAgent, Session: "test-session", At: contracts.NowMillis()}, keyedEventID(key), key)
-	if !ok {
-		t.Fatal("build test wake")
-	}
-	item.Topic = subject
-	ack, err := publishWithinBudget(ctx, clock.Real(), client, subject, item, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	held, err := readStored(ctx, client, subject)
-	if err != nil || len(held) != 1 || held[0].Sequence != ack.Sequence {
-		t.Fatalf("internal publish ack = %+v; stream kept %d wakes (error %v), want the acknowledged wake", ack, len(held), err)
 	}
 }

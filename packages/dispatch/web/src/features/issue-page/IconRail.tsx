@@ -1,7 +1,7 @@
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import type { SignedInUser } from "../../api/queries";
+import type { AuthenticatedUser } from "../../api/types";
 import { useColumnSide } from "../../hooks/useColumnEdges";
 import {
   iconRailAccentBg,
@@ -25,7 +25,7 @@ export function IconRail({
   navigationOpen: boolean;
   onOpenNavigation: () => void;
   project: string | undefined;
-  user: SignedInUser;
+  user: AuthenticatedUser;
 }): ReactNode {
   const rail = useRef<HTMLElement>(null);
   useColumnSide(rail, true);
@@ -50,7 +50,6 @@ export function IconRail({
       />
       <RailLink icon={AGENTS_ICON} label="Agents" to="/agents" />
       <RailLink icon={PRIORITIES_ICON} label="Priorities" to={PRIORITIES_PATH} />
-      <RailLink icon={DELIVERY_ICON} label="Delivery" to="/delivery" />
       {}
       {project === undefined ? null : (
         <RailLink
@@ -134,12 +133,6 @@ const PRIORITIES_ICON = icon(
   <>
     <path d="M5 17V3" />
     <path d="M5 4h10l-2.5 3.5L15 11H5" />
-  </>
-);
-const DELIVERY_ICON = icon(
-  <>
-    <path d="M3 15l4-5 3 3 4-6 3 4" />
-    <path d="M3 17h14" />
   </>
 );
 const PROJECT_ICON = icon(<path d="M3 6h5l1.5 2H17v8H3z" />);

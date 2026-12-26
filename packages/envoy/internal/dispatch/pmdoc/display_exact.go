@@ -1,9 +1,6 @@
 package pmdoc
 
-import (
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/bytelru"
 
 func DisplayExact(sum [32]byte, markdown string) bool {
 	if markdown == "" {
@@ -13,7 +10,7 @@ func DisplayExact(sum [32]byte, markdown string) bool {
 		return exact
 	}
 	verdict := displayExactNo
-	if _, err := parseUnstamped(lineending.ToLF(markdown), NewWriteBudget()); err == nil {
+	if _, err := parseUnstamped(LineFeeds(markdown), NewWriteBudget()); err == nil {
 		verdict = displayExactYes
 	}
 	displayExactCache.PutSize(sum, verdict, displayExactEntryBytes)

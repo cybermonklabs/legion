@@ -18,6 +18,7 @@ import type {
 } from "../../api/types";
 import { afterComponents } from "../../components/after-components";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import {
@@ -56,7 +57,6 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReadTogether } from "../refs/reference-reads-together";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -83,6 +83,7 @@ interface ThreadTurn {
   readonly created_at: string;
   readonly kind: "comment" | "message";
   readonly issue: string | null;
+  readonly questionDocument: string | null | undefined;
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly tree?: DisplayTree;
@@ -142,7 +143,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           deleted={turn.deleted}
           markdown={turn.body}
           preservePaintedNodes
-          source={textSourceOf(turn.kind, turn.id, turn.issue)}
+          source={textSourceOf(turn.kind, turn.id, turn.issue, turn.questionDocument)}
           surface="inbox-thread-turn"
           tree={turn.tree}
           wholeText
@@ -416,19 +417,45 @@ function CommentThreadBody({
             onSent={noReturn}
             owner={owner}
             replyParent={root}
-            replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
+            replyTo={{
+              actor: root.author,
+              excerpt: "",
+              id: root.id,
+              parentKind: "comment",
+              questionDocument: root.question_document,
+            }}
             standing
           />
         )
       }
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies}
-      root={commentTurn(root)}
-      sending={sending}
-      thread={thread}
+      {...issueThreadTurns(
+        thread,
+        commentTurn(root),
+        replies,
+        markNewest,
+        openAtFirstUnread,
+        sending
+      )}
     />
   );
+}
+
+function issueThreadTurns(
+  thread: MyReplyThreadRow,
+  rootTurn: ThreadTurn | undefined,
+  replies: readonly ThreadTurn[],
+  markNewest: DwellRef,
+  openAtFirstUnread: boolean,
+  sending: boolean
+): Omit<Parameters<typeof QuotableReplyThread>[0], "composer"> {
+  return {
+    markNewest,
+    openAtFirstUnread,
+    replies,
+    root: rootTurn,
+    sending,
+    thread,
+  };
 }
 
 function commentTurn(comment: CommentWithTrees): ThreadTurn {
@@ -441,6 +468,7 @@ function commentTurn(comment: CommentWithTrees): ThreadTurn {
     id: comment.id,
     issue: comment.issue_key,
     kind: "comment",
+    questionDocument: comment.question_document,
     tree: comment.body_tree,
   };
 }
@@ -455,6 +483,7 @@ function messageTurn(message: MessageWithTrees, note?: ReactNode): ThreadTurn {
     id: message.id,
     issue: message.issue_key,
     kind: "message",
+    questionDocument: message.question_document,
     tree: message.body_tree,
     ...(note === undefined ? {} : { note }),
   };
@@ -472,28 +501,32 @@ function MessageThreadBody({
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
-  const messageKey = ["issue-message", issueKey, thread.thread_id];
-  const timing = useInboxOpenRead(messageKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
+  const messagesKey = ["issue-messages", issueKey];
+  const timing = useInboxOpenRead(messagesKey, DISPATCH_TIMING_GET_ROUTES.issueMessages);
   const messages = useQuery({
-    queryKey: messageKey,
-    queryFn: ({ signal }) =>
-      timing.read((press) => api.getMessage(issueKey, thread.thread_id, press, signal)),
+    queryKey: messagesKey,
+    queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
   });
-  useInboxOpenResult(timing.open, messages.data, thread.thread_id);
+  const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
+  useInboxOpenResult(
+    timing.open,
+    messages.isSuccess && read !== undefined ? messages.data : undefined,
+    thread.thread_id
+  );
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
-  const read = messages.data;
-  const root = read.message;
-  const rootTurn = messageTurn(root);
-  const replies = (read.replies ?? []).map((message) => messageTurn(message));
-  const last = newestAttempt([read.message, ...(read.replies ?? [])]);
-  const target = root.target;
+  const root = read?.message;
+  const rootTurn = root === undefined ? undefined : messageTurn(root);
+  const replies = (read?.replies ?? []).map((message) => messageTurn(message));
+  const last =
+    read === undefined ? undefined : newestAttempt([read.message, ...(read.replies ?? [])]);
+  const target = root?.target;
   return (
     <QuotableReplyThread
       composer={
-        postDeletion(root) !== null ? (
+        root === undefined ? null : postDeletion(root) !== null ? (
           <KeptReplyToDeleted
             actor={root.author}
             mutationKey={threadSendKey(thread.thread_id)}
@@ -516,7 +549,8 @@ function MessageThreadBody({
               excerpt: "",
               id: root.id,
               parentKind: "message",
-              ...(target === null
+              questionDocument: root.question_document,
+              ...(target === null || target === undefined
                 ? {}
                 : {
                     thread: { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target },
@@ -526,12 +560,7 @@ function MessageThreadBody({
           />
         )
       }
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies}
-      root={rootTurn}
-      sending={sending}
-      thread={thread}
+      {...issueThreadTurns(thread, rootTurn, replies, markNewest, openAtFirstUnread, sending)}
     />
   );
 }

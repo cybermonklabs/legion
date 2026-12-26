@@ -36,11 +36,11 @@ const (
 	serverChangeReplicas = 3
 
 	serverChangeSendInterval          = 250 * time.Millisecond
+	serverChangeMinimumSending        = time.Minute
 	serverChangeDisruptionsOfEachKind = 2
 	serverChangeGateWindow            = 1500 * time.Millisecond
 	serverChangeReconnectWait         = 2 * time.Second
 	serverChangeQuiet                 = 3 * time.Second
-	serverChangeSettle                = 8 * time.Second
 	serverChangeTail                  = 5 * time.Second
 	serverChangeHeartbeat             = 30 * time.Second
 
@@ -205,15 +205,14 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	for kind := range kindCount {
 		senders.Go(func() { s.sendEvery(kind, stopSending) })
 	}
-	s.quietSending(t, serverChangeQuiet)
-	moves := 2 * serverChangeDisruptionsOfEachKind
-	for move := range moves {
-		s.disrupt(t, move%2 == 0)
-		span := serverChangeQuiet
-		if move == moves-1 {
-			span = serverChangeSettle
-		}
-		s.quietSending(t, span)
+	s.quietSending(t)
+	disruptions := map[bool]int{}
+	for round := 0; time.Since(sendStart) < serverChangeMinimumSending ||
+		disruptions[true] < serverChangeDisruptionsOfEachKind || disruptions[false] < serverChangeDisruptionsOfEachKind; round++ {
+		lameDuck := round%2 == 0
+		s.disrupt(t, lameDuck)
+		disruptions[lameDuck]++
+		s.quietSending(t)
 	}
 	close(stopSending)
 	senders.Wait()
@@ -514,13 +513,13 @@ func (s *serverChangeSoak) call(port int, method, path string, body any, timeout
 	return response.StatusCode, answer, nil
 }
 
-func (s *serverChangeSoak) quietSending(t *testing.T, span time.Duration) {
+func (s *serverChangeSoak) quietSending(t *testing.T) {
 	t.Helper()
 	s.mu.Lock()
 	outagesBefore := len(s.outages)
 	s.mu.Unlock()
 	from := time.Now()
-	time.Sleep(span)
+	time.Sleep(serverChangeQuiet)
 	to := time.Now()
 	s.mu.Lock()
 	moved := len(s.outages) != outagesBefore

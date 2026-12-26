@@ -154,9 +154,9 @@ type AppContextOptions struct {
 	DeployRecorderRows           api.DeployRecorderRows
 	ProjectRepositoryReaders     []api.ServiceSubject
 	SessionMoveConsumers         []api.ServiceSubject
-	SessionMoveLegacy            api.SessionMoveLegacy
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
+	SearchAddedIssues            bool
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
 	PodView                      api.PodReader
@@ -187,7 +187,10 @@ type AppContextOptions struct {
 	Telemetry                    *telemetry.Reader
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
-	GitHubFacts                  githubapi.Facts
+	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
+	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
+	// answer.
+	GitHubFacts githubapi.Facts
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -286,9 +289,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DeployRecorderRows:           opts.DeployRecorderRows,
 		ProjectRepositoryReaders:     opts.ProjectRepositoryReaders,
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
-		SessionMoveLegacy:            opts.SessionMoveLegacy,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
+		SearchAddedIssues:            opts.SearchAddedIssues,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,
@@ -476,15 +479,15 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r.pageLogin = background.PageLogin
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
-	githubLinkStartRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares))))
+	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares)))
+	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares)))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
-	authWhoamiPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
+	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))
+	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
-	githubRESTPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares))))
+	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
+	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares)))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
@@ -658,7 +661,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {
-			writeLoginError(w, err)
+			identity.WriteError(w, err)
 			return
 		}
 		if verified {
@@ -690,7 +693,9 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if database := r.ctx.apiDeps.Store; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
-			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
+			}
 			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
 			return
 		}
@@ -705,20 +710,11 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
-		writeLoginError(w, err)
+		writeSignInRefusal(w, req, err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
-	api.HoldSignedInPerson(req.Context(), login)
 	return login, true
-}
-
-func writeLoginError(w http.ResponseWriter, err error) {
-	closed := accesslog.ClosedByClient(w, err)
-	if code, _ := identity.Refusal(err); code == apicode.IdentityError && !closed {
-		slog.Warn("dispatch: resolve the request's person failed", "error", err)
-	}
-	identity.WriteError(w, err)
 }
 
 func signInUnconfigured(w http.ResponseWriter) {

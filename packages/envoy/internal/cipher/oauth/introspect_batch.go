@@ -87,7 +87,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 		}
 		request := oauth2.NewAccessRequest(row.Request.GetSession())
 		request.Merge(row.Request)
-		answer, person, refused, err := introspectionAnswer(request, reader, p.exchange.SessionMoveLegacyAccount)
+		answer, person, refused, err := introspectionAnswer(request, reader)
 		if refused != nil {
 			if elsewhere == nil {
 				elsewhere = refused

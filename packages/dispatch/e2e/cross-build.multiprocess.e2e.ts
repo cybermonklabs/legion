@@ -1,6 +1,7 @@
 /** @stack real a page one build of Dispatch served talks to the other build's server, two processes
  *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit;
- *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
+ *  the issue's Legion view receives a snapshot, or the historical page receives no live frames
+ *  after its backend refusal. */
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -18,7 +19,6 @@ import {
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
-import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
@@ -48,7 +48,7 @@ import {
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { expectBuildlessPageRefused } from "./cross-build-live";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { waitingOf } from "./dashboard-support";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import {
@@ -129,7 +129,6 @@ import {
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
-  type APIResponse,
   type Browser,
   type BrowserContext,
   expect,
@@ -234,8 +233,6 @@ async function pageWritable(
     page.version >= fleet.maxCreatable
   );
 }
-
-const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
@@ -373,7 +370,6 @@ for (const pageProcess of dispatchProcesses) {
       { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
       { ...on, actor: seedAgent, as: "agent" }
     );
-    await seedDeliveryFixture();
 
     const context = await splitContext(browser, pageProcess, server);
     let handshakes: LiveSocketHandshakes | undefined;
@@ -439,23 +435,23 @@ for (const pageProcess of dispatchProcesses) {
       }
 
       const namesItsBuild = assetsContain(webDistOf(pageProcess), LIVE_SOCKET_WEB_BUILD_PARAM);
-      await page.goto(`/delivery?${deliveryWindow}`);
-      await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
       if (server === "a" && !namesItsBuild) {
         await expectBuildlessPageRefused(context, handshakes, live.received);
       } else {
+        await page.goto(`/issues/${issue.key}/dashboard`);
+        await expect(waitingOf(page.locator("#issue-dashboard-panel"))).toBeVisible();
         await expect
           .poll(() =>
             live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
           )
-          .toContain("timeline");
+          .toContain("legion_issue");
         await expect
           .poll(() => {
-            const timeline = live.sent.flatMap((frame) =>
-              frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
+            const legion = live.sent.flatMap((frame) =>
+              frame.type === "subscribe" && frame.view.kind === "legion_issue" ? [frame.sub] : []
             );
             return live.received.some(
-              (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
+              (frame) => frame.type === "snapshot" && legion.includes(frame.sub)
             );
           })
           .toBe(true);
@@ -516,8 +512,8 @@ for (const pageProcess of dispatchProcesses) {
         if (pathname.startsWith("/assets/")) assets.set(pathname, response.status());
       });
       await page.goto("/");
-      const delivery = page.getByRole("link", { name: "Delivery" });
-      await expect(delivery).toBeVisible();
+      const settings = page.getByRole("link", { exact: true, name: "Settings" });
+      await expect(settings).toBeVisible();
       const entry = entryChunkOf(webDistOf(pageProcess));
       expect(assets.get(entry), "the original document loaded its own entry chunk").toBe(200);
       const alreadyLoaded = new Set(assets.keys());
@@ -525,9 +521,9 @@ for (const pageProcess of dispatchProcesses) {
 
       await context.addCookies([{ name: pagePinCookie, url: baseUrl, value: peer }]);
       const document = await page.evaluateHandle(() => window.document);
-      await delivery.click();
+      await settings.click();
       await expect(
-        page.getByRole("heading", { name: "Delivery timeline", exact: true })
+        page.getByRole("heading", { exact: true, level: 1, name: "Settings" })
       ).toBeVisible();
       expect(await document.evaluate((before) => before === window.document)).toBe(true);
 
@@ -541,7 +537,7 @@ for (const pageProcess of dispatchProcesses) {
         .filter((path) => path.endsWith(".js") && !alreadyLoaded.has(path));
       expect(
         newScripts.length,
-        "Delivery loaded JavaScript the original page had not loaded"
+        "Settings loaded JavaScript the original page had not loaded"
       ).toBeGreaterThan(0);
       for (const path of newScripts) {
         expect(assets.get(path), path).toBe(200);
@@ -1910,12 +1906,11 @@ const savedEditText = "Written before the edits.";
 
 async function savedEditDocuments(
   title: string,
-  names: readonly string[],
-  project = "XB"
+  names: readonly string[]
 ): Promise<SavedEditDocument[]> {
   const onA = { process: "a" } as const;
-  await createProject({ key: project, name: "Cross build" }, onA);
-  const issue = await createIssue({ project, title }, onA);
+  await createProject({ key: "XB", name: "Cross build" }, onA);
+  const issue = await createIssue({ project: "XB", title }, onA);
   const made: SavedEditDocument[] = [];
   for (const name of names) {
     const { artifact } = await createIssueArtifact(
@@ -3132,10 +3127,6 @@ function answered(answers: readonly { status: number; code?: string }[]): string
   return answers.map(({ code, status }) => `${status} ${code ?? "(no code)"}`);
 }
 
-async function ageEarlierPageReads(page: Page): Promise<void> {
-  await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 31_000);
-}
-
 // SLOW(>=2s): a page of B loads, types and queues an edit while offline, B stops, the document is
 async function returningTab(browser: Browser, restored: boolean): Promise<void> {
   skipFor(noEarlierPageOfB);
@@ -3149,13 +3140,11 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
   const queued = { a: `Queued by A ${randomUUID()}`, b: `Queued by B ${randomUUID()}` };
   const typed = { a: "Typed on A offline.", b: "Typed on B offline." };
   const contexts: Record<"a" | "b", BrowserContext | undefined> = { a: undefined, b: undefined };
-  const needsBAlone = !(await pageWritable("b", "b"));
   try {
-    if (needsBAlone) await stopProcess("a");
+    await stopProcess("a");
     contexts.b = await splitContext(browser, "b", "b");
     const named = watchCapability(contexts.b);
     const older = await contexts.b.newPage();
-    await older.clock.install();
     const olderEdits = await watchRoutedAnswers(older, "POST", editsPath);
     const olderReads = await watchRoutedAnswers(older, "GET", textPath);
     const olderDown = await outage(older, `**${editsPath}`, "POST");
@@ -3166,13 +3155,14 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     await expectEarlierPage(older, named);
     await expect(connectedDot(older)).toHaveText("connected");
     await expect(documentEditor(older)).toHaveAttribute("contenteditable", "true");
+    const loadedAt = Date.now();
     olderTransport.hold();
     await olderTransport.sever();
     const olderRows = await typedRows(older, document.id, typed.b);
     await contexts.b.setOffline(true);
     expect(named, "what B's tab sent that named the capability").toEqual([]);
     await stopProcess("b");
-    if (needsBAlone) await startProcess("a");
+    await startProcess("a");
 
     let newer: { page: Page; key: string; release: () => Promise<number> } | undefined;
     let newerRows: StoredEditRow[] = [];
@@ -3198,7 +3188,7 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     await deleteDocument({ process: "a" }, document.id);
     if (restored) await restoreDocument({ process: "a" }, document.id);
     await setHandshake("passthrough");
-    await ageEarlierPageReads(older);
+    await older.waitForTimeout(Math.max(0, loadedAt + 31_000 - Date.now()));
     const returnedAt = Date.now();
     olderDown.end();
     await contexts.b.setOffline(false);
@@ -3551,7 +3541,7 @@ function typedRun(text: string, typed: string): number {
 
 async function onlineAndFocused(page: Page): Promise<void> {
   await page.context().setOffline(true);
-  await page.waitForFunction(() => !navigator.onLine);
+  await page.waitForTimeout(500);
   await page.context().setOffline(false);
   await page.evaluate(() => {
     document.dispatchEvent(new Event("visibilitychange"));
@@ -3559,7 +3549,10 @@ async function onlineAndFocused(page: Page): Promise<void> {
   });
 }
 
-async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<void> {
+// SLOW(>=2s): a page of B types for over a minute: each of the delete and the restore waits until
+test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`, async ({
+  browser,
+}) => {
   test.setTimeout(300_000);
   skipFor(noEarlierPageOfB);
   skipFor(
@@ -3567,67 +3560,38 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       ? undefined
       : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it types nothing`
   );
-  const [document] = await savedEditDocuments(
-    "An earlier page typing through a delete",
-    ["Typed notes"],
-    staleReconnect ? "XC" : "XB"
-  );
+  const [document] = await savedEditDocuments("An earlier page typing through a delete", [
+    "Typed notes",
+  ]);
   if (document === undefined) throw new Error("one document");
   const issueKey = document.path.split("/")[2] ?? "";
   const listRead = new RegExp(`^/api/v[12]/issues/${issueKey}(/artifacts)?(\\?|$)`, "u");
   const context = await splitContext(browser, "b", "a");
   const named = watchCapability(context);
-  const page = await context.newPage();
   let typist: { stop(): Promise<Typed> } | undefined;
   try {
-    await page.clock.install();
-    const transport = staleReconnect ? await documentTransport(page) : undefined;
-    const textRead = new RegExp(`/api/v[12]/artifacts/${document.id}/text(?:\\?|$)`, "u");
-    const textReads: { at: number; status: number }[] = [];
-    if (staleReconnect) {
-      let beforeDeleteText: APIResponse | undefined;
-      await page.route(textRead, async (route) => {
-        if (beforeDeleteText === undefined) {
-          beforeDeleteText = await route.fetch();
-          expect(beforeDeleteText.status(), "the original document text read").toBe(200);
-        }
-        await route.fulfill({ response: beforeDeleteText });
-      });
-    } else {
-      page.on("response", (answer) => {
-        if (answer.request().method() === "GET" && textRead.test(answer.url())) {
-          textReads.push({ at: Date.now(), status: answer.status() });
-        }
-      });
-    }
-    await page.goto(document.path);
-    await expect(documentEditor(page)).toContainText(document.shows);
-    await expect(connectedDot(page)).toHaveText("connected");
-    await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+    const page = await openWritable(context, document);
     await expectEarlierPage(page, named);
-    const listReadsAt: number[] = [];
+    const listReadsAt: number[] = [Date.now()];
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (request.method() === "GET" && listRead.test(`${url.pathname}${url.search}`)) {
         listReadsAt.push(Date.now());
       }
     });
-    const documentSockets = async () =>
-      (await socketsProxied()).filter((socket) =>
-        socket.path.startsWith(`/ws/doc/${document.id}?`)
-      );
+    const listsStale = async () => {
+      for (let wait = 1; wait > 0; wait = (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now()) {
+        await page.waitForTimeout(Math.max(1, wait));
+      }
+    };
     const documentCloses = async () =>
-      (await documentSockets()).flatMap((socket) =>
-        socket.closed === undefined ? [] : [socket.closed.code]
-      );
+      (await socketsProxied())
+        .filter((socket) => socket.path.startsWith(`/ws/doc/${document.id}?`))
+        .flatMap((socket) => (socket.closed === undefined ? [] : [socket.closed.code]));
     typist = typeSteadily(page, 10);
-    await expect
-      .poll(() => storedText(document.id), {
-        message: "Dispatch has stored typing before the delete",
-      })
-      .toMatch(/\nabc/u);
     const readsAfter: string[][] = [];
     const meet = async (change: () => Promise<void>, what: string): Promise<number> => {
+      await listsStale();
       await change();
       const changedAt = Date.now();
       await page.waitForTimeout(2_000);
@@ -3635,7 +3599,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
         (await documentCloses()).filter((code) => code === 4409 || code === 4410),
         "no 4409 and no 4410 close"
       ).toEqual([]);
-      await ageEarlierPageReads(page);
+      await listsStale();
       const mark = (await proxiedRequests()).length;
       const eventsAt = Date.now();
       await onlineAndFocused(page);
@@ -3655,56 +3619,8 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       );
       return changedAt;
     };
-    transport?.hold();
     const deletedAt = await meet(() => deleteDocument({ process: "a" }, document.id), "delete");
-    const socketsDuringDelete = async () =>
-      (await documentSockets()).filter(
-        ({ openedAt, upstream }) => upstream === "a" && openedAt >= deletedAt
-      );
-    if (!staleReconnect) {
-      await expect
-        .poll(
-          async () => {
-            const read = textReads.some(({ at, status }) => at >= deletedAt && status === 410);
-            if (read && (await socketsDuringDelete()).length > 0) return true;
-            await page.clock.fastForward(RECONNECT_SPREAD_MS);
-            return false;
-          },
-          { message: "the earlier tab reads 410 from A and retries its socket before the restore" }
-        )
-        .toBe(true);
-    }
-    const trafficWhileDeleted = {
-      sockets: await socketsDuringDelete(),
-      textReads: textReads.filter(({ at }) => at >= deletedAt),
-    };
-    const restoredAt = await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
-    await transport?.release();
-    const staleSockets = async () =>
-      (await documentSockets()).filter(
-        ({ openedAt, path, upstream }) =>
-          upstream === "a" &&
-          openedAt >= restoredAt &&
-          (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
-      );
-    if (staleReconnect) {
-      await expect
-        .poll(
-          async () => {
-            if ((await staleSockets()).length > 0) return true;
-            await page.clock.fastForward(RECONNECT_SPREAD_MS);
-            return false;
-          },
-          { message: "Dispatch A sees a count-0 socket after the restore", timeout: 12_000 }
-        )
-        .toBe(true);
-    } else {
-      await expect
-        .poll(() => textReads.some(({ at, status }) => at >= restoredAt && status === 200), {
-          message: "the earlier tab reads fresh text from Dispatch A after the restore",
-        })
-        .toBe(true);
-    }
+    await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
     await page.waitForTimeout(3_000);
     const typed = await typist.stop();
     typist = undefined;
@@ -3732,17 +3648,10 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       keptRun,
       pressed: typed.pressed.length,
       readsAfter,
-      staleReconnect,
       rows: rows.length,
       shown: typed.shown,
-      staleSocketsAfterRestore: (await staleSockets()).map(({ path, closed }) => ({
-        closed,
-        path,
-      })),
       storedRun,
       typedAfterTheDeleteAndSaved: Math.max(0, keptRun - beforeDelete),
-      textReadsAfterRestore: textReads.filter(({ at }) => at >= restoredAt),
-      trafficWhileDeleted,
     };
     console.log(`safe delete: earlier page keeps its rows: ${JSON.stringify(record)}`);
     test.info().annotations.push({ description: JSON.stringify(record), type: "what it typed" });
@@ -3764,7 +3673,6 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       "doc_updates holds nothing that the page typed after the delete"
     ).toBeLessThanOrEqual(beforeDelete);
 
-    if (staleReconnect) await page.unroute(textRead);
     await pinContext(context, "a", "a");
     await page.reload();
     const line = page.getByRole("link", { name: "Unsent edits that could not be sent" });
@@ -3779,18 +3687,4 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
     await typist?.stop().catch(() => undefined);
     await context.close();
   }
-}
-
-// SLOW(>=2s): keep typing while Dispatch acts on the delete and on the restore.
-test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`, async ({
-  browser,
-}) => {
-  await earlierInput(browser, false);
-});
-
-// SLOW(>=2s): try the stale socket with the actual earlier text response during the same events.
-test("safe delete: earlier page keeps its rows: stale count-0 reconnect after restore stores no typing from after the delete", async ({
-  browser,
-}) => {
-  await earlierInput(browser, true);
 });

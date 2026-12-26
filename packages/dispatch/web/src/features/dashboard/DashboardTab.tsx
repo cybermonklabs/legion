@@ -7,7 +7,7 @@ import {
   issueCoverageQuery,
   issueOpenAsksQuery,
   issueQuery,
-  issueResultsQuery,
+  standingResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
@@ -28,7 +28,6 @@ import { useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 export interface DashboardTabProps {
-  readonly active?: boolean;
   readonly issueKey: string;
   readonly page: DashboardPage;
 }
@@ -45,23 +44,14 @@ function threadReads(
   };
 }
 
-export default function DashboardTab({
-  active = true,
-  issueKey,
-  page,
-}: DashboardTabProps): ReactNode {
+export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
-  const results = useQuery({
-    ...issueResultsQuery(issueKey),
-    ...EVENT_FRESH,
-    enabled: active,
-    staleTime: 0,
-  });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
+  const results = useQuery({ ...standingResultsQuery(issueKey, false), ...EVENT_FRESH });
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH });
   const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
@@ -132,6 +122,7 @@ export default function DashboardTab({
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
           <div
+            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
             className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
             ref={walkRoot}
           >

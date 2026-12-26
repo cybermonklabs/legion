@@ -10,7 +10,8 @@ import type {
   ArchitectureTreeIssue,
 } from "../../api/types";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
-import { StatusPill } from "../../components/Pill";
+import { Timestamp } from "../../components/list/age";
+import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -28,7 +29,6 @@ import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { expansionStorageKey, placeChild, splitWork } from "./logic/architecture-model";
 

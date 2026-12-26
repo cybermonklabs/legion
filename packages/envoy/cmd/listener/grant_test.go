@@ -227,9 +227,7 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 // at its next try once the grant is fixed. The row watches those answers from the first refusal
 // to the third, two tries the backoff (1 s, then 2 s) brings again. It catches a start that exits
 // 1 at the refusal, and a holder that answers 200 "degraded" while it retries, which keeps it
-// ready. The infra live row
-// TestHostPermissionsOnRealServers/*/without_its_durable's_consumer_create_the_listener_never_reaches_healthy
-// watches a real hub's listener for a minute.
+// ready.
 func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testing.T) {
 	t.Parallel()
 	const (
@@ -251,27 +249,33 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
 		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID="+instance)
 
-	refusals := func() int {
-		return countRecords(listener, durableGrantRefusedLine, func(record map[string]any) bool {
-			return record["level"] == "ERROR" && strings.HasPrefix(fmt.Sprint(record["subject"]), "$JS.API.CONSUMER.CREATE."+bus.Stream+".") &&
-				strings.Contains(fmt.Sprint(record["error"]), `Permissions Violation for Publish to "`+fmt.Sprint(record["subject"])+`"`)
+	refusals := func() []map[string]any {
+		return slices.DeleteFunc(linesIn(listener.Output.String(), durableGrantRefusedLine, map[string]any{"level": "ERROR"}), func(record map[string]any) bool {
+			return !strings.HasPrefix(fmt.Sprint(record["subject"]), "$JS.API.CONSUMER.CREATE."+bus.Stream+".") ||
+				!strings.Contains(fmt.Sprint(record["error"]), `Permissions Violation for Publish to "`+fmt.Sprint(record["subject"])+`"`)
 		})
 	}
-	waitFor(t, "the listener to name its refused durable create at ERROR", func() bool { return refusals() > 0 })
-	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, fmt.Sprintf("the listener to name its refused durable create at its try %d", tries), func() bool {
+	check := func() {
 		select {
 		case <-listener.Exited:
 			t.Fatalf("the listener exited at its refused durable create:\n%s", listener.Output.String())
 		default:
 		}
-		if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status == http.StatusOK {
-			t.Fatalf("/healthz answered %d %s while the grant refused the durable's create, want it unready:\n%s", status, body, listener.Output.String())
+		if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status != http.StatusServiceUnavailable {
+			t.Fatalf("/healthz answered %d %s while the grant refused the durable's create, want 503:\n%s", status, body, listener.Output.String())
 		}
 		if status, body := callListener(t, listener.port, http.MethodGet, "/livez", ""); status != http.StatusNoContent {
 			t.Fatalf("/livez answered %d %s while the grant refused the durable's create, want 204:\n%s", status, body, listener.Output.String())
 		}
-		return refusals() >= tries
+	}
+	waitFor(t, "the listener to name its refused durable create at ERROR", func() bool { return len(refusals()) > 0 })
+	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, fmt.Sprintf("the listener to name its refused durable create at its try %d", tries), func() bool {
+		check()
+		return len(refusals()) >= tries
 	})
+	if *startWatch > 0 {
+		watchListenerStart(recordTime(t, refusals()[0], "ts"), check)
+	}
 	for _, line := range []string{durableRefusedLine, "durable consumer read failed; retrying"} {
 		if strings.Contains(listener.Output.String(), line) {
 			t.Fatalf("the listener logged %q for a refusal of its grant, want only %q:\n%s", line, durableGrantRefusedLine, listener.Output.String())

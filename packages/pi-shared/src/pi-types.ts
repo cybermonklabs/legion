@@ -111,10 +111,6 @@ export interface BeforeAgentStartEvent {
   readonly systemPrompt?: readonly string[];
 }
 
-export interface BeforeProviderRequestEvent {
-  readonly payload?: unknown;
-}
-
 export interface ExtensionMessage {
   readonly customType: string;
   readonly content: string;
@@ -284,10 +280,7 @@ export interface PiEventContract {
   readonly session_compact: { readonly event: unknown; readonly result: undefined };
   readonly auto_compaction_end: { readonly event: unknown; readonly result: undefined };
   readonly context: { readonly event: ContextEvent; readonly result: ContextEventResult };
-  readonly before_provider_request: {
-    readonly event: BeforeProviderRequestEvent;
-    readonly result: unknown;
-  };
+  readonly before_provider_request: { readonly event: unknown; readonly result: undefined };
   readonly session_before_compact: {
     readonly event: SessionBeforeCompactEvent;
     readonly result: undefined;

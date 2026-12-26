@@ -53,7 +53,6 @@ export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
   comment: "/api/v1/comments/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
-  issueMessage: "/api/v1/issues/{key}/messages/{id}",
   issueMessages: "/api/v1/issues/{key}/messages",
   artifactComments: "/api/v1/artifacts/{id}/comments",
   live: "/api/v1/agents/{session_id}/messages",
@@ -216,6 +215,7 @@ export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
 export const DISPATCH_WEB_CAPABILITIES_HEADER = "Dispatch-Web-Capabilities";
 export const WEB_CAPABILITIES_PARAM = "web_capabilities";
 export const WEB_CAPABILITY_DOCUMENT_DELETE = "document-delete";
+export const WEB_CAPABILITY_SEND_AT_COMMIT = "send-at-commit";
 
 export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";
 

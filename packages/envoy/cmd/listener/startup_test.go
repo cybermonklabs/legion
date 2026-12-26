@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +45,8 @@ import (
 // binding to end, and 200 healthy and active once the old build lets go.
 func TestTheV1APIIsServedWhileAPreLeaseBuildHoldsTheDurable(t *testing.T) {
 	t.Parallel()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	const (
 		machineID = "v1-bind-window"
 		secret    = "bind-window-secret"
@@ -60,7 +63,7 @@ func TestTheV1APIIsServedWhileAPreLeaseBuildHoldsTheDurable(t *testing.T) {
 	t.Cleanup(client.Close)
 	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
 
-	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
+	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+secret, "ENVOY_REVIEWER_APP_ID=1")
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -74,7 +77,7 @@ func TestTheV1APIIsServedWhileAPreLeaseBuildHoldsTheDurable(t *testing.T) {
 		`"repository":{"name":"bind-window","owner":{"login":"acme"},"full_name":"acme/bind-window"}}`)
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
-	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github", strings.NewReader(string(body)))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github", strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatalf("webhook request: %v", err)
 	}
@@ -133,7 +136,7 @@ func TestTheV1APIIsServedWhileAPreLeaseBuildHoldsTheDurable(t *testing.T) {
 		t.Fatalf("the holder received topic %q dedupe key %q, want the role forward of %s", forwarded.Topic, forwarded.DedupeKey, contracts.RoleTopicPrefix+role)
 	}
 
-	status, answer = do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz"))
+	status, answer = do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz").WithContext(ctx))
 	var health map[string]any
 	_ = json.Unmarshal([]byte(answer), &health)
 	if status != http.StatusOK || health["status"] != "degraded" || health["role"] != "standby" || health["receive"] != receiveAwaitingBinding.String() {
@@ -152,7 +155,9 @@ func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, wan
 	if status != http.StatusOK || json.Unmarshal([]byte(answer), &rows) != nil || len(rows) != want {
 		t.Fatalf("GET /v1/sessions: status %d %q, want a 200 list of %d\n%s", status, answer, want, listener.Output.String())
 	}
-	status, scrape := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics"))
+	ctx, cancel := callContext(t)
+	defer cancel()
+	status, scrape := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics").WithContext(ctx))
 	if sample := "\nenvoy_active_sessions " + strconv.Itoa(want) + "\n"; status != http.StatusOK || !strings.Contains(scrape, sample) {
 		t.Fatalf("/metrics beside a %d-row session list: status %d, want the sample %q:\n%s", want, status, strings.TrimSpace(sample), scrape)
 	}
@@ -470,7 +475,7 @@ func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOn
 // after a wait of 1 s, 2 s and 4 s, and is live and starting throughout. Its first 30 s of such
 // answers are logged at WARN and every try after at ERROR; the fake clock of
 // TestAStartAnsweredTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEachTry shows that
-// window, which this row would need more than a minute of wall time to reach.
+// window.
 func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -512,6 +517,40 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *
 		}
 	}
 	requireLiveAndStarting(t, listener, while)
+	if *startWatch > 0 {
+		first := recordTime(t, answers()[0], "ts")
+		watchListenerStart(first, func() { requireLiveAndStarting(t, listener, while) })
+		output := listener.Output.String()
+		where := map[string]any{"stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)}
+		all := linesIn(output, clusterStateLine, where)
+		warned := slices.DeleteFunc(slices.Clone(all), func(record map[string]any) bool { return record["level"] != "WARN" })
+		erred := slices.DeleteFunc(slices.Clone(all), func(record map[string]any) bool { return record["level"] != "ERROR" })
+		if *startWatch >= clusterUnavailableWarnFor+refusedRetryCap && len(erred) == 0 {
+			t.Fatalf("the listener logged no ERROR answer of 10008 within %s of its first answer, want ERROR after %s:\n%s",
+				*startWatch, clusterUnavailableWarnFor, listener.Output.String())
+		}
+		if total := linesIn(output, clusterStateLine, nil); len(total) != len(warned)+len(erred) {
+			t.Fatalf("the listener logged %d %q lines, %d of them WARN or ERROR answers of 10008 on %s, want each such:\n%s",
+				len(total), clusterStateLine, len(warned)+len(erred), bus.Stream, output)
+		}
+		for index, record := range warned {
+			if since := recordTime(t, record, "ts").Sub(first); since >= clusterUnavailableWarnFor {
+				t.Fatalf("WARN answer %d = %v, %s after the first answer, want less than %s", index+1, record, since, clusterUnavailableWarnFor)
+			}
+		}
+		for index, record := range erred {
+			if since := recordTime(t, record, "ts").Sub(first); since < clusterUnavailableWarnFor || record["retry_in"] != refusedRetryCap.String() {
+				t.Fatalf("ERROR answer %d = %v, %s after the first answer, want retry_in %s and at least %s after it", index+1, record, since, refusedRetryCap, clusterUnavailableWarnFor)
+			}
+		}
+	}
+}
+
+func watchListenerStart(first time.Time, check func()) {
+	testwait.Holds(max(0, time.Until(first.Add(*startWatch))), 200*time.Millisecond, func() bool {
+		check()
+		return false
+	})
 }
 
 func serverSubscriptions(t *testing.T, server *testnats.Server) []string {
@@ -764,7 +803,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	binary := promptListenerBinary(t)
+	binary := heldRequestWaitListenerBinary(t)
 	uri := client.Conn.ConnectedUrl()
 	old := startListenerProcess(t, binary, uri, machineID, "ENVOY_INSTANCE_ID=task-old")
 	old.waitHealthy(t)
@@ -1338,7 +1377,7 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
-	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
+	listener := startListenerProcessAsIs(t, heldRequestWaitListenerBinary(t), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())

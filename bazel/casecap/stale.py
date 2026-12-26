@@ -7,8 +7,8 @@ import subprocess
 from collections import defaultdict
 
 from bazel_patterns import path_of
+from casecap.go_census import go_request
 from casecap.graph import DEFAULT, compact, route, transitive_readers
-from casecap.seed import go_request
 
 
 def changed_go_actions(graph, actions, changes):

@@ -110,8 +110,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 - A suite that needs a program this host may not have skips with that program's name.
   Call `skipWithout("docker")` once, at the file's module scope, and hand the answer to every `describe.skipIf` and `test.skipIf` of the file:
   it prints one line naming the missing programs and the file whose tests did not run (`@legion/test-fixtures/host-tools`), and a call per test would print that line per test.
-  A suite that needs a service makes its own database rather than reading the one it finds.
-  It uses `hostGate` from `@legion/test-fixtures/host-gate` and names the service's variable (such as `LEGION_TEST_PG_DSN`) in `reason`:
+  A suite that needs a service gates on the variable that names it with `hostGate`'s `reason`, and makes a database of its own rather than reading the one it finds (`LEGION_TEST_PG_DSN`):
   outside CI its rows skip, and under `GITHUB_ACTIONS` they fail naming the variable, since the CI target that runs them starts the server (`services`, `bazel/go/services.bzl`) and a skip there would be a pass the remote cache keeps.
   One that needs a program too, such as psql, keeps `skipWithout` for the program and `hostGate` for the service.
 
@@ -178,6 +177,12 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   So under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its own volume.
   Legion's runtime does that for every role (`/legion/scratch/cache`).
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
+
+- A label can take Oh My Pi's native modules, and the parse cache Oh My Pi keeps of the sources of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from `//packages/pi-legion:omp_test_cache`, a build action that runs outside the label's deadline:
+  it names the action's runfiles path in `LEGION_TEST_OMP_CACHE`, and again in `BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE`, which keeps the output out of the runner's copy, as `bun_test_plugin` does.
+  `nativesCache` in `packages/pi-shared/test/omp-natives.ts` then extracts nothing: it links the natives, and copies the parse cache beside the link, in `built`, a directory of its own in the cache of the rule above.
+  `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes each HOME's copy of the parse cache writable:
+  Bazel leaves an action's output read-only and the copy keeps that mode, and Oh My Pi turns its parse cache off for the whole process when it cannot write the file, so every start would parse both plugins again.
 
 - The real-binary harness's stand-in server (`serveStandin` in `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of `@legion/test-fixtures`.
   It listens at `loopbackHost()` (`loopback-host`):

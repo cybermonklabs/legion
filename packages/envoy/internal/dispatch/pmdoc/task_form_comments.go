@@ -10,7 +10,6 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -39,7 +38,7 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 		}
 	}()
 	unmarked, _ := text.WithoutLeadingMark(markdown)
-	source := []byte(nulAsReplacement(lineending.ToLF(unmarked)))
+	source := []byte(nulAsReplacement(LineFeeds(unmarked)))
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	body := source[rest:]
 	root, count, _, err := displayReader.read(body, unclosedFrontmatter, NewWriteBudget(), 0)

@@ -12,11 +12,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -287,11 +287,11 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		return
 	}
 	if input.Verdict != nil {
-		verdict := lineending.ToLF(*input.Verdict)
+		verdict := pmdoc.LineFeeds(*input.Verdict)
 		input.Verdict = &verdict
 	}
 	for index, text := range input.Findings {
-		input.Findings[index] = lineending.ToLF(text)
+		input.Findings[index] = pmdoc.LineFeeds(text)
 	}
 	if blankText(input.Kind) {
 		writeError(w, r, apicode.LensKindRequired,
@@ -408,7 +408,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	input.Text = lineending.ToLF(input.Text)
+	input.Text = pmdoc.LineFeeds(input.Text)
 	if blankText(input.Text) {
 		writeError(w, r, apicode.FindingInput, "text is required: the finding's text")
 		return
@@ -490,9 +490,9 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	input.Heading = lineending.ToLF(input.Heading)
-	input.EarlyWarning = lineending.ToLF(input.EarlyWarning)
-	input.Prevention = lineending.ToLF(input.Prevention)
+	input.Heading = pmdoc.LineFeeds(input.Heading)
+	input.EarlyWarning = pmdoc.LineFeeds(input.EarlyWarning)
+	input.Prevention = pmdoc.LineFeeds(input.Prevention)
 	for _, required := range []struct{ name, value string }{
 		{"lens", input.Lens}, {"heading", input.Heading},
 		{"early_warning", input.EarlyWarning}, {"prevention", input.Prevention},

@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  `dispatch result --request-id <step/<id>|delivery/<id>>` names the request a check attempt
-  answered, and `dispatch result --no-ran` records an attempt that did not run, with verdict fail.
-time: 2026-12-24T18:00:00Z
-custom:
-  Issue: INFRA-979

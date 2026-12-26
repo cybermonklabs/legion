@@ -77,7 +77,6 @@ import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/h
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -96,7 +95,6 @@ import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
-import { trialLineageFor } from "../src/arm-prompt-exposure";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -222,7 +220,6 @@ const environmentKeys = [
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SYSTEM_PROMPT_ARMS_FILE",
-  "LEGION_VENDOR_BASE_TRIAL",
   "LEGION_SLACK_CHANNELS",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_RESUME_MS",
@@ -2355,7 +2352,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
         pendingStatusWrites: [],
         heldOutboxRows: [],
-        strandedClaims: [],
         wakesWaiting: [],
         capabilities: [],
         repositories: {
@@ -3804,6 +3800,41 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       }
     });
 
+    test("each turn that ends in a moved session warns and sends no activity report", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      const moved: SessionContext = {
+        ...worker.context,
+        sessionManager: { ...worker.context.sessionManager, getSessionId: () => "ses_after_new" },
+      };
+      await hook(worker.handlers, "session_switch")(
+        { type: "session_switch", reason: "new" },
+        moved
+      );
+      const unsent = async (run: () => Promise<unknown>) => {
+        const { warnings } = await loggedWarnings(run);
+        return warnings
+          .map((warning) => warning.context)
+          .filter((context) => context?.claimSession === "ses_stall");
+      };
+      const movedSession = session(worker.handlers, moved);
+      expect(await unsent(() => ticks(worker))).toEqual([]);
+      for (const turnID of [1, 2]) {
+        await movedSession.starts();
+        const warnings = await unsent(async () => {
+          await hook(worker.handlers, "session_stop")(
+            { ...settlingOn("Pushed."), session_id: "ses_after_new", turn_id: turnID },
+            moved
+          );
+          await movedSession.ends({ willContinue: false, messages: [] });
+        });
+        expect(warnings).toEqual([
+          expect.objectContaining({ session: "ses_after_new", claimSession: "ses_stall" }),
+        ]);
+      }
+      expect(activityReports(worker)).toEqual([]);
+    });
+
     test("the reminder's owed check asks the owed route and never for the project", async () => {
       const worker = await bootStalling({});
       const before = worker.requests.length;
@@ -4419,105 +4450,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     );
 
     expect(dispatchHosts).toEqual(["profile.dispatch.example"]);
-  });
-
-  test("read_release_records posts the pane's claim credential to the daemon and answers the window's numbers", async () => {
-    const records = {
-      releases: [
-        {
-          id: 1,
-          issue: "REPO-43",
-          generation: 2,
-          roles: ["implementer"],
-          at: "2026-11-01T12:00:00Z",
-          bundleBytes: 4096,
-        },
-        {
-          id: 2,
-          issue: "REPO-44",
-          generation: 1,
-          roles: ["tester"],
-          at: "2026-11-01T13:00:00Z",
-          bundleBytes: 0,
-        },
-      ],
-      resumes: [
-        {
-          id: 1,
-          release: 1,
-          issue: "REPO-43",
-          role: "implementer",
-          kind: "task",
-          at: "2026-11-01T14:00:00Z",
-          podReadyAt: "2026-11-01T14:01:00Z",
-          firstTurnAt: "2026-11-01T14:02:00Z",
-          stuck: false,
-        },
-        {
-          id: 2,
-          release: 2,
-          issue: "REPO-44",
-          role: "tester",
-          kind: "message",
-          at: "2026-11-01T13:05:00Z",
-          podReadyAt: "2026-11-01T13:06:00Z",
-          stuck: true,
-        },
-      ],
-      holds: [
-        {
-          id: 1,
-          issue: "REPO-45",
-          reason: "background_work",
-          detail: "async-job",
-          firstAt: "2026-11-01T12:50:00Z",
-          at: "2026-11-01T13:00:00Z",
-          passes: 11,
-        },
-      ],
-    };
-    const pane = await bootPane({
-      role: "implementer",
-      sessionId: "ses_release_records",
-      extraRoutes: (url) =>
-        url.pathname === "/legion/v1/claims/release-records" ? Response.json(records) : undefined,
-    });
-    const legion = pane.tools.find((tool) => tool.name === "legion");
-    if (legion === undefined) throw new Error("the legion tool was not registered");
-    const before = pane.requests.length;
-
-    const answer = await legion.execute(
-      "release-records",
-      { op: "read_release_records", since: "2026-11-01T00:00:00Z" },
-      undefined,
-      undefined,
-      pane.context
-    );
-
-    expect(answer).toMatchObject({
-      details: {
-        since: "2026-11-01T00:00:00Z",
-        counts: {
-          releases: 2,
-          resumes: 2,
-          resumesByKind: { task: 1, message: 1 },
-          holds: 1,
-          holdsByReason: { background_work: 1 },
-        },
-        wokenWithinTenMinutes: { releases: 1, share: 0.5 },
-        wakeToFirstTurnSeconds: { measured: 1, withoutFirstTurn: 1, median: 120, max: 120 },
-      },
-    });
-    expect(daemonRequests(pane.requests.slice(before))).toEqual([
-      {
-        path: "/legion/v1/claims/release-records",
-        body: {
-          claimToken: pane.claimToken,
-          secret: pane.registration.secret,
-          since: "2026-11-01T00:00:00Z",
-        },
-      },
-    ]);
   });
 
   test("subscribes no claim to an issue's notice topic", async () => {
@@ -9524,308 +9456,5 @@ describe("the skills of the session's row", () => {
   // If this test fails because it is brittle, delete it.
   test("a person's own session discovers Legion's own skills and no community skill", async () => {
     expect(entries(await discovered("ses_person_skills"))).toEqual([...everyRowSkills().legion]);
-  });
-});
-
-describe("the vendor base trial", () => {
-  test("a Task child of a claimed root takes the root's issue key and vendor arm in both hooks", async () => {
-    const dir = await mkdtemp(path.join(bunModuleRoot(), "vendor-base-trial-"));
-    temporaryPaths.push(dir);
-    await writeFile(
-      path.join(dir, "vendor-base.ts"),
-      'export const VERSION = "v-test";\n' +
-        'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
-        'export function vendorBasePayload(payload) { return { ...payload, system: "VENDOR" }; }\n'
-    );
-    await writeFile(
-      path.join(dir, "trial.json"),
-      JSON.stringify({
-        experiment: "vendor-base-hook-4",
-        startsAt: "2026-01-01T00:00:00Z",
-        endsAt: "2099-01-01T00:00:00Z",
-        arms: [
-          { name: "current", weight: 1 },
-          { name: "vendor", weight: 1 },
-        ],
-        vendorArm: "vendor",
-        assignee: "person@example.com",
-        module: "vendor-base.ts",
-      })
-    );
-    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
-    const roster = testAgentRoster();
-    const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
-    onTestFinished(() => {
-      trialLineageFor(registry).forget("ses_vendor_root");
-      globalRegistry.mockRestore();
-    });
-    const worker = await claimPane({
-      role: "implementer",
-      issue: "REPO-43",
-      sessionId: "ses_vendor_root",
-    });
-    process.env.DISPATCH_URL = "http://dispatch.trial.test";
-    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const issueReads: string[] = [];
-    const paneFetch = globalThis.fetch;
-    globalThis.fetch = (async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.host === "dispatch.trial.test") {
-        issueReads.push(url.pathname);
-        return url.pathname === "/api/v1/issues/REPO-43"
-          ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
-          : new Response(null, { status: 404 });
-      }
-      return paneFetch(input, init);
-    }) as typeof fetch;
-    const child = await createPi({ bindEnvoy: false });
-    legionExtension(child.pi);
-    const childBase = sessionContext("ses_vendor_child", path.join(worker.stateDir, "child.jsonl"));
-    const childContext: SessionContext = {
-      ...childBase,
-      sessionManager: { ...childBase.sessionManager, getBranch: () => child.entries },
-      agent: { kind: "sub", id: "task-child" },
-      taskDepth: 1,
-    };
-    roster.push(
-      { id: "worker", kind: "main", session: worker.context, sessionFile: null },
-      {
-        id: "task-child",
-        kind: "sub" as const,
-        parentId: "worker",
-        session: childContext,
-        sessionFile: null,
-      }
-    );
-    await worker.start();
-    const rootStart = await hook(worker.handlers, "before_agent_start")(
-      { prompt: "Work.", systemPrompt: ["base", "context"] },
-      worker.context
-    );
-    await hook(child.handlers, "session_start")({}, childContext);
-    const childStart = await hook(child.handlers, "before_agent_start")(
-      { prompt: "Work.", systemPrompt: ["base", "context"] },
-      childContext
-    );
-    const childRequest = await hook(child.handlers, "before_provider_request")(
-      { payload: { system: "base", messages: [] } },
-      childContext
-    );
-    const vendorRecords = (entries: readonly AppendedEntry[]) =>
-      entries
-        .filter((entry) => entry.customType === "experiments")
-        .map((entry) => Reflect.get(Object(entry.data), "live"))
-        .filter((live) => Reflect.get(Object(live), "transform") === "vendor-base");
-    for (const entries of [worker.entries, child.entries]) {
-      expect(vendorRecords(entries)).toEqual([
-        expect.objectContaining({
-          experiment: "vendor-base-hook-4",
-          arm: "vendor",
-          issueKey: "REPO-43",
-          status: "applied",
-          version: "v-test",
-        }),
-      ]);
-    }
-    expect(Reflect.get(Object(rootStart), "systemPrompt")).toContain("VENDOR");
-    expect(Reflect.get(Object(childStart), "systemPrompt")).toContain("VENDOR");
-    expect(childRequest).toEqual({ system: "VENDOR", messages: [] });
-    expect(issueReads.filter((path) => path === "/api/v1/issues/REPO-43").length).toBe(1);
-    expect(
-      await trialLineageFor(hostAgentRegistryMock.AgentRegistry.global()).assigneeOf("REPO-43")
-    ).toBe("person@example.com");
-
-    const [record] = child.entries.filter((entry) => entry.customType === "experiments");
-    const data = record?.data;
-    let reads = 0;
-    Object.defineProperty(record, "data", {
-      get: () => {
-        reads += 1;
-        return data;
-      },
-    });
-    for (let turn = 0; turn < 3; turn++) {
-      await hook(child.handlers, "before_agent_start")(
-        { prompt: "Again.", systemPrompt: ["base", "context"] },
-        childContext
-      );
-    }
-    expect(reads).toBeLessThanOrEqual(1);
-    expect(vendorRecords(child.entries)).toHaveLength(1);
-  });
-
-  test("a run that crosses holdbackEndsAt journals the vendor arm at its first request after it", async () => {
-    const dir = await mkdtemp(path.join(bunModuleRoot(), "vendor-base-holdback-"));
-    temporaryPaths.push(dir);
-    await writeFile(
-      path.join(dir, "vendor-base.ts"),
-      'export const VERSION = "v-test";\n' +
-        'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
-        'export function vendorBasePayload(payload) { return { ...payload, system: "VENDOR" }; }\n'
-    );
-    await writeFile(
-      path.join(dir, "trial.json"),
-      JSON.stringify({
-        experiment: "vendor-base-holdback",
-        startsAt: "2026-01-01T00:00:00Z",
-        holdbackEndsAt: "2030-06-01T00:00:00Z",
-        endsAt: "2099-01-01T00:00:00Z",
-        arms: [
-          { name: "current", weight: 1_000_000 },
-          { name: "vendor", weight: 1 },
-        ],
-        vendorArm: "vendor",
-        assignee: "person@example.com",
-        module: "vendor-base.ts",
-      })
-    );
-    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
-    const roster = testAgentRoster();
-    const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
-    onTestFinished(() => {
-      trialLineageFor(registry).forget("ses_holdback_root");
-      globalRegistry.mockRestore();
-      setSystemTime();
-    });
-    const worker = await claimPane({
-      role: "implementer",
-      issue: "REPO-43",
-      sessionId: "ses_holdback_root",
-    });
-    process.env.DISPATCH_URL = "http://dispatch.trial.test";
-    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
-    globalThis.fetch = (async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.host === "dispatch.trial.test") {
-        return url.pathname === "/api/v1/issues/REPO-43"
-          ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
-          : new Response(null, { status: 404 });
-      }
-      return paneFetch(input, init);
-    }) as typeof fetch;
-    const context: SessionContext = {
-      ...worker.context,
-      sessionManager: { ...worker.context.sessionManager, getBranch: () => worker.entries },
-    };
-    roster.push({ id: "worker", kind: "main", session: context, sessionFile: null });
-    await worker.start();
-    const records = () =>
-      worker.entries
-        .filter((entry) => entry.customType === "experiments")
-        .map((entry) => Reflect.get(Object(entry.data), "live"))
-        .filter((live) => Reflect.get(Object(live), "transform") === "vendor-base");
-    setSystemTime(new Date("2030-05-31T23:59:00Z"));
-    const start = await hook(worker.handlers, "before_agent_start")(
-      { prompt: "Work.", systemPrompt: ["base", "context"] },
-      context
-    );
-    expect(start).toBeUndefined();
-    expect(records()).toEqual([expect.objectContaining({ arm: "current", status: "control" })]);
-    setSystemTime(new Date("2030-06-01T00:00:30Z"));
-    const request = await hook(worker.handlers, "before_provider_request")(
-      { payload: { system: "base", messages: [] } },
-      context
-    );
-    expect(request).toEqual({ system: "VENDOR", messages: [] });
-    expect(records()).toEqual([
-      expect.objectContaining({ arm: "current", status: "control" }),
-      expect.objectContaining({ arm: "vendor", status: "applied", version: "v-test" }),
-    ]);
-    await hook(worker.handlers, "before_provider_request")(
-      { payload: { system: "base", messages: [] } },
-      context
-    );
-    expect(records()).toHaveLength(2);
-  });
-
-  test("a vendor run that crosses endsAt keeps its record, as Oh My Pi keeps its blocks to the run's end", async () => {
-    const dir = await mkdtemp(path.join(bunModuleRoot(), "vendor-base-endsat-"));
-    temporaryPaths.push(dir);
-    await writeFile(
-      path.join(dir, "vendor-base.ts"),
-      'export const VERSION = "v-test";\n' +
-        'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
-        'export function vendorBasePayload(payload) { return { ...payload, system: "VENDOR" }; }\n'
-    );
-    await writeFile(
-      path.join(dir, "trial.json"),
-      JSON.stringify({
-        experiment: "vendor-base-hook-4",
-        startsAt: "2026-01-01T00:00:00Z",
-        endsAt: "2030-06-01T00:00:00Z",
-        arms: [
-          { name: "current", weight: 1 },
-          { name: "vendor", weight: 1 },
-        ],
-        vendorArm: "vendor",
-        assignee: "person@example.com",
-        module: "vendor-base.ts",
-      })
-    );
-    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
-    const roster = testAgentRoster();
-    const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
-    onTestFinished(() => {
-      trialLineageFor(registry).forget("ses_endsat_root");
-      globalRegistry.mockRestore();
-      setSystemTime();
-    });
-    const worker = await claimPane({
-      role: "implementer",
-      issue: "REPO-43",
-      sessionId: "ses_endsat_root",
-    });
-    process.env.DISPATCH_URL = "http://dispatch.trial.test";
-    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
-    globalThis.fetch = (async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.host === "dispatch.trial.test") {
-        return url.pathname === "/api/v1/issues/REPO-43"
-          ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
-          : new Response(null, { status: 404 });
-      }
-      return paneFetch(input, init);
-    }) as typeof fetch;
-    const context: SessionContext = {
-      ...worker.context,
-      sessionManager: { ...worker.context.sessionManager, getBranch: () => worker.entries },
-    };
-    roster.push({ id: "worker", kind: "main", session: context, sessionFile: null });
-    await worker.start();
-    const records = () =>
-      worker.entries
-        .filter((entry) => entry.customType === "experiments")
-        .map((entry) => Reflect.get(Object(entry.data), "live"))
-        .filter((live) => Reflect.get(Object(live), "transform") === "vendor-base");
-    setSystemTime(new Date("2030-05-31T23:59:00Z"));
-    const start = await hook(worker.handlers, "before_agent_start")(
-      { prompt: "Work.", systemPrompt: ["base", "context"] },
-      context
-    );
-    expect(Reflect.get(Object(start), "systemPrompt")).toContain("VENDOR");
-    const applied = expect.objectContaining({
-      arm: "vendor",
-      status: "applied",
-      version: "v-test",
-    });
-    expect(records()).toEqual([applied]);
-    setSystemTime(new Date("2030-06-01T00:00:30Z"));
-    const request = await hook(worker.handlers, "before_provider_request")(
-      { payload: { system: "VENDOR", messages: [] } },
-      context
-    );
-    expect(request).toBeUndefined();
-    expect(records()).toEqual([applied]);
   });
 });

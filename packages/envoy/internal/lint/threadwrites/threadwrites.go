@@ -57,15 +57,7 @@ var Sites = []string{
 	"docs/ask_row.go#WriteRestoredAsks asks.Reopened",
 	"docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded",
 	"graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts",
-	"store/storetest/listseed/listseed.go#answersAgainStatement insert messages",
-	"store/storetest/listseed/listseed.go#answersStatement insert messages",
-	"store/storetest/listseed/listseed.go#asksStatement insert asks",
-	"store/storetest/listseed/listseed.go#documentCommentsStatement insert comments",
-	"store/storetest/listseed/listseed.go#issueCommentsStatement insert comments",
-	"store/storetest/listseed/listseed.go#ownRepliesStatement insert messages",
-	"store/storetest/listseed/listseed.go#rootsStatement insert messages",
-	"store/storetest/listseed/listseed.go#threadAsksStatement insert asks",
-	"store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages",
+	"store/storetest/send_request_key_column.go#(package level) insert messages",
 }
 
 const (
@@ -99,10 +91,14 @@ func run(pass *analysis.Pass, sites []string) error {
 		}
 		files[name] = file
 		directory = path.Dir(name)
-		record := func(holder string, node ast.Node) {
-			ast.Inspect(node, func(node ast.Node) bool {
+		for _, declaration := range file.Decls {
+			function := packageLevel
+			if fn, ok := declaration.(*ast.FuncDecl); ok {
+				function = fn.Name.Name
+			}
+			ast.Inspect(declaration, func(node ast.Node) bool {
 				for _, write := range writesAt(node) {
-					key := name + "#" + holder + " " + write
+					key := name + "#" + function + " " + write
 					if at, seen := first[key]; seen {
 						report.Reportf(pass, node.Pos(), "%s writes into a thread a second time (its first write is at line %d): one site names one write, so give each write a function of its own and each its entry in threadwrites.Sites",
 							key, pass.Fset.Position(at).Line)
@@ -116,25 +112,6 @@ func run(pass *analysis.Pass, sites []string) error {
 				}
 				return true
 			})
-		}
-		for _, declaration := range file.Decls {
-			switch declaration := declaration.(type) {
-			case *ast.FuncDecl:
-				record(declaration.Name.Name, declaration)
-			case *ast.GenDecl:
-				for _, spec := range declaration.Specs {
-					value, ok := spec.(*ast.ValueSpec)
-					if !ok {
-						record(packageLevel, spec)
-						continue
-					}
-					for index, held := range value.Names {
-						if index < len(value.Values) {
-							record(held.Name, value.Values[index])
-						}
-					}
-				}
-			}
 		}
 	}
 	if directory == "" {

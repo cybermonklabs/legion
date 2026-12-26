@@ -7,7 +7,6 @@ import {
   BODY,
   commentA,
   endAsAReload,
-  everyTurnMounted,
   expectedBack,
   HELD,
   type Held,
@@ -49,7 +48,6 @@ async function listed(): Promise<void> {
   await waitFor(() =>
     expect(document.querySelector('[data-turn="comment:comment-a"]')).not.toBe(null)
   );
-  await everyTurnMounted();
 }
 
 async function openConversation(stopped: boolean, phone = false, signedIn = false): Promise<Page> {

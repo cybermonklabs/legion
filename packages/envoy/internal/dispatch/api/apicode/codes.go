@@ -159,17 +159,20 @@ var (
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
 	// BrokerUnavailable means the broker supplied no token judgment. brokerTokenActor carries
 	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
-	BrokerUnavailable   = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
-	CheckAmbiguous      = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended      = both("CHECK_CONTENDED", http.StatusConflict)
-	CheckProvedByCI     = both("CHECK_PROVED_BY_CI", http.StatusConflict)
-	ClaimContended      = both("CLAIM_CONTENDED", http.StatusConflict)
-	CommentIDInput      = both("COMMENT_ID_INPUT", http.StatusBadRequest)
-	CommentNotFound     = both("COMMENT_NOT_FOUND", http.StatusNotFound)
-	ComponentsInput     = both("COMPONENTS_INPUT", http.StatusBadRequest)
-	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DecisionBlockInBody = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
-	DecisionChanged     = both("DECISION_CHANGED", http.StatusConflict)
+	BrokerUnavailable           = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
+	CheckAmbiguous              = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended              = both("CHECK_CONTENDED", http.StatusConflict)
+	CarrySourceHasNoPass        = both("CARRY_SOURCE_HAS_NO_PASS", http.StatusConflict)
+	CarrySourceNotInPullRequest = both("CARRY_SOURCE_NOT_IN_PULL_REQUEST", http.StatusConflict)
+	CheckCannotBeCarried        = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict)
+	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	ClaimContended              = both("CLAIM_CONTENDED", http.StatusConflict)
+	CommentIDInput              = both("COMMENT_ID_INPUT", http.StatusBadRequest)
+	CommentNotFound             = both("COMMENT_NOT_FOUND", http.StatusNotFound)
+	ComponentsInput             = both("COMPONENTS_INPUT", http.StatusBadRequest)
+	DatabaseUnavailable         = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
+	DecisionBlockInBody         = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
+	DecisionChanged             = both("DECISION_CHANGED", http.StatusConflict)
 	// DecisionsAreNodes refuses an upload or a create of a decisions document on an issue, and a
 	// write of new text to an issue's decisions document once it is retired (api's
 	// decisionsAreNodes): a decision is a `decision` block of the spec. It stays for good.
@@ -360,9 +363,7 @@ var (
 	InvalidMarkdown      = both("INVALID_MARKDOWN", http.StatusBadRequest)
 	InvalidMessage       = both("INVALID_MESSAGE", http.StatusBadRequest)
 	InvalidNumberProject = both("INVALID_NUMBER_PROJECT", http.StatusBadRequest)
-	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded),
-	// and an offset above 0 on a list whose rows move between two reads (positionField.Moves),
-	// GET /api/v2/agents, whose OpenAPI entry states offset's maximum 0, naming after.
+	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded).
 	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest)
 	// InvalidOp refuses a malformed document edit operation, including an invalid replacement
 	// or a pointer with a disallowed target type (on attributes). It also refuses accepting
@@ -609,7 +610,6 @@ var (
 	RoleHolderNotProven      = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden)
 	RouteChanged             = both("ROUTE_CHANGED", http.StatusConflict)
 	RouteInvalid             = both("ROUTE_INVALID", http.StatusBadRequest)
-	RunIDInput               = both("RUN_ID_INPUT", http.StatusBadRequest)
 	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
 	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
@@ -618,15 +618,10 @@ var (
 	// searchItemsReady finds the search_items fill unfinished or its record missing. The search
 	// reads around indexes still being built (prepareSearchOfThePresent). A search at a past
 	// time reads none of this table and is never refused with it.
-	SearchItemsNotFilled           = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
-	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
-	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
-	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
-	SessionGroupNameIsSessionTitle = both("SESSION_GROUP_NAME_IS_SESSION_TITLE", http.StatusConflict)
-	SessionGroupNameTaken          = both("SESSION_GROUP_NAME_TAKEN", http.StatusConflict)
-	SessionIDInput                 = both("SESSION_ID_INPUT", http.StatusBadRequest)
-	SessionInGroup                 = both("SESSION_IN_GROUP", http.StatusConflict)
-	SessionRequired                = both("SESSION_REQUIRED", http.StatusBadRequest)
+	SearchItemsNotFilled = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
+	SearchTimeout        = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SessionIDInput       = both("SESSION_ID_INPUT", http.StatusBadRequest)
+	SessionRequired      = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
@@ -947,18 +942,6 @@ var (
 	// /api/v2 names the object in the path.
 	BlockNotFound = renamed("TARGET_NOT_FOUND", http.StatusNotFound, "BLOCK_NOT_FOUND")
 
-	// SessionGroupNotFound is a session group's {id} that names no group, and a group gone before
-	// the write that read it could make it (delivery.ErrSessionGroupNotFound). /api/v1 answers
-	// as it answers a row nothing holds (NOT_FOUND); /api/v2 names the group, the object its
-	// path names (dispatch://INFRA-4071/spec R7).
-	SessionGroupNotFound = renamed("NOT_FOUND", http.StatusNotFound, "SESSION_GROUP_NOT_FOUND")
-
-	// DeployRunNotFound is a deploy run's {id} (GET /api/v2/deploy-runs/{id}) that names no run of
-	// the deployment's deploy repository Dispatch holds. /api/v1 answers it as it answers a row
-	// nothing holds (NOT_FOUND); /api/v2 names the run, the object its path names
-	// (dispatch://INFRA-4071/spec R7).
-	DeployRunNotFound = renamed("NOT_FOUND", http.StatusNotFound, "DEPLOY_RUN_NOT_FOUND")
-
 	// AskClosed is a first answer to an ask somebody has already answered (transitionAskTx),
 	// which /api/v1 answered under a code of its own. /api/v2 answers it as it answers another
 	// transition of an answered ask (AskAnswered), so one condition takes one code there (R7).
@@ -1035,6 +1018,8 @@ var (
 	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)
 	GoingRunNotFound         = v2Only("GOING_RUN_NOT_FOUND", http.StatusNotFound)
 	GoingPlanNotFound        = v2Only("GOING_PLAN_NOT_FOUND", http.StatusNotFound)
+	GoingPlanChanged         = v2Only("GOING_PLAN_CHANGED", http.StatusConflict)
+	GoingPlanReviewInput     = v2Only("GOING_PLAN_REVIEW_INPUT", http.StatusBadRequest)
 	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
 	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
 	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)
