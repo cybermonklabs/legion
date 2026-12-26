@@ -1,3 +1,4 @@
+import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
 import {
@@ -9,7 +10,6 @@ import {
   inboxFilterType,
   NO_FILTER_VALUE,
 } from "../refs/routes";
-import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "./ask-urgency";
 import {
   answeredWaitingOn,
   type InboxListRow,
