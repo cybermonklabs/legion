@@ -257,9 +257,12 @@ func TestTypeRetagEndsTheGrantAndPreventsReuse(t *testing.T) {
 	}
 }
 
-// TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne exercises both
-// the mint and the refusal when a granted type has no minter. Each request asks
-// for an hour at its type's supported tier.
+// TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne: for each type the policy serves
+// (policy.Types), a grant of a secret of that type releases what the type's minter mints, and the
+// value the store holds appears nowhere in the release; with no minter for the type, it releases
+// nothing at all. A type secret is served as its type and never as the stored secret it also is.
+// Each is asked for an hour, the grant every type allows, at the tier its type is served at.
+// If this test fails because it is brittle, delete it.
 func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T) {
 	t.Parallel()
 	types := []string{policy.TypeGoogleLogin}

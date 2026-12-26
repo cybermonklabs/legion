@@ -744,10 +744,11 @@ type enrollmentRow struct {
 // caller that decides
 // for the session reads it after locking the session's row, which RevokeByApprover holds while it
 // withholds, so a withhold either committed before the read or waits for the caller.
-// Create's check mint is the one caller that reads it on the pool under no lock
-// (checkProfiles): it decides only whether that request would reach a person and so whether to
-// ask GitHub about the request's profiles, never what the request is given, so a withhold that
-// commits beside it changes nothing but whether one check runs.
+// Create's checks before its transaction are the one caller that reads it on the pool under no
+// lock (checkBeforeCreate, which reads it once for both): they decide only whether that request
+// would reach a person, and so whether to ask GitHub about its profiles and whether to check a
+// google-session secret's binding, never what the request is given, so a withhold that commits
+// beside it changes nothing but whether one check runs.
 // The withheld names are read by the enrollment's own id, and an adoption carries a session's
 // withheld_secrets rows to the enrollment it moves to, so these are the names withheld from the
 // session rather than from a box it has left.
@@ -1194,10 +1195,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		}
 		if attempt == 1 {
 			if narrowing == nil {
-				if blocked, err = m.checkProfiles(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
-					return Request{}, err
-				}
-				if err := m.checkGoogleSessionGrants(ctx, principal, enr, names, set, facts, obj.Reason); err != nil {
+				if blocked, err = m.checkBeforeCreate(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
 					return Request{}, err
 				}
 			}

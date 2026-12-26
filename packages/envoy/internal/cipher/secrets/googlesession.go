@@ -12,6 +12,10 @@ import (
 )
 
 var (
+	// googleSessionOwner is the owner of an assertion's subject: the local part of the enrolled
+	// person's sign-in address, or, for a session that acts for no person, the name of the
+	// verified service itself. googleSessionService (value.go) is this same rule read of a
+	// service name, since every service is the owner of the assertions minted under it.
 	googleSessionOwner = regexp.MustCompile(`^[a-z0-9._-]+$`)
 	googleSessionID    = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 )
@@ -43,8 +47,7 @@ func (m GoogleSession) Mint(ctx context.Context, req MintRequest) (Minted, error
 	if m.Signers == nil {
 		return Minted{}, fmt.Errorf("%w: no Cloud KMS signer for %s", ErrMintUpstream, req.named())
 	}
-	header := map[string]string{"alg": "RS256", "kid": value.Kid}
-	token, err := githubappjwt.SignClaimsWith(ctx, header, claims, m.Signers.Signer(m.KeyVersions[req.Source]))
+	token, err := githubappjwt.SignClaimsWith(ctx, githubappjwt.Header{Kid: value.Kid}, claims, m.Signers.Signer(m.KeyVersions[req.Source]))
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: sign Google session JWT with Cloud KMS: %w", ErrMintUpstream, err)
 	}

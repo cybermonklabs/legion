@@ -22,9 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -1236,75 +1233,6 @@ func mintRequest(name, secretType string, served policy.Secret, value string, sc
 // for no person, which the policy decides for in the same words (requester).
 func (m *Machine) releasePerson(enr enrollmentRow) string {
 	return record.CanonicalLogin(deref(m.operatorOf(enr)))
-}
-
-// googleSessionRuntime gives the registered service and the account slug proved
-// by its runtime. A VM's host comes from the verified Compute Engine credential.
-// The caller-supplied enrollment runtime ID proves nothing about a VM's project.
-func (m *Machine) googleSessionRuntime(e enrollmentRow) (service, account string) {
-	switch e.Kind {
-	case "pod":
-		if subject := deref(e.Subject); oauthwire.AccountSubject.MatchString(subject) {
-			if service = m.serviceOf(e); service != "" {
-				_, account, _ = strings.Cut(strings.TrimPrefix(subject, oauthwire.AccountSubjectPrefix), ":")
-				return service, account
-			}
-		}
-	case "session":
-		if e.Service == nil || m.Subjects == nil {
-			break
-		}
-		host := strings.Split(deref(e.Host), "/")
-		if len(host) != 3 || host[0] == "" || host[1] == "" || host[2] == "" {
-			break
-		}
-		proof := m.Subjects.ReadSubject(cmp.Or(deref(e.Subject), deref(e.LauncherSubject)))
-		if proof.Account.Kind != google.Kind || (proof.Kind != identity.SubjectMachine && proof.Kind != identity.SubjectSignIn) {
-			break
-		}
-		if listing, ok := m.Exchange.Listed(proof.Principal); ok && listing.Service == *e.Service {
-			return listing.Service, "dev-box-" + host[0]
-		}
-	}
-	return "", ""
-}
-
-// checkGoogleSessionGrants validates the stored policy and deployment binding
-// before creating a grant. The check carries no release identity or deadline.
-func (m *Machine) checkGoogleSessionGrants(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string) error {
-	if !slices.ContainsFunc(names, func(name string) bool { return set.Secrets[name].Type() == policy.TypeGoogleSession }) {
-		return nil
-	}
-	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
-	if err != nil {
-		return err
-	}
-	e, err := m.evaluate(set, names, requester, reason)
-	if err != nil || e.state == "denied" {
-		return err
-	}
-	for _, decision := range e.decisions {
-		served := set.Secrets[decision.Name]
-		if served.Type() != policy.TypeGoogleSession {
-			continue
-		}
-		mint, err := m.minterOf(decision.Name, policy.TypeGoogleSession)
-		if err != nil {
-			return err
-		}
-		_, source, _, err := policy.ParseTypeSource(decision.Source)
-		if err != nil {
-			return err
-		}
-		value, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
-		if err != nil {
-			return fmt.Errorf("check %s: %w", decision.Name, err)
-		}
-		if err := m.checkMint(ctx, mint, decision.Name, served, m.trimmedValue(value, decision.Name), nil); err != nil {
-			return m.typeRefused(ctx, decision.Name, policy.TypeGoogleSession, set.ValueVersion(decision.Name), err)
-		}
-	}
-	return nil
 }
 
 // mintSource is the policy name of the stored secret a release of name, served as served, reads

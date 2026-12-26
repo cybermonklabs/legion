@@ -59,17 +59,39 @@ func Sign(iss string, key *rsa.PrivateKey, now time.Time) (string, error) {
 }
 
 func SignWith(ctx context.Context, iss string, s Signer, now time.Time) (string, error) {
-	return SignClaimsWith(ctx, map[string]string{"alg": "RS256", "typ": "JWT"}, map[string]any{
+	return SignClaimsWith(ctx, Header{Typ: "JWT"}, map[string]any{
 		"iat": now.Add(-time.Minute).Unix(),
 		"exp": Expires(now).Unix(),
 		"iss": iss,
 	}, s)
 }
 
+// algRS256 is the one algorithm this package signs with, named in every protected header it
+// writes: Signer has the one method, SignRS256, so a token of another algorithm would carry a
+// header its own signature disagrees with. It is the package's to write, never a caller's to
+// supply, which is why Header has no field for it.
+const algRS256 = "RS256"
+
+// Header is the part of a protected header the caller of SignClaimsWith chooses: the App JWT's
+// typ, and the key id a verifier picks a public key by. A field left empty is left out.
+type Header struct {
+	Typ string `json:"typ,omitempty"`
+	Kid string `json:"kid,omitempty"`
+}
+
+// protected is the header SignClaimsWith encodes: this package's algorithm, then the caller's
+// fields. The field order is the order encoding/json writes them in, and the bytes each caller's
+// tokens carry: {"alg":"RS256","typ":"JWT"} for an App's JWT and {"alg":"RS256","kid":<kid>} for
+// a Google session assertion.
+type protected struct {
+	Alg string `json:"alg"`
+	Header
+}
+
 // SignClaimsWith encodes the protected header and claims as a compact RS256 JWT and
 // gives s the hash of the signing input.
-func SignClaimsWith(ctx context.Context, header, claims any, s Signer) (string, error) {
-	headerJSON, err := json.Marshal(header)
+func SignClaimsWith(ctx context.Context, header Header, claims any, s Signer) (string, error) {
+	headerJSON, err := json.Marshal(protected{Alg: algRS256, Header: header})
 	if err != nil {
 		return "", fmt.Errorf("encode JWT header: %w", err)
 	}

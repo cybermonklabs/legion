@@ -84,29 +84,17 @@ func gitHubProfile(served policy.Secret) bool {
 
 // checkProfiles is Create's whole verdict on the GitHub profiles a request names: the refusal
 // Create answers, and nil both for profiles the broker could mint and for any it could not
-// decide. names are the names the request asks for, set the snapshot Create evaluates them
-// against, facts what Dispatch answered for them (projectFacts, resolved before this), reason
-// the request object's own reason, and target the target its signed locations name.
-// It runs
-// after reuseLiveGrant, which asks nobody for a grant that already exists, and before the
-// transaction, so a refusal writes no request row, makes no credential-request record and
-// interrupts no person; it also holds no row lock while it waits on GitHub, which is the rule
-// rereadMissing already states for the policy reread above it.
+// decide. e is the policy's answer for the request's names, which its caller derived
+// (checkBeforeCreate, precreate_check.go) and which is pending here: the whole check runs only
+// where the policy would send this request to a person, which is the only case that spends an
+// approval on a profile the broker cannot mint, so an agent-tier request and the Legion daemon's
+// own token command reach GitHub for nothing. set is the snapshot it was decided against, sorted
+// the request's names in Go's order, and target the target its signed locations name.
 //
-// It runs for every request that names a GitHub profile, whether or not the profile names
-// repositories, for the scope in effect, the target's account or the profile's accounts
-// (gitHubScope), so an account with no installation and a cut that leaves no permission are
-// refused before a person is asked as a repository the installation does not reach is. A request
-// that names none returns at once, reading nothing. The whole check runs only where the policy
-// would send this request to a person, which is the only case that spends an approval on a
-// profile the broker cannot mint. It reads live withheld names on the pool and evaluates the
-// authenticated principal once more for this decision. A withhold can commit before the
-// transaction's own read, which is harmless: this check decides only whether to check the profile.
-// The transaction decides the request itself. An error from either read, including policy.ErrUnknownSecret and
-// ErrMixedApprovers, skips the check and changes no answer for the same reason: the transaction
-// answers those in a moment, in the order a caller reads them. A state that is not pending
-// skips it too, so an agent-tier request and the Legion daemon's own token command reach GitHub
-// for nothing.
+// It checks every GitHub profile of e, whether or not the profile names repositories, for the
+// scope in effect, the target's account or the profile's accounts (gitHubScope), so an account
+// with no installation and a cut that leaves no permission are refused before a person is asked
+// as a repository the installation does not reach is.
 //
 // Where the check would run, it first reads whether a pending request of this broker already
 // holds one of sorted (pendingOverlap), unless checkAlways. Such a request makes the transaction
@@ -116,26 +104,7 @@ func gitHubProfile(served policy.Secret) bool {
 // blocked; Create starts again with checkAlways where that request is gone once it holds its
 // locks. A read that fails runs the check. Only an ask that reached here reads: one a live grant
 // answered, one naming no GitHub profile and one the policy decides at once never do.
-func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, scope requestScope, names, sorted []string, set *policy.Set, facts projectFacts, reason string, target record.Target, checkAlways bool) (blocked bool, err error) {
-	profiled := false
-	for _, name := range names {
-		if gitHubProfile(set.Secrets[name]) {
-			profiled = true
-			break
-		}
-	}
-	if !profiled {
-		return false, nil
-	}
-	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
-	if err != nil {
-		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
-		return false, nil
-	}
-	e, err := m.evaluate(set, names, requester, reason)
-	if err != nil || e.state != "pending" {
-		return false, nil
-	}
+func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, scope requestScope, sorted []string, set *policy.Set, e evaluation, target record.Target, checkAlways bool) (blocked bool, err error) {
 	if !checkAlways {
 		if overlap, err := m.pendingOverlap(ctx, scope, sorted); err == nil && overlap {
 			return true, nil
