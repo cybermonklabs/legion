@@ -777,7 +777,11 @@ jobs:
       OCI_ARTIFACT: intake-receiver-image-oci
       INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ needs.image_source.outputs.commit }}
     steps:
-      - *image_checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          path: .release-source
+          persist-credentials: false
       - *image_buildx
       - name: Build the receiver image for its smoke check
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -785,19 +789,34 @@ jobs:
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
         with:
-          context: .
-          file: packages/envoy/docker/intake-receiver.Dockerfile
+          context: .release-source
+          file: .release-source/packages/envoy/docker/intake-receiver.Dockerfile
           load: true
           provenance: false
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
           tags: ${{ env.INTAKE_RECEIVER_IMAGE }}
+      # The selected commit supplies the image, not the code and tools that judge it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/ci-tools.yaml
+            /.github/scripts/ci-tools.sh
+            /packages/envoy/go.mod
+            /packages/envoy/go.sum
+            /packages/envoy/intake_inventory_test.go
+            /packages/envoy/internal/testimage/
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: packages/envoy/go.mod
+          go-version-file: .release-workflow/packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
       - name: Check the receiver image archive
+        working-directory: .release-workflow
         env:
           CRANE_ROW: ${{ matrix.arch == 'arm64' && 'crane-aarch64' || 'crane' }}
         run: |
@@ -807,7 +826,7 @@ jobs:
           ci_tools_fetch "$CRANE_ROW" "$work/crane.tar.gz"
           tar -xzf "$work/crane.tar.gz" -C "$work" crane
           docker image save --output "$work/receiver.tar" "$INTAKE_RECEIVER_IMAGE"
-          PATH="$work:$PATH" GOWORK=off GOPROXY=off go -C packages/envoy test -v -count=1 \
+          PATH="$work:$PATH" GOWORK=off GOPROXY=off GOTOOLCHAIN=local go -C packages/envoy test -v -count=1 \
             -run '^TestIntakeImageInventory$' ./intake_inventory_test.go \
             -args -intake-image-archive "$work/receiver.tar"
           docker run --rm "$INTAKE_RECEIVER_IMAGE" --help
@@ -817,14 +836,16 @@ jobs:
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
         with:
-          context: .
-          file: packages/envoy/docker/intake-receiver.Dockerfile
+          context: .release-source
+          file: .release-source/packages/envoy/docker/intake-receiver.Dockerfile
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min
           outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
       - *upload_archive
-      - *image_credential_tripwire
+      - name: Check this job holds no credential (tripwire)
+        working-directory: .release-source
+        run: .github/scripts/release-push.sh no-credential
 
   envoy_archive_build:
     if: github.event_name == 'push'

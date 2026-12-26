@@ -376,6 +376,46 @@ test_loadtest_recipe()
 print("PASS: the selected checkout controls loadtest, and the workflow revision supplies its smoke test")
 
 
+def test_intake_judge_source():
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    job = release["jobs"]["intake_receiver_docker"]
+    steps = job["steps"]
+    checkouts = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+    by_ref = {s["with"]["ref"]: s["with"] for s in checkouts}
+    assert by_ref.keys() == {"${{ env.RELEASE_SHA }}", "${{ github.workflow_sha }}"}, by_ref
+    source, judge = by_ref["${{ env.RELEASE_SHA }}"], by_ref["${{ github.workflow_sha }}"]
+    assert all(s["persist-credentials"] is False for s in (source, judge))
+    assert job["permissions"] == {"contents": "read"}
+    source_root, judge_root = Path(source["path"]), Path(judge["path"])
+    assert not source_root.is_relative_to(judge_root) and not judge_root.is_relative_to(source_root)
+    assert judge["sparse-checkout-cone-mode"] is False
+    assert set(judge["sparse-checkout"].split()) >= {
+        "/.github/ci-tools.yaml",
+        "/.github/scripts/ci-tools.sh",
+        "/packages/envoy/go.mod",
+        "/packages/envoy/go.sum",
+        "/packages/envoy/intake_inventory_test.go",
+        "/packages/envoy/internal/testimage/",
+    }
+    [go] = [s for s in steps if s.get("uses", "").startswith("actions/setup-go@")]
+    assert Path(go["with"]["go-version-file"]) == judge_root / "packages/envoy/go.mod"
+    [check] = [s for s in steps if s.get("name") == "Check the receiver image archive"]
+    assert Path(check["working-directory"]) == judge_root
+    assert "if" not in check and not check.get("continue-on-error")
+    assert "docker run --rm \"$INTAKE_RECEIVER_IMAGE\" --help" in check["run"]
+    smoke, export = [s for s in steps if s.get("uses", "").startswith("docker/build-push-action@")]
+    for build in (smoke, export):
+        assert Path(build["with"]["context"]) == source_root
+        assert Path(build["with"]["file"]) == source_root / "packages/envoy/docker/intake-receiver.Dockerfile"
+    [upload] = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert steps.index(smoke) < steps.index(check) < steps.index(export) < steps.index(upload)
+    assert "if" not in upload and not job.get("continue-on-error")
+
+
+test_intake_judge_source()
+print("PASS: the intake judge and its tools come from the workflow revision; both builds use only selected source")
+
+
 def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
 
