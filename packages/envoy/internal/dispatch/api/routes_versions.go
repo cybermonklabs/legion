@@ -229,7 +229,7 @@ type routeRow struct {
 	NoCommand  string
 	DataChecks []dataCheck
 
-	BodyLimit routeBodyLimit
+	BodyLimit              routeBodyLimit
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
 	NoSession              bool
