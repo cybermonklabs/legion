@@ -310,7 +310,9 @@ function answeredStatus(error: unknown): number | undefined {
       ? (error as { details?: unknown }).details
       : undefined;
   for (const found of [held(error), held(nested)]) {
-    if (typeof found === "number" && Number.isInteger(found) && found >= 100 && found <= 599) {
+    // only an answer the command could not use: a 2xx or 3xx on an error of another kind, such as
+    // a body that did not parse, is not the number a reader of a refusal needs
+    if (typeof found === "number" && Number.isInteger(found) && found >= 400 && found <= 599) {
       return found;
     }
   }

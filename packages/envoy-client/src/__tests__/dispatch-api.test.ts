@@ -464,9 +464,11 @@ describe("a request", () => {
         jobEnvironment(broker.url, server.url, tempDir())
       );
       expect(ran.code, ran.stdout).toBe(1);
-      expect(ran.stderr).toContain(`dispatch: status: ${status}\n`);
-      // standard output keeps the refusal alone, so a reader of it never meets this line
-      expect(ran.stdout).not.toContain("dispatch: status:");
+      expect({ path, stderr: ran.stderr, said: ran.stdout.slice(0, 160) }).toEqual({
+        path,
+        stderr: expect.stringContaining(`dispatch: status: ${status}\n`),
+        said: expect.not.stringContaining("dispatch: status:"),
+      });
     }
   });
 
