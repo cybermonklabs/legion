@@ -75,9 +75,7 @@ func awaitAskQuestion(t *testing.T, handler http.Handler, askID, question string
 // document its own index where its text writes a `#id` (docs' reindexScope), and no document and
 // no item owed a block index. That is what the server does on its own tick: a test that marked
 // them owed (refs.RebuildAll), or whose settlement opened an ask block, waits for that drain
-// rather than for a clock. Work that becomes owed after a pass began is left to the next pass, so
-// each poll that still finds work owed wakes one more pass rather than waiting out
-// docs.BlockIndexReconcileInterval.
+// rather than for a clock.
 func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)

@@ -35,10 +35,6 @@ func (o *outcome) check(name string, run func() ([]finding, error)) error {
 	return nil
 }
 
-// checks runs each of steps through check, in order. It stops at the first error, which it
-// answers, and after a failed migration or varying check: a database a migration failed on holds
-// nothing to compare, and two replays that differ in more than cells name no varying cell for a
-// later check to set aside.
 func (o *outcome) checks(steps []step) error {
 	for _, s := range steps {
 		if err := o.check(s.name, s.run); err != nil {
@@ -76,16 +72,11 @@ func checkKinds(ctx context.Context, labelled [][2]string, varying map[column][]
 	return findings, nil
 }
 
-// varyingCells is what a half's varying and kind checks read off two databases one runner
-// migrated from empty, for the checks after them: the cells that differ, and each column's kind.
 type varyingCells struct {
 	varying map[column][]key
 	found   map[column]varyingKind
 }
 
-// varyingAndKinds are the varying check over first and second (varyingColumns), which a difference
-// in more than cells fails, and the kind check over migrations (kindsOf), whose records it logs;
-// each sets its part of the varyingCells it answers.
 func varyingAndKinds(ctx context.Context, log io.Writer, first, second string, migrations []pgmigrate.Migration) (*varyingCells, []step) {
 	cells := &varyingCells{}
 	return cells, []step{
@@ -115,9 +106,6 @@ func varyingAndKinds(ctx context.Context, log io.Writer, first, second string, m
 	}
 }
 
-// catalogChecks are the extensions, indexes and sequences checks over one read of each catalog
-// (compare, compareCatalogs), each with its own of compare's findings, and the indexes check with
-// use's, the comparison of the indexes that have indcheckxmin (compareIndexUse).
 func catalogChecks(compare, use func() ([]finding, error)) []step {
 	var catalogs []finding
 	of := func(check string) []finding {
@@ -137,9 +125,6 @@ func catalogChecks(compare, use func() ([]finding, error)) []step {
 	}
 }
 
-// compareHistory holds B, a database this binary's runner migrated over the source commit's files
-// and baseline, to A1 and A2, two its source commit's runner migrated, in the order of
-// historyChecks.
 func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigrated error, source []pgmigrate.Migration, baseline pgmigrate.Migration) (outcome, error) {
 	cells, kinds := varyingAndKinds(ctx, log, a1, a2, source)
 	steps := append([]step{
@@ -165,9 +150,6 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 	return o, err
 }
 
-// compareUpgrade holds C, a database the newest baseline's release migrated (C0, its version rows)
-// and this binary then migrated, to the first of fresh1 and fresh2, two this binary migrated from
-// empty, in the order of upgradeChecks.
 func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration) (outcome, error) {
 	cells, kinds := varyingAndKinds(ctx, log, fresh1, fresh2, head)
 	steps := append([]step{

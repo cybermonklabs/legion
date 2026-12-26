@@ -36,10 +36,6 @@ func TestAColdMigrationAboveTheBoundFailsNamingTheBlocksAndTheBound(t *testing.T
 	}
 }
 
-// A calibration measures the figures a bound is set from, so it takes no bound: --calibrate beside
-// --bound is refused, by a line of the command's own that names both flags, before anything
-// connects; a run with neither flag is refused by a line that names --bound. Neither refusal
-// prints the URL, which carries the server's password.
 func TestACalibrationTakesNoBound(t *testing.T) {
 	t.Parallel()
 	const canary = "not-a-secret-calibration"
@@ -75,9 +71,6 @@ func TestACalibrationTakesNoBound(t *testing.T) {
 	}
 }
 
-// The figures price each block above the calibration's at the replay's dearer cost a block, the
-// whole replay's or its tail's, and take B × n / T where that is lower. Each figure here is worked
-// by hand, so a formula that took the cheaper cost, the average alone or a rounding up fails it.
 func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) {
 	t.Parallel()
 	tailDearer := calibration{T: 4 * time.Second, B: 500_000, Tr: 12 * time.Second, Br: 900_000, Tt: 6 * time.Second, Bt: 300_000}
@@ -91,16 +84,10 @@ func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) 
 		seconds float64
 		figure  int64
 	}{
-		// c = max(12 s / 900,000, 6 s / 300,000) = 20 µs; 500,000 + 16 s / 20 µs = 1,300,000, under
-		// 500,000 × 20 / 4 = 2,500,000.
 		{"the tail dearer, 20 s", tailDearer, 20e-6, 20, 1_300_000},
-		// 500,000 + 8 s / 20 µs = 900,000, under 500,000 × 12 / 4 = 1,500,000.
 		{"the tail dearer, 12 s", tailDearer, 20e-6, 12, 900_000},
 		{"the tail dearer, a fractional block", tailDearer, 20e-6, 12.00001, 900_000},
-		// c = max(12 s / 900,000, 3 s / 300,000) = 13.3 µs; 500,000 + 16 s / 13.3 µs = 1,700,000.
 		{"the whole replay dearer, 20 s", replayDearer, 1.0 / 75_000, 20, 1_700_000},
-		// c = max(2 s / 4,000,000, 1 s / 1,000,000) = 1 µs; 500,000 × 20 / 4 = 2,500,000, under
-		// 500,000 + 16 s / 1 µs = 16,500,000.
 		{"the average lower, 20 s", averageLower, 1e-6, 20, 2_500_000},
 	} {
 		if c := row.m.c(); c != row.c {

@@ -94,9 +94,6 @@ func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) 
 	return unapplied, nil
 }
 
-// requiredUnrecorded is each migration of migrations, in their order, that recorded lacks and that a
-// step-off boot needs before it serves: neither an optional index migration (deferredIndexVersion)
-// nor a baseline that waits for one (waitsForDeferredIndex).
 func requiredUnrecorded(migrations []pgmigrate.Migration, recorded map[int]bool) []pgmigrate.Migration {
 	var required []pgmigrate.Migration
 	for _, migration := range migrations {

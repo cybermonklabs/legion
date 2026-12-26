@@ -19,8 +19,6 @@ go_test(
     timeout = "short",
     srcs = ["dbcompare_test.go"],
     embed = [":dbcompare"],
-    # The test dumps the database of the Postgres server its services start, whose URL carries the
-    # password that server checks by SCRAM, with the postgresql tool's pg_dump.
     services = ["postgres"],  # keep
     tools = ["postgresql"],  # keep
     deps = [

@@ -24,8 +24,6 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/home" "$out/goproxy"
 export HOME="$work/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
 
-# The pins lie hundreds of commits apart, so main is fetched without file contents, and the
-# contents the pins need are fetched in one request, as a partial clone's lazy fetch asks for them.
 repo=$work/repo
 upstream=$work/upstream
 "$git" init -q --bare --template= "$upstream"
@@ -35,9 +33,6 @@ upstream=$work/upstream
 "$git" -C "$upstream" config remote.origin.promisor true
 "$git" -C "$upstream" config remote.origin.partialCloneFilter blob:none
 "$git" -C "$upstream" fetch -q --no-tags --depth="$depth" --filter=blob:none origin "$main"
-# Every later read of a missing object fails rather than fetch it on its own: a pin below the depth
-# or off main would otherwise fetch its history before the check below refuses it, and a blob the
-# one request below missed would be fetched one request at a time.
 export GIT_NO_LAZY_FETCH=1
 
 for pin in "${pins[@]}"; do

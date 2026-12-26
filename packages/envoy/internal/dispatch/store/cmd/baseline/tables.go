@@ -345,9 +345,6 @@ func capped(table string, problems []string) []string {
 	return shown
 }
 
-// varyingColumns is each cell that differs between the databases first and second name, two
-// databases one runner migrated from empty, by its column, and problem, which says how the two
-// differ in more than cells, or "" where they do not.
 func varyingColumns(ctx context.Context, first, second string) (varying map[column][]key, problem string, err error) {
 	a, err := readTables(ctx, first)
 	if err != nil {

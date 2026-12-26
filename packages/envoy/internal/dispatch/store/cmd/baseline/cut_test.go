@@ -389,8 +389,6 @@ func loginOf(t *testing.T, server string) string {
 	return login
 }
 
-// A copy of template0 holds no object, and a copy of a database that holds an extension or a
-// table refuses, naming each.
 func TestTheCutRefusesADatabaseThatHoldsAnObject(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
@@ -412,9 +410,6 @@ func TestTheCutRefusesADatabaseThatHoldsAnObject(t *testing.T) {
 	}
 }
 
-// The cut judges --cut against the source commit's set before it builds that commit's driver,
-// which takes about a minute. The source commit's store does not compile, so a cut that built the
-// driver first would answer with that build's failure and name no flag.
 func TestTheCutRefusesACutNoFileHoldsBeforeItBuildsTheSourceDriver(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)

@@ -6,10 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// expectedCovers is the manifest of a baseline of source, the set of the commit it is cut from,
-// through the version through: each ordinary file of source at most through, in version order,
-// with an older baseline's pinned record where one covers it, and with what the runner records of
-// it (pgmigrate.CoveredRecord) otherwise.
 func expectedCovers(source []pgmigrate.Migration, through int) []pgmigrate.Covered {
 	older := map[int]pgmigrate.Covered{}
 	for _, m := range source {

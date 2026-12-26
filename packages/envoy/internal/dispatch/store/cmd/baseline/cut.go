@@ -232,9 +232,6 @@ func commitOfMain(ctx context.Context, repo, flag, commit string) (string, error
 	return resolved, nil
 }
 
-// replayedFiles is the files of source through cut, which the cut replays, older baselines among
-// them. It refuses a cut that is no ordinary file's version, and a version that is not above every
-// version of source or is no UTC second.
 func replayedFiles(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.Migration, error) {
 	if !slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version == cut }) {
 		return nil, fmt.Errorf("--cut %d is no ordinary file's version in the source commit's set", cut)
@@ -509,10 +506,6 @@ func refuseWhatTheDumpDrops(ctx context.Context, databaseURL string, before publ
 	return nil
 }
 
-// heldObjects names each object of a database that a replay on it would carry into the dump with
-// no file having made it: each extension but plpgsql, which every database holds, and each
-// relation, function and type, but an extension's member (its extension named instead), a
-// relation's row type and an array type, in a schema dbcompare.UserSchema admits.
 var heldObjects = `select 'extension ' || quote_ident(extname) from pg_extension where extname <> 'plpgsql'
 	union all
 	select pg_describe_object('pg_class'::regclass, c.oid, 0) from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -526,9 +519,6 @@ var heldObjects = `select 'extension ' || quote_ident(extname) from pg_extension
 			and t.typrelid = 0 and not exists (select from pg_type e where e.typarray = t.oid)
 	order by 1`
 
-// refuseHeldObjects refuses the database databaseURL names where it holds an object heldObjects
-// names, naming each: the copy of a template that holds one, such as a server's template1 that an
-// extension was created in, would carry it into a baseline that no covered file makes it in.
 func refuseHeldObjects(ctx context.Context, databaseURL string) error {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {

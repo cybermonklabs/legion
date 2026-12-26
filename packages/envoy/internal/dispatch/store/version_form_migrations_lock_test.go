@@ -110,8 +110,6 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		after := recordedVersions(t, store)
 		var applied []string
 		for _, migration := range shippedMigrations(t) {
-			// The run records the baseline that covers them once they are recorded, and runs
-			// none of its statements.
 			if migration.Baseline == nil && slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
 				applied = append(applied, migration.Name)
 			}

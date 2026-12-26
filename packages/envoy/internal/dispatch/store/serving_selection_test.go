@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The versions of servingFiles and of their baseline. The two index versions are versions
-// deferredIndexVersion names, so the runner treats their files as optional index migrations.
 const (
 	servingA            = 20261221100611
 	servingAIndex       = 20261221100612
@@ -105,8 +103,6 @@ func requireIndex(t *testing.T, store *Store, name string, want bool) {
 	}
 }
 
-// databaseLacking answers a database that records every ordinary file of files through through,
-// applied one by one with no baseline, as a release from before the baseline left it.
 func databaseLacking(t *testing.T, files fstest.MapFS, through int) string {
 	t.Helper()
 	admin := adminDatabaseURL(t)
@@ -117,10 +113,6 @@ func databaseLacking(t *testing.T, files fstest.MapFS, through int) string {
 	return url
 }
 
-// A cut can cover an optional index migration. An empty database then starts from that baseline,
-// which builds the index inside its transaction, and defers only the optional index migrations it
-// does not cover. A serving run that left every optional index migration out would pass the
-// baseline over, apply the files it covers one by one, and fail at the baseline's step.
 func TestAServingRunStartsAnEmptyDatabaseFromTheNewestBaseline(t *testing.T) {
 	t.Parallel()
 	_, set := servingSet(t)
@@ -156,8 +148,6 @@ func TestAServingRunStartsAnEmptyDatabaseFromTheNewestBaseline(t *testing.T) {
 	}
 }
 
-// On a table that records versions, the serving run applies the files the baseline covers one by
-// one, the optional index among them later, so the baseline's record waits for that index's build.
 func TestAServingRunDefersACoveredIndexOnATableThatRecordsVersions(t *testing.T) {
 	t.Parallel()
 	_, set := servingSet(t)
@@ -190,9 +180,6 @@ func TestAServingRunDefersACoveredIndexOnATableThatRecordsVersions(t *testing.T)
 	}
 }
 
-// What /readyz (readiness.Check) and envoy-dispatch versions (CheckVersions) read before the
-// deferred build ends: every file the table lacks, the optional index the baseline does not cover
-// among them; the store census (requiredUnrecorded) needs none of them.
 func TestAServingRunBuildsNoOptionalIndexTheBaselineDoesNotCover(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -277,10 +264,6 @@ type servingRunEvent struct {
 	err    error
 }
 
-// A boot and the deferred build that both find the baseline's covered files recorded and the
-// baseline not both plan its record. Each test holds both runs at that step until both have planned
-// it, then releases one, which records the baseline and returns, before the other: the second
-// writer must find the row under the migration key and write none.
 func TestABootAndTheDeferredBuildRecordTheBaselineOnce(t *testing.T) {
 	t.Parallel()
 	files, _ := servingSet(t)
@@ -427,9 +410,6 @@ func baselineRows(t *testing.T, store *Store, version int) int {
 	return rows
 }
 
-// The shipped set's newest baseline covers an optional index migration. The baseline's record
-// must commit before an unrelated build waits for its table, since the census and dry run require
-// that record once the covered index's migration is recorded.
 func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

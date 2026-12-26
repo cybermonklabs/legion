@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// sourceBuild is the driver of a source commit (sourceDriverMain) and the text its runner
-// applied of each file of the commit's set, by version (driverAppliedTexts).
 type sourceBuild struct {
 	driver  string
 	applied map[int]string
@@ -61,10 +59,6 @@ func applySourceTexts(set []pgmigrate.Migration, applied map[int]string) error {
 	return pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{Versions: applied})
 }
 
-// sourceSet is the set of commit, a commit of the checkout repo, archived into dir: its files,
-// their migrations as the commit's own runner records them (applySourceTexts), and the commit's
-// source build, which builds holds. check, where it is not nil, judges the loaded set before the
-// build, which takes about a minute, so a refused input costs no build.
 func sourceSet(ctx context.Context, repo, commit, dir string, builds *sourceBuilds, toolchain string, check func([]pgmigrate.Migration) error) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
 	files, err := archivedSet(ctx, repo, commit, dir)
 	if err != nil {

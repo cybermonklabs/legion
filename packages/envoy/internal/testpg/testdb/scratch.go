@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// serverSetting is what a refusal or a connect error of CreateScratch and Scratch.Drop names the
-// server's URL by: their callers take it under names of their own.
 const serverSetting = "the server's URL"
 
 // scratchDropTimeout bounds Scratch.Drop's attempts (Drop), which a client that keeps reconnecting

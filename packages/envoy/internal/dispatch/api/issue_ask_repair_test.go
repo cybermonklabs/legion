@@ -971,9 +971,6 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	}
 }
 
-// runBlockIndexes runs the block-index reconciliation until stop. A pass indexes what is owed when it
-// starts, and the next is a period of 30 s away (docs.BlockIndexReconcileInterval), so a test that
-// finds something still owed calls wake, which asks for one more pass, rather than wait it out.
 func runBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) (wake, stop func()) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)

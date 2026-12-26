@@ -11,16 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// brokerDatabaseURLEnv names the server the target's postgres service starts
-// (bazel/go/services.bzl).
 const brokerDatabaseURLEnv = "BROKER_TEST_DATABASE_URL"
 
-// A scratch database CreateScratch makes from template0 runs with JIT off, a setting of its own
-// (pg_db_role_setting, where WithoutJIT writes it), which a server whose own jit is off cannot
-// stand in for, and holds no extension but plpgsql, as template0 does: a copy of template1, which
-// on a pod's server holds more, would hold those too. Neither %v nor %#v of it prints its URL,
-// which carries the server's password, and both print its name. Drop removes it from the server.
-// ServerOf refuses a URL of another scheme without quoting its password.
 func TestAScratchDatabaseIsMadeAndDropped(t *testing.T) {
 	t.Parallel()
 	server := os.Getenv(brokerDatabaseURLEnv)
@@ -69,7 +61,7 @@ func TestAScratchDatabaseIsMadeAndDropped(t *testing.T) {
 	printed := fmt.Sprintf("%v %#v", scratch, scratch)
 	parsed, err := url.Parse(server)
 	if err != nil {
-		t.Fatal("the server's URL does not parse") // url.Parse's error quotes the URL
+		t.Fatal("the server's URL does not parse")
 	}
 	password, _ := parsed.User.Password()
 	if !strings.Contains(printed, scratch.Name) || strings.Contains(printed, "://") || (password != "" && strings.Contains(printed, password)) {

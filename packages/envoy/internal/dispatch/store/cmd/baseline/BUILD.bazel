@@ -103,11 +103,8 @@ baseline_history(
     depth = 1271,
     main = "ab6a9b4c237ea3282a03560aa33a6123f9b1eaed",
     pins = {
-        # The source of 20261222175100_baseline.up.sql.
         "7c48ad0bb8411ccfb5e97c869093519b7da4fb32": "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
-        # The source of 20261223055711_baseline.up.sql.
         "ab6a9b4c237ea3282a03560aa33a6123f9b1eaed": "bad682d3688a45c501b6dd7b2dec767d0892d985d8e34a0a803e5b7622e454f9",
-        # The release of 20261223055711_baseline.up.sql.
         "16c114567a3ccfe59a8850ad2d3a5793959e2a5b": "857e06cf1a032a742b5b3e2e5287dfaf710c0ef2271eeeed99ae45bf627f32e8",
     },
     tags = ["manual"],

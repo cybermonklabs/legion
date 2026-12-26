@@ -12,33 +12,10 @@ import (
 )
 
 var (
-	// builder matches each post-data line that builds an index.
-	builder = regexp.MustCompile(`^(?:CREATE (?:UNIQUE )?INDEX |\s+ADD CONSTRAINT \S+ PRIMARY KEY )`)
-	// afterTheUpdates matches each post-data line that checks, fires on or refers to a row an
-	// UPDATE writes, and names what it makes.
+	builder         = regexp.MustCompile(`^(?:CREATE (?:UNIQUE )?INDEX |\s+ADD CONSTRAINT \S+ PRIMARY KEY )`)
 	afterTheUpdates = regexp.MustCompile(`^(?:\s+ADD CONSTRAINT \S+ (CHECK|NOT NULL) |(CREATE TRIGGER) |(CREATE RULE) |.*(FOREIGN KEY) )`)
 )
 
-// testdata/post-data.list is what PostgreSQL 18.7's pg_restore --list wrote of the post-data of a
-// database made from template0 and these statements:
-//
-//	create table t (id integer primary key, a integer, b integer, label text);
-//	create index t_z on t (b);
-//	create index t_b on t (a);
-//	alter table t add constraint t_a_check check (a > 0) not valid;
-//	alter table t add constraint t_label_not_null not null label not valid;
-//	create function t_touch() returns trigger language plpgsql as $$ begin return new; end $$;
-//	create trigger t_touch before update on t for each row execute function t_touch();
-//	create rule t_keep as on delete to t do instead nothing;
-//	create table u (id integer primary key, t integer references t (id));
-//	alter table u add constraint u_t_unique unique (t);
-//
-// captured with pg_dump --dbname=<database> --section=post-data --format=custom
-// --file=post-data.dump, then pg_restore --list post-data.dump > testdata/post-data.list. built is
-// what indexesBuilt read of that database for its tables: each index's pg_class row and each key
-// and unique constraint's pg_constraint row, by the OID of its index. pg_dump lists t_a_check, a
-// check that builds no index, before the first builder, and the builders by name, not in the order
-// of their OIDs.
 func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
 	t.Parallel()
 	list, err := os.ReadFile(filepath.Join("testdata", "post-data.list"))
@@ -47,11 +24,11 @@ func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
 	}
 	const pgClass, pgConstraint = 1259, 2606
 	built := map[catalogRow]uint32{
-		{pgClass, 16789}: 16789, {pgConstraint, 16790}: 16789, // t_pkey
-		{pgClass, 16791}: 16791,                               // t_z
-		{pgClass, 16792}: 16792,                               // t_b
-		{pgClass, 16802}: 16802, {pgConstraint, 16803}: 16802, // u_pkey
-		{pgClass, 16809}: 16809, {pgConstraint, 16810}: 16809, // u_t_unique
+		{pgClass, 16789}: 16789, {pgConstraint, 16790}: 16789,
+		{pgClass, 16791}: 16791,
+		{pgClass, 16792}: 16792,
+		{pgClass, 16802}: 16802, {pgConstraint, 16803}: 16802,
+		{pgClass, 16809}: 16809, {pgConstraint, 16810}: 16809,
 	}
 	var comments strings.Builder
 	for line := range strings.Lines(string(list)) {
@@ -92,13 +69,6 @@ func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
 	}
 }
 
-// The first set's a_at_check is NOT VALID and added after the replay's rows, which it rejects and
-// the frozen literal does not, so the freeze passes it and a recompute UPDATE after it fails the
-// load; pg_dump sorts it by name before a_pkey, the first index builder. a_refuse raises on an
-// update. The second set's NOT NULL ... NOT VALID constraint (PostgreSQL 18) is a post-data entry
-// of type CONSTRAINT that builds no index. It stands on a table of its own: pgmigrate.ColumnSources
-// parses each statement that names a varying column's table, and its parser reads PostgreSQL 17's
-// grammar, which has no NOT NULL table constraint.
 func TestTheCutPutsItsUpdatesBetweenTheIndexBuildersAndEveryOtherEntry(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)

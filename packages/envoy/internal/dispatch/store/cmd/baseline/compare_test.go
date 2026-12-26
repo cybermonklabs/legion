@@ -252,10 +252,6 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	})
 }
 
-// The history half over B dropped before it reads B: the first check that reads B, assertion, has
-// no answer, no check after it runs, and nothing is found; each comparison that reads B answers an
-// error and no finding. A proof whose upgrade half cannot read C's version table, which the head's
-// runner drops after it migrates, exits 2 with no answer for that check.
 func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)

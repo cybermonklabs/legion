@@ -33,7 +33,6 @@ baseline_history = rule(
     attrs = {
         "depth": attr.int(mandatory = True),
         "main": attr.string(mandatory = True),
-        # Each commit the proof builds or reads, with the SHA-256 of its packages/envoy archive.
         "pins": attr.string_dict(mandatory = True, allow_empty = False),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True),
         "_git": attr.label(default = Label("//bazel/tools:git"), allow_single_file = True, cfg = "exec"),

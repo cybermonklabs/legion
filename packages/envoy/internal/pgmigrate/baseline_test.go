@@ -93,8 +93,6 @@ func TestABaselineLoadsWithItsPinnedRecords(t *testing.T) {
 	}
 }
 
-// What Header writes, Load reads back: the writer and the reader of a baseline's header agree on
-// every line, so the cut's header and a test's are the header Load reads.
 func TestABaselineHeaderReadsBackAsItself(t *testing.T) {
 	t.Parallel()
 	ordinary := loadSet(t, craftedOrdinary())

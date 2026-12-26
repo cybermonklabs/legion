@@ -319,8 +319,6 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		return err
 	}
 	if which == "seed" {
-		// The seed gets the password in PGPASSWORD, which pgx reads where the URL gives none, so
-		// no process's arguments hold it.
 		bare, password, given, split := pgdsn.WithoutPassword(dsn)
 		if split != nil {
 			return split

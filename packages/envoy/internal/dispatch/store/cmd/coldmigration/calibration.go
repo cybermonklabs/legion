@@ -19,33 +19,20 @@ import (
 
 const tailFiles = 300
 
-// calibration is one calibration's readings, each a migration's wall time and the shared-buffer
-// blocks it hit or read: the cold migration of the set as built (T, B), the replay of the whole
-// set without its baselines (Tr, Br), and that replay's newest tailFiles files (Tt, Bt).
 type calibration struct {
 	T, Tr, Tt time.Duration
 	B, Br, Bt int64
 }
 
-// c is the dearer cost of a replayed block in seconds, max(Tr / Br, Tt / Bt): the newest files may
-// cost more a block than the replay's average.
 func (m calibration) c() float64 {
 	return max(m.Tr.Seconds()/float64(m.Br), m.Tt.Seconds()/float64(m.Bt))
 }
 
-// figure is the most blocks a cold migration may hit or read within seconds, rounded down:
-// min(B × n / T, B + (n − T) / c). B × n / T prices every block at the average of the set as
-// built, which the baseline lowers, so it alone would let the files above the baseline take the
-// migration past n; the second prices each block above B at the replay's dearer cost instead.
 func (m calibration) figure(seconds float64) int64 {
 	b, t := float64(m.B), m.T.Seconds()
 	return int64(math.Floor(min(b*seconds/t, b+(seconds-t)/m.c())))
 }
 
-// calibrate is run with --calibrate on the server serverURL names. It prints the binary's build
-// information as go version -m prints a binary's, so a race build shows -race=true, then the
-// calibration's lines on stdout, and exits exitWithin; or it prints a line on stderr that names why
-// it took no measurement, and exits exitUnmeasured. It drops each database it made on every path.
 func calibrate(ctx context.Context, serverURL string, stdout, stderr io.Writer) int {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -125,8 +112,6 @@ func measure(ctx context.Context, serverURL string) ([]string, error) {
 	}, nil
 }
 
-// onScratch runs use on an empty database it makes on the server serverURL names, as run makes its
-// own, and drops the database after, whatever use answered.
 func onScratch(ctx context.Context, serverURL string, use func(testdb.Scratch) error) (err error) {
 	scratch, err := testdb.CreateScratch(ctx, serverURL, "template1", "cold_migration")
 	if err != nil {

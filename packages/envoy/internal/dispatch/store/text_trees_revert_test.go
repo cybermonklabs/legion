@@ -319,9 +319,7 @@ func TestTheRefusalAfterAPartRollbackPrintsACommandAfterWhichTheNextBootPartitio
 // pgmigrate.CheckEdits, which CI's edit check runs over Dispatch's store under StatementRule with
 // both sets read by pgmigrate.Load, refuses a head that lacks a version its base holds ("keep the
 // file"). With this build's set as the base and revertSet as the head it refuses nothing. The
-// control is a head that leaves out M1's files, up and down, which it refuses. A baseline covers
-// M1, and Load refuses a set without a file a baseline covers, so the control compares both sets
-// without their baselines (pgmigrate.WithoutBaselines).
+// control is a head that leaves out M1's files, up and down, which it refuses.
 func TestTheEditCheckAcceptsTheRevertsSet(t *testing.T) {
 	t.Parallel()
 	base, err := pgmigrate.Load(migrationsThrough(t, math.MaxInt), "migrations")

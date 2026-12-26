@@ -292,17 +292,11 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	return o.findings, err
 }
 
-// The checks of each half, in the order each runs them (compareHistory, compareUpgrade).
 var (
 	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "versions"}
 	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "pending"}
 )
 
-// report prints a line for each of checks, half's in the order it runs them: ok for a check that
-// ran and found nothing; FAILED and its text for each finding of one that found any; no answer and
-// err for the first that did not run where err is not nil, the check that could not read what it
-// compares; and not run for every other, after a failed migration or varying check, or after an
-// error.
 func (p *proof) report(half string, checks []string, o outcome, err error) {
 	unanswered := err != nil
 	for _, check := range checks {
