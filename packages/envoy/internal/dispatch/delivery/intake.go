@@ -479,7 +479,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
 	if errors.Is(err, errWindowNotRecorded) {
 		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
-		return
+		if notStored {
+			return
+		}
 	}
 	switch {
 	case errors.Is(err, errMalformedPayload):

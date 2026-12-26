@@ -22,6 +22,7 @@ type resultsHeadsRead struct {
 
 var resultsHeadsReads = []resultsHeadsRead{
 	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
+	{read: "sharedPullRequestHeadRepoQuery", function: "SharedPullRequestHeadRepo", statement: "sharedPullRequestHeadRepoQuery", text: sharedPullRequestHeadRepoQuery},
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
 	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
 	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
@@ -48,7 +49,6 @@ var processHolds = map[string][]string{
 	"CommitPullReads": {"mu", "holds", "completions"},
 }
 
-// If this test fails because it is brittle, delete it.
 func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 	t.Parallel()
 	t.Run("each read sends its one statement given a request's answers", func(t *testing.T) {
@@ -109,7 +109,6 @@ func (q foldQuestion) String() string {
 	return q.read + "(" + strings.Join(q.args, ", ") + ")"
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	t.Parallel()
 	wants := foldStoredAtWants()
@@ -178,9 +177,15 @@ func foldStoredAtWants() map[string][]foldStoredAt {
 }
 
 func foldHistories() []foldHistory {
+	stored := timed(credited(foldHead("Acme/Widgets", 5, sha("1")), foldIssue), at(1), read(10))
+	pushed := timed(credited(foldHead("Acme/Widgets", 5, sha("2")), foldIssue), at(2), read(20))
+	pushed.FromEvent, pushed.Before = true, sha("1")
 	return []foldHistory{
 		{"a writer's row and no answer", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+		}},
+		{"a stored push keeps both heads", []foldStep{
+			delivered(stored), delivered(pushed),
 		}},
 		{"an answer and no row", []foldStep{
 			answered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(20))),
@@ -446,6 +451,22 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	var questions []foldQuestion
 	for _, read := range resultsHeadsReads {
 		switch read.read {
+		case "sharedPullRequestHeadRepoQuery":
+			var commits []string
+			for _, step := range steps {
+				for _, head := range step.pulls.Heads {
+					if !slices.Contains(commits, head.HeadSHA) {
+						commits = append(commits, head.HeadSHA)
+					}
+				}
+			}
+			for _, issue := range []string{foldIssue, foldLinkingIssue} {
+				for _, from := range commits {
+					for _, to := range commits {
+						questions = append(questions, foldQuestion{read: read.read, args: []string{issue, from, to}})
+					}
+				}
+			}
 		case "headsAttributedQuery", "mergeOfIssueQuery", "NewestPullRequestHead":
 			for _, issue := range []string{foldIssue, foldLinkingIssue} {
 				questions = append(questions, foldQuestion{read: read.read, args: []string{issue}})
@@ -488,6 +509,17 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 
 func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor *Attributor, steps []foldStep, questions []foldQuestion) map[string]string {
 	t.Helper()
+	answers := map[string]string{}
+	for _, question := range questions {
+		if question.read != "sharedPullRequestHeadRepoQuery" {
+			continue
+		}
+		answer, err := foldRead(ctx, pool, attributor, HeadAnswers{}, question)
+		if err != nil {
+			t.Fatalf("%s, the stored read: %v", question, err)
+		}
+		answers[question.String()] = answer
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the oracle's transaction: %v", err)
@@ -503,8 +535,10 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 			}
 		}
 	}
-	answers := map[string]string{}
 	for _, question := range questions {
+		if question.read == "sharedPullRequestHeadRepoQuery" {
+			continue
+		}
 		answer, err := foldRead(ctx, tx, attributor, HeadAnswers{}, question)
 		if err != nil {
 			t.Fatalf("%s, the writer's read: %v", question, err)
@@ -562,6 +596,8 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 	case "headsAttributedQuery":
 		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil)
 		return describeAttributedHeads(heads), err
+	case "sharedPullRequestHeadRepoQuery":
+		return SharedPullRequestHeadRepo(ctx, q, args[0], args[1], args[2])
 	case "HeadStoredAt":
 		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
 		return fmt.Sprintf("stored %t, unattributed for %s %t", stored, args[2], unattributed), err

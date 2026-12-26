@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
-  A delivery that the intake refuses for good (an unlabeled merge of the deploy repository, a refused deploy run, a deploy repository the App is not installed on, or a repository it cannot read) is handed back for redelivery first when a pull request's head row or a merged head's CI runs also failed to land beside the refusal, and is saved for reconcile once the refusal alone is left or the redeliveries allowed run out. Before, such an envelope was saved and acknowledged at once, so the head row or the CI runs it carried waited for the reconcile instead of the next delivery.
+  A delivery refused for good (an unlabeled merge of the deploy repository, a deploy repository the App is not installed on, or a repository it cannot read) normally retries a failed head-row write or merged-head CI operation before saving its envelope for reconcile. A GitHub rate limit can send it to reconcile at once instead. Once merge-window retries run out, the intake parks the window event and separately retains any joined replayable timeline, head-row or CI failure, even if that attempt exhausted its message deadline. A failed retention write still follows the existing retry and loss limits.
+  The head-read lint accepts a distinct composed query through its registered owner, while it still reports direct or aliased access to the underlying statement.
 time: 2026-12-24T17:00:00Z
 custom:
   Issue: INFRA-7368
