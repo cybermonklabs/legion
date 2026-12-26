@@ -134,7 +134,7 @@ func (w undeliveredWindow) messageID() string {
 
 func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, failed bool) {
 	deps, instance := o.deps, o.instance
-	if deps.PostIssueMessage == nil || ctx.Err() != nil || o.pastDeadline(hold) {
+	if deps.PostSystemMessage == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
 	windows, err := dueUndeliveredWindows(ctx, deps, instance)
@@ -148,7 +148,7 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 		if ctx.Err() != nil || o.pastDeadline(hold) {
 			return false, false
 		}
-		messageID, err := deps.PostIssueMessage(ctx, graphWriter, model.SystemMessage{
+		messageID, err := deps.PostSystemMessage(ctx, graphWriter, model.SystemMessage{
 			ID: window.messageID(), IssueKey: window.issueKey, Body: undeliveredMessage(window),
 		})
 		if err != nil {

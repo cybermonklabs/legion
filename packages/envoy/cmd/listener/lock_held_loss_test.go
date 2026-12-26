@@ -318,7 +318,8 @@ func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) 
 		rig.takeGuardWhileDown(t, "the sweep")()
 		rig.hold.Restore()
 		testwait.Receive(t, "the sweep's pass, with the handover it started, to end once the connection was back", passed)
-		rig.requireHanded(t, second.DedupeKey)
+		// The held head read takes over roleKeepSlowRead, so that pass ended its stretch reads
+		// there; the next pass reads both lanes.
 		sweepPassEnded(ctx, rig.cfg, sweep)
 		rig.requireHanded(t, first.DedupeKey, second.DedupeKey)
 	})

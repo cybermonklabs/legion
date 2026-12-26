@@ -36,11 +36,14 @@ const (
 var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped, expiryCarried, expiryUndelivered}
 
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
-	readFull, readFailed := o.readKeptExpiries(ctx, hold)
+	takeFull, takeFailed := o.takeKeptNotices(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
+	toldFull, toldFailed := o.postGivenUpNotes(ctx, hold)
 	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || keepFull || postFull, readFailed || keepFailed || postFailed || pruneFailed
+	notesFailed := o.pruneGivenUpNotes(ctx, hold)
+	return takeFull || keepFull || postFull || toldFull,
+		takeFailed || keepFailed || postFailed || toldFailed || pruneFailed || notesFailed
 }
 
 func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (failed bool) {

@@ -45,52 +45,69 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 }
 
 type listenerDeliveryHandlerConfig struct {
-	client                     *bus.Client
-	edge                       *edgeGrant
-	repositoryRenames          ghrename.Renames
-	forwardRole                roleForwardStart
-	roleForwards               *roleForwarder
-	registry                   *store.Registry
-	sessions                   *session.SessionRegistry
-	followedWakes              *followedWakeMemo
-	wakesWithoutProject        *metrics.Counter
-	known                      *session.KnownSessions
-	machineID                  string
-	dedupeCache                *dedupe.Cache[bus.MsgKey]
-	attemptCache               *dedupe.Cache[bus.MsgKey]
-	logger                     *logging.Logger
-	messagesReceived           *metrics.Counter
-	messagesDelivered          *metrics.Counter
-	messagesNAKed              *metrics.Counter
-	fanoutUnresponsiveSkips    *metrics.Counter
-	deliveryDuration           *metrics.Histogram
-	roleKeptExpired            *metrics.Counter
-	roleKeptExpiredUnaccounted *metrics.Counter
-	roleDeadLetters            *metrics.Counter
-	roleReceipts               *metrics.Counter
-	roleKeptExpiryNotices      *metrics.Counter
-	roleKeptUndecodable        *metrics.Counter
-	handoversPending           *metrics.Counter
-	outcomes                   *deliveryOutcomes
-	roleKeptSweepWalked        *metrics.Counter
-	roleKeptSweepPasses        *metrics.Counter
-	roleKeptSweepHoldAge       *metrics.Gauge
-	takeoverFaults             *takeoverFaultHooks
-	consumerGrant              *consumerGrantAnswer
-	keepPublish                keptRolePublish
-	publishDeadLetter          func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
-	publishExpiryNotice        func(ctx context.Context, notice bus.KeptCopyExpiry) error
-	unplaceableRetryWindow     time.Duration
-	consumerHold               time.Duration
-	deferredUnplaceable        *unplaceableDeferrals
-	roleKeepDrains             *roleKeepGuards
-	handoff                    *legionHandoff
-	handoffGiveUpWindow        time.Duration
-	handoffGiveUpClock         clock.Timeouts
-	now                        func() time.Time
-	clock                      clock.Clock
-	keptScanMax                int
-	keptDrainMax               int
+	client                      *bus.Client
+	edge                        *edgeGrant
+	repositoryRenames           ghrename.Renames
+	forwardRole                 roleForwardStart
+	roleForwards                *roleForwarder
+	registry                    *store.Registry
+	sessions                    *session.SessionRegistry
+	followedWakes               *followedWakeMemo
+	wakesWithoutProject         *metrics.Counter
+	known                       *session.KnownSessions
+	machineID                   string
+	dedupeCache                 *dedupe.Cache[bus.MsgKey]
+	attemptCache                *dedupe.Cache[bus.MsgKey]
+	logger                      *logging.Logger
+	messagesReceived            *metrics.Counter
+	messagesDelivered           *metrics.Counter
+	messagesNAKed               *metrics.Counter
+	fanoutUnresponsiveSkips     *metrics.Counter
+	deliveryDuration            *metrics.Histogram
+	roleKeptExpired             *metrics.Counter
+	roleKeptExpiredUnaccounted  *metrics.Counter
+	roleDeadLetters             *metrics.Counter
+	roleReceipts                *metrics.Counter
+	roleKeptExpiryNotices       *metrics.Counter
+	roleKeptUndecodable         *metrics.Counter
+	handoversPending            *metrics.Counter
+	outcomes                    *deliveryOutcomes
+	roleKeptSweepWalked         *metrics.Counter
+	roleKeptSweepPasses         *metrics.Counter
+	roleKeptSweepRecordFailures *metrics.Counter
+	roleKeptSweepStretchReads   *metrics.Counter
+	roleKeptSweepFloorGaveUp    *metrics.Counter
+	roleKeptGivenUpCapped       *metrics.Counter
+	roleKeptNoticesUnavailable  *metrics.Counter
+	keptGivenUp                 *keptGivenUpBudget
+	roleKeptSweepHoldAge        *metrics.Gauge
+	keptIndex                   *keptLaneIndex
+	takeoverFaults              *takeoverFaultHooks
+	consumerGrant               *consumerGrantAnswer
+	keepPublish                 keptRolePublish
+	publishDeadLetter           func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
+	publishExpiryNotice         func(ctx context.Context, notice bus.KeptCopyExpiry) error
+	unplaceableRetryWindow      time.Duration
+	consumerHold                time.Duration
+	deferredUnplaceable         *unplaceableDeferrals
+	roleKeepDrains              *roleKeepGuards
+	handoff                     *legionHandoff
+	handoffGiveUpWindow         time.Duration
+	handoffGiveUpClock          clock.Timeouts
+	now                         func() time.Time
+	clock                       clock.Clock
+	keptScanMax                 int
+	keptDrainMax                int
+	// keptPassReadsMax bounds one sweep pass's reads of the lanes' open stretches (0:
+	// roleKeepPassReads), and keptReads spaces those reads and a drain's reads of such a stretch
+	// (nil spaces nothing).
+	keptPassReadsMax int
+	keptReads        *keptReadPacer
+	// keptFloorAge is how far before the stream's newest message a read by subject of a kept lane
+	// may start (0: keptCopySweepWarnAge(maxRoleKeepWindow)), and keptFloorBytes how many of the
+	// stream's newest bytes it may walk (0: keptReadBytesMax).
+	keptFloorAge   time.Duration
+	keptFloorBytes uint64
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
@@ -112,6 +129,27 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 		return cfg.keptDrainMax
 	}
 	return roleKeepDrainMax
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptPassReadBound() int {
+	if cfg.keptPassReadsMax > 0 {
+		return cfg.keptPassReadsMax
+	}
+	return roleKeepPassReads
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptReadFloorAge() time.Duration {
+	if cfg.keptFloorAge > 0 {
+		return cfg.keptFloorAge
+	}
+	return keptCopySweepWarnAge(maxRoleKeepWindow)
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptReadBytesBound() uint64 {
+	if cfg.keptFloorBytes > 0 {
+		return cfg.keptFloorBytes
+	}
+	return keptReadBytesMax
 }
 
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {

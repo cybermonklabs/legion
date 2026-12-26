@@ -130,10 +130,12 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if cursor := readCursor(); sweep.from != copy.Sequence || cursor.Kept >= copy.Sequence || len(rig.expiryNotices(role)) != 0 {
 						t.Fatalf("the sweep did not leave the walk at the copy still inside its keep: from %d, cursor %+v, copy %d", sweep.from, cursor, copy.Sequence)
 					}
-					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, rig.now(), 1); err != nil || !wakes {
+					oneCopy := listener.cfg
+					oneCopy.keptScanMax = 1
+					if wakes, err := keptLaneWakesItsRole(rig.ctx, oneCopy, lane, copy.Sequence, rig.now()); err != nil || !wakes {
 						t.Fatalf("copy's wake at 2h30m = %t, %v; want true", wakes, err)
 					}
-					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, copy.Time.Add(2*time.Hour+41*time.Minute), 1); err != nil || wakes {
+					if wakes, err := keptLaneWakesItsRole(rig.ctx, oneCopy, lane, copy.Sequence, copy.Time.Add(2*time.Hour+41*time.Minute)); err != nil || wakes {
 						t.Fatalf("copy's wake at 2h41m = %t, %v; want false", wakes, err)
 					}
 					if end == "forward" {
@@ -213,7 +215,17 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		}
 		copy := copies[0]
 		rig.settle(role)
-		if _, err := rig.client().PublishCursorAt(rig.ctx, "notifications.envoy.kept.for.180.cursor."+role, []byte("{"), 0); err != nil {
+		// The keep's drain may have moved the cursor to just below the copy, which waits for a holder.
+		const cursorSubject = "notifications.envoy.kept.for.180.cursor." + role
+		written, err := readStored(rig.ctx, rig.client(), cursorSubject)
+		if err != nil {
+			t.Fatalf("read the 180-minute cursor: %v", err)
+		}
+		var expected uint64
+		if len(written) != 0 {
+			expected = written[len(written)-1].Sequence
+		}
+		if _, err := rig.client().PublishCursorAt(rig.ctx, cursorSubject, []byte("{"), expected); err != nil {
 			t.Fatalf("write an unreadable 180-minute cursor: %v", err)
 		}
 		sweep := newKeptRoleSweep()

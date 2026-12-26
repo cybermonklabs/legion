@@ -27,7 +27,10 @@ type takeoverWire struct {
 type takeoverReads struct {
 	previous, records, walks, walkBounds, readBacks int
 	consumers, consumerLists, claims, all           int
-	heads                                           map[string]int
+	// laneReads are reads by subject of one kept lane (next_by_subj on a lane's subject), the
+	// reads that walk the blocks between their start and the lane's next copy.
+	laneReads int
+	heads     map[string]int
 }
 
 func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
@@ -97,12 +100,14 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.previous++
 		case strings.HasPrefix(read.Last, bus.TakeoverSubjectPrefix):
 			reads.records++
-		case read.Next == bus.KeptRoleSubject(">"):
-			reads.walks++
-		case read.Last == bus.KeptRoleSubject(">"):
-			reads.walkBounds++
 		case read.Next == bus.KeptTopicPrefix+">":
+			reads.walks++
+		case read.Last == bus.KeptTopicPrefix+">":
+			reads.walkBounds++
+		case read.Seq > 0 && read.Next == "" && read.Last == "":
 			reads.readBacks++
+		case strings.HasPrefix(read.Next, bus.KeptRoleSubjectPrefix) || strings.HasPrefix(read.Next, bus.KeptRoleForPrefix):
+			reads.laneReads++
 		default:
 			for _, prefix := range []string{bus.KeptRoleSubjectPrefix, bus.KeptRoleCursorSubject("")} {
 				if role, found := strings.CutPrefix(read.Last, prefix); found {

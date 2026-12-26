@@ -154,6 +154,17 @@ It publishes to:
   removes that marker too.
   Its one difference is that a purge of a live record leaves no marker a watcher is delivered, so
   a running listener keeps serving that record until it reads the bucket again.
+- `envoy.kept.notices.>`, the subjects of the stream `ENVOY_KEPT_NOTICES`
+  (`topology.KeptNoticesSubjects`), on which a listener stores its notices to Dispatch of the kept
+  role copies it ended unread: an expiry notice names a copy whose keep ended, and a given-up notice
+  a stretch of a role's kept lane its drain gave up unread with no evidence that it held no copy. It
+  is the only call of that stream the base entries hold: no stream info, no stored-message get and
+  no consumer call.
+  Dispatch reads the notices through its own durable ([Dispatch grant](#dispatch-grant)), and the
+  topology Job makes the stream ([Topology](topology.md)). `HostPermissions` holds the publish with
+  the rest of the base entries, so every session on a host can publish there too; `EdgePermissions`
+  does not hold it ([Edge listener grant](#edge-listener-grant)). A hub's users gain it only when
+  envoy-infra renders their grant again.
 - the listener-only `$JS.API.STREAM.PURGE.KV_envoy_merge_state`, with which the listener retires a
   merge-state record's earlier generations: that bucket has no expiry, so a key delete would leave
   its marker there for good. `HostPermissions`, `DispatchPermissions` and `EdgePermissions` do not
@@ -474,6 +485,8 @@ lane refused if the list grows.
 It holds none of the subjects of the listener state, refusal-history or last-seen buckets
 (`envoy_listener`, `envoy_refusals`, `envoy_last_seen`), and not the merge-state bucket's
 purge, since an edge listener mounts no GitHub webhook route and so retires no merge-state record.
+Nor does it hold the publish of the kept notices to Dispatch, `envoy.kept.notices.>`: an edge
+listener keeps no role message and drains no kept lane, so it ends no kept copy unread.
 It refuses a machine id that holds a wildcard, white space, a control character or
 `%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
 machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
@@ -699,7 +712,10 @@ on every Legion daemon's state lane); the info, unfiltered create, pull and ackn
 `dispatch-ci` there, which a release that reads the combined lane creates; the stream info of
 `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS` and the info, pull and acknowledgements of `dispatch-ci` and
 `dispatch-ci-receipts` on them, which the topology declares and Dispatch only binds; no delete of any
-of these CI durables; the info, both create forms, pull
+of these CI durables; the info, create, pull and
+acknowledgements of `dispatch-kept-notices` on `ENVOY_KEPT_NOTICES`, with the create on the
+subject that names no filter token and no stream info, stored-message get or delete, since Dispatch
+reads the listeners' kept notices through that durable alone; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; and publication and subscription on

@@ -18,40 +18,61 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 	if message.ID == "" {
 		return "", errors.New("a system message needs the id it is stored under")
 	}
-	if posted, err := s.systemMessagePosted(ctx, actor, message); err != nil || posted {
-		return message.ID, err
+	if (message.IssueKey == "") == (message.Target == "") {
+		return "", fmt.Errorf("a system message names an issue or a target, one of them: issue %q, target %q", message.IssueKey, message.Target)
 	}
 	input := createMessageInput{Body: message.Body}
+	var issueKey *string
+	if message.Target != "" {
+		target, delivery := message.Target, "btw"
+		input.Target, input.Delivery = &target, &delivery
+	} else {
+		issueKey = &message.IssueKey
+	}
 	delivery, err := validateCreateMessage(&input)
 	if err != nil {
 		return "", err
 	}
-	issueKey := message.IssueKey
-	stored, _, err := s.createStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
+	if input.Target != nil {
+		message.Target = *input.Target
+	}
+	if posted, err := s.systemMessagePosted(ctx, actor, message); err != nil || posted {
+		return message.ID, err
+	}
+	stored, _, err := s.createStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, issueKey, input, delivery, false, actor)
 	if isUniqueViolation(err) {
 		if posted, readErr := s.systemMessagePosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("post a message on %s: %w", message.IssueKey, err)
+		return "", fmt.Errorf("post a message %s: %w", systemMessagePlace(message), err)
 	}
 	return stored.ID, nil
 }
 
+func systemMessagePlace(message model.SystemMessage) string {
+	if message.Target != "" {
+		return "to " + message.Target
+	}
+	return "on " + message.IssueKey
+}
+
 func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, message model.SystemMessage) (bool, error) {
-	var issue *string
+	var issue, target *string
 	var kind, id string
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select issue_key, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', '') from messages where id = $1::uuid
-	`, message.ID).Scan(&issue, &kind, &id)
+		select issue_key, target, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', '') from messages where id = $1::uuid
+	`, message.ID).Scan(&issue, &target, &kind, &id)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
 	case err != nil:
 		return false, fmt.Errorf("read message %s: %w", message.ID, err)
-	case issue == nil || *issue != message.IssueKey || kind != actor.Kind || id != actor.ID:
-		return false, fmt.Errorf("message %s is not %s's post on %s", message.ID, actor.ID, message.IssueKey)
+	case kind != actor.Kind || id != actor.ID,
+		message.Target == "" && (issue == nil || *issue != message.IssueKey),
+		message.Target != "" && (issue != nil || target == nil || *target != message.Target):
+		return false, fmt.Errorf("message %s is not %s's post %s", message.ID, actor.ID, systemMessagePlace(message))
 	}
 	return true, nil
 }

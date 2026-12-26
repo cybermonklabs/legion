@@ -1032,6 +1032,18 @@ while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothi
 rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
 and replaces such a hub's VM once, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that adds the listeners' kept notices to Dispatch adds the publish
+`envoy.kept.notices.>` to `ListenerPermissions`, and so to `ListenerHostPermissions`,
+`WebhookListenerHostPermissions`, `HostPermissions` and `DispatchPermissions`, and the info,
+create, pull and acknowledgements of the durable `dispatch-kept-notices` on `ENVOY_KEPT_NOTICES`
+to `DispatchPermissions` alone, while `EdgePermissions`, `SessionPermissions` and
+`DaemonPermissions` gain nothing; it changes the rendered users of every hub with a `listener`, a
+`machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
+replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
+hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)). The
+stream's info, create and update and the durable's info and creates join `natsgrant.Topology()`,
+so a topology `permissions` user that holds a copy of the earlier grant is refused them until its
+copy is taken again.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

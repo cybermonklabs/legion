@@ -14,6 +14,8 @@ type sessionStreamState struct {
 	id                string
 	firstSeq, lastSeq uint64
 	numDeleted        uint64
+	lastTime          time.Time
+	messages, bytes   uint64
 }
 
 func (s sessionStreamState) streamID() (string, error) {
@@ -119,9 +121,12 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State struct {
-			FirstSeq   uint64 `json:"first_seq"`
-			LastSeq    uint64 `json:"last_seq"`
-			NumDeleted uint64 `json:"num_deleted"`
+			FirstSeq   uint64    `json:"first_seq"`
+			LastSeq    uint64    `json:"last_seq"`
+			NumDeleted uint64    `json:"num_deleted"`
+			LastTime   time.Time `json:"last_ts"`
+			Messages   uint64    `json:"messages"`
+			Bytes      uint64    `json:"bytes"`
 		} `json:"state"`
 		Error *jetstream.APIError `json:"error"`
 	}
@@ -136,6 +141,9 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 		firstSeq:   response.State.FirstSeq,
 		lastSeq:    response.State.LastSeq,
 		numDeleted: response.State.NumDeleted,
+		lastTime:   response.State.LastTime,
+		messages:   response.State.Messages,
+		bytes:      response.State.Bytes,
 	}, nil
 }
 
@@ -151,6 +159,17 @@ func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, e
 	}
 	id, err := state.streamID()
 	return id, state.lastSeq, err
+}
+
+// StreamEnd is the stream's identity (ErrNoStreamID for a stream that carries none), its first and
+// last sequences and the last message's store time, from one stream info read.
+func (c *Client) StreamEnd(ctx context.Context) (string, uint64, uint64, time.Time, error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil {
+		return "", 0, 0, time.Time{}, err
+	}
+	id, err := state.streamID()
+	return id, state.firstSeq, state.lastSeq, state.lastTime, err
 }
 
 func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {

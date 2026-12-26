@@ -43,6 +43,10 @@ var ErrStreamAbsent = errors.New("bus: the hub holds no " + Stream + " stream")
 var ErrDurableExists = errors.New("bus: the stream holds the durable already")
 
 func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) error {
+	return c.createDurableOn(ctx, Stream, want, ErrStreamAbsent)
+}
+
+func (c *Client) createDurableOn(ctx context.Context, stream string, want nats.ConsumerConfig, absent error) error {
 	body, err := json.Marshal(want)
 	if err != nil {
 		return err
@@ -55,11 +59,11 @@ func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) 
 		Stream string                    `json:"stream_name"`
 		Config *jetstream.ConsumerConfig `json:"config"`
 		Action string                    `json:"action"`
-	}{Stream: Stream, Config: &config, Action: "create"})
+	}{Stream: stream, Config: &config, Action: "create"})
 	if err != nil {
 		return err
 	}
-	reply, err := c.requestConfirmed(ctx, "$JS.API.CONSUMER.CREATE."+Stream+"."+want.Durable, request)
+	reply, err := c.requestConfirmed(ctx, "$JS.API.CONSUMER.CREATE."+stream+"."+want.Durable, request)
 	if err != nil {
 		return err
 	}
@@ -67,17 +71,17 @@ func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) 
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return fmt.Errorf("bus: read the answer to the create of %s's %s: %w", Stream, want.Durable, err)
+		return fmt.Errorf("bus: read the answer to the create of %s's %s: %w", stream, want.Durable, err)
 	}
 	switch {
 	case response.Error == nil:
 		return nil
 	case response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound:
-		return ErrStreamAbsent
+		return absent
 	case response.Error.ErrorCode == jetstream.JSErrCodeConsumerExists, response.Error.ErrorCode == jetstream.JSErrCodeConsumerNameExists:
 		return fmt.Errorf("%w: %w", ErrDurableExists, response.Error)
 	}
-	return fmt.Errorf("bus: create %s's %s: %w", Stream, want.Durable, response.Error)
+	return fmt.Errorf("bus: create %s's %s: %w", stream, want.Durable, response.Error)
 }
 
 // UpdateCIDurable updates an existing notification consumer without recreating it.

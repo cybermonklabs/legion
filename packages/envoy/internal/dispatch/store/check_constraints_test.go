@@ -372,6 +372,7 @@ var checkKinds = map[string]checkClass{
 	"outbox_kept_expiry_cursor.outbox_kept_expiry_cursor_id_check":                    singleton,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_check":                       rowInvariant,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_keep_attempt_check":          numericInvariant,
+	"outbox_role_given_up_notes.outbox_role_given_up_notes_check":                     rowInvariant,
 	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_check":               rowInvariant,
 	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_keeps_check":         numericInvariant,
 	"owner_lock_legacy_mark.owner_lock_legacy_mark_singleton_check":                   singleton,
