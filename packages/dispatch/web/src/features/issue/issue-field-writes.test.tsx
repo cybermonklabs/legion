@@ -4195,3 +4195,76 @@ test("the saved look of a page holding both issue reads comes from the shape the
   ).toEqual(cachedLook(whole, pick));
   expect(cachedLook(both, pick)).not.toEqual(cachedLook(narrow, pick));
 });
+
+// A refused edit puts back the answer the issue is newest at, whichever of the page's three reads
+// lands first: the whole issue, its Inbox row and the narrow issue read can finish in any order,
+// and the Inbox row names no moment of its own.
+for (const order of [
+  ["whole", "inbox", "narrow"],
+  ["narrow", "inbox", "whole"],
+  ["inbox", "narrow", "whole"],
+] as const) {
+  test(`a refused pick puts back the newest answer when the reads land ${order.join(" then ")}`, async () => {
+    const refusal = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementationOnce(() => refusal.promise);
+    const client = signedInHolding();
+    const answers = {
+      // The whole issue says P0 at the later moment; the narrow read and the Inbox row are older.
+      inbox: [
+        {
+          ...inboxRow,
+          issue: { assignee: issue.assignee, key: issue.key, title: issue.title },
+          priority: 2 as IssuePriority,
+        },
+      ],
+      narrow: { ...details, priority: 3 as IssuePriority, updated_at: "2026-09-09T00:00:00Z" },
+      whole: { ...details, priority: 0 as IssuePriority, updated_at: "2026-09-09T00:05:00Z" },
+    };
+    const landed: string[] = [];
+    const gates = new Map(order.map((name) => [name, Promise.withResolvers<void>()]));
+    const view = renderIn(client, <CachedPriority reads={dispatchReads()} />);
+    try {
+      await Promise.all(
+        order.map(async (name) => {
+          const key =
+            name === "whole"
+              ? (["issue", issue.key, "full"] as const)
+              : name === "narrow"
+                ? detailKey
+                : inboxKey;
+          await act(async () => {
+            await client.fetchQuery({
+              queryFn: async () => {
+                await gates.get(name)?.promise;
+                landed.push(name);
+                return answers[name];
+              },
+              queryKey: key,
+            });
+          });
+        })
+      );
+      for (const name of order) gates.get(name)?.resolve();
+      await waitFor(() => expect(landed).toHaveLength(order.length));
+
+      await act(async () => {
+        void writesOf(client).run({
+          field: "priority",
+          issueKey: issue.key,
+          value: 1 as IssuePriority,
+        });
+      });
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      await act(async () => refusal.reject(closed()));
+      await waitFor(() =>
+        expect(
+          client.getQueryData<IssueDetails>(["issue", issue.key, "full"])?.priority,
+          "the refusal put back an answer the issue has moved past"
+        ).toBe(0)
+      );
+    } finally {
+      view.unmount();
+      patchIssue.mockRestore();
+    }
+  });
+}
