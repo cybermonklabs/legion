@@ -1247,7 +1247,7 @@ type backlinkRefusedTakeTx struct {
 func (tx *backlinkRefusedTakeTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if strings.Contains(sql, "public.issue_backlink_queue_take(") && tx.pool.armed.CompareAndSwap(true, false) {
 		tx.pool.refusals.Add(1)
-		_, err := tx.Tx.Exec(ctx, `do $$ begin raise exception using errcode = '40001', message = 'refuse one raw take'; end $$`)
+		_, err := tx.Exec(ctx, `do $$ begin raise exception using errcode = '40001', message = 'refuse one raw take'; end $$`)
 		if err == nil {
 			err = errors.New("the raw take's serialization failure was not raised")
 		}
