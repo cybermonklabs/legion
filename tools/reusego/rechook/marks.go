@@ -36,14 +36,15 @@ func (b bitmap) set(i int) bool {
 // raw guards below. up is the record of the test around this one. parts are the test's name, one
 // for each test above it and its own last, and path is the package the test belongs to. name is
 // the whole name the testing package gives the test, which tells a child's own part from its
-// parent's name.
+// parent's name. created is how many goroutines the process had started as the record opened.
 type record struct {
-	marks bitmap
-	below []uint64
-	up    *record
-	parts []string
-	path  string
-	name  string
+	marks   bitmap
+	below   []uint64
+	up      *record
+	parts   []string
+	path    string
+	name    string
+	created uint64
 }
 
 // mark marks the declaration of that index, and reports whether the record has room for it: it
@@ -78,6 +79,15 @@ func (r *record) absorb(child *record) []int {
 		}
 	}
 	return over
+}
+
+// own are the declarations the test itself ran.
+func (r *record) own() []int {
+	var ids []int
+	for at := range r.marks {
+		ids = appendBits(ids, at*64, r.marks[at].Load())
+	}
+	return ids
 }
 
 // ids are the declarations of the record's line: what the test ran, what the tests under it ran,

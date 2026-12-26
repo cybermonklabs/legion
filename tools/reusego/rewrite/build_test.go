@@ -61,10 +61,14 @@ func fixtureModule(t *testing.T) string {
 	write(t, module, "go.mod", "module example.com/legion\n\ngo 1.27\n\nrequire github.com/sjawhar/legion/tools v0.0.0\n\nreplace github.com/sjawhar/legion/tools => ./hooks\n")
 
 	out := filepath.Join(module, "run")
-	library := Options{ImportPath: runPath, Var: "lib", Out: out, Files: []string{filepath.Join("testdata", "run", "run.go")}}
+	library := Options{ImportPath: runPath, Var: "lib", Out: out, Files: []string{
+		filepath.Join("testdata", "run", "run.go"),
+		filepath.Join("testdata", "run", "worker.go"),
+	}}
 	test := Options{ImportPath: runPath, Var: "test", Out: out, External: true, Files: []string{
 		filepath.Join("testdata", "run", "run_test.go"),
 		filepath.Join("testdata", "run", "run_x_test.go"),
+		filepath.Join("testdata", "run", "worker_test.go"),
 	}}
 	for _, o := range []Options{library, test} {
 		if err := Rewrite(o); err != nil {
@@ -179,6 +183,12 @@ func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
 		"TestMapped":     {runPath + ".Map", runPath + "_test.TestMapped", runPath + "_test.each"},
 		"TestMapped/one": {runPath + ".Map", runPath + "_test.TestMapped", runPath + "_test.each"},
 		"TestOrder":      {runPath + ".Order", runPath + ".Started", runPath + "_test.TestOrder"},
+		"TestStartsWorkers": {
+			runPath + ".(Looper).Do", runPath + ".(Looper).call", runPath + ".(Looper).loop", runPath + ".(Looper).unlabelled",
+			runPath + ".Finished", runPath + ".StartCaller", runPath + ".StartLooper", runPath + ".StartUnlabelled",
+			runPath + ".TestStartsWorkers", runPath + ".called", runPath + ".finished",
+		},
+		"TestSharesWorkers": {runPath + ".(Looper).Do", runPath + ".TestSharesWorkers"},
 	}
 	for name, ids := range want {
 		if got := tests[name]; !slices.Equal(got, ids) {
@@ -196,6 +206,22 @@ func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
 	for _, id := range []string{runPath + ".init#run.go#0", runPath + ".New", runPath + ".(Counter).Value"} {
 		if !slices.Contains(unattributed, id) {
 			t.Errorf("%s ran before any test and is not in %v", id, unattributed)
+		}
+	}
+	// The workers of TestStartsWorkers serve TestSharesWorkers after their own test has ended. What
+	// they are still running then, and what they enter later, count for every test; what the first
+	// test's goroutines had left does not.
+	for id, counts := range map[string]bool{
+		runPath + ".(Looper).loop":       true,
+		runPath + ".(Looper).unlabelled": true,
+		runPath + ".(Looper).call":       true,
+		runPath + ".called":              true,
+		runPath + ".finished":            false,
+		runPath + ".Finished":            false,
+		runPath + ".StartLooper":         false,
+	} {
+		if slices.Contains(unattributed, id) != counts {
+			t.Errorf("%s counts for every test: %t, want %t", id, !counts, counts)
 		}
 	}
 	// Tight carries //go:nosplit, so the rewriter leaves it without a mark, and TestRefused runs it:

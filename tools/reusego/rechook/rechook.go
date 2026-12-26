@@ -33,7 +33,9 @@
 // Work that cannot be tied to a test counts for every test. That includes the rest of a test that
 // calls runtime/pprof's Do or SetGoroutineLabels: Do puts back the label set of the context it was
 // given, not the label it replaced, so the goroutine has lost its record from that call until the
-// test ends, and every mark it makes is unattributed.
+// test ends, and every mark it makes is unattributed. It includes too each function that a
+// goroutine with no open record is still running as a test ends, because a function marks itself
+// only as it is entered, and one that a worker loops on in can serve a later test.
 package rechook
 
 import (
@@ -64,6 +66,10 @@ type Pkg struct {
 	// package's line is in the file. The lock of raw guards both.
 	reported []uint64
 	written  bool
+
+	// names are the runtime's names of the declarations, made where a stack first needs them. The
+	// lock of raw guards them.
+	names map[string]int
 }
 
 // Package registers the declaration table of one rewritten package and returns the handle its
@@ -117,7 +123,7 @@ func (p *Pkg) mark(i int) {
 // marks, and its line names no package, which a reader takes as a record that is not whole.
 //
 // The record is held by the current goroutine and every goroutine it starts from here on. A mark
-// one of them makes after the end is outside every record.
+// one of them makes after the end is outside every record, and so is what it is running then.
 //
 // The end function must run once, on the goroutine that called Enter. It gives that goroutine
 // back the label it had, and so the record of the test around this one.
@@ -133,12 +139,14 @@ func Enter(p *Pkg, name string, failed func() bool) func() {
 		up = l.held.Load()
 	}
 	r := newRecord(p, name, up)
+	r.created = goroutinesCreated()
 	l := newLabels(around, name, r)
 	setProfLabel(unsafe.Pointer(l))
 	started.Store(true)
 	return func() {
 		l.held.Store(nil)
 		setProfLabel(around)
+		shareRunning(r)
 		result := "pass"
 		if failed() {
 			result = "fail"

@@ -6,6 +6,7 @@ go_library(
         "label.go",
         "marks.go",
         "rechook.go",
+        "stack.go",
         "write.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/reusego/rechook",
@@ -18,6 +19,7 @@ go_test(
     srcs = [
         "profile_test.go",
         "rechook_test.go",
+        "stack_test.go",
     ],
     embed = [":rechook"],
     deps = ["//packages/envoy/testwait"],
