@@ -887,7 +887,7 @@ func checkReopenedMembers(t *testing.T) {
 		t.Helper()
 		tok := mustClaimToken(t, issue, role)
 		machine, release, _, err := sup.Create(ctx, supervise.Claim{Token: tok, Project: "legion", Tree: root.Tree, Issue: issue,
-			Role: role, State: supervise.StateQueued, Generation: generation}, "")
+			Role: role, State: supervise.StateQueued, Generation: generation})
 		if err != nil {
 			t.Fatalf("create the %s of %s: %v", role, issue, err)
 		}
@@ -956,8 +956,8 @@ func checkReopenedMembers(t *testing.T) {
 	if len(taskless) != 1 || !taskless[claim.RolePlanner] {
 		t.Fatalf("the re-admission wrote the task-less starts %v of the member, want the planner's alone: it is the only role beside the phase's own that has run", taskless)
 	}
-	if owed == nil || owed.Task != resume || !owed.ResumeTask || !owed.NeedsSlot {
-		t.Fatalf("the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q, held for the member's slot", owed, resume)
+	if owed == nil || !implementerStartHolds(owed.Task, resume, claim.IssueBranch(member.Key)) || !owed.ResumeTask || !owed.NeedsSlot {
+		t.Fatalf("the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
 	}
 
 	run("the re-admitted tree's branches and relaunches")
@@ -980,8 +980,8 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	machine, _ := sup.Machine(worker)
 	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.Pending == nil || got.Pending.Task != resume || got.Pending.Phase != carried.Phase {
-		t.Fatalf("the member's implementer holds %+v, want the phase's resume task carried by the row that waited for the slot", got.Pending)
+	if got := machine.Claim(); got.Pending == nil || !implementerStartHolds(got.Pending.Task, resume, claim.IssueBranch(member.Key)) || got.Pending.Phase != carried.Phase {
+		t.Fatalf("the member's implementer holds %+v, want the phase's resume task with its branch preparation, carried by the row that waited for the slot", got.Pending)
 	}
 	if got, _ := sup.Machine(earlier); got.Claim().Pending != nil {
 		t.Fatalf("the member's planner holds %+v, want a role with nothing to do brought back and told nothing", got.Claim().Pending)
