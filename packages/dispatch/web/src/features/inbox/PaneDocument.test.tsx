@@ -260,6 +260,7 @@ test("the live anchored pane installs its paragraph view and draws requirements 
       return building.promise;
     });
     if ("error" in built) throw built.error;
+    expect(runtime.editors).toHaveLength(1);
     expect(runtime.editors[0]?.options.anchoredBlock?.blockId).toBe("budget");
     expect(typeof runtime.editors[0]?.options.onConstructed).toBe("function");
     const paragraph = built.handle.view.state.schema.node("paragraph", { blockId: "budget" }, [
