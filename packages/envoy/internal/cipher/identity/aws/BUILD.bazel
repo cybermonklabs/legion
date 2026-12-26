@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "aws",
+    srcs = [
+        "aws.go",
+        "settings.go",
+        "verify.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/aws",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/oidc",
+        "@com_github_go_jose_go_jose_v4//jwt",
+    ],
+)
+
+go_test(
+    name = "aws_test",
+    size = "small",
+    srcs = [
+        "contract_test.go",
+        "verify_test.go",
+    ],
+    deps = [
+        ":aws",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/identitytest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

@@ -261,7 +261,8 @@ func main() {
 	// production/agent-secrets/); with gcp-secret-manager,
 	// projects/<project number>/secrets/<secret-id prefix>- (for example
 	// projects/000000000000/secrets/agent-secrets-), the project by its number, since Secret
-	// Manager answers every resource name with the number. The broker serves every secret under
+	// Manager answers every resource name with the number; with none, any value, since that store
+	// holds no secret under it (none/, for example). The broker serves every secret under
 	// it that carries an owner and a tier tag (Secret Manager: annotation) and is encrypted with
 	// the agent-secrets key, and rereads them every five minutes.
 

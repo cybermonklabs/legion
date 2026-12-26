@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "issuer",
+    srcs = [
+        "issuer.go",
+        "sessions.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-identity/internal/issuer",
+    visibility = ["//packages/envoy/cmd/envoy-identity:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/cmd/envoy-identity/internal/tokenfile",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "issuer_test",
+    size = "small",
+    srcs = [
+        "issuer_test.go",
+        "sessions_test.go",
+    ],
+    embed = [":issuer"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/internal/testwait",
+    ],
+)

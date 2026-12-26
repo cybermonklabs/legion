@@ -57,7 +57,7 @@ func (h hungCreate) CreateSecret(ctx context.Context, in *secretsmanager.CreateS
 //
 //nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at secret_create_test.go:125).
 func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
-	for _, b := range backends.All() {
+	for _, b := range backends.Holding() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
 			release := make(chan struct{})

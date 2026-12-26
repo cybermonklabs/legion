@@ -1,7 +1,7 @@
 # single-node-acceptance.sh
 
 One Legion deployment on this box, of its own for each run, drives one real issue end to end:
-a real daemon on the tmux runtime, a scratch Dispatch, the Envoy listener and NATS of [`packages/envoy/deploy/compose/single-node.compose.yml`](../../../packages/envoy/deploy/compose/single-node.compose.yml), real Oh My Pi agents, and the real GitHub test repository.
+a real daemon on the tmux runtime, a scratch Dispatch, an Envoy listener and NATS of the run's own, real Oh My Pi agents, and the real GitHub test repository.
 The same driver gives a slice's acceptance check both halves:
 a run on a build of `main` shows the failure the slice fixes, and a run on the slice's heads shows it gone.
 
@@ -21,8 +21,10 @@ Run it in the foreground of that session, or as a service the session holds: eac
 Each run draws a project key of its own, `SN` and eight random characters; the shared runner's single-node `create` refuses one under which the test repository already holds a branch or a pull request, or whose branches or pull requests cannot be listed whole.
 Every branch the run touches is one the shared runner's manifest owns for one of its issues ([`staging-run.ts`](staging-run.md)): `legion/<KEY>`, a task's branch, a later give of a task's name, and each of those with its `.join` branch.
 
-Its Envoy listener and NATS are `single-node.compose.yml` of `--source`, under a compose project of the run's own (`docker compose -p legion-sna-<random>-<pid>`), with a file of the run's own beside it.
-That file gives NATS, the bucket one-shot and the listener their ports, their container names and the run's own loopback address, adds `envoy_ci_state` (the bucket the GitHub webhook route opens) to the buckets made, gives the listener the image of `--source`'s commit, the webhook route and the review App as its verdict App, and gives NATS `cpus: 1` and `mem_limit: 512m` and the listener `cpus: 2` and `mem_limit: 1g`.
+Its Envoy listener and NATS are a compose project of the run's own (`docker compose -p legion-sna-<random>-<pid>`), from a compose file the run writes into its work directory.
+It does not run [`packages/envoy/deploy/compose/single-node.compose.yml`](../../../packages/envoy/deploy/compose/single-node.compose.yml): that setup admits a client only through the NATS auth callout and its listener only on a session's broker token, from its token issuer's socket, and the run's daemon and panes hold no such credential.
+The run's file runs NATS at the hub image `single-node.compose.yml` of `--source` pins by digest, a bucket one-shot (`envoy-infra buckets create` of `--source`'s Envoy image, with `envoy_ci_state`, the bucket the GitHub webhook route opens), and the listener of that image with the webhook route and the review App as its verdict App.
+It gives each its port, its container name and the run's own loopback address, and gives NATS `cpus: 1` and `mem_limit: 512m` and the listener `cpus: 2` and `mem_limit: 1g`.
 The address is one of `127.0.0.0/8` that [`packages/envoy/scripts/lib/nats-host.sh`](../../../packages/envoy/scripts/lib/nats-host.sh)'s `claim_nats_host` claims for the run, released at its teardown: NATS's `--addr` and health check, the buckets' and the listener's NATS URL, the listener's `ENVOY_LISTEN_HOST` and health check, and every URL the daemon, Dispatch and the relay reach them at.
 The listener image is built from `--source`'s own `packages/envoy/docker/Dockerfile`, once per commit, as `legion-sna-envoy:<commit>`, and the run checks the image's revision label is that commit; a `--source` with changes no commit holds, an untracked file among them, is refused.
 The image stays on the box after the run, as a build cache of that commit; remove one with `docker image rm legion-sna-envoy:<commit>`.
@@ -60,7 +62,7 @@ When the plan registers, that scenario requires `done` within 90 minutes and at 
 
 ## Inputs
 
-- `--source` names the Legion checkout whose daemon, Dispatch, listener and Oh My Pi plugins the run runs, whose `single-node.compose.yml` brings up its Envoy, and whose `.omp-pin` its panes run.
+- `--source` names the Legion checkout whose daemon, Dispatch, listener and Oh My Pi plugins the run runs, whose `single-node.compose.yml` pins the hub image its NATS runs, and whose `.omp-pin` its panes run.
   The rig itself, the shared runner, the relay, the counter and the judge are this checkout's.
 
 - `--kit`, optional, names prebuilt `legion`, its sibling `legiond` if `--source` has `packages/daemon/cmd/legiond`, and `envoy-dispatch` (`-tags testhooks`).
@@ -108,7 +110,7 @@ If the run stopped while it waited on a runner command, it ends that runner and 
 It then runs the shared runner's cleanup of each issue, which closes the pull requests and deletes the branches that issue's manifest owns and refuses any other, and reads back that GitHub holds none of the issue's branches and that each of its pull requests is closed.
 Where a cleanup failed and wrote no record, the read-back takes the issue and its pull requests from the runner's manifest, so the objects left behind are named.
 It then stops Dispatch and the other services by their recorded pids and sweeps every process carrying the run's mark, and reads GitHub back again: a command an agent ran in a session of its own ([`lib/own-group.md`](lib/own-group.md)) outlives its pane's group until the sweep, so a write it made after the first read-back shows only now, named.
-It then takes the compose project down with its volume and the bucket image compose built for it (`down -v --rmi local`) and reads back that docker holds none of its containers, volumes and images, removes the Postgres container by the id docker answered, reading that back too, and releases the run's loopback address.
+It then takes the compose project down with its volume (`down -v --rmi local`) and reads back that docker holds none of its containers, volumes and images, removes the Postgres container by the id docker answered, reading that back too, and releases the run's loopback address.
 A create docker answered no id for, a Postgres `docker run` or a compose `up` cut off or failed before it answered, fails the teardown with its outcome unknown after the removal is tried: docker may still be making it, so its absence proves nothing.
 A cleanup, a list, a read or a removal that fails fails the run: a passing run prints its `PASS` line only after the whole teardown held.
 The script's shell is a child subreaper ([`lib/subreaper.sh`](lib/subreaper.md)), so the sweep passes another session's process whose environment it cannot read by its line of parents.

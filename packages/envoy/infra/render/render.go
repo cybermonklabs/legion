@@ -18,16 +18,23 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-const usageText = `usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters} [flags]
+const usageText = `usage: envoy-infra render {nats-start-script|nats-config|webhook-listener-env|metric-filters|dispatch-containers|secrets-broker-containers|role-service-provision-containers} [flags]
 
   nats-start-script     the script aws:NatsService's NATS container runs under /bin/sh -c when it
                         has an authorization, exactly as the component registers it, with no
                         newline after it
+  nats-config           the configuration that script writes, which the one-machine setup's hub
+                        runs with: the authorization, then JetStream's sync_interval set to always
   webhook-listener-env  aws:WebhookListener's non-secret container environment, one KEY=value line
                         per variable in the container's order; the secrets ECS injects are not printed
   metric-filters        a component's log metric filters (aws:NatsService's, aws:WebhookListener's or
                         aws:Dispatch's) as a JSON array: each one's logicalName, pattern, metricName
                         and metricNamespace
+  dispatch-containers, secrets-broker-containers, role-service-provision-containers
+                        the containerDefinitions JSON of aws:Dispatch's service task, aws:SecretsBroker's
+                        service task, and aws:RoleService's provisioning task, exactly as the component
+                        registers it, then a newline; the values the component resolves from its
+                        resources (ARNs, names, the region) are flags too
 
 Each flag's help names the component input it sets, and a value the component refuses is refused
 here, naming the flag. "envoy-infra render <subcommand> --help" lists a subcommand's flags. Exit
@@ -158,12 +165,20 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "nats-start-script":
 		return natsStartScript(args[1:], stdout, stderr)
+	case "nats-config":
+		return natsConfig(args[1:], stdout, stderr)
 	case "webhook-listener-env":
 		return webhookListenerEnv(args[1:], stdout, stderr)
 	case "metric-filters":
 		return metricFilters(args[1:], stdout, stderr)
+	case "dispatch-containers":
+		return dispatchContainers(args[1:], stdout, stderr)
+	case "secrets-broker-containers":
+		return secretsBrokerContainers(args[1:], stdout, stderr)
+	case "role-service-provision-containers":
+		return roleServiceProvisionContainers(args[1:], stdout, stderr)
 	default:
-		return usage("the subcommand is nats-start-script, webhook-listener-env or metric-filters")
+		return usage("the subcommand is nats-start-script, nats-config, webhook-listener-env, metric-filters, dispatch-containers, secrets-broker-containers or role-service-provision-containers")
 	}
 }
 
@@ -186,27 +201,10 @@ func natsStartScript(args []string, stdout, stderr io.Writer) int {
 	if _, code, stop := s.parse(args, "authorization-file", "config-path"); stop {
 		return code
 	}
-
-	text, err := os.ReadFile(authorizationFile)
+	authorization, err := readAuthorization(authorizationFile)
 	if err != nil {
 		return s.refused("authorization-file", err)
 	}
-	if err := fileSeed(text); err != nil {
-		return s.refused("authorization-file", err)
-	}
-	var authorization core.Authorization
-	decoder := json.NewDecoder(bytes.NewReader(text))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&authorization); err != nil {
-		return s.refused("authorization-file", err)
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return s.refused("authorization-file", errors.New("holds something after its JSON value"))
-	}
-	if err := spelledAsSchema(text, authorization); err != nil {
-		return s.refused("authorization-file", err)
-	}
-
 	script, err := authorization.StartScript(header, serverArgs, configPath)
 	if err != nil {
 		return s.refusedInput(err)
@@ -214,10 +212,55 @@ func natsStartScript(args []string, stdout, stderr io.Writer) int {
 	return s.print(stdout, script)
 }
 
+func natsConfig(args []string, stdout, stderr io.Writer) int {
+	s := newSubcommand("nats-config", "--authorization-file <json> [--config-header <line>]...", stderr,
+		map[string]string{
+			"authorization": "authorization-file",
+			"configHeader":  "config-header",
+		})
+	var authorizationFile string
+	var header stringList
+	s.fs.StringVar(&authorizationFile, "authorization-file", "",
+		"authorization: a JSON file holding the hub's authorization, keyed as the schema's aws:Authorization type")
+	s.fs.Var(&header, "config-header", "configHeader: one header line of the rendered configuration; give it once per line, in order")
+	if _, code, stop := s.parse(args, "authorization-file"); stop {
+		return code
+	}
+	authorization, err := readAuthorization(authorizationFile)
+	if err != nil {
+		return s.refused("authorization-file", err)
+	}
+	config, err := authorization.ServerConfig(header)
+	if err != nil {
+		return s.refusedInput(err)
+	}
+	return s.print(stdout, config)
+}
+
+func readAuthorization(path string) (core.Authorization, error) {
+	var authorization core.Authorization
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return authorization, err
+	}
+	if err := fileSeed(text); err != nil {
+		return authorization, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&authorization); err != nil {
+		return authorization, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return authorization, errors.New("holds something after its JSON value")
+	}
+	return authorization, spelledAsSchema(text, authorization)
+}
+
 func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 	s := newSubcommand("webhook-listener-env",
 		"--machine-id <id> --nats-url <url>... [--webhook <name>]... [--reviewer-app-id <id>] [--verdict-app-id <id>] [--mention-trigger <t>] "+
-			"--listen-host <h> --nats-replicas <n> [--sender-messages-per-minute <n>] [--sender-message-burst <n>]", stderr,
+			"--listen-host <h> --nats-replicas <n> [--sender-messages-per-minute <n>] [--sender-message-burst <n>] [--nats-audience <aud>]", stderr,
 		map[string]string{
 			"machineId":               "machine-id",
 			"natsUrls":                "nats-url",
@@ -229,8 +272,9 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 			"natsReplicas":            "nats-replicas",
 			"senderMessagesPerMinute": "sender-messages-per-minute",
 			"senderMessageBurst":      "sender-message-burst",
+			"natsAudience":            "nats-audience",
 		})
-	var machineID, reviewerAppID, verdictAppID, mentionTrigger, listenHost string
+	var machineID, reviewerAppID, verdictAppID, mentionTrigger, listenHost, natsAudience string
 	var natsURLs, webhooks stringList
 	var natsReplicas, senderMessagesPerMinute, senderMessageBurst int
 	s.fs.StringVar(&machineID, "machine-id", "", "machineId: the listener's name, ENVOY_MACHINE_ID")
@@ -247,6 +291,7 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 	s.fs.IntVar(&senderMessageBurst, "sender-message-burst", 0, fmt.Sprintf(
 		"senderMessageBurst: %s, the messages each agent session may send at once, at least 1 and only with --sender-messages-per-minute; leave it out for a burst of the rate",
 		bus.SenderMessageBurstEnvVar))
+	s.fs.StringVar(&natsAudience, "nats-audience", "", "natsAudience: with it, NATS_SERVICE_TOKEN_FILE names the token the task's writer keeps")
 	given, code, stop := s.parse(args, "machine-id", "listen-host", "nats-replicas")
 	if stop {
 		return code
@@ -258,6 +303,7 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 		ListenHost:   listenHost,
 		NatsReplicas: natsReplicas,
 		Webhooks:     webhooks,
+		NatsAudience: natsAudience,
 	}
 	if given["reviewer-app-id"] {
 		env.ReviewerAppId = &reviewerAppID
@@ -300,14 +346,15 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 
 func metricFilters(args []string, stdout, stderr io.Writer) int {
 	s := newSubcommand("metric-filters",
-		"--component nats-service|webhook-listener|dispatch --metric-namespace <ns> --logical-name-prefix <p> [--broker] --json", stderr, nil)
+		"--component nats-service|webhook-listener|dispatch --metric-namespace <ns> --logical-name-prefix <p> [--broker] [--nats-token] --json", stderr, nil)
 	var component, namespace, prefix string
-	var asJSON, broker bool
+	var asJSON, broker, natsToken bool
 	s.fs.StringVar(&component, "component", "", "nats-service (aws:NatsService), webhook-listener (aws:WebhookListener) or dispatch (aws:Dispatch)")
 	s.fs.StringVar(&namespace, "metric-namespace", "", "metricNamespace: the namespace the filters' metrics are in")
 	s.fs.StringVar(&prefix, "logical-name-prefix", "",
 		"what the filters' logical names start with: a NatsService's metricFilterLogicalNamePrefix, a WebhookListener's or a Dispatch's own name")
 	s.fs.BoolVar(&broker, "broker", false, "broker: set for a Dispatch whose broker input is set, which adds its broker-caller filter")
+	s.fs.BoolVar(&natsToken, "nats-token", false, "natsAudience: set for a WebhookListener or a Dispatch whose natsAudience is set, which adds its token writer's filter")
 	s.fs.BoolVar(&asJSON, "json", false, "print JSON, the one output format")
 	given, code, stop := s.parse(args, "component", "metric-namespace", "logical-name-prefix", "json")
 	if stop {
@@ -330,6 +377,12 @@ func metricFilters(args []string, stdout, stderr io.Writer) int {
 	}
 	if given["broker"] && component != "dispatch" {
 		return s.usage("--broker is a dispatch flag: a " + component + " has no broker input")
+	}
+	if natsToken {
+		if component == "nats-service" {
+			return s.usage("--nats-token is a webhook-listener and dispatch flag: a nats-service has no natsAudience input")
+		}
+		filters = append(filters, rendering.NatsTokenMetricFilter(prefix, namespace))
 	}
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)

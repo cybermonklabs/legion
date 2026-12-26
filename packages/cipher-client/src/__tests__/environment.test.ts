@@ -95,7 +95,7 @@ test("an identity named with its variables missing is refused naming them", () =
     refused = error instanceof Error ? error.message : String(error);
   }
   expect(refused).toBe(
-    "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, metadata, pool, github-actions, device-login or pane"
+    "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, metadata, pool, github-actions, device-login, pane or issuer-socket"
   );
   expect(refused).not.toContain(pasted);
 });

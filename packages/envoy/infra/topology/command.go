@@ -39,6 +39,9 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
   Neither reads, reports or changes a stream the table does not declare.
+  Both take each store's and consumer's copies from the hub: on a server in no cluster, whose
+    INFO names no cluster, the smaller of the declared count and 1; on a clustered hub the
+    declared count, also while a member is down. apply still never lowers a count the hub holds.
   list prints the declared table as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
@@ -157,9 +160,13 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	defer conn.Close()
+	stores := topology.Declared()
+	if conn.ConnectedClusterName() == "" {
+		reconcile.CapReplicas(stores, 1)
+	}
 	if word == "apply" {
 		changes, err := applyWhileMomentary(work, c, stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
-			return reconcile.Apply(ctx, conn, topology.Declared())
+			return reconcile.Apply(ctx, conn, stores)
 		})
 		var printErr error
 		for _, change := range changes {
@@ -174,7 +181,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 		return 0
 	}
-	differences, err := reconcile.Check(work, conn, topology.Declared())
+	differences, err := reconcile.Check(work, conn, stores)
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {

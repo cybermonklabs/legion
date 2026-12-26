@@ -1,0 +1,492 @@
+import { execFile } from "node:child_process";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import { connect, createConnection, createServer } from "node:net";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { type DpopKey, dpopKeyOf } from "../../../cipher-client/src/dpop";
+import { BrokerTokenClient } from "../../../cipher-client/src/token-client";
+import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "../../../cipher-client/src/wire";
+import { brokerCredential, heldTokenFor } from "../../../envoy-client/src/broker-credential";
+import { createEnvoyClient } from "../../../envoy-client/src/transport";
+
+const REPLY = "reply ";
+const JWT = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/;
+const ANSWER_CHARS = 2000;
+const SAID_CHARS = 300;
+const WAIT_MS = 30_000;
+const SCAN_MS = 5 * 60_000;
+const DIRS_PER_FIND = 500;
+const LARGEST_READ = 1 << 20;
+const PRUNED = ["/proc", "/sys"];
+
+type Op = Readonly<Record<string, unknown>>;
+type Reply = Record<string, unknown>;
+
+const env: Record<string, string | undefined> = process.env;
+
+function text(op: Op, name: string): string {
+  const value = op[name];
+  if (typeof value !== "string" || value === "") throw new Error(`the op names no ${name}`);
+  return value;
+}
+
+function texts(op: Op, name: string): string[] {
+  const value = op[name];
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    throw new Error(`the op's ${name} is no list of strings`);
+  }
+  return value;
+}
+
+function setting(name: string): string {
+  const value = (env[name] ?? "").trim();
+  if (value === "") throw new Error(`${name} is not set`);
+  return value;
+}
+
+function errorCode(error: unknown): string {
+  if (typeof error === "object" && error !== null) {
+    const { code, name } = error as { code?: unknown; name?: unknown };
+    if (typeof code === "string" && code !== "") return code;
+    if (typeof name === "string" && name !== "") return name;
+  }
+  return String(error);
+}
+
+function thumbprint(key: DpopKey): string {
+  const { crv, kty, x, y } = key.publicJwk;
+  return createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");
+}
+
+async function call(op: Op): Promise<Reply> {
+  const session = text(op, "session");
+  const url = text(op, "url");
+  const method = typeof op["method"] === "string" ? op["method"] : "GET";
+  const credential = brokerCredential(env, session);
+  const headers = new Headers(await credential.headers(method, url));
+  const init: RequestInit = { method, headers, signal: AbortSignal.timeout(WAIT_MS) };
+  if (op["body"] !== undefined) {
+    headers.set("content-type", "application/json");
+    init.body = JSON.stringify(op["body"]);
+  }
+  const answer = await fetch(url, init);
+  const body = await answer.text();
+  return {
+    status: answer.status,
+    body: body.slice(0, ANSWER_CHARS),
+    token: createHash("sha256").update(credential.secret()).digest("hex").slice(0, 16),
+    expiresAt: heldTokenFor(env, session)?.token.expiresAt.toISOString() ?? "",
+  };
+}
+
+async function token(op: Op): Promise<Reply> {
+  const held = heldTokenFor(env, text(op, "session"));
+  if (held === undefined) throw new Error("the session holds no access token");
+  return { accessToken: held.token.accessToken };
+}
+
+async function register(op: Op): Promise<Reply> {
+  const session = text(op, "session");
+  const client = createEnvoyClient({
+    baseUrl: text(op, "url"),
+    fetch,
+    credential: brokerCredential(env, session),
+    retry: false,
+    timeoutMs: WAIT_MS,
+  });
+  await client.subscribe({
+    sessionID: session,
+    directory: setting("HOME"),
+    topics: [],
+    port: 0,
+    title: "Setup credential renewal",
+    capabilities: ["steer"],
+    driving: true,
+    delivery: { consumer: true, epoch: randomUUID() },
+    plugin: { name: "one-machine-compose-role-send", version: "0.0.0" },
+  });
+  return { session };
+}
+
+async function signIn(op: Op): Promise<Reply> {
+  const person = text(op, "person");
+  const dir = join(setting("HOME"), ".local", "state", "agent-secrets", "signins");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const record = {
+    person,
+    issuer: setting("AGENT_SECRETS_SIGNIN_ISSUER"),
+    client_id: setting("AGENT_SECRETS_SIGNIN_CLIENT_ID"),
+    refresh_token: `refresh-${randomUUID()}`,
+    box_key: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+    thumbprint: thumbprint(dpopKeyOf(privateKey, `${person}'s box key`)),
+    signed_in_at: new Date().toISOString(),
+  };
+  const name = createHash("sha256").update(person.trim().toLowerCase()).digest("hex");
+  const path = join(dir, `${name}.json`);
+  await writeFile(path, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+  await writeFile(setting("AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE"), `${randomUUID()}\n`, {
+    mode: 0o600,
+  });
+  return { path };
+}
+
+async function files(op: Op): Promise<Reply> {
+  const entries: Reply[] = [];
+  const walk = async (path: string): Promise<void> => {
+    const info = await lstat(path);
+    const kind = info.isDirectory() ? "dir" : info.isFile() ? "file" : "other";
+    entries.push({ path, kind, mode: (info.mode & 0o7777).toString(8), uid: info.uid });
+    if (info.isDirectory()) {
+      for (const name of (await readdir(path)).sort()) await walk(join(path, name));
+    }
+  };
+  await walk(text(op, "dir"));
+  return { entries };
+}
+
+function found(args: string[]): Promise<string[]> {
+  const { promise, resolve, reject } = Promise.withResolvers<string[]>();
+  execFile("find", args, { maxBuffer: 256 << 20, timeout: SCAN_MS }, (error, stdout) => {
+    // find exits 1 where it may not enter a directory, which an unprivileged scan always meets.
+    if (error !== null && (error.killed || error.code !== 1)) {
+      reject(new Error(`find failed: ${error.message}`));
+      return;
+    }
+    resolve(stdout.split("\0").filter((record) => record !== ""));
+  });
+  return promise;
+}
+
+// The files this process's user could have made or written in this run, read up to LARGEST_READ
+// each. It makes a file only in a directory it can write, and it can take write away from no
+// directory but its own, so its files are in the directories it can write or owns: the first pass
+// lists those, which reads directory entries alone and stats no file. In them the second pass
+// takes each file the user owns, and each file of another owner it can write whose ctime is past
+// `since`, since a write moves a file's ctime and nobody can set it back: a machine's thousands of
+// files every user may write, but nobody wrote in this run, are not read.
+async function scan(op: Op): Promise<Reply> {
+  const tokens = texts(op, "tokens");
+  const since = op["since"];
+  if (typeof since !== "number" || !Number.isInteger(since))
+    throw new Error("the op's since is no whole number of seconds");
+  const uid = process.getuid?.();
+  if (uid === undefined) throw new Error("this process has no uid");
+  const owned = ["-uid", String(uid)];
+  const roots = texts(op, "roots");
+  for (const root of roots) {
+    // find answers a missing root as it answers a directory it may not enter, which would shrink
+    // the scan without a word.
+    if (!(await lstat(root)).isDirectory()) throw new Error(`the root ${root} is no directory`);
+  }
+  const began = Date.now();
+  const pruned = PRUNED.flatMap((path, at) => [...(at === 0 ? [] : ["-o"]), "-path", path]);
+  const listing = await found([
+    ...roots,
+    ...["-xdev", "(", ...pruned, ")", "-prune", "-o"],
+    ...["-type", "d", "(", ...owned, "-o", "-writable", ")", "-print0"],
+  ]);
+  // A root on the file system of another, such as /tmp on that of /, lists its directories twice.
+  const dirs = [...new Set(listing)];
+  const listed = Date.now() - began;
+  const sizes = new Map<string, number>();
+  for (let at = 0; at < dirs.length; at += DIRS_PER_FIND) {
+    const records = await found([
+      ...dirs.slice(at, at + DIRS_PER_FIND),
+      ...[
+        "-maxdepth",
+        "1",
+        "-type",
+        "f",
+        "(",
+        ...owned,
+        "-o",
+        "-newerct",
+        `@${since}`,
+        "-writable",
+        ")",
+      ],
+      ...["-printf", "%s\\t%p\\0"],
+    ]);
+    for (const record of records) {
+      const tab = record.indexOf("\t");
+      if (tab > 0) sizes.set(record.slice(tab + 1), Number(record.slice(0, tab)));
+    }
+  }
+  const walked = Date.now() - began;
+  const jwt: string[] = [];
+  const held: string[] = [];
+  const skipped: Reply[] = [];
+  for (const [path, size] of [...sizes].sort(([a], [b]) => a.localeCompare(b))) {
+    if (size > LARGEST_READ) {
+      skipped.push({ path, why: `${size} bytes, over the ${LARGEST_READ}-byte read bound` });
+      continue;
+    }
+    try {
+      const bytes = await readFile(path, "latin1");
+      if (JWT.test(bytes)) jwt.push(path);
+      if (tokens.some((value) => bytes.includes(value))) held.push(path);
+    } catch (error) {
+      skipped.push({ path, why: errorCode(error) });
+    }
+  }
+  return {
+    dirs: dirs.length,
+    files: sizes.size,
+    jwt,
+    held,
+    skipped,
+    listedMs: listed,
+    walkedMs: walked,
+    ms: Date.now() - began,
+  };
+}
+
+async function read(op: Op): Promise<Reply> {
+  const results: Reply[] = [];
+  for (const path of texts(op, "paths")) {
+    try {
+      await readFile(path);
+      results.push({ path, code: "read" });
+    } catch (error) {
+      results.push({ path, code: errorCode(error) });
+    }
+  }
+  return { results };
+}
+
+function reach(op: Op): Promise<Reply> {
+  const { promise, resolve } = Promise.withResolvers<Reply>();
+  const socket = createConnection({ path: text(op, "path") });
+  socket.once("connect", () => {
+    socket.destroy();
+    resolve({ code: "connected" });
+  });
+  socket.once("error", (error) => resolve({ code: errorCode(error) }));
+  return promise;
+}
+
+function bind(op: Op): Promise<Reply> {
+  const { promise, resolve } = Promise.withResolvers<Reply>();
+  const server = createServer();
+  server.once("error", (error) => resolve({ code: errorCode(error) }));
+  server.listen({ host: text(op, "host"), port: Number(text(op, "port")) }, () => {
+    server.close(() => resolve({ code: "bound" }));
+  });
+  return promise;
+}
+
+function askSocket(session: string, key: DpopKey): Promise<{ status: number; body: string }> {
+  const { promise, resolve, reject } = Promise.withResolvers<{ status: number; body: string }>();
+  const body = JSON.stringify({ session, thumbprint: thumbprint(key) });
+  const asked = request(
+    {
+      socketPath: setting("AGENT_SECRETS_ISSUER_SOCKET"),
+      path: "/v1/session-token",
+      method: "POST",
+      headers: {
+        host: "envoy-identity",
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(body),
+      },
+      timeout: WAIT_MS,
+    },
+    (answer) => {
+      const chunks: Buffer[] = [];
+      answer.on("data", (chunk: Buffer) => chunks.push(chunk));
+      answer.on("end", () =>
+        resolve({ status: answer.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") })
+      );
+      answer.on("error", reject);
+    }
+  );
+  asked.on("timeout", () => asked.destroy(new Error(`no answer within ${WAIT_MS} ms`)));
+  asked.on("error", reject);
+  asked.end(body);
+  return promise;
+}
+
+async function tradeAs(session: string, registered: DpopKey, proving: DpopKey): Promise<Reply> {
+  const answered = await askSocket(session, registered);
+  if (answered.status !== 200) {
+    return {
+      traded: false,
+      socketStatus: answered.status,
+      said: answered.body.slice(0, SAID_CHARS),
+    };
+  }
+  const parsed: unknown = JSON.parse(answered.body);
+  const podToken =
+    typeof parsed === "object" && parsed !== null && "token" in parsed ? String(parsed.token) : "";
+  if (podToken === "") {
+    return { traded: false, socketStatus: 200, said: "the socket answered no token" };
+  }
+  const client = new BrokerTokenClient({
+    brokerUrl: setting("AGENT_SECRETS_URL"),
+    key: proving,
+    subject: {
+      read: async () => ({ token: podToken, tokenType: SUBJECT_TOKEN_TYPE_KUBERNETES }),
+      describe: () => "a pod token the issuer's socket answered",
+    },
+    session,
+    launcherCredential: false,
+    log: () => undefined,
+  });
+  try {
+    await client.token(AbortSignal.timeout(WAIT_MS));
+    return { traded: true, socketStatus: 200 };
+  } catch (error) {
+    const { status, code } = error as { status?: unknown; code?: unknown };
+    return {
+      traded: false,
+      socketStatus: 200,
+      status: typeof status === "number" ? status : 0,
+      code: typeof code === "string" ? code : "",
+      said: (error instanceof Error ? error.message : String(error)).slice(0, SAID_CHARS),
+    };
+  } finally {
+    client.close();
+  }
+}
+
+async function otherKey(op: Op): Promise<Reply> {
+  const session = text(op, "session");
+  const own = dpopKeyOf(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey, "own");
+  const other = dpopKeyOf(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey, "other");
+  return { otherKey: await tradeAs(session, own, other), ownKey: await tradeAs(session, own, own) };
+}
+
+function nats(op: Op): Promise<Reply> {
+  const { promise, resolve } = Promise.withResolvers<Reply>();
+  const socket = connect({ host: text(op, "host"), port: Number(text(op, "port")) });
+  let seen = "";
+  let greeted = false;
+  const done = (reply: Reply): void => {
+    socket.destroy();
+    resolve(reply);
+  };
+  socket.setTimeout(WAIT_MS, () => done({ error: "ETIMEDOUT", seen }));
+  socket.on("error", (error) => done({ error: errorCode(error), seen }));
+  socket.on("close", () => done({ error: "closed", seen }));
+  socket.on("data", (chunk: Buffer) => {
+    seen += chunk.toString("utf8");
+    for (let end = seen.indexOf("\r\n"); end >= 0; end = seen.indexOf("\r\n")) {
+      const line = seen.slice(0, end);
+      seen = seen.slice(end + 2);
+      if (greeted) {
+        done({ line });
+        return;
+      }
+      if (line.startsWith("INFO ")) {
+        greeted = true;
+        socket.write(
+          'CONNECT {"verbose":false,"pedantic":false,"protocol":1,"lang":"probe","version":"0"}\r\nPING\r\n'
+        );
+      }
+    }
+  });
+  return promise;
+}
+
+async function groups(): Promise<Reply> {
+  const status = await readFile("/proc/self/status", "utf8");
+  const line = status.split("\n").find((row) => row.startsWith("Groups:")) ?? "";
+  return {
+    uid: process.getuid?.() ?? -1,
+    groups: line.slice("Groups:".length).trim().split(/\s+/),
+  };
+}
+
+function postgres(op: Op): Promise<Reply> {
+  const { promise, resolve } = Promise.withResolvers<Reply>();
+  const fields = Buffer.from(
+    `user\0${text(op, "user")}\0database\0${text(op, "database")}\0\0`,
+    "utf8"
+  );
+  const startup = Buffer.alloc(8 + fields.length);
+  startup.writeInt32BE(startup.length, 0);
+  startup.writeInt32BE(196608, 4);
+  fields.copy(startup, 8);
+  const socket = connect({ host: text(op, "host"), port: Number(text(op, "port")) }, () =>
+    socket.write(startup)
+  );
+  let seen = Buffer.alloc(0);
+  const done = (reply: Reply): void => {
+    socket.destroy();
+    resolve(reply);
+  };
+  socket.setTimeout(WAIT_MS, () => done({ error: "ETIMEDOUT" }));
+  socket.on("error", (error) => done({ error: errorCode(error) }));
+  socket.on("close", () => done({ error: "closed" }));
+  socket.on("data", (chunk: Buffer) => {
+    seen = Buffer.concat([seen, chunk]);
+    if (seen.length < 5 || seen.length < 1 + seen.readInt32BE(1)) return;
+    const kind = String.fromCharCode(seen[0] ?? 0);
+    const message = seen.subarray(5, 1 + seen.readInt32BE(1));
+    if (kind === "R") {
+      done({ kind, authentication: message.readInt32BE(0) });
+      return;
+    }
+    const said: Record<string, string> = {};
+    for (const field of message.toString("utf8").split("\0")) {
+      if (field.length > 1) said[field.slice(0, 1)] = field.slice(1);
+    }
+    done({ kind, code: said["C"] ?? "", message: said["M"] ?? "" });
+  });
+  return promise;
+}
+
+async function http(op: Op): Promise<Reply> {
+  const form = op["form"];
+  const init: RequestInit = { method: text(op, "method"), signal: AbortSignal.timeout(WAIT_MS) };
+  if (typeof form === "object" && form !== null) {
+    init.body = new URLSearchParams(form as Record<string, string>).toString();
+    init.headers = { "content-type": "application/x-www-form-urlencoded" };
+  }
+  try {
+    const answer = await fetch(text(op, "url"), init);
+    return {
+      status: answer.status,
+      contentType: answer.headers.get("content-type") ?? "",
+      body: (await answer.text()).slice(0, ANSWER_CHARS),
+    };
+  } catch (error) {
+    return { error: errorCode(error) };
+  }
+}
+
+const OPS: Readonly<Record<string, (op: Op) => Promise<Reply>>> = {
+  pid: async () => ({ pid: process.pid }),
+  call,
+  token,
+  register,
+  "sign-in": signIn,
+  files,
+  scan,
+  read,
+  reach,
+  bind,
+  "other-key": otherKey,
+  nats,
+  groups,
+  postgres,
+  http,
+};
+
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  let reply: Reply;
+  try {
+    const op: unknown = JSON.parse(line);
+    if (typeof op !== "object" || op === null) throw new Error("the line is no JSON object");
+    const name = String((op as Op)["op"] ?? "");
+    const handle = OPS[name];
+    if (handle === undefined) throw new Error(`there is no op ${name}`);
+    reply = { op: name, ...(await handle(op as Op)) };
+  } catch (error) {
+    reply = { failed: error instanceof Error ? error.message : String(error) };
+  }
+  process.stdout.write(`${REPLY}${JSON.stringify(reply)}\n`);
+}
+process.exit(0);

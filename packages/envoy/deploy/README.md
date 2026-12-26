@@ -1,7 +1,8 @@
 # Deploy
 
 Compose definitions run the on-prem Envoy listener, the Dispatch server against an external
-database, and a single-node Envoy with its own NATS. All services use host networking. The
+database, and a single-node Envoy with its own NATS. The listener and Dispatch use host networking;
+the single-node setup runs on a Docker network of its own and publishes its ports on loopback. The
 listener serves `127.0.0.1:9020` for local session registration and webhook ingress; Dispatch
 serves `127.0.0.1:8766` by default for the SPA, Google sign-in through a Cognito sign-in pool or
 with Google directly, and the native Dispatch API.
@@ -10,9 +11,9 @@ with Google directly, and the native Dispatch API.
 every direct message, a message or mention to a `session:` or a `role:` route and a broadcast
 alike, under the source `dispatch`, which the listener takes only from Dispatch's own verified
 identity (`ENVOY_DISPATCH_PRINCIPAL` on the listener). Off Google Cloud, set
-`ENVOY_ACCOUNT_TOKEN_FILE` to its service-account token for the listener's audience; on Google
-Cloud, set `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` to the listener's `ENVOY_OIDC_GOOGLE_AUDIENCE`. Without
-either, or with a listener that names no `ENVOY_DISPATCH_PRINCIPAL`, Dispatch sends no direct
+`ENVOY_ACCOUNT_TOKEN_DIR` to the directory holding its service-account token for the listener's audience, or keep the one-file input `ENVOY_ACCOUNT_TOKEN_FILE`.
+On Google Cloud, set `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` to the listener's `ENVOY_OIDC_GOOGLE_AUDIENCE`.
+Without an identity, or with a listener that names no `ENVOY_DISPATCH_PRINCIPAL`, Dispatch sends no direct
 message through the listener's send route: every send is refused, and its attempt records why. A
 message to a session that no store of the listener knows still goes, since Dispatch publishes it
 on the session's subject itself (`queueForUnknownSession`). See
@@ -32,8 +33,9 @@ cp compose/dispatch.env.example compose/.env
 $EDITOR compose/.env
 ```
 
-`compose/single-node.env.example` is the template for `single-node.compose.yml`;
-the site's Envoy page ("Running Envoy on one machine") uses it.
+`compose/single-node.env.example` is the template for `single-node.compose.yml`, and
+`compose/single-node-install.sh` adds the installation's settings to `compose/.env`;
+the site's Envoy page ("Running Envoy on one machine") uses both.
 
 For browser access over the tailnet, bind Dispatch to the host's Tailscale
 IPv4 address and allow the plain-HTTP session cookie. The tailnet link is
@@ -99,11 +101,15 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
 
 - `compose/listener.compose.yml` — host-network listener container, on a shared NATS whose
   key-value buckets the deployment's operator makes (Listener configuration, below).
-- `compose/single-node.compose.yml` — Envoy on one machine: a JetStream NATS of its own, a
-  one-shot `buckets` service that makes the key-value buckets the listener copies
-  (`envoy-infra buckets create`, built from this checkout by `compose/buckets.Dockerfile`), and
-  the listener, all on loopback, for sessions that need to reach only each other. The site's Envoy
-  page ("Running Envoy on one machine") walks through it.
+- `compose/single-node.compose.yml` — Envoy on one machine, behind the NATS auth callout: the auth
+  service on a Postgres of its own, the token issuer (`envoy-identity issuer`), a JetStream NATS
+  of its own, the one-shot `init`, database and provisioning jobs, and the listener, on a Docker
+  network of its own that publishes only the hub's, the auth service's and the listener's ports, on
+  `127.0.0.1` and below 1024 (422, 930 and 920 by default). `compose/single-node-install.sh`
+  prepares the machine once, as root, for the sessions' OS user and the user who starts Dispatch;
+  it and `docker compose` run from a copy of `compose/` that only root can write, taken from the
+  release that `ENVOY_IMAGE_TAG` names. The site's Envoy page ("Running Envoy on one machine")
+  walks through it.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
 - `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a
@@ -360,7 +366,7 @@ waits, every route answering 503 and `/healthz` 503 `waiting` (its health check 
 the ERROR `listener KV bucket is missing` until the bucket exists, but for `envoy_known_sessions`:
 a listener starts and serves without it, `/healthz` 200 `degraded` naming it, and logs it once at
 WARN. `compose/single-node.compose.yml`
-runs that command itself, as its `buckets` one-shot, since its NATS is its own.
+runs that command itself, in its one-shot provisioning job, through the auth callout, since its NATS is its own.
 
 The base Compose files do not pass `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` or
 `ENVOY_PROXY_PORT` to the container. Setting either value only in `.env` does not enable it.
@@ -720,8 +726,9 @@ This table lists what this Compose deployment requires or sets.
 | `DISPATCH_PORT` | Compose defaults to `8766` and uses the set port for the health check. |
 | `DISPATCH_IDENTITY` | Compose defaults to `cookie`. |
 | `ENVOY_URL` | Compose defaults to `http://127.0.0.1:9020`, so set this URL to match if you change `ENVOY_LISTENER_PORT`. |
-| `ENVOY_ACCOUNT_TOKEN_FILE` | If you set this instead of `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, Compose mounts the specified host file read-only at `/run/envoy-listener/token`. |
-| `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` | On Google Cloud, set this instead of `ENVOY_ACCOUNT_TOKEN_FILE` because the container refuses to start if both are empty. |
+| `ENVOY_ACCOUNT_TOKEN_DIR` | Compose binds this host directory read-only at `/run/envoy-listener`; the entrypoint sets Dispatch's `ENVOY_ACCOUNT_TOKEN_FILE` to `/run/envoy-listener/token`. Unset or empty, Compose binds `/dev/null` there. The [NATS token-directory writer duties](#dispatchs-nats-credential) apply, and this directory must differ from `DISPATCH_NATS_TOKEN_DIR`. |
+| `ENVOY_ACCOUNT_TOKEN_FILE` | The legacy one-file input: Compose mounts this host file read-only at `/run/envoy-listener-file/token` and sets Dispatch's `ENVOY_ACCOUNT_TOKEN_FILE` to that path. Do not set it with `ENVOY_ACCOUNT_TOKEN_DIR`; empty counts as unset. A file bind keeps its original inode after a writer replaces the host file by rename. |
+| `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` | On Google Cloud, use this instead of either token input. The container refuses to start if all three identity inputs are empty. |
 | `DISPATCH_NATS_TOKEN_DIR` | If you set this, Compose binds that host directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`; unset or empty, Dispatch's process gets no `NATS_SERVICE_TOKEN_FILE` and connects with no NATS credential ([Dispatch's NATS credential](#dispatchs-nats-credential)). |
 | `DISPATCH_APP_CLIENT_ID` | Compose passes the value from `compose/.env` or the shell, but leave it unset to use the App key in `app.json` on the named data volume. |
 | `DISPATCH_VERDICT_APP_ID` | Compose uses this value first, else `ENVOY_VERDICT_APP_ID`, else `ENVOY_REVIEWER_APP_ID`, as the listener reads its two names, so use the same App ID for Dispatch and the listener without leading zeros. |
@@ -766,12 +773,19 @@ since Dispatch publishes it on the session's subject itself (`queueForUnknownSes
 - **On Google Cloud:** set Dispatch's `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` to the listener's
   `ENVOY_OIDC_GOOGLE_AUDIENCE`, put the address of Dispatch's VM service account in the listener's
   `ENVOY_OIDC_GOOGLE_ACCOUNTS`, and set the listener's `ENVOY_DISPATCH_PRINCIPAL` to that address.
-- **Elsewhere:** give Dispatch a service-account token from an issuer the listener verifies
-  (`ENVOY_OIDC_ISSUER` and `ENVOY_OIDC_AUDIENCE`), in the file `ENVOY_ACCOUNT_TOKEN_FILE` names,
-  rewritten in place before it expires (the compose file binds that one file, which keeps the file
-  it found at start, so a writer that replaces it by rename needs the container restarted), and set
-  the listener's `ENVOY_DISPATCH_PRINCIPAL` to its subject (`system:serviceaccount:<namespace>:<name>`
-  for a Kubernetes token).
+- **Elsewhere:** give Dispatch a service-account token from an issuer the listener verifies (`ENVOY_OIDC_ISSUER` and `ENVOY_OIDC_AUDIENCE`).
+  Set `ENVOY_ACCOUNT_TOKEN_DIR` to the host directory holding it as `token`.
+  The [writer duties for `DISPATCH_NATS_TOKEN_DIR`](#dispatchs-nats-credential) apply to this directory too.
+  It must be a different directory from `DISPATCH_NATS_TOKEN_DIR`, since each token has its own audience.
+  Set the listener's `ENVOY_DISPATCH_PRINCIPAL` to the token's subject (`system:serviceaccount:<namespace>:<name>` for a Kubernetes token).
+  To keep a one-file bind, use `ENVOY_ACCOUNT_TOKEN_FILE` instead; a writer must update that file in place before expiry, or restart the container after replacing it by rename.
+- **On the one-machine setup:** `single-node.compose.yml` sets this for you. Its listener trusts
+  the setup's own issuer (`ENVOY_OIDC_ISSUER=http://issuer:8080`, `ENVOY_OIDC_AUDIENCE=envoy-listener`)
+  for one account, `system:serviceaccount:envoy:dispatch`, which is also Dispatch's account at the
+  hub (`ENVOY_OIDC_ACCOUNTS` and `ENVOY_DISPATCH_PRINCIPAL`). The issuer writes Dispatch's token for
+  it as `token` in `ENVOY_ACCOUNT_TOKEN_DIR`, the directory that `single-node-install.sh` makes beside `DISPATCH_NATS_TOKEN_DIR` and writes into `compose/.env`.
+  The same [token-directory writer duties](#dispatchs-nats-credential) apply, and the two are never one directory.
+  The token's audience is not the callout's, so the hub refuses it.
 
 Every one of Dispatch's direct messages needs both, `session:` routes included. The listener's
 start log names whom its send route takes source `dispatch` from on its `listener role marks:`
@@ -783,16 +797,16 @@ own agent sessions, which reach an open loopback listener with none, stop workin
 present the listener's shared token. Set `ENVOY_API_TOKEN` with the verifier, and give each host
 session that token: `ENVOY_TOKEN` in its environment, or `envoy.token` in its `envoy.json`.
 
-With the compose files, the Dispatch container's start is refused (exit 78), naming both of
-Dispatch's two settings, until one is set in `compose/.env`; under `restart: unless-stopped` the
-container then restart-loops rather than stays down, while `docker compose up -d` itself exits 0.
-So `scripts/up-dispatch.sh` refuses to run, and the auto-deployer refuses a deploy before its
-backup and leaves the image that serves in place, when Compose resolves neither setting (both read
-the settings from `docker compose config`, so `NAME=""` and `NAME="${UNSET:-}"` count as unset, as
-the container would get them); started by hand,
-the refusal shows only in `docker compose ps` and `logs`. `listener.compose.yml` (or
-`single-node.compose.yml`) passes the listener's verifier, principal and shared token from the
-same file. On a Google Cloud VM, whose service account is Dispatch's identity:
+With the compose files, the Dispatch container's start is refused (exit 78) until `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, `ENVOY_ACCOUNT_TOKEN_DIR` or `ENVOY_ACCOUNT_TOKEN_FILE` is set in `compose/.env`.
+The entrypoint also refuses both host token inputs together, treating empty as unset.
+It selects `/run/envoy-listener/token` for a directory input and `/run/envoy-listener-file/token` for a file input; Dispatch still reads only `ENVOY_ACCOUNT_TOKEN_FILE`.
+Under `restart: unless-stopped` a refused container restart-loops rather than stays down, while `docker compose up -d` itself exits 0.
+`scripts/up-dispatch.sh` refuses before start, and the auto-deployer refuses before its backup and leaves the serving image in place, when identity is absent, the host token inputs conflict, or either token-directory check fails.
+Both scripts read the settings from `docker compose config`, so `NAME=""` and `NAME="${UNSET:-}"` count as unset, as the container would get them.
+They apply the [NATS directory preflight](#dispatchs-nats-credential) to `ENVOY_ACCOUNT_TOKEN_DIR` too, and refuse when the two directory inputs name the same inode, including a normalized path or symlink alias, without printing either value.
+A direct Compose start runs the entrypoint checks but not the host filesystem preflight; its refusal shows only in `docker compose ps` and `logs`.
+`listener.compose.yml` passes the listener's verifier, principal and shared token from the same file; `single-node.compose.yml` sets its verifier and principal from the setup's own issuer, and no shared token, since its listener takes a session only on that session's broker token.
+On a Google Cloud VM, whose service account is Dispatch's identity:
 
 ```bash
 cd packages/envoy/deploy
@@ -814,10 +828,8 @@ scripts/up-dispatch.sh
 Then give the host's sessions the same token (`ENVOY_TOKEN=$token`, or `"token"` under `envoy` in
 their `envoy.json`) before they next connect.
 
-Elsewhere, set `ENVOY_ACCOUNT_TOKEN_FILE` to the host path of Dispatch's token file (the compose
-file mounts it into the container, and refuses `up` when the path does not exist), and the
-listener's `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL` and
-`ENVOY_API_TOKEN` instead.
+Elsewhere, set `ENVOY_ACCOUNT_TOKEN_DIR` to the host directory holding Dispatch's token, or retain `ENVOY_ACCOUNT_TOKEN_FILE` for a one-file bind.
+Set the listener's `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL` and `ENVOY_API_TOKEN` instead.
 
 ## Dispatch's NATS credential
 
@@ -856,7 +868,7 @@ An issuer that the hub's auth service trusts writes the token, and the broker's 
   An error the check does not expect, or a check that takes more than 30 seconds, as on a hung network mount, refuses too.
   They name the setting and print no value of it: a pasted token would otherwise appear in Docker's bind error, and a Dispatch that cannot read its token refuses to start, as does the image a deploy would roll back to.
   A direct `docker compose -f compose/dispatch.compose.yml up -d` runs no such check: a value pasted in place of the directory then appears in Docker's "bind source path does not exist" error and in `docker compose config`.
-  `ENVOY_ACCOUNT_TOKEN_FILE` has the same exposure.
+  `ENVOY_ACCOUNT_TOKEN_DIR` and `ENVOY_ACCOUNT_TOKEN_FILE` have the same exposure.
 
 ## Backups and restore
 
@@ -873,5 +885,5 @@ restore tooling. `scripts/autodeploy.sh` still takes its own pre-deploy dump of
 ```
 
 This ships only `deploy/`; the remote runs a pinned image and does not build
-the listener or Dispatch image locally. `compose/single-node.compose.yml` is not
-for such a host: its `buckets` image builds from the whole checkout.
+the listener or Dispatch image locally. `compose/single-node.compose.yml` runs
+on such a host too: every image it runs is pinned.

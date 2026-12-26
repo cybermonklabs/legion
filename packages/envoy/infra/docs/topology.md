@@ -29,7 +29,7 @@ that kind's message size, at 70%, from the readings `workflow_job.rate`, `workfl
 `workflow_run.rate` and `workflow_run.size` in `topology/testdata/ci-events-readings.json`; past it
 the oldest messages are dropped, sooner where the messages run larger than those readings or the
 rates higher.
-Three replicas need a hub of three or more servers.
+Three replicas need a hub of three or more servers; a server in no cluster holds each store at one copy, below.
 Until a provisioning Job runs `apply`, the webhook listener creates the stream and `clickhouse-ci`
 at its start when the hub lacks them, exactly as the table declares them, and never updates either:
 it logs each way a held stream or durable differs from its row and uses it as the hub holds it.
@@ -82,6 +82,12 @@ It refuses to lower a byte limit, message limit, bucket history, age, replica co
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
+
+`apply` and `check` take each store's and consumer's copies from the hub they connect to, with no setting.
+A server in no cluster, whose INFO names no cluster (nats.go's `ConnectedClusterName()` is empty), holds one copy, so each declared stream, bucket, object store and consumer is made, compared and updated at the smaller of its declared replica count and 1; a consumer that declares no count follows its stream.
+On a clustered hub each keeps its declared count, also while a member is down.
+So on a single server, which refuses a count above 1 (error code 10074), `apply` makes every declared store at one copy, and a second `apply` and a `check` there find nothing to change.
+`apply` still never lowers a count the hub holds.
 
 Each create or update waits at most 10 seconds for the hub's answer.
 If a deadline, cancellation or connection failure leaves the outcome unknown, `apply` names the request and exits 1 without resending it.

@@ -256,7 +256,9 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 | `configHeader` | with `authorization` | The rendered configuration's header lines, each written as a `# ` comment; `[]` for none. Required with `authorization` and refused without it, since only its start script writes a configuration. |
 | `serverArgs` | JetStream on `/data`, ports 4222 and 8222 | `nats-server`'s arguments: JetStream, its store directory, the ports. With `authorization` they follow `--config <configPath>`. |
 | `configPath` | with `authorization` | Where the start script writes the configuration in the container. Required with `authorization` and refused without it. |
-| `natsImage`, `tailscaleImage` | required | The two containers' images. |
+| `bucketsNkey` | unset | The public key of the hub's static `buckets` user, which the rendered configuration adds to `authorization.users` with exactly `buckets.Grant()`, the rights `envoy-infra buckets create` needs; beside a `callout` the auth service does not judge it. Refused without `authorization` and when it is not a user public key ([The hub](aws-roles.md#the-hub)). |
+| `natsImage` | `mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523` | The `nats` container's image: by default the nats-server each release's role service is tested against, the one the one-machine setup pins. Another image makes the role service refuse the hub ([The auth callout and the role service on AWS](aws-roles.md#the-hub)). |
+| `tailscaleImage` | required | The sidecar's image. |
 | `tailnetHostname` | required | The sidecar's node name, `TS_HOSTNAME`. |
 | `tailnetTags` | required | The tags the node advertises, joined with `,` into `--advertise-tags`: at least one, since an auth key made from an OAuth client must advertise one. |
 | `tailnetClientSecretArn` | required | The secret holding the tailnet OAuth client secret. |
@@ -294,7 +296,8 @@ are registered only when the input they stand in for is unset:
 | `<N>-api-token-value`, `<N>-api-token`, `<N>-api-token-version` | `random:index/randomPassword:RandomPassword`, `aws:secretsmanager/secret:Secret`, `aws:secretsmanager/secretVersion:SecretVersion` | Without the token's inputs: the token, a secret in Pulumi state, and the secret holding it. |
 | `<N>-execution-role`, `<N>-execution-role-policy-0` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment` | Without `executionRoleArn`: the role and `AmazonECSTaskExecutionRolePolicy`. |
 | `<N>-execution-github-webhook-read`, `<N>-execution-slack-signing-read` | `aws:iam/rolePolicy:RolePolicy` | On the role the component makes: `secretsmanager:GetSecretValue` on each listed webhook's secret. A role you name must already read them. |
-| `<N>-task-role`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, with ECS Exec's channel permissions only when `ecsExec` is true. The listener calls no AWS API. |
+| `<N>-task-role`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, with ECS Exec's channel permissions only when `ecsExec` is true. With `natsAudience` the role trusts the tasks of your account alone (`aws:SourceAccount`). |
+| `<N>-task-sts-identity-token` | `aws:iam/rolePolicy:RolePolicy` | With `natsAudience`, on the task role, yours or the one the component makes: `sts:GetWebIdentityToken` for `natsAudience` alone, RS256, at most 3600 seconds. |
 | `<N>-alarms` | `aws:sns/topic:Topic` | Without `alarmTopicArn`: the topic the alarms page and clear on, with no subscription, encrypted under `<N>-alarms-key` unless `alarmTopicEncryption` is `none`. |
 | `<N>-alarms-key` | `aws:kms/key:Key` | Without `alarmTopicArn` and with `alarmTopicEncryption` `key` (the default): the topic's key, rotated yearly, protected and retained, administered by `administrators` or the applying identity when unset; see [Safe defaults](#safe-defaults). |
 | `<N>-log-group` | `aws:cloudwatch/logGroup:LogGroup` | `logGroupName`, kept `logRetentionDays` days. |
@@ -305,6 +308,7 @@ are registered only when the input they stand in for is unset:
 | `<N>-service` | `aws:ecs/service:Service` | One task in the subnets with the task's group and no public address, registered in Cloud Map, with ECS Exec controlled by `ecsExec`, created after `natsServiceArn`'s resource when it is given and, on a network the component made, after the NAT gateway and both route tables with their associations. With `targetGroupArn` its port 9020 is in that target group and ECS ignores load-balancer health for 120 s while a task starts; without it the service is in no load balancer. It deploys at 100% minimum and 200% maximum, so a healthy target stays in the target group; the circuit breaker rolls back a replacement that keeps failing to start, the service waits for steady state, and create and update time out after 15 minutes. `platformVersion` is set only when given. |
 | `<N>-<filter>` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | Eight, on the log group; `envoy-infra render metric-filters` prints them. |
 | `<N>-<alarm>` | `aws:cloudwatch/metricAlarm:MetricAlarm` | Six, below. |
+| `<N>-nats-token-written-filter`, `<N>-nats-token-stale` | `aws:cloudwatch/logMetricFilter:LogMetricFilter`, `aws:cloudwatch/metricAlarm:MetricAlarm` | With `natsAudience`: the writer's `envoy-identity sts: token written` lines counted into `NatsTokenWritten`, and an alarm when two 15-minute periods count none. |
 
 The log group, the Cloud Map service, the task definition, the service, the alarms and each piece
 the component makes in place of an input carry `baseTags` and `service: <N>`; the policies, the
@@ -312,6 +316,9 @@ policy attachments, the rules, the route table associations, the token and its v
 filters carry none.
 
 The container, `envoy-listener`, runs `/usr/local/bin/envoy-listener` from `image` on port 9020.
+With `natsAudience` the task also runs `nats-token-writer`, which keeps the listener's STS identity
+token in `/run/envoy-nats-token/token` on the task's `nats-token` volume, and the listener starts
+once the writer has a token ([The token writer](aws-roles.md#the-token-writer)).
 Its health check fetches `/healthz` on the task's own address, the one the target group probes. Its
 environment, in this order:
 
@@ -325,6 +332,7 @@ environment, in this order:
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | `senderMessagesPerMinute`, when set |
 | `ENVOY_SENDER_MESSAGE_BURST` | `senderMessageBurst`, when set |
 | `ENVOY_NATS_REPLICAS` | `natsReplicas` |
+| `NATS_SERVICE_TOKEN_FILE` | `/run/envoy-nats-token/token`, with `natsAudience` |
 | `ENVOY_WEBHOOKS` | `webhooks`, joined with commas, when it lists one |
 | `ENVOY_GITHUB_MENTION_TRIGGER`, `ENVOY_REVIEWER_APP_ID` | `mentionTrigger`, `reviewerAppId`, with `github` |
 | `ENVOY_VERDICT_APP_ID` | `verdictAppId`, with `github`, only when given |
@@ -413,7 +421,9 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `region` | the provider's | The container's `awslogs-region`. |
 | `apiTokenSecretArn` | `<N>-api-token` | The secret holding the listener's API token. Both token inputs or neither. |
 | `apiTokenSecretVersionId` | with `apiTokenSecretArn` | The token's secret version. The component only orders the task definition after it, so pass your `SecretVersion`'s `versionId` output: a literal orders nothing. |
-| `seedSecretArn` | unset | The secret holding the seed of the NATS user the listener connects as. Unset, it connects with none. |
+| `seedSecretArn` | unset | The secret holding the seed of the NATS user the listener connects as. Unset, it connects with none. Refused beside `natsAudience`. |
+| `natsAudience` | unset | The audience the listener's STS token carries, the NATS auth service's `natsAudience`: the listener connects through the auth service as its task role, with the token file its writer keeps. Name a `taskRoleArn` made first, so the auth service's `natsServices` can name it. |
+| `natsProvisioned` | unset | `aws:RoleService`'s `natsProvisioned` output: the service starts after the provisioning job. |
 | `webhooks` | required | The webhooks the listener serves: `["github", "slack"]`, or `[]` for none. With `[]` the container carries no webhook's setting or secret, and the listener mounts no webhook route. This version takes no other list. |
 | `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. `reviewerAppId` stays required beside `verdictAppId`: an earlier listener requires `ENVOY_REVIEWER_APP_ID` whatever `ENVOY_VERDICT_APP_ID` holds, so a rollback to one needs it. |
 | `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the listener's verdict App id, this input or `reviewerAppId` where this is not given (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), so Dispatch's CI reconcile pass accepts the same App's `tester` and `architect` check runs as the listener. |
@@ -463,7 +473,9 @@ the input:
   authorization; then, as `StartScript` checks them (see
   [NATS authorization](nats-authorization.md)), an `authorization` it refuses, a `serverArgs` entry
   that sets nats-server's `-c`, `-config`, `-user`, `-pass`, `-auth`, `-cluster`,
-  `-cluster_listen` or `-routes`, and a `configHeader` line holding a line break; a `vpcId` or
+  `-cluster_listen` or `-routes`, and a `configHeader` line holding a line break; a `noAuthUser`
+  beside `callout`, since a client presenting no credential would become that user without the
+  auth service seeing it; a `vpcId` or
   `securityGroupId` without `subnetIds`, and `subnetIds` without `vpcId`; one namespace input
   without the other; an empty `tailnetTags`; then the role settings below; a `baseTags` holding
   `service`.
@@ -481,7 +493,9 @@ the input:
   `securityGroupId` or `targetGroupArn` without `subnetIds`; one of the token's two inputs, of `executionRoleArn` and
   `executionRoleName`, or of the namespace's two without the other; an `alarmTopicEncryption`
   other than `key` or `none`, or one beside `alarmTopicArn`; `administrators` beside
-  `alarmTopicArn` or `alarmTopicEncryption: "none"`, or an entry not starting with `arn:`; then
+  `alarmTopicArn` or `alarmTopicEncryption: "none"`, or an entry not starting with `arn:`; a
+  `natsAudience` that is empty or holds a space or a control character, or one beside
+  `seedSecretArn`, since the listener connects with one credential; then
   the role settings below; a `baseTags` holding `service`.
 - Either, of the role settings: `permissionsBoundaryArn`, `iamPath` or `namePrefix` given while both
   roles are named, so no role would take it; an `iamPath` that does not start and end with `/` or

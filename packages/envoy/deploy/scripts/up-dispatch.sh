@@ -29,19 +29,19 @@ try:
     environment = json.load(sys.stdin)["services"]["dispatch"].get("environment") or {}
 except (ValueError, KeyError, TypeError, AttributeError):
     sys.exit(2)
-print("set" if environment.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE") or environment.get("ENVOY_ACCOUNT_TOKEN_FILE") else "unset",
-    "set" if environment.get("NATS_SERVICE_TOKEN_FILE") else "unset")
+print("set" if environment.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE") or environment.get("ENVOY_ACCOUNT_TOKEN_FILE") or environment.get("ENVOY_ACCOUNT_TOKEN_DIR") else "unset",
+    "set" if environment.get("NATS_SERVICE_TOKEN_FILE") or environment.get("ENVOY_ACCOUNT_TOKEN_DIR") else "unset")
 ' <<<"$answer" || echo failed)
 if [[ "$identity" == failed ]]; then
   echo "up-dispatch.sh: could not read the dispatch service's environment from docker compose config" >&2
   exit 1
 fi
 if [[ "$identity" != set ]]; then
-  echo "up-dispatch.sh: Compose resolves neither ENVOY_ACCOUNT_GOOGLE_AUDIENCE nor ENVOY_ACCOUNT_TOKEN_FILE, and Dispatch refuses to start without its identity at the Envoy listener; set one in the env file beside compose/dispatch.compose.yml (see deploy/README.md, \"Dispatch's identity at the Envoy listener\")" >&2
+  echo "up-dispatch.sh: Compose resolves no ENVOY_ACCOUNT_GOOGLE_AUDIENCE, ENVOY_ACCOUNT_TOKEN_DIR or ENVOY_ACCOUNT_TOKEN_FILE, and Dispatch refuses to start without its identity at the Envoy listener; set one in the env file beside compose/dispatch.compose.yml (see deploy/README.md, \"Dispatch's identity at the Envoy listener\")" >&2
   exit 1
 fi
 if [[ "$token_dir" == set ]]; then
-  refusal=$(nats_token_dir_refusal <<<"$answer")
+  refusal=$(dispatch_token_refusal <<<"$answer")
   if [[ -n "$refusal" ]]; then
     echo "up-dispatch.sh: $refusal" >&2
     exit 1

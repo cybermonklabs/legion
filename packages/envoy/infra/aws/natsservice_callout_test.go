@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/core"
 	envoynats "github.com/sjawhar/envoy/infra/nats"
 )
@@ -109,6 +110,87 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, m.Types(), taskDefinitionType)
 	})
+}
+
+func TestNatsServiceRefusesANoAuthUserBesideTheCallout(t *testing.T) {
+	withFallback := func() *envoyaws.NatsServiceArgs {
+		args := privateNatsService()
+		args.Authorization.PrivateProjects = false
+		args.Authorization.Users = append(args.Authorization.Users, exampleAuthorization().Users[2])
+		args.Authorization.NoAuthUser = "example-fallback"
+		return args
+	}
+	args := withFallback()
+	err := args.Validate()
+	require.ErrorContains(t, err, `authorization.noAuthUser "example-fallback" is given beside authorization.callout`)
+	requireInputError(t, err, "authorization")
+	m, _, err := run(t, args, true)
+	requireInputError(t, err, "authorization")
+	require.Equal(t, []string{awsProviderType}, m.Types(), "nothing but the provider is registered")
+
+	t.Run("control: the same users with no noAuthUser register", func(t *testing.T) {
+		args := withFallback()
+		args.Authorization.NoAuthUser = ""
+		require.NoError(t, args.Validate())
+	})
+	t.Run("control: a noAuthUser with no callout registers", func(t *testing.T) {
+		args := withFallback()
+		args.Authorization.Callout = nil
+		require.NoError(t, args.Validate())
+	})
+}
+
+const keyBuckets = "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO"
+
+func calloutNatsService() *envoyaws.NatsServiceArgs {
+	args := privateNatsService()
+	args.Authorization.PrivateProjects = false
+	return args
+}
+
+func TestNatsServiceRendersTheBucketsUserBesideTheCallout(t *testing.T) {
+	args := calloutNatsService()
+	args.BucketsNkey = keyBuckets
+	publish, subscribe := buckets.Grant()
+	user := buckets.HubUser(keyBuckets)
+	require.Equal(t, core.User{Name: "buckets", NKey: keyBuckets, Publish: &core.Rules{Allow: publish}, Subscribe: &core.Rules{Allow: subscribe}}, user,
+		"the buckets user may do what envoy-infra buckets create needs and nothing more")
+	user.HasSeed = true
+	authorization := core.Authorization{
+		Users: []core.User{{Name: "example-auth", NKey: keyAuth, Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}},
+			Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}, HasSeed: true}, user},
+		Callout: &core.AuthCallout{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"},
+	}
+	script, err := authorization.StartScript(args.ConfigHeader, args.ServerArgs, *args.ConfigPath)
+	require.NoError(t, err)
+	require.Contains(t, script, `auth_users: ["`+keyAuth+`", "`+keyBuckets+`"]`, "the callout does not judge the buckets user")
+	require.Equal(t, []any{script}, natsCommand(t, args))
+
+	without := natsCommand(t, calloutNatsService())[0].(string)
+	require.NotContains(t, without, keyBuckets, "control: no bucketsNkey, no buckets user")
+}
+
+func TestNatsServiceRefusesABucketsNkeyItCannotRender(t *testing.T) {
+	for _, row := range []struct {
+		name, input string
+		edit        func(*envoyaws.NatsServiceArgs)
+	}{
+		{"with no authorization", "bucketsNkey", func(a *envoyaws.NatsServiceArgs) {
+			a.Authorization, a.ConfigHeader, a.ConfigPath = nil, nil, nil
+			a.BucketsNkey = keyBuckets
+		}},
+		{"a key that is no user's", "bucketsNkey", func(a *envoyaws.NatsServiceArgs) { a.BucketsNkey = calloutIssuer }},
+		{"a user of the same name", "authorization", func(a *envoyaws.NatsServiceArgs) {
+			a.BucketsNkey = keyBuckets
+			a.Authorization.Users = append(a.Authorization.Users, envoyaws.UserArgs{Name: "buckets", NKey: "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG"})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := calloutNatsService()
+			row.edit(args)
+			requireInputError(t, args.Validate(), row.input)
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.

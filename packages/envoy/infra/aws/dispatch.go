@@ -12,6 +12,7 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 )
@@ -23,6 +24,9 @@ type DispatchArgs struct {
 	WebDist string `pulumi:"webDist,optional"`
 
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
+	NatsAudience           string             `pulumi:"natsAudience,optional"`
+	NatsProvisioned        pulumi.StringInput `pulumi:"natsProvisioned,optional"`
+	TaskRoleArn            pulumi.StringInput `pulumi:"taskRoleArn,optional"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
 
@@ -261,6 +265,11 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}{{"natsUrl", args.NatsUrl != nil}, {"envoyUrl", args.EnvoyUrl != nil}, {"envoyApiTokenSecretArn", args.EnvoyApiTokenSecretArn != nil}} {
 		if !in.set {
 			return dispatchSettings{}, core.InputErrorf(in.input, "%s is required: a Dispatch without Envoy delivers nothing", in.input)
+		}
+	}
+	if args.NatsAudience != "" {
+		if err := rendering.CheckNatsAudience("natsAudience", args.NatsAudience); err != nil {
+			return dispatchSettings{}, err
 		}
 	}
 	switch {

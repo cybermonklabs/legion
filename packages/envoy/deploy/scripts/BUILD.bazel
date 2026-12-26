@@ -9,6 +9,7 @@ filegroup(
             "BUILD.bazel",
             "autodeploy_test.sh",
             "compose-nats-token_test.sh",
+            "single-node-install_test.sh",
             "up-dispatch_test.sh",
         ],
     ),
@@ -57,6 +58,22 @@ tool_harness_test(
     size = "medium",
     timeout = "short",
     src = "up-dispatch_test.sh",
+    data = [
+        ":files",
+        "//packages/envoy:deploy_compose",
+    ],
+    tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+    ],
+)
+
+tool_harness_test(
+    name = "single_node_install_test",
+    size = "small",
+    src = "single-node-install_test.sh",
     data = [
         ":files",
         "//packages/envoy:deploy_compose",

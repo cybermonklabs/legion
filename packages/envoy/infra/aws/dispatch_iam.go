@@ -63,6 +63,31 @@ func (b *dispatchBuild) newTaskRole(role, tagService string) (*iam.Role, error) 
 	return b.newRole(role, "ecs-tasks.amazonaws.com", tagService, b.args.PermissionsBoundaryArn)
 }
 
+func (b *dispatchBuild) resolveTaskRole() error {
+	if arn := b.args.TaskRoleArn; arn != nil {
+		b.task.arn = arn.ToStringOutput()
+		b.task.name = b.task.arn.ApplyT(roleNameOf).(pulumi.StringOutput)
+		return nil
+	}
+	r := namedRole{
+		physical: b.s.physical(dispatchTaskRole), path: b.s.iamPath, service: "ecs-tasks.amazonaws.com", tags: b.tags(""),
+		boundary: b.args.PermissionsBoundaryArn,
+	}
+	if b.args.NatsAudience != "" {
+		r.trust = b.account.ApplyT(ecsTasksTrustPolicyOf).(pulumi.StringOutput)
+	}
+	role, err := newNamedRole(b.ctx, b.s.logical(dispatchTaskRole), r, b.child)
+	if err != nil {
+		return err
+	}
+	b.task.arn, b.task.name = role.Arn, role.ID()
+	return nil
+}
+
+func (b *dispatchBuild) taskPolicy(part string, document pulumi.StringInput) (*iam.RolePolicy, error) {
+	return newInlinePolicy(b.ctx, b.s.logical(part), b.task.name, document, b.child)
+}
+
 func (b *dispatchBuild) attachExecutionPolicy(part string, role *iam.Role) (*iam.RolePolicyAttachment, error) {
 	return attachTaskExecutionPolicy(b.ctx, b.s.logical(part), role, b.child)
 }

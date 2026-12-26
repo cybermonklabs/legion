@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/nats-io/nkeys"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/efs"
@@ -14,6 +15,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
+	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
@@ -28,8 +30,9 @@ type NatsServiceArgs struct {
 	ConfigHeader  []string           `pulumi:"configHeader,optional"`
 	ServerArgs    []string           `pulumi:"serverArgs,optional"`
 	ConfigPath    *string            `pulumi:"configPath,optional"`
+	BucketsNkey   string             `pulumi:"bucketsNkey,optional"`
 
-	NatsImage              string             `pulumi:"natsImage"`
+	NatsImage              string             `pulumi:"natsImage,optional"`
 	TailscaleImage         string             `pulumi:"tailscaleImage"`
 	TailnetHostname        string             `pulumi:"tailnetHostname"`
 	TailnetTags            []string           `pulumi:"tailnetTags"`
@@ -241,7 +244,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	definitions := pulumi.All(logGroup.Name, args.TailnetClientSecretArn, region).ApplyT(func(v []any) string {
 		logGroupName, tailnetSecretArn, region := v[0].(string), v[1].(string), v[2].(string)
 		return rendering.NatsContainerDefinitions(rendering.NatsContainers{
-			NatsImage:        args.NatsImage,
+			NatsImage:        cmp.Or(args.NatsImage, rendering.DefaultNatsImage),
 			Launch:           s.launch,
 			TailscaleImage:   args.TailscaleImage,
 			TailnetHostname:  args.TailnetHostname,
@@ -393,10 +396,23 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	}); err != nil {
 		return rendering.Launch{}, err
 	}
+	if args.BucketsNkey != "" {
+		if args.Authorization == nil {
+			return rendering.Launch{}, core.InputErrorf("bucketsNkey", "bucketsNkey is given without authorization: only the configuration authorization renders names the buckets user")
+		}
+		if !nkeys.IsValidPublicUserKey(args.BucketsNkey) {
+			return rendering.Launch{}, core.InputErrorf("bucketsNkey", "bucketsNkey %q is not a user public key (U and 55 base32 characters with a valid checksum): give the public key of the buckets user's seed, never the seed", args.BucketsNkey)
+		}
+	}
 	var authorization *core.Authorization
 	configPath := ""
 	if args.Authorization != nil {
 		authorization, configPath = args.Authorization.core(), *args.ConfigPath
+		if args.BucketsNkey != "" {
+			user := buckets.HubUser(args.BucketsNkey)
+			user.HasSeed = true
+			authorization.Users = append(authorization.Users, user)
+		}
 	}
 	serverArgs := args.ServerArgs
 	if serverArgs == nil {
@@ -405,6 +421,9 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	launch, err := rendering.NatsLaunch(authorization, args.ConfigHeader, serverArgs, configPath)
 	if err != nil {
 		return rendering.Launch{}, err
+	}
+	if a := args.Authorization; a != nil && a.Callout != nil && a.NoAuthUser != "" {
+		return rendering.Launch{}, core.InputErrorf("authorization", "authorization.noAuthUser %q is given beside authorization.callout: a client presenting no credential would connect as that user, which auth_users lists, so the auth service never checks it; leave noAuthUser out while the callout admits clients", a.NoAuthUser)
 	}
 	if len(args.SubnetIds) == 0 && (args.VpcId != nil || args.SecurityGroupId != nil) {
 		return rendering.Launch{}, core.InputErrorf("subnetIds", "subnetIds names no subnet: each file system needs a mount target where the task runs")

@@ -744,6 +744,7 @@ _MODULE_STORES = [
     "aws",
     "gcp",
     "memory",
+    "none",
     "onepassword",
 ]
 

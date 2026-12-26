@@ -1,0 +1,82 @@
+name: Setup proofs
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
+
+# The proofs of Envoy's one-machine setup and its AWS components, at the exact commit a run starts
+# on, on a runner with Docker and passwordless sudo. Each proof runs for minutes, past the
+# 60-second limit of a Bazel test, so neither is a Bazel test, and no pull request or push to main
+# starts one. scripts/e2e/docs/<script>.md says what each proves.
+#
+# Starts:
+#
+#   * a push of a branch under setup-proofs/, which runs both proofs at the pushed commit:
+#     `git push origin <commit>:refs/heads/setup-proofs/<commit>`, then delete that branch once the
+#     run ends. GitHub dispatches a workflow only from the copy on the default branch, so this is
+#     the start for a commit before this file is on main.
+#   * `workflow_dispatch`, once this file is on main: `gh workflow run setup-proofs.yaml --ref
+#     <branch>`, optionally with `-f script=<name>` for one of the two.
+#
+# Each job uploads its proof's evidence directory, cases.tsv among it, whatever the outcome.
+
+on:
+  push:
+    branches:
+      - "setup-proofs/**"
+  workflow_dispatch:
+    inputs:
+      script:
+        description: One proof to run; both when empty
+        type: string
+        required: false
+        default: ""
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-proofs-${{ github.sha }}-${{ inputs.script }}
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    name: ${{ matrix.script }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        script: ${{ fromJSON(inputs.script && format('["{0}"]', inputs.script) || '["one-machine-compose-role-send","aws-rendered-role-send"]') }}
+    env:
+      EVIDENCE_DIR: ${{ github.workspace }}/setup-proof-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: ${{ matrix.script == 'aws-rendered-role-send' && 'packages/envoy/infra/go.mod' || 'packages/envoy/go.mod' }}
+          cache: false
+      - name: Run the proof
+        shell: bash
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: |
+          case $SCRIPT in
+            one-machine-compose-role-send) evidence_variable=ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR ;;
+            aws-rendered-role-send) evidence_variable=AWS_RENDERED_ROLE_SEND_EVIDENCE_DIR ;;
+            *) echo "::error::script is $SCRIPT, not one-machine-compose-role-send or aws-rendered-role-send" >&2; exit 2 ;;
+          esac
+          mkdir -p "$EVIDENCE_DIR"
+          export "$evidence_variable=$EVIDENCE_DIR"
+          bash "scripts/e2e/$SCRIPT.sh" 2>&1 | tee "$EVIDENCE_DIR/output.log"
+      - name: Upload the proof's evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: setup-proof-${{ matrix.script }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: setup-proof-evidence
+          if-no-files-found: error

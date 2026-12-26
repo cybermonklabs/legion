@@ -1,73 +1,277 @@
 name: envoy-single-node
 
+x-envoy: &envoy
+  image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see single-node.env.example)}
+  user: "${ENVOY_UID:?run single-node-install.sh, which sets ENVOY_UID}:${ENVOY_GID:?run single-node-install.sh, which sets ENVOY_GID}"
+  networks: [envoy]
+
+networks:
+  envoy: {}
+
 services:
+  init:
+    <<: *envoy
+    user: "0:0"
+    restart: "no"
+    entrypoint: ["envoy-infra"]
+    command:
+      - single-node
+      - init
+      - --owner=${ENVOY_UID}:${ENVOY_GID}
+      - --hub-config=/init/hub-config
+      - --callout-keys=/init/callout-keys
+      - --buckets-seed=/init/provision-seed
+      - --issuer-key=/init/issuer-key/key.pem
+      - --superuser-database=/init/superuser-database
+      - --broker-database=/init/broker-database
+      - --provision-database=/init/provision-database
+      - --role-service-database=/init/role-service-database
+      - --volume=/init/postgres-data
+      - --volume=/init/nats-data
+      - --volume=/init/listener-token
+      - --volume=/init/provision-token
+    volumes:
+      - hub-config:/init/hub-config
+      - callout-keys:/init/callout-keys
+      - provision-seed:/init/provision-seed
+      - issuer-key:/init/issuer-key
+      - superuser-database:/init/superuser-database
+      - broker-database:/init/broker-database
+      - provision-database:/init/provision-database
+      - role-service-database:/init/role-service-database
+      - postgres-data:/init/postgres-data
+      - nats-data:/init/nats-data
+      - listener-token:/init/listener-token
+      - provision-token:/init/provision-token
+
+  postgres:
+    image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    user: "${ENVOY_UID}:${ENVOY_GID}"
+    networks: [envoy]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    stop_grace_period: 60s
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/envoy/superuser/password
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "postgres"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - superuser-database:/run/envoy/superuser:ro
+
+  database:
+    <<: *envoy
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["envoy-infra"]
+    command:
+      - single-node
+      - database
+      - --address=postgres://postgres@postgres:5432/postgres?sslmode=disable&passfile=/run/envoy/superuser/pgpass
+      - --broker-database=/run/envoy/broker-database
+      - --provision-database=/run/envoy/provision-database
+      - --role-service-database=/run/envoy/role-service-database
+    volumes:
+      - superuser-database:/run/envoy/superuser:ro
+      - broker-database:/run/envoy/broker-database:ro
+      - provision-database:/run/envoy/provision-database:ro
+      - role-service-database:/run/envoy/role-service-database:ro
+
   nats:
     image: mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
-    network_mode: host
+    user: "${ENVOY_UID}:${ENVOY_GID}"
+    networks: [envoy]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    restart: unless-stopped
     command:
+      - --config=/etc/envoy-hub/nats.conf
       - --name=envoy-nats
-      - --addr=127.0.0.1
-      - --port=${NATS_PORT:-4222}
-      - --http_port=${NATS_MONITOR_PORT:-8222}
+      - --port=4222
       - --jetstream
       - --store_dir=/data
-    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${NATS_PORT:-422}:4222"
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:${NATS_MONITOR_PORT:-8222}/healthz?js-enabled-only=true"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
       interval: 10s
       timeout: 3s
       retries: 3
       start_period: 5s
     volumes:
       - nats-data:/data
+      - hub-config:/etc/envoy-hub:ro
 
-  buckets:
-    build:
-      context: ../../../..
-      dockerfile: packages/envoy/deploy/compose/buckets.Dockerfile
-    pull_policy: build
-    network_mode: host
-    restart: "no"
+  issuer:
+    <<: *envoy
+    restart: unless-stopped
     depends_on:
-      nats:
-        condition: service_healthy
-    command:
-      - buckets
-      - create
-      - --nats=nats://127.0.0.1:${NATS_PORT:-4222}
-      - --bucket=envoy_interests
-      - --bucket=envoy_roles
-      - --bucket=envoy_sessions
-      - --bucket=envoy_known_sessions
-
-  listener:
-    image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see single-node.env.example)}
-    network_mode: host
-    depends_on:
-      nats:
-        condition: service_healthy
-      buckets:
+      init:
         condition: service_completed_successfully
+    entrypoint: ["envoy-identity"]
+    command:
+      - issuer
+      - --key=/run/envoy/issuer-key/key.pem
+      - --url=http://issuer:8080
+      - --listen=:8080
+      - --token=envoy-nats=system:serviceaccount:envoy:listener=/run/envoy/tokens/listener/nats
+      - --token=envoy-broker=system:serviceaccount:envoy:listener=/run/envoy/tokens/listener/broker
+      - --token=envoy-nats=system:serviceaccount:envoy:topology=/run/envoy/tokens/provision/nats
+      - --readable-token=envoy-nats=system:serviceaccount:envoy:dispatch=/run/envoy/tokens/dispatch/token
+      - --readable-token=envoy-listener=system:serviceaccount:envoy:dispatch=/run/envoy/tokens/dispatch-account/token
+      - --socket=/run/envoy/sessions/issuer.sock
+      - --broker=http://broker:9030
+      - --registrar=system:serviceaccount:envoy:identity
+      - --registrar-audience=envoy-broker
+      - --sessions=system:serviceaccount:envoy:sessions
+      - --registration-audience=envoy-pod-registration
+      - --exchange-audience=envoy-exchange
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/.well-known/openid-configuration"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    volumes:
+      - issuer-key:/run/envoy/issuer-key:ro
+      - listener-token:/run/envoy/tokens/listener
+      - provision-token:/run/envoy/tokens/provision
+      - type: bind
+        source: ${DISPATCH_NATS_TOKEN_DIR:?run single-node-install.sh, which sets DISPATCH_NATS_TOKEN_DIR}
+        target: /run/envoy/tokens/dispatch
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ENVOY_ACCOUNT_TOKEN_DIR:?run single-node-install.sh, which sets ENVOY_ACCOUNT_TOKEN_DIR}
+        target: /run/envoy/tokens/dispatch-account
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ENVOY_SOCKET_DIR:?run single-node-install.sh, which sets ENVOY_SOCKET_DIR}
+        target: /run/envoy/sessions
+        bind:
+          create_host_path: false
+
+  broker:
+    <<: *envoy
     restart: unless-stopped
     stop_grace_period: 30s
+    depends_on:
+      database:
+        condition: service_completed_successfully
+      issuer:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    entrypoint: ["envoy-broker"]
+    ports:
+      - "127.0.0.1:${ENVOY_BROKER_PORT:-930}:9030"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:${ENVOY_LISTENER_PORT:-9020}/healthz"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9030/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    environment:
+      BROKER_DATABASE_URL: postgres://broker@postgres:5432/broker?sslmode=disable&passfile=/run/envoy/database/pgpass
+      BROKER_LISTEN_ADDR: 0.0.0.0:9030
+      BROKER_PUBLIC_URL: http://127.0.0.1:${ENVOY_BROKER_PORT:-930}
+      BROKER_SIGNIN: "off"
+      BROKER_SECRETS_STORE: none
+      BROKER_SECRETS_PREFIX: none/
+      BROKER_K8S_OIDC_ISSUER: machine=http://issuer:8080
+      BROKER_K8S_OIDC_AUDIENCE: envoy-broker
+      BROKER_API_ACCOUNTS: listener=system:serviceaccount:envoy:listener
+      BROKER_SERVICE_LOGINS: envoy-identity=system:serviceaccount:envoy:identity
+      BROKER_POD_REGISTRARS: system:serviceaccount:envoy:identity=system:serviceaccount:envoy:sessions
+      BROKER_POD_REGISTRATION_AUDIENCE: envoy-pod-registration
+      BROKER_EXCHANGE_K8S_AUDIENCE: envoy-exchange
+      BROKER_EXCHANGE_ACCOUNTS: system:serviceaccount:envoy:sessions==
+      BROKER_NATS_URLS: nats://nats:4222
+      BROKER_NATS_SEED_FILE: /run/envoy/callout-keys/service.seed
+      BROKER_NATS_ISSUER_SEED_FILE: /run/envoy/callout-keys/issuer.seed
+      BROKER_NATS_XKEY_SEED_FILE: /run/envoy/callout-keys/xkey.seed
+      BROKER_NATS_K8S_AUDIENCE: envoy-nats
+      BROKER_NATS_SERVICES: >-
+        topology/-/*=system:serviceaccount:envoy:topology
+        listener/${ENVOY_MACHINE_ID:?set ENVOY_MACHINE_ID (this machine's name)}/*=system:serviceaccount:envoy:listener
+        dispatch/${ENVOY_MACHINE_ID}/*=system:serviceaccount:envoy:dispatch
+    volumes:
+      - broker-database:/run/envoy/database:ro
+      - callout-keys:/run/envoy/callout-keys:ro
+
+  provision:
+    <<: *envoy
+    restart: "no"
+    depends_on:
+      database:
+        condition: service_completed_successfully
+      broker:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        NATS_NKEY_SEED_FILE=/run/envoy/seed/buckets.seed envoy-infra buckets create --nats nats://nats:4222 --replicas 1 --bucket envoy_interests --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions --bucket envoy_ci_state
+        envoy-infra topology apply --servers nats://nats:4222 --token-file /run/envoy/token/nats --admit-wait 2m
+        envoy-infra roles generation advance --object 'postgres://role_generation@postgres:5432/role_generation?sslmode=disable&passfile=/run/envoy/database/pgpass' --recovery-id bootstrap --create-at 1
+    volumes:
+      - provision-seed:/run/envoy/seed:ro
+      - provision-token:/run/envoy/token:ro
+      - provision-database:/run/envoy/database:ro
+
+  listener:
+    <<: *envoy
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      provision:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${ENVOY_LISTENER_PORT:-920}:9020"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9020/healthz"]
       interval: 10s
       timeout: 3s
       retries: 3
       start_period: 5s
     environment:
-      PORT: ${ENVOY_LISTENER_PORT:-9020}
-      ENVOY_LISTEN_HOST: 127.0.0.1
+      PORT: "9020"
+      ENVOY_LISTEN_HOST: 0.0.0.0
+      ENVOY_PUBLIC_URL: http://127.0.0.1:${ENVOY_LISTENER_PORT:-920}
       ENVOY_MACHINE_ID: ${ENVOY_MACHINE_ID:?set ENVOY_MACHINE_ID (this machine's name)}
-      NATS_URLS: nats://127.0.0.1:${NATS_PORT:-4222}
-      ENVOY_API_TOKEN: ${ENVOY_API_TOKEN:-}
-      ENVOY_OIDC_ISSUER: ${ENVOY_OIDC_ISSUER:-}
-      ENVOY_OIDC_AUDIENCE: ${ENVOY_OIDC_AUDIENCE:-}
-      ENVOY_OIDC_ACCOUNTS: ${ENVOY_OIDC_ACCOUNTS:-}
-      ENVOY_OIDC_GOOGLE_AUDIENCE: ${ENVOY_OIDC_GOOGLE_AUDIENCE:-}
-      ENVOY_OIDC_GOOGLE_ACCOUNTS: ${ENVOY_OIDC_GOOGLE_ACCOUNTS:-}
-      ENVOY_DISPATCH_PRINCIPAL: ${ENVOY_DISPATCH_PRINCIPAL:-}
+      NATS_URLS: nats://nats:4222
+      ENVOY_ALLOW_REMOTE_NATS: "1"
+      NATS_SERVICE_TOKEN_FILE: /run/envoy/token/nats
+      ENVOY_AGENT_SECRETS_URL: http://broker:9030
+      ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: /run/envoy/token/broker
+      ENVOY_OIDC_ISSUER: http://issuer:8080
+      ENVOY_OIDC_AUDIENCE: envoy-listener
+      ENVOY_OIDC_ACCOUNTS: system:serviceaccount:envoy:dispatch
+      ENVOY_DISPATCH_PRINCIPAL: system:serviceaccount:envoy:dispatch
+    volumes:
+      - listener-token:/run/envoy/token:ro
 
 volumes:
+  hub-config:
+  callout-keys:
+  provision-seed:
+  issuer-key:
+  superuser-database:
+  broker-database:
+  provision-database:
+  role-service-database:
+  postgres-data:
   nats-data:
+  listener-token:
+  provision-token:

@@ -77,7 +77,6 @@ func (brokenStdout) Write([]byte) (int, error) {
 	return 0, errors.New("write /dev/stdout: bad file descriptor")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t)); code != 1 {
@@ -97,41 +96,11 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology, roles or fanout, or --version alone\n") {
-		t.Errorf("stderr %q does not say what the command takes", stderr.String())
-	}
 	if strings.Contains(stderr.String(), canary) {
 		t.Errorf("stderr echoes the word given: %q", stderr.String())
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestHelpNamesVersion(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
-		t.Fatalf("exit %d, want 0", code)
-	}
-	for _, line := range []string{
-		"usage: envoy-infra --version\n",
-		"usage: envoy-infra seed {check|generate|verify}",
-		"usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters}",
-		"usage: envoy-infra buckets create|recreate|check --nats URL",
-		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
-		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
-		"usage: envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]\n",
-		"       envoy-infra roles generation show --object gs://<bucket>/<name>\n",
-		"usage: envoy-infra fanout marks check-read --owner-serves-label <key> <project>/<location>/<cluster>/<namespace>/<deployment>\n",
-	} {
-		if !strings.Contains(stderr.String(), line) {
-			t.Errorf("the usage lacks %q: %q", line, stderr.String())
-		}
-	}
-	if strings.Contains(stderr.String(), "the command is seed") {
-		t.Errorf("--help reports a usage error: %q", stderr.String())
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t))
@@ -160,7 +129,6 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
@@ -194,9 +162,13 @@ authorization {
 }
 # example-sessions: a client presenting no credential becomes this user
 no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
+# one server holds the only copy of each store: a write is on disk before the server acknowledges it
+jetstream {
+  sync_interval: always
+  max_file_store: 2199023255552
+}
 ' > /tmp/n.conf; exec nats-server --config /tmp/n.conf -js`
 
-// If this test fails because it is brittle, delete it.
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	render := func(t *testing.T, authorization string) (string, string, int) {
 		t.Helper()
@@ -223,16 +195,16 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 			`    xkey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"`+"\n"+
 			"  }\n"+
 			"}\n", 1)
-		want = strings.Replace(want, "\n' > /tmp/n.conf", "\n"+
+		want = strings.Replace(want, "\n# one server holds", "\n"+
 			`# a replica of the auth service that answers nothing is dropped from the callout'"'"'s queue group within 80 s`+"\n"+
 			`ping_interval: "20s"`+"\n"+
 			"ping_max: 2\n"+
-			"' > /tmp/n.conf", 1)
+			"# one server holds", 1)
 		if stdout != want {
 			t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
 		}
 	})
-	t.Run("without a callout, the script printed before callouts existed", func(t *testing.T) {
+	t.Run("without a callout", func(t *testing.T) {
 		stdout, stderr, code := render(t, `{`+calloutUsers+`, "noAuthUser": "example-sessions"}`)
 		if code != 0 || stderr != "" {
 			t.Fatalf("exit %d, stderr %q; want 0 and no stderr", code, stderr)

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The role generation authority (`rolegeneration`) now keeps its copy behind a backend interface: a Cloud Storage object for a `gs://` address, as before, or a Postgres database for a `postgres://` address, which keeps every version append-only with a token from `gen_random_uuid()` and a creation time from `clock_timestamp()`. `envoy-infra roles generation advance --create-at` on Postgres makes the authority's tables, owned by the address's user, and grants `role_generation_writer` only the reads, the inserts of versions and the move of the pointer that the role service needs; `show` prints the version's `token` there, and keeps `object_generation` for `gs://`. A Postgres address holds no password: a `passfile` gives it, or an RDS IAM token minted for each connection on an Aurora or RDS host. `envoy-infra render nats-config` prints the one-server hub's configuration, and that configuration and `aws:NatsService`'s start script set JetStream's `sync_interval` to `always`.
+time: 2026-12-24T13:30:00Z
+custom:
+    Issue: INFRA-9913

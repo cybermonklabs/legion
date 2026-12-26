@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -14,9 +15,13 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testexec"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func runStartScript(t *testing.T, script string) {
@@ -101,6 +106,34 @@ func TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore(t *testing.T
 	ok, err := monitorHealthz(outsideAddress(), addr.Port)
 	require.NoError(t, err)
 	require.True(t, ok, "monitoring on every address answers at the outside address")
+}
+
+//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
+func TestTheHubOfTheRenderedConfigurationSyncsEveryWrite(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "nats-server.conf")
+	args := []string{"--jetstream", "--store_dir", filepath.Join(dir, "data"), "--http_port", "-1"}
+	script, err := withCallout().StartScript(nil, args, configPath)
+	require.NoError(t, err)
+	addr := startFromScript(t, script, configPath, args)
+
+	client := http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://" + addr.String() + "/varz")
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	var varz struct {
+		JetStream struct {
+			Config struct {
+				SyncAlways bool  `json:"sync_always"`
+				MaxStore   int64 `json:"max_storage"`
+			} `json:"config"`
+		} `json:"jetstream"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&varz))
+	require.True(t, varz.JetStream.Config.SyncAlways, "the hub's /varz reports JetStream's sync_always off: a write it acknowledged can be lost with a power loss")
+	require.Equal(t, core.HubFileStoreLimit, varz.JetStream.Config.MaxStore, "the hub's file store limit")
+	require.Greater(t, core.HubFileStoreLimit, reconcile.FileStore(topology.Declared()),
+		"the hub's file store limit holds the reservation of every store the topology declares")
 }
 
 // If this test fails because it is brittle, delete it.

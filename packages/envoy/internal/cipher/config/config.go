@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,7 +22,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -49,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 type Config struct {
@@ -256,10 +255,15 @@ type Config struct {
 	// registry (internal/cipher/secretstore/backends): aws-secrets-manager (the default when unset,
 	// AWS Secrets Manager with the agent-secrets key in AWS KMS), gcp-secret-manager (Google Cloud
 	// Secret Manager with the agent-secrets key in Cloud KMS, read under Application Default
-	// Credentials: on GKE, Workload Identity for the broker's ServiceAccount, with no key file), or
-	// memory (the development store, for local runs and tests alone: the JSON file
-	// BROKER_MEMORY_SECRETS_FILE names). It decides BROKER_SECRETS_PREFIX's form and which of the
-	// stores' own variables is required; a variable of another store is refused.
+	// Credentials: on GKE, Workload Identity for the broker's ServiceAccount, with no key file),
+	// onepassword (a 1Password vault, BROKER_ONEPASSWORD_VAULT), memory (the development store, for
+	// local runs and tests alone: the JSON file BROKER_MEMORY_SECRETS_FILE names), or none, for a
+	// broker that runs only as the auth service, as the one-machine setup's does: it holds no
+	// secret, lists none, so the broker serves none, and answers a read or a write of any named
+	// secret with a refusal naming BROKER_SECRETS_STORE=none. none is chosen only by name, never
+	// as a default, and is no development store, so every production start check holds. It
+	// decides BROKER_SECRETS_PREFIX's form and which of the stores' own variables is required; a
+	// variable of another store is refused.
 	Secrets secretstore.Config
 	// BROKER_PROFILES_FILE: the path of the profiles file, profiles.json, whose kinds say which
 	// hosts a credential of each kind may reach and in which headers, and which names each
@@ -833,8 +837,10 @@ type Config struct {
 	// spells for it, and refuses every other one 403 PANE_REGISTRAR_NOT_LISTED, naming it. A
 	// registration lets the pane proving one key trade under one session name, the role's, with
 	// no machine token, as a sandbox session's trade gets it. Refused at start, naming the setting
-	// and the entry: an account of no form this build reads. An account given twice is listed
-	// once. Unset, the broker starts and the route admits no registration. The token exchange
+	// and the entry: an account of no form this build reads, and an IAM role's ARN, since the
+	// exchange takes no STS web identity token, so no machine of a role registers a pane. An
+	// account given twice is listed once. Unset, the broker starts and the route admits no
+	// registration. The token exchange
 	// does not read it: a registration written while its entry stood is honoured until it lapses
 	// or its machine releases it, so taking an entry out stops that machine's new registrations
 	// at once and its old ones within 24 hours.
@@ -1109,8 +1115,11 @@ type Config struct {
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
-	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
-	// names of the issuers its token is taken from after it, =<issuer name>[,<issuer name>…], as a
+	// each account written as BROKER_API_ACCOUNTS writes one, or as an IAM role's ARN with its
+	// path, arn:aws:iam::<account id>:role/<path/><name>, for a service whose STS web identity
+	// token BROKER_NATS_AWS_AUDIENCE takes, which names no issuer after it, and, for a Kubernetes
+	// account, the names of the issuers its token is taken from after it,
+	// =<issuer name>[,<issuer name>…], as a
 	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
 	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
 	// service, and the boot refuses the names a BROKER_API_ACCOUNTS entry may not give; every
@@ -1123,7 +1132,8 @@ type Config struct {
 	// kind of entry needs the URLs and seeds. An edge listener's account needs the issuer its
 	// identity token comes from, as a BROKER_API_ACCOUNTS entry of its kind does:
 	// BROKER_K8S_OIDC_ISSUER for a Kubernetes account, BROKER_GOOGLE_OIDC_AUDIENCE for a google:
-	// one, which counts as that audience's Google caller; an entry without its issuer refuses the
+	// one, which counts as that audience's Google caller, and an IAM role is refused there, since
+	// an edge listener also calls the broker's API; an entry without its issuer refuses the
 	// start, naming the entry. The auth service answers an edge listener's connection with
 	// natsgrant.Edge for the projects its entry lists. BROKER_NATS_K8S_AUDIENCE is the audience a
 	// service's projected Kubernetes token must carry, verified against the issuer of
@@ -1131,10 +1141,12 @@ type Config struct {
 	// it and BROKER_K8S_OIDC_ISSUER, when it equals the URL of an issuer that setting names, a
 	// trailing / on either aside, since the Kubernetes API server takes a token whose audience is
 	// its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
-	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
+	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER, and
+	// BROKER_NATS_AWS_AUDIENCE the audience an IAM role's STS web identity token must carry,
+	// verified against BROKER_AWS_STS_ISSUER; while the auth
 	// service runs, a service entry, an edge listener's included, whose kind of token has no
 	// audience is refused at start naming it. A session presents its broker access token and
-	// needs neither.
+	// needs none of them.
 	// BROKER_NATS_ACCOUNT is the hub account every client the service admits is placed in, the
 	// operator and the hold's probe included, the audience of each user it answers: $G, the global
 	// account, when unset, where a hub whose configuration names no account keeps every user; a hub
@@ -1610,9 +1622,11 @@ func (cfg *Config) readRestrictedPodServices(value string) error {
 
 // parsePaneRegistrars reads setting's whitespace-separated accounts, BROKER_PANE_REGISTRARS, each
 // as boot.ParseAccount reads a caller's account, and refuses, naming setting and the entry, an
-// account of no form this build reads. An account given twice is listed once, in the place it was
-// first given. No entries answer nil, as an unset setting does.
-func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
+// account of no form this build reads and one whose kind's provider is no identity of the token
+// exchange (identity.UseExchange), whose machines could never register a pane. An account given
+// twice is listed once, in the place it was first given. No entries answer nil, as an unset
+// setting does.
+func parsePaneRegistrars(setting, value string, identities boot.Settings) ([]identity.Account, error) {
 	var registrars []identity.Account
 	for _, text := range strings.Fields(value) {
 		account, err := boot.ParseAccount(setting, text, text)
@@ -1620,6 +1634,9 @@ func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
 			return nil, fmt.Errorf("%s must be accounts, each %s, got %q", setting, strings.Join(boot.AccountForms(), " or "), text)
 		}
 		if err != nil {
+			return nil, err
+		}
+		if err := identities.Serves(account.Kind, identity.UseExchange, identity.Site{Setting: setting, Entry: text}); err != nil {
 			return nil, err
 		}
 		if !slices.Contains(registrars, account) {
@@ -2701,71 +2718,6 @@ func parseTestDuration(name, raw string, most time.Duration) (time.Duration, err
 
 const databasePasswordPlaceholder = "${BROKER_DATABASE_PASSWORD}"
 
-const rdsHostSuffix = ".rds.amazonaws.com"
-
-func databaseIAM(databaseURL string) (bool, error) {
-	parsed, err := url.Parse(databaseURL)
-	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
-		return false, nil
-	}
-	query := parsed.Query()
-	if parsed.User.Username() == "" && query.Get("user") == "" {
-		return false, nil
-	}
-	if _, hasPassword := parsed.User.Password(); hasPassword || query.Has("password") {
-		return false, nil
-	}
-	var host string
-	for _, named := range append(strings.Split(parsed.Host, ","), strings.Split(query.Get("host"), ",")...) {
-		hostname := named
-		if h, _, err := net.SplitHostPort(named); err == nil {
-			hostname = h
-		}
-		if strings.HasSuffix(strings.ToLower(hostname), rdsHostSuffix) {
-			host = hostname
-			break
-		}
-	}
-	if host == "" {
-		return false, nil
-	}
-	refuse := func(why string) (bool, error) {
-		return false, fmt.Errorf("BROKER_DATABASE_URL signs in to %s by RDS IAM token, a password to the database for 15 minutes, so it must verify that host: name it alone, with sslmode=verify-full and an sslrootcert file (the broker image ships the RDS CA bundle at /etc/ssl/rds/global-bundle.pem); %s", host, why)
-	}
-	conn, err := pgconn.ParseConfig(databaseURL)
-	if err != nil {
-		var parseErr *pgconn.ParseConfigError
-		if errors.As(err, &parseErr) && errors.Unwrap(parseErr) != nil {
-			err = errors.Unwrap(parseErr)
-		} else {
-			err = errors.New("its connection settings do not parse")
-		}
-		return refuse("pgx cannot read it: " + err.Error())
-	}
-	if conn.Password != "" {
-		return false, nil
-	}
-	attempts := []*pgconn.FallbackConfig{{Host: conn.Host, Port: conn.Port, TLSConfig: conn.TLSConfig}}
-	attempts = append(attempts, conn.Fallbacks...)
-	for _, attempt := range attempts {
-		if !strings.EqualFold(attempt.Host, host) {
-			return refuse("it names another host too")
-		}
-	}
-	for _, attempt := range attempts {
-		if attempt.TLSConfig == nil || attempt.TLSConfig.InsecureSkipVerify || attempt.TLSConfig.ServerName != attempt.Host {
-			return refuse("its sslmode is not verify-full")
-		}
-		if attempt.TLSConfig.RootCAs == nil {
-			return refuse("it names no sslrootcert")
-		}
-	}
-	if system, err := x509.SystemCertPool(); err == nil && conn.TLSConfig.RootCAs.Equal(system) {
-		return refuse("its sslrootcert is the system trust store (sslrootcert=system), which holds no RDS CA, so every sign-in would fail")
-	}
-	return true, nil
-}
-
 func secondPrefixRefusal(prefix, second string) error {
 	if second == "" {
 		return nil
@@ -2809,7 +2761,7 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	var err error
-	if cfg.DatabaseIAM, err = databaseIAM(cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = pgdsn.RDSIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -2933,7 +2885,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.DatabaseIAM, err = databaseIAM(cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = pgdsn.RDSIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	publicURL, parseErr := url.Parse(cfg.PublicURL)
@@ -3224,7 +3176,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
+	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS"), cfg.Identity); err != nil {
 		return Config{}, err
 	}
 	for _, registrar := range cfg.PaneRegistrars {

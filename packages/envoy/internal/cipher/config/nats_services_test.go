@@ -196,6 +196,15 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 	}
 }
 
+func TestANATSServiceOfNoAccountFormIsRefusedNamingEveryForm(t *testing.T) {
+	_, err := ParseNATSServices("daemon/-/-=example-daemon", noIssuers)
+	require.Error(t, err)
+	require.NotEmpty(t, boot.AccountForms())
+	for _, form := range boot.AccountForms() {
+		require.Contains(t, err.Error(), form)
+	}
+}
+
 func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 	const machineID = "host.example.internal"
 	for kind, scope := range map[NATSServiceKind]string{NATSListener: "*", NATSWebhookListener: "*", NATSDispatch: "*", NATSEdgeListener: "PRIV"} {

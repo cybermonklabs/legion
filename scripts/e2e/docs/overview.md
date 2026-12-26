@@ -54,7 +54,7 @@ Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a v
 Every scratch Postgres gets `--cpus 2 --memory 2g`.
 A scratch PostgreSQL container using the default `dynamic_shared_memory_type=posix` also gets `--shm-size 1g` ([Containers a test starts](../../../docs/testing/containers-a-test-starts.md)).
 NATS gets `--cpus 1` `--memory 512m`, enough for one run's JetStream streams.
-`single-node-acceptance.sh` runs `packages/envoy/deploy/compose/single-node.compose.yml` under a compose project of its own, whose file gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and whose NATS volume `docker compose down -v` removes when the run ends.
+`single-node-acceptance.sh` runs its NATS and listener under a compose project of its own, whose file gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and whose NATS volume `docker compose down -v` removes when the run ends.
 `broker-boot-recovery.sh`'s nginx sidecars get `--memory 256m` in every arm.
 The original candidate positive and an already-fixed actual merge base get `--cpus 0.2` with one worker.
 A genuinely pre-fix actual merge base gets `--cpus 0.1` with `worker_processes auto`.

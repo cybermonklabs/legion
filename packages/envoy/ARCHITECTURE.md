@@ -173,9 +173,15 @@ The three share one module, which pins their dependency versions, and one image;
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   Two Dispatch processes write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
 
-- A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
-  Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
+- A role's holder generation lives in one copy outside NATS, the generation authority (`rolegeneration`), which a recovery raises before the role service serves again.
+  A backend interface holds the copy, and the address's scheme picks the backend: a Cloud Storage object (`gs://`) in production, and a Postgres database (`postgres://`) on the one-machine setup and the AWS components, whose provisioning job makes its tables and whose role service's database user may only read them, insert a version and move the pointer.
+  Each version has a token and a creation time that the store sets, and a token never repeats, not when bytes repeat and not after a delete, so every update, a compare-and-set on the token read, lands only on the copy it was decided from.
+  `Advance` and `CreateAt` are written once, over the interface, and every backend and fake passes one conformance suite (`rolegeneration/authoritytest`).
   The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.
+
+- The identity command (`cmd/envoy-identity`) signs identity tokens, and the auth service (`envoy-broker`) only verifies them: no binary does both.
+  A signer inside the verifier's binary would be a second way to trust a caller, which a missing setting could turn on in production.
+  So the signing code lives under `cmd/envoy-identity/internal`, which no other binary can import.
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 

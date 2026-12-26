@@ -244,13 +244,13 @@ func (b *brokerBuild) newAurora() error {
 	return nil
 }
 
-func brokerBootstrapScript(bundle, master, sql string) string {
+func brokerBootstrapScript(bundle, master, database, sql string) string {
 	return strings.Join([]string{
 		"set -eu",
 		"cat > " + rdsCABundleFile + " <<'PEM'",
 		bundle,
 		"PEM",
-		`psql -v ON_ERROR_STOP=1 "host=$AGENT_SECRETS_DB_HOST port=5432 dbname=` + brokerDatabaseName + " user=" + master +
+		`psql -v ON_ERROR_STOP=1 "host=$AGENT_SECRETS_DB_HOST port=5432 dbname=` + database + " user=" + master +
 			" sslmode=verify-full sslrootcert=" + rdsCABundleFile + `" <<'SQL'`,
 		strings.TrimRight(sql, "\n"),
 		"SQL",
@@ -272,6 +272,7 @@ func (b *brokerBuild) newBootstrap() error {
 	if err != nil {
 		return err
 	}
+	b.bootstrapRole, b.bootstrapReads = role, []pulumi.Resource{attach, read}
 	logs, err := b.logGroup("db-bootstrap-log-group", s.physical("db-bootstrap"), 30, "-db")
 	if err != nil {
 		return err
@@ -287,7 +288,7 @@ func (b *brokerBuild) newBootstrap() error {
 			{Key: "image", Value: s.databaseClientImage},
 			{Key: "essential", Value: true},
 			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-			{Key: "command", Value: []string{brokerBootstrapScript(bundle, b.db.masterUsername, s.bootstrapSQL)}},
+			{Key: "command", Value: []string{brokerBootstrapScript(bundle, b.db.masterUsername, brokerDatabaseName, s.bootstrapSQL)}},
 			{Key: "environment", Value: []core.Object{environment("AGENT_SECRETS_DB_HOST", v[1].(string))}},
 			{Key: "secrets", Value: []core.Object{secretFrom("PGPASSWORD", v[2].(string)+":password::")}},
 			{Key: "logConfiguration", Value: awslogs(v[0].(string), v[3].(string), container)},

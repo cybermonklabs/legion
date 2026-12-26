@@ -49,6 +49,11 @@ what the command and the restore after `check` send, and nothing more (`buckets.
   `_INBOX.>` receives every other client's replies, sessions' push deliveries among them.
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
+The one-machine setup (`deploy/compose/single-node.compose.yml`) and the AWS components keep it on
+their hubs, beside the callout: the topology service's grant there does not reach the copied
+buckets, so each runs `buckets create` as its hub's static user `buckets` (`buckets.HubUser`, with
+exactly `buckets.Grant()` as its rules). Its key is one of the callout's `auth_users`, so the auth
+service never judges it, and the step that runs it has `NATS_NKEY_SEED_FILE` alone, no token.
 
 `create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
@@ -102,9 +107,9 @@ creates the same, so there the run prints
 The create never raises or changes a bucket. It sends no stream update even when the server
 answers "stream name already in use", where nats.go's own create updates a stream that differs
 only in its discard policy and direct get. That is what lets a provisioning step that runs on
-every start, such as the single-node compose file's `buckets` service, and a Job that runs on
-every apply run beside the listeners they provision. `create` takes none of the proof's flags
-below, and refuses each with exit 2: it would check nothing with them.
+every start, such as the provisioning job of the one-machine setup and of the AWS components, and
+a Job that runs on every apply run beside the listeners they provision. `create` takes none of the
+proof's flags below, and refuses each with exit 2: it would check nothing with them.
 
 A read or a create the server refuses under the run's grant (`Permissions Violation for Publish`)
 is sent again every 5 seconds, for up to 180 seconds from the run's start, and only then fails the

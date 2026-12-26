@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-infra topology apply` and `envoy-infra topology check` take each declared store's and consumer's copies from the hub they connect to. On a server in no cluster, whose INFO names no cluster, each declared stream, bucket, object store and consumer is made, compared and updated at the smaller of its declared replica count and 1, and a consumer that declares no count follows its stream, so `apply` makes every store at one copy on a single server, which refuses a count above 1 (error code 10074), and a second `apply` or a `check` there finds nothing to change. On a clustered hub each keeps its declared count, also while a member is down. `apply` still never lowers a count the hub holds.
+time: 2026-12-24T13:20:43Z
+custom:
+    Issue: INFRA-9913

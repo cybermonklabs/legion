@@ -61,7 +61,30 @@ func writeFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
+type startNATS func(t *testing.T, keys testnats.CalloutKeys, users ...testnats.StaticUser) (url string)
+
+func startCluster(t *testing.T, keys testnats.CalloutKeys, users ...testnats.StaticUser) string {
+	t.Helper()
+	start := testnats.LargeFileStoreLimit.StartClusterWithCallout
+	if runtime.GOOS == "linux" {
+		start = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
+	}
+	return start(t, 3, keys, users...).Servers[0].URL()
+}
+
+func startServer(t *testing.T, keys testnats.CalloutKeys, users ...testnats.StaticUser) string {
+	t.Helper()
+	config := fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit)) + testnats.CalloutAuthorization(keys, users...)
+	_, url := testnats.StartConfig(t, config, []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+	return url
+}
+
 func startHub(t *testing.T, binary string, prepare bool) *commandHub {
+	t.Helper()
+	return startHubOn(t, binary, startCluster, prepare)
+}
+
+func startHubOn(t *testing.T, binary string, start startNATS, prepare bool) *commandHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
@@ -73,14 +96,9 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
 	grant := natsgrant.Topology()
-	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
-	if runtime.GOOS == "linux" {
-		startCluster = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
-	}
-	cluster := startCluster(t, 3, keys,
+	url := start(t, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
-	url := cluster.Servers[0].URL()
 	conn, err := testnats.ConnectSeed(t, url, adminSeed, nats.Name(t.Name()+"/admin"))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
@@ -112,6 +130,20 @@ func (h *commandHub) settle(t *testing.T) {
 				copies = store.Config().Replicas
 			}
 			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, copies)
+		}
+	}
+}
+
+func (h *commandHub) requireConfiguredCopies(t *testing.T, copies func(declared int) int) {
+	t.Helper()
+	for _, store := range topology.Declared() {
+		stream, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		require.Equal(t, copies(store.Config().Replicas), stream.Config.Replicas, store.Name())
+		for _, consumer := range store.Consumers {
+			held, err := h.admin.ConsumerInfo(store.Name(), consumer.Config.Durable, nats.Context(testwait.Context(t)))
+			require.NoError(t, err)
+			require.Equal(t, copies(consumer.Config.Replicas), held.Config.Replicas, consumer.Config.Durable)
 		}
 	}
 }
@@ -209,6 +241,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	h.requireConfiguredCopies(t, func(declared int) int { return declared })
 	h.settle(t)
 	require.Len(t, watch.take(t), len(madeLines()), "the same watcher must see Apply's writes")
 	stdout.Reset()
@@ -286,6 +319,24 @@ func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 	stderr.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
 	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
+}
+
+//nolint:paralleltest // each hub runs alone in the shared issue pod.
+func TestTopologyMakesEachStoreAtOneCopyOnAServerInNoCluster(t *testing.T) {
+	h := startHubOn(t, calloutBinary(t), startServer, false)
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	require.Equal(t, madeLines(), lines(stdout.String()))
+	require.Empty(t, stderr.String())
+	h.requireConfiguredCopies(t, func(declared int) int { return min(declared, 1) })
+	watch := h.watchWrites(t)
+	for _, word := range []string{"apply", "check"} {
+		stdout.Reset()
+		require.Equal(t, 0, command.Command(testwait.Context(t), h.args(word), &stdout, &stderr), stderr.String())
+		require.Empty(t, stdout.String(), word)
+		require.Empty(t, stderr.String(), word)
+	}
+	require.Empty(t, watch.take(t), "a store made at one copy needs no update on the same server")
 }
 
 type admissionClock struct {

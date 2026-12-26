@@ -52,6 +52,27 @@ func unansweredWrite(err error, changes ...Change) error {
 	return err
 }
 
+// CapReplicas lowers to most, in place, the replica count of each stream, bucket and object store
+// of stores, and of each of their consumers, that declares more, so that Apply and Check make,
+// compare and update each at the smaller of its declared count and most. A consumer that declares
+// no count keeps none, and so follows its stream's.
+func CapReplicas(stores []topology.Store, most int) {
+	for _, store := range stores {
+		if store.Stream != nil {
+			store.Stream.Replicas = min(store.Stream.Replicas, most)
+		}
+		if store.Bucket != nil {
+			store.Bucket.Replicas = min(store.Bucket.Replicas, most)
+		}
+		if store.Object != nil {
+			store.Object.Replicas = min(store.Object.Replicas, most)
+		}
+		for i := range store.Consumers {
+			store.Consumers[i].Config.Replicas = min(store.Consumers[i].Config.Replicas, most)
+		}
+	}
+}
+
 // Apply makes, through conn, each stream of stores and each declared consumer the hub lacks, a
 // stream before its consumers, and returns one change for each it made. For a stream or consumer
 // the hub holds, it reads the raw configuration nats-server returns and compares every key of it

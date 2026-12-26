@@ -91,6 +91,9 @@ var refusalStoreEnv = map[string]func(t *testing.T) []string{
 			"BROKER_SECRETS_KMS_KEY_ARN=",
 		}
 	},
+	"none": func(*testing.T) []string {
+		return []string{"BROKER_SECRETS_PREFIX=none/", "BROKER_SECRETS_KMS_KEY_ARN="}
+	},
 	"onepassword": func(*testing.T) []string {
 		return []string{
 			"BROKER_SECRETS_PREFIX=cipher-",

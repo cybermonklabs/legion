@@ -11,6 +11,8 @@ import {
   ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
   githubActionsIdentity,
 } from "./github-actions-identity";
+import { ISSUER_SOCKET_VAR, IssuerSocketIdentity } from "./issuer-socket-identity";
+import { KEY_DIR_VAR, ROLE_KEY_FILE, ROLE_KEY_NAMED, readKeyFile } from "./key-dir";
 import { MACHINE_AUDIENCE_VAR } from "./machine-audience";
 import { METADATA_HOST_VAR, metadataIdentity } from "./metadata-identity";
 import { paneIdentity } from "./pane-identity";
@@ -43,9 +45,7 @@ export const IDENTITY_VAR = "AGENT_SECRETS_MACHINE_IDENTITY";
 export const IDENTITY_TOKEN_FILE = "token-file";
 export { TOKEN_FILE_VAR, type TokenFileClient };
 export const MACHINE_TOKEN_FILE_VAR = "AGENT_SECRETS_MACHINE_TOKEN_FILE";
-export { MACHINE_AUDIENCE_VAR };
-export const KEY_DIR_VAR = "AGENT_SECRETS_KEY_DIR";
-export const ROLE_KEY_FILE = "key.pem";
+export { KEY_DIR_VAR, MACHINE_AUDIENCE_VAR, ROLE_KEY_FILE };
 export const ENROLL_WAIT_VAR = "AGENT_SECRETS_ENROLL_WAIT";
 export const SESSION_VAR = "AGENT_SECRETS_SESSION";
 export const PROJECTS_VAR = "AGENT_SECRETS_PROJECTS";
@@ -60,6 +60,8 @@ export const IDENTITY_GITHUB_ACTIONS = "github-actions";
 export const IDENTITY_DEVICE_LOGIN = "device-login";
 export const IDENTITY_PANE = "pane";
 export const PANE_REGISTRAR_VAR = "AGENT_SECRETS_PANE_REGISTRAR";
+export const IDENTITY_ISSUER_SOCKET = "issuer-socket";
+export { ISSUER_SOCKET_VAR };
 
 export const BROKER_VARIABLES = [
   BROKER_URL_VAR,
@@ -68,6 +70,7 @@ export const BROKER_VARIABLES = [
   MACHINE_TOKEN_FILE_VAR,
   KEY_DIR_VAR,
   PANE_REGISTRAR_VAR,
+  ISSUER_SOCKET_VAR,
   ENROLL_WAIT_VAR,
   MACHINE_AUDIENCE_VAR,
   METADATA_HOST_VAR,
@@ -137,9 +140,13 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
     }
     case IDENTITY_PANE:
       return paneIdentity(required(env, PANE_REGISTRAR_VAR, kind), PANE_REGISTRAR_VAR);
+    case IDENTITY_ISSUER_SOCKET: {
+      const socketPath = required(env, ISSUER_SOCKET_VAR, kind);
+      return new IssuerSocketIdentity({ socketPath, keyDir: required(env, KEY_DIR_VAR, kind) });
+    }
     default:
       throw new Error(
-        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN} or ${IDENTITY_PANE}`
+        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN}, ${IDENTITY_PANE} or ${IDENTITY_ISSUER_SOCKET}`
       );
   }
 }
@@ -173,8 +180,6 @@ export function tradeProjects(env: BrokerEnvironment): string[] {
   }
   return sorted;
 }
-
-const ROLE_KEY_NAMED = `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names`;
 
 export function usesTokenFile(env: BrokerEnvironment): boolean {
   return value(env, IDENTITY_VAR) === IDENTITY_TOKEN_FILE;
@@ -345,16 +350,6 @@ async function freshMarker(dir: string): Promise<boolean> {
   }
 }
 
-async function readKeyFile(dir: string): Promise<string | undefined> {
-  try {
-    return await readFile(join(dir, ROLE_KEY_FILE), "utf8");
-  } catch (error) {
-    const code = readErrorCode(error);
-    if (code === "ENOENT") return undefined;
-    throw new Error(`read ${ROLE_KEY_NAMED}: ${code}`);
-  }
-}
-
 function readRequiredRoleKeyPem(dir: string): Promise<string> {
   return readKeyFile(dir).then((pem) => pem ?? missingKey());
 }
@@ -400,8 +395,20 @@ export async function brokerTokenClient(
     });
     return { client, signIn: undefined };
   }
+  if (machine instanceof IssuerSocketIdentity) {
+    const session = tradeSession(env, own);
+    const subject = machine.forSession(session);
+    const client = new BrokerTokenClient({
+      brokerUrl,
+      key: await subject.key(),
+      subject,
+      session,
+      launcherCredential: false,
+      ...narrowed,
+    });
+    return { client, signIn: undefined };
+  }
   const boxKey = await enrolledBoxKey(env);
-  const record = await chooseSignIn(env);
   const machineOwn = async (): Promise<MadeBrokerClient> => {
     const client = new BrokerTokenClient({
       brokerUrl,
@@ -413,6 +420,7 @@ export async function brokerTokenClient(
     });
     return { client, signIn: undefined };
   };
+  const record = await chooseSignIn(env);
   if (record === undefined) return await machineOwn();
   const flow = await signInFlow(env);
   if (unrenewable(record, flow) && (await enrollmentEnded(brokerUrl, record))) {

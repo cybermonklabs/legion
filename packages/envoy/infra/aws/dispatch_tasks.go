@@ -9,11 +9,12 @@ import (
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 )
 
 const (
-	awsCliImage       = "public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
+	awsCliImage       = rendering.AwsCliImage
 	defaultWebDist    = "/srv/dispatch-web"
 	backupKeyPrefix   = "dispatch"
 	backupWaitMinutes = 30

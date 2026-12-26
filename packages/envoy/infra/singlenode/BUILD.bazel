@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "singlenode",
+    srcs = [
+        "database.go",
+        "init.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/singlenode",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/buckets",
+        "//packages/envoy/infra/core",
+        "//packages/envoy/pgdsn",
+        "//packages/envoy/rolegeneration",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)
+
+go_test(
+    name = "singlenode_test",
+    size = "small",
+    srcs = [
+        "database_test.go",
+        "init_test.go",
+    ],
+    embed = [":singlenode"],
+    services = ["postgres"],  # keep
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)

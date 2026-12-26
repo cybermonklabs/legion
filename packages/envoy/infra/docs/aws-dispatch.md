@@ -60,6 +60,8 @@ See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 | --- | --- | --- |
 | `image` | required | Dispatch's image, by digest (`<repo>@sha256:<64 hex>`) |
 | `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` | required | the Envoy Dispatch talks to |
+| `natsAudience` | none: no token writer | the audience Dispatch's STS token carries, the NATS auth service's `natsAudience`: the task gets a `nats-token-writer` container and the `nats-token` volume, Dispatch's container gets `NATS_SERVICE_TOKEN_FILE=/run/envoy-nats-token/token` and starts once the writer has a token, the task role gets `sts:GetWebIdentityToken` for this audience alone, and `<N>-nats-token-stale` pages when the writer writes no token for 30 minutes ([The auth callout and the role service on AWS](aws-roles.md)) |
+| `natsProvisioned` | none | `aws:RoleService`'s `natsProvisioned` output: the service starts after the provisioning job |
 | `webDist` | the image's default | the web app folder served (`DISPATCH_WEB_DIST`) and copied to the assets bucket |
 | `namePrefix` | `""` | prefix of every physical name: `<namePrefix><N>-<part>` |
 | `secretNamePrefix` | `<namePrefix><N>/` | prefix of the secrets the component makes |
@@ -78,6 +80,7 @@ See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 | `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` need a named network. `tailnet` takes either network. See [subnet list inputs](aws-nats-and-webhooks.md#inputs-that-take-an-output). |
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
 | `clusterArn` | `<N>-cluster` | the ECS cluster |
+| `taskRoleArn` | `<namePrefix><N>-task-role` | the role Dispatch's task runs as; the component attaches Dispatch's own policies to it. Name one made first, so the NATS auth service's `natsServices` can name it |
 | `ecsExec` | `false` | Enable ECS Exec and its task-role channel policy. |
 | `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password |
 | `databaseName`, `databaseUser` | `dispatch` | Dispatch's database and login inside the server |
@@ -151,10 +154,11 @@ holds: Dispatch refuses a blank schema user, and with a blank read user it would
 Each role is `<namePrefix><N>-<role>` under `iamPath`, and these names are a contract: a resource
 policy of yours that names one builds its ARN as `arn:aws:iam::<account>:role<iamPath><namePrefix><N>-<role>`
 before the component exists, passes the policy in `secretPolicies`, and checks it against the
-`executionRoleArn` output. The roles: `execution-role`, `task-role`, `bootstrap-execution-role`,
+`executionRoleArn` output. The roles: `execution-role`, `task-role` (without `taskRoleArn`), `bootstrap-execution-role`,
 `backup-execution-role`, `backup-task-role`, `backup-schedule-role`, `restore-execution-role`,
 `restore-task-role`, `backfill-files-execution-role`, `backfill-files-task-role`,
-`asset-copy-execution-role`, `asset-copy-task-role`.
+`asset-copy-execution-role`, `asset-copy-task-role`. With `natsAudience`, a `task-role` the component
+makes trusts the tasks of your account alone (`aws:SourceAccount`).
 
 ### What it refuses
 
@@ -176,8 +180,9 @@ password the bootstrap would replace; `secretAdministrators` without `secretDepl
 Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
 bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
 input the Envoy components refuse for roles and tags, and any value holding an nkey seed; an
-`eventStore` missing any of its three required fields; and one half of its read login without the
-other, such as `eventStore.readPasswordSecretArn is required with eventStore.readUser`.
+`eventStore` missing any of its three required fields; one half of its read login without the
+other, such as `eventStore.readPasswordSecretArn is required with eventStore.readUser`; and a
+`natsAudience` that is empty or holds a space or a control character.
 
 ### The login
 

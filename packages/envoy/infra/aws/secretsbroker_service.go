@@ -19,16 +19,12 @@ import (
 	"github.com/pulumi/pulumi-command/sdk/go/command/local"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 )
 
 const (
-	brokerPort                 = 13380
-	brokerSignInSecretFile     = "/home/envoy/signin-client-secret"
-	brokerSignInSecretVariable = "AGENT_SECRETS_SIGNIN_CLIENT_SECRET"
-	brokerStartWithSignIn      = "set -eu; umask 077; printf '%s' \"$" + brokerSignInSecretVariable + "\" > " + brokerSignInSecretFile +
-		"; unset " + brokerSignInSecretVariable + "; exec /usr/local/bin/envoy-broker"
-	brokerStart                = "exec /usr/local/bin/envoy-broker"
+	brokerPort                 = rendering.BrokerPort
 	brokerRDSCABundle          = "/etc/ssl/rds/global-bundle.pem"
 	googleIssuer               = "https://accounts.google.com"
 	brokerPolicyRefusedPattern = `{ ($.severity = "ERROR") && (($.message = "agent secret policy refused") || ($.message = "agent secret policy load failed; previous policy kept")) }`
@@ -92,7 +88,9 @@ type brokerBuild struct {
 	key, backupKey                                         *kms.Key
 	backupBucket                                           *s3.Bucket
 	db                                                     brokerDatabase
-	bootstrap                                              *local.Command
+	bootstrap, authorityBootstrap                          *local.Command
+	bootstrapRole                                          *iam.Role
+	bootstrapReads                                         []pulumi.Resource
 	roles                                                  struct{ execution, task *iam.Role }
 	logs                                                   *cloudwatch.LogGroup
 	lb                                                     *brokerLoadBalancer
@@ -171,6 +169,9 @@ func (b *brokerBuild) build() error {
 		return err
 	}
 	if err := b.newBootstrap(); err != nil {
+		return err
+	}
+	if err := b.newAuthorityBootstrap(); err != nil {
 		return err
 	}
 	if err := b.newService(); err != nil {
@@ -315,6 +316,7 @@ func (b *brokerBuild) newService() error {
 	if args.Tailnet != nil {
 		reads = append(reads, args.Tailnet.ClientSecretArn)
 	}
+	reads = append(reads, b.natsSecretArns()...)
 	if len(reads) > 0 {
 		read, err := b.inlinePolicy("broker-execution-secrets-read", b.roles.execution, pulumi.All(reads...).ApplyT(func(v []any) string {
 			arns := make([]string, len(v))
@@ -380,7 +382,7 @@ func (b *brokerBuild) newService() error {
 	if args.Tailnet != nil {
 		if tailnetState, err = newTailnetNodeState(b.ctx, s.name, b.tags, filesystemPlace{
 			vpcId: b.vpcId, subnets: b.network.subnets, taskGroup: b.taskGroup,
-		}, b.roles.task, b.child); err != nil {
+		}, b.roles.task.ID(), b.child); err != nil {
 			return err
 		}
 		waits = append(waits, tailnetState.write)
@@ -435,7 +437,14 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 	if args.Tailnet != nil {
 		inputs["tailnet"] = args.Tailnet.ClientSecretArn
 	}
-	return inputs.ToStringMapOutput().ApplyT(func(v map[string]string) (string, error) {
+	natsURLs := pulumi.StringArray{}.ToStringArrayOutput()
+	if s.nats {
+		inputs["seed"], inputs["issuerSeed"], inputs["xkeySeed"] = args.NatsSeedSecretArn, args.NatsIssuerSeedSecretArn, args.NatsXkeySeedSecretArn
+		inputs["natsServices"] = b.natsServices()
+		natsURLs = args.NatsUrls.ToStringArrayOutput()
+	}
+	return pulumi.All(inputs.ToStringMapOutput(), natsURLs).ApplyT(func(all []any) (string, error) {
+		v := all[0].(map[string]string)
 		var missing []string
 		str := func(name string) string {
 			value, ok := v[name]
@@ -444,69 +453,37 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 			}
 			return value
 		}
-		group, region := str("logGroup"), str("region")
-		env := []core.Object{
-			environment("AWS_REGION", region),
-			environment("BROKER_LISTEN_ADDR", "0.0.0.0:"+strconv.Itoa(brokerPort)),
-			environment("BROKER_PUBLIC_URL", s.publicURL),
-			environment("BROKER_SECRETS_PREFIX", s.secretsPrefix),
-			environment("BROKER_SECRETS_KMS_KEY_ARN", str("key")),
+		broker := rendering.Broker{
+			Name: s.logical("broker"), Image: args.Image, PublicURL: s.publicURL, SecretsPrefix: s.secretsPrefix,
+			KeyArn: str("key"), LogGroup: str("logGroup"), Region: str("region"),
+			DatabaseURL: "postgres://" + brokerDatabaseUser + "@" + str("database") + ":5432/" + brokerDatabaseName +
+				"?sslmode=verify-full&sslrootcert=" + brokerRDSCABundle,
+			PodTokenAudience: args.PodTokenAudience, MachineLoginURL: args.MachineLoginUrl,
+			ApiAccounts: joinPairs(args.ApiAccounts, false), Services: joinPairs(args.Services, false),
+			ServiceLogins: joinPairs(args.ServiceLogins, true),
 		}
 		if args.EksOidcIssuerUrl != nil {
-			env = append(env,
-				environment("BROKER_K8S_OIDC_ISSUER", "https://"+strings.TrimPrefix(str("oidc"), "https://")),
-				environment("BROKER_K8S_OIDC_AUDIENCE", cmp.Or(args.PodTokenAudience, "agent-secrets")))
+			broker.EksOidcIssuer = str("oidc")
 		}
-		command, secrets := brokerStart, []core.Object{}
 		if args.SignInClientSecretArn != nil {
-			env = append(env,
-				environment("BROKER_SIGNIN_ISSUER", cmp.Or(args.SignInIssuer, googleIssuer)),
-				environment("BROKER_SIGNIN_CLIENT_ID", args.SignInClientId),
-				environment("BROKER_SIGNIN_CLIENT_SECRET_FILE", brokerSignInSecretFile),
-				environment("BROKER_SIGNIN_DOMAIN", args.SignInDomain))
-			command = brokerStartWithSignIn
-			secrets = append(secrets, secretFrom(brokerSignInSecretVariable, str("signin")))
-		} else {
-			env = append(env, environment("BROKER_SIGNIN", "off"))
+			broker.SignIn = &rendering.BrokerSignIn{
+				Issuer: cmp.Or(args.SignInIssuer, googleIssuer), ClientID: args.SignInClientId, Domain: args.SignInDomain,
+				ClientSecretArn: str("signin"),
+			}
 		}
-		if len(args.ApiAccounts) > 0 {
-			env = append(env, environment("BROKER_API_ACCOUNTS", joinPairs(args.ApiAccounts, false)))
+		if s.nats {
+			broker.Nats = &rendering.BrokerNats{
+				URLs: all[1].([]string), SeedArn: str("seed"), IssuerSeedArn: str("issuerSeed"), XkeySeedArn: str("xkeySeed"),
+				StsIssuer: args.StsIssuer, Audience: args.NatsAudience, Services: str("natsServices"),
+			}
 		}
-		if args.MachineLoginUrl != "" {
-			env = append(env, environment("BROKER_MACHINE_LOGIN_URL", args.MachineLoginUrl))
-		}
-		env = append(env, environment("BROKER_TRUSTED_PROXY_HEADER", "X-Forwarded-For"))
-		if len(args.Services) > 0 {
-			env = append(env, environment("BROKER_SERVICES", joinPairs(args.Services, false)))
-		}
-		if len(args.ServiceLogins) > 0 {
-			env = append(env, environment("BROKER_SERVICE_LOGINS", joinPairs(args.ServiceLogins, true)))
-		}
-		env = append(env, environment("BROKER_DATABASE_URL", "postgres://"+brokerDatabaseUser+"@"+str("database")+":5432/"+brokerDatabaseName+
-			"?sslmode=verify-full&sslrootcert="+brokerRDSCABundle))
-		container := core.Object{
-			{Key: "name", Value: s.logical("broker")},
-			{Key: "image", Value: args.Image},
-			{Key: "essential", Value: true},
-			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-			{Key: "command", Value: []string{command}},
-			{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: brokerPort}, {Key: "protocol", Value: "tcp"}}}},
-			{Key: "environment", Value: env},
-			{Key: "secrets", Value: secrets},
-			{Key: "healthCheck", Value: core.Object{
-				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://127.0.0.1:" + strconv.Itoa(brokerPort) + "/healthz || exit 1"}},
-				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 30},
-			}},
-			{Key: "logConfiguration", Value: awslogs(group, region, s.logical("broker"))},
-		}
-		containers := []core.Object{container}
 		if t := args.Tailnet; t != nil {
-			containers = append(containers, tailnetSidecar(t.Image, t.Tags, t.Hostname, str("tailnet"), group, region, brokerPort))
+			broker.Tailnet = &rendering.Tailnet{Image: t.Image, Tags: t.Tags, Hostname: t.Hostname, SecretArn: str("tailnet")}
 		}
 		if len(missing) > 0 {
 			return "", fmt.Errorf("%s: the broker's containers read %v, which the component resolved none of", secretsBrokerType, missing)
 		}
-		return core.PyJSON(containers, core.PyJSONOptions{}), nil
+		return rendering.BrokerContainerDefinitions(broker), nil
 	}).(pulumi.StringOutput)
 }
 

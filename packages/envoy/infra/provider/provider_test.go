@@ -93,7 +93,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
 		"envoy-infra:aws:DispatchBroker", "envoy-infra:aws:DispatchEventStore",
 		"envoy-infra:aws:SecretsBrokerAccessTag", "envoy-infra:aws:SecretsBrokerDatabase", "envoy-infra:aws:SecretsBrokerTailnet",
-		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns",
+		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns", "envoy-infra:aws:SecretsBrokerNatsService",
 	}, slices.Collect(maps.Keys(s.Types)))
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
@@ -483,7 +483,7 @@ func TestSchemaServesTheNatsServiceComponentWithNoSecretInput(t *testing.T) {
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", s.Types["envoy-infra:aws:Authorization"].Properties["callout"].Ref)
 	require.Equal(t, "boolean", s.Types["envoy-infra:aws:Authorization"].Properties["privateProjects"].Type)
 	require.ElementsMatch(t, []string{
-		"natsImage", "tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
+		"tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
 	}, nats.RequiredInputs)
 	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn"} {
 		require.Equal(t, "string", nats.Properties[output].Type, output)
@@ -565,12 +565,29 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 	}
 	require.Equal(t, "string", broker.InputProperties["bootstrapSql"].Type)
 	require.Equal(t, "boolean", broker.InputProperties["retainRolesOnDelete"].Type)
-	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn"} {
+	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn",
+		"authorityEndpoint", "authorityResourceId", "authoritySecurityGroupId"} {
 		require.Equal(t, "string", broker.Properties[output].Type, output)
 	}
 	require.Equal(t, "array", broker.InputProperties["subnetIds"].Type)
 	require.Equal(t, "string", broker.InputProperties["subnetIds"].Items.Type)
 	require.False(t, broker.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
+}
+
+func TestSchemaServesTheAWSRoleServiceComponent(t *testing.T) {
+	roles, ok := servedSchema(t).Resources["envoy-infra:aws:RoleService"]
+	require.True(t, ok, "the schema lists envoy-infra:aws:RoleService")
+	require.True(t, roles.IsComponent)
+	require.ElementsMatch(t, []string{
+		"image", "natsUrls", "natsAudience", "provisionTaskRoleArn", "authorityEndpoint", "authorityResourceId",
+		"authoritySecurityGroupId", "hubFileSystemId", "bucketsSeedSecretArn", "clusterArn", "subnetIds", "securityGroupId",
+	}, roles.RequiredInputs)
+	for name, input := range roles.InputProperties {
+		require.False(t, input.Secret, "%s is not a secret input", name)
+	}
+	for _, output := range []string{"provisionTaskDefinitionArn", "provisionLogGroupName", "natsProvisioned"} {
+		require.Equal(t, "string", roles.Properties[output].Type, output)
+	}
 }
 
 func TestSchemaServesTheAWSEventStoreComponent(t *testing.T) {

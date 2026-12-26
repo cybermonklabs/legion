@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const (
@@ -42,6 +43,7 @@ type ListenerEnv struct {
 	MentionTrigger          *string
 	SenderMessagesPerMinute *int
 	SenderMessageBurst      *int
+	NatsAudience            string
 }
 
 func (e ListenerEnv) Check() error {
@@ -87,6 +89,9 @@ func (e ListenerEnv) Check() error {
 	if e.NatsReplicas > bus.MaxReplicas {
 		return core.InputErrorf("natsReplicas", "natsReplicas %d is above %d, the most copies NATS keeps", e.NatsReplicas, bus.MaxReplicas)
 	}
+	if e.NatsAudience != "" {
+		return CheckNatsAudience("natsAudience", e.NatsAudience)
+	}
 	return nil
 }
 
@@ -100,6 +105,9 @@ func (e ListenerEnv) Variables() ([]string, error) {
 		return nil, err
 	}
 	variables = append(variables, "ENVOY_NATS_REPLICAS="+strconv.Itoa(e.NatsReplicas))
+	if e.NatsAudience != "" {
+		variables = append(variables, natscred.ServiceTokenFileEnvVar+"="+NatsTokenFile)
+	}
 	if len(e.Webhooks) > 0 {
 		variables = append(variables, "ENVOY_WEBHOOKS="+strings.Join(e.Webhooks, ","))
 	}
@@ -151,6 +159,9 @@ type ListenerContainer struct {
 }
 
 func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
+	if c.SeedSecretArn != nil && c.Env.NatsAudience != "" {
+		return "", fmt.Errorf("the listener is given an nkey seed beside natsAudience: it connects with one credential")
+	}
 	env, err := c.Env.Variables()
 	if err != nil {
 		return "", err
@@ -185,10 +196,18 @@ func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 		{Key: "portMappings", Value: []core.Object{portMapping(ListenerPort)}},
 		{Key: "environment", Value: variables},
 		{Key: "secrets", Value: secrets},
-		{Key: "healthCheck", Value: healthCheck(
-			fmt.Sprintf(`curl -sf "http://$(hostname -i | cut -d' ' -f1):%d/healthz" || exit 1`, ListenerPort), 30)},
-		{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, ListenerContainerName)},
 	}
-	listener = append(listener, EcsExecLabels(c.EcsExec)...)
-	return core.PyJSON([]core.Object{listener}, core.PyJSONOptions{EnsureASCII: true}), nil
+	containers := []core.Object{listener}
+	if c.Env.NatsAudience != "" {
+		reader := tokenReader{}
+		listener = append(listener, core.Field{Key: "mountPoints", Value: []core.Object{reader.mount()}}, reader.dependsOn())
+		containers = append(containers, TokenWriter{Image: c.Image, Audience: c.Env.NatsAudience, LogGroup: c.LogGroup, Region: c.Region, Essential: true}.container())
+	}
+	listener = append(listener,
+		core.Field{Key: "healthCheck", Value: healthCheck(
+			fmt.Sprintf(`curl -sf "http://$(hostname -i | cut -d' ' -f1):%d/healthz" || exit 1`, ListenerPort), 30)},
+		core.Field{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, ListenerContainerName)},
+	)
+	containers[0] = append(listener, EcsExecLabels(c.EcsExec)...)
+	return core.PyJSON(containers, core.PyJSONOptions{EnsureASCII: true}), nil
 }

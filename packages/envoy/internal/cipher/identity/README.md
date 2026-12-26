@@ -3,13 +3,14 @@
 `internal/cipher/identity` holds what every caller identity provider of the broker implements
 (`identity.go`) and the registry the broker reads them through (`registry.go`). A provider is the
 code for one kind of caller token: a pod's projected service-account token, a Google identity
-token, a GitHub workflow run's token.
+token, a GitHub workflow run's token, an AWS STS web identity token.
 
 ## Where a provider's code goes
 
 Each provider is two things, and nothing else in the module names it:
 
-- **One package, `internal/cipher/identity/<kind>`** (`kubernetes`, `google` and `github` today).
+- **One package, `internal/cipher/identity/<kind>`** (`kubernetes`, `google`, `github` and `aws`
+  today).
   It holds the provider's verifier, the token types it adds to the RFC 8693 exchange, its
   decision, its principals and subjects, and the parsing of its own `BROKER_*` variables, each
   documented there: cipher-refgen reads that package for the broker's configuration page. Its
@@ -25,19 +26,24 @@ Each provider reads the claims it consumes through one typed reader in its own p
 the other registered fields and the bound pod's uid; the pod decision reads its account and its
 pod from that one reading), `google.ReadIdentity` (a machine's account, `email_verified` and its
 Compute Engine instance, for a machine's trade and for a sign-in's delegation actor),
-`google.ReadPerson` (a person's `sub`, `email`, `hd` and `email_verified`), and
+`google.ReadPerson` (a person's `sub`, `email`, `hd` and `email_verified`),
 `github.ReadWorkflowClaims` and `github.ReadResultClaims` (the four workflow strings and the seven
-result-entry strings; a result token with no check run is refused). Each reads a claim map a
-verifier has already checked and parses no token. On the token exchange, where every one of them
-runs, that verifier is the library's `rfc8693.CustomJWTTypeHandler`: it checks a JWT subject or
-actor token's signature with the key its token type's `oauth.keyFunc` looks up on the issuer's
-key set, its issuer, its lifetime, and its `jti` where the type is single use. `google.ReadIdentity`
-also reads the payload `oidc.Verifier.VerifyClaims` verified for a Google caller of the broker's
-API or of its NATS auth service (`google/verify.go`). `boot/typed_claims_test.go`'s
+result-entry strings; a result token with no check run is refused), and `aws.ReadRole` (the IAM
+role in the `principal_id` of the `https://sts.amazonaws.com/` claim, never `sub`; a principal
+that is no role's ARN is refused). Each reads a claim map a verifier has already checked and
+parses no token. On the token exchange, where every one of them but `aws.ReadRole` runs, that
+verifier is the library's `rfc8693.CustomJWTTypeHandler`: it checks a JWT subject or actor
+token's signature with the key its token type's `oauth.keyFunc` looks up on the issuer's key set,
+its issuer, its lifetime, and its `jti` where the type is single use. `google.ReadIdentity` also
+reads the payload `oidc.Verifier.VerifyClaims` verified for a Google caller of the broker's API or
+of its NATS auth service (`google/verify.go`), and `aws.ReadRole` the payload it verified for a
+service of the NATS auth service (`aws/verify.go`). `boot/typed_claims_test.go`'s
 `TestEveryIdentityProviderHasATypedClaimsFixture` holds every consumed shape to its reader: the
 four captures in `boot/testdata/verified-claims.json`, with neutral values and the captured JSON
-types, and the GitHub corpus read in place. A new consumed shape needs a captured row there, and a
-derived control is named as derived.
+types, the GitHub corpus read in place, and one shape no capture exists for, `aws-sts (derived)`,
+derived from AWS's published claims with their published JSON types, since no AWS account is
+available to this project's tests to capture one; a capture from an AWS account replaces it. A new consumed shape
+needs a captured row there, and a derived control is named as derived.
 
 ## Adding a provider
 
@@ -54,6 +60,8 @@ derived control is named as derived.
 3. Run the contract: a `contract_test.go` in the provider's package that calls
    `identitytest.Contract`. A provider whose tokens authenticate the broker's own callers has a
    `CallerVerifier` and names the account its fixture verifies to; one that has none names none.
+   A provider that takes no part in the exchange (`aws`) lists no trade, and the contract then
+   holds that it registers no token type and lists no exchange identity.
 4. Add a `go_vet_cipher_no_<kind>` target for the kind to `packages/envoy/BUILD.bazel`, beside
    the others: CI runs it as it runs every test target a change reaches, with nothing to add
    elsewhere. Each target checks nogo findings from its `cipher_no_<kind>` build of `./cmd/cipherd/`,
@@ -74,11 +82,17 @@ provider. A test that needs one provider's settings reads them with `boot.Config
 
 ## What holds this
 
-- `boot`'s `TestEachProviderStaysInItsPackage` fails when a package other than the provider's own
-  and the registry imports a provider package, and when a provider imports a consumer of
-  identity (`config`, `api`, `enroll` and the others it lists).
-- `boot`'s `TestEachRegisteredProviderRunsTheContract` fails when a registered provider's tests
-  call no `identitytest.Contract`.
+- Each `go_vet_cipher_no_<kind>` target fails when the broker does not build, or fails nogo,
+  without that provider.
+- `boot`'s `TestConfigLoadRefusesAnAccountOfAnOmittedKind` fails when a build without a provider
+  takes an account of its kind.
+- `identitytest`'s `TestAProviderWithNoTradeRegistersNoTokenType` fails when the contract takes a
+  provider that registers a token type from a fixture that lists no trade.
+- `boot`'s `TestEveryIdentityProviderHasATypedClaimsFixture` fails when a consumed shape has no
+  fixture row its reader reads.
+
+No test holds that only a provider's own package and the registry import it, or that each
+registered provider's tests call `identitytest.Contract`: a reviewer checks both.
 
 ## Capturing provider claims for tests
 

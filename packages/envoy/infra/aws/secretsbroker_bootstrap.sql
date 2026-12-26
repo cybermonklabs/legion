@@ -67,6 +67,8 @@ GRANT CONNECT ON DATABASE agent_secrets TO agent_secrets_backup;
 -- alone, which is the schema the dump reads.
 REVOKE pg_read_all_data FROM agent_secrets_backup;
 SET LOCAL ROLE agent_secrets_broker;
+REVOKE CONNECT, TEMPORARY ON DATABASE agent_secrets FROM PUBLIC;
+GRANT CONNECT ON DATABASE agent_secrets TO SESSION_USER;
 GRANT USAGE ON SCHEMA public TO agent_secrets_backup;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_secrets_backup;
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO agent_secrets_backup;

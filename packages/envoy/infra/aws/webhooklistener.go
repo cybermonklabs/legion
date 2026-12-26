@@ -25,6 +25,9 @@ type WebhookListenerArgs struct {
 	Image     string                  `pulumi:"image"`
 	Region    string                  `pulumi:"region,optional"`
 
+	NatsAudience    string             `pulumi:"natsAudience,optional"`
+	NatsProvisioned pulumi.StringInput `pulumi:"natsProvisioned,optional"`
+
 	ApiTokenSecretArn       pulumi.StringInput    `pulumi:"apiTokenSecretArn,optional"`
 	ApiTokenSecretVersionId pulumi.StringInput    `pulumi:"apiTokenSecretVersionId,optional"`
 	SeedSecretArn           pulumi.StringPtrInput `pulumi:"seedSecretArn,optional"`
@@ -231,15 +234,21 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		}
 	}
 
-	var taskRole pulumi.StringOutput
+	var taskRole, taskRoleName pulumi.StringOutput
 	if args.TaskRoleArn != nil {
 		taskRole = args.TaskRoleArn.ToStringOutput()
+		taskRoleName = taskRole.ApplyT(roleNameOf).(pulumi.StringOutput)
 	} else {
-		role, waits, err := newTaskRole(ctx, name+"-task-role", roles, nil, tags, child)
+		taskRoles := roles
+		if args.NatsAudience != "" {
+			taskRoles.trust = awssdk.GetCallerIdentityOutput(ctx, awssdk.GetCallerIdentityOutputArgs{}, invoke).AccountId().
+				ApplyT(ecsTasksTrustPolicyOf).(pulumi.StringOutput)
+		}
+		role, waits, err := newTaskRole(ctx, name+"-task-role", taskRoles, nil, tags, child)
 		if err != nil {
 			return nil, err
 		}
-		taskRole, policies = role.Arn, append(policies, waits...)
+		taskRole, taskRoleName, policies = role.Arn, role.Name, append(policies, waits...)
 		if args.EcsExec {
 			exec, err := newInlinePolicy(ctx, name+"-task-ecs-exec", role.Name, pulumi.String(ecsExecPolicy), child)
 			if err != nil {
@@ -247,6 +256,13 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			}
 			policies = append(policies, exec)
 		}
+	}
+	if args.NatsAudience != "" {
+		identity, err := newInlinePolicy(ctx, name+"-task-sts-identity-token", taskRoleName, pulumi.String(identityTokenPolicy(args.NatsAudience)), child)
+		if err != nil {
+			return nil, err
+		}
+		policies = append(policies, identity)
 	}
 
 	region := resolveRegion(ctx, args.Region, invoke)
@@ -278,11 +294,15 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		}
 		return definitions, nil
 	}).(pulumi.StringOutput)
-	task, err := ecs.NewTaskDefinition(ctx, name+"-task", fargateTask{
+	taskArgs := fargateTask{
 		family: s.family, cpu: s.cpu, memory: s.memory,
 		executionRoleArn: executionRole, taskRoleArn: taskRole,
 		containerDefinitions: definitions, tags: tags,
-	}.args(), append(slices.Clip(child), pulumi.DependsOn(policies), dependsOnInput(tokenVersion))...)
+	}.args()
+	if args.NatsAudience != "" {
+		taskArgs.Volumes = scratchVolumes(rendering.NatsTokenVolume)
+	}
+	task, err := ecs.NewTaskDefinition(ctx, name+"-task", taskArgs, append(slices.Clip(child), pulumi.DependsOn(policies), dependsOnInput(tokenVersion))...)
 	if err != nil {
 		return nil, err
 	}
@@ -334,6 +354,9 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	if args.NatsServiceArn != nil {
 		serviceOpts = append(serviceOpts, dependsOnInput(args.NatsServiceArn))
 	}
+	if args.NatsProvisioned != nil {
+		serviceOpts = append(serviceOpts, dependsOnInput(args.NatsProvisioned))
+	}
 	service, err := ecs.NewService(ctx, name+"-service", serviceArgs, serviceOpts...)
 	if err != nil {
 		return nil, err
@@ -367,6 +390,21 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			AlarmActions:       pulumi.Array{alarmTopic},
 			OkActions:          pulumi.Array{alarmTopic},
 			Tags:               tags,
+		}, child...); err != nil {
+			return nil, err
+		}
+	}
+	if args.NatsAudience != "" {
+		filter := rendering.NatsTokenMetricFilter(name, s.metricNamespace)
+		if err := newMetricFilter(ctx, filter, logGroup.Name, child); err != nil {
+			return nil, err
+		}
+		if _, err := cloudwatch.NewMetricAlarm(ctx, name+"-nats-token-stale", &cloudwatch.MetricAlarmArgs{
+			AlarmDescription: pulumi.String(rendering.NatsTokenStaleDescription("The listener", s.logGroupName)),
+			Namespace:        pulumi.String(s.metricNamespace), MetricName: pulumi.String(filter.MetricName), Statistic: pulumi.String("Sum"),
+			Period: pulumi.Int(900), EvaluationPeriods: pulumi.Int(2), DatapointsToAlarm: pulumi.Int(2), Threshold: pulumi.Float64(1),
+			ComparisonOperator: pulumi.String("LessThanThreshold"), TreatMissingData: pulumi.String("breaching"),
+			AlarmActions: pulumi.Array{alarmTopic}, OkActions: pulumi.Array{alarmTopic}, Tags: tags,
 		}, child...); err != nil {
 			return nil, err
 		}
@@ -436,6 +474,9 @@ func (args *WebhookListenerArgs) validate() (bool, error) {
 	}
 	if args.Webhooks == nil {
 		return false, core.InputErrorf("webhooks", "webhooks is required: give [] for a listener with no webhook")
+	}
+	if args.NatsAudience != "" && args.SeedSecretArn != nil {
+		return false, core.InputErrorf("seedSecretArn", "seedSecretArn is given beside natsAudience: the listener connects to NATS with one credential, its task role's identity token through the auth service or a static user's seed")
 	}
 	arns := args.webhookSecretArns()
 	inputs := make([]rendering.OwnedInput, len(rendering.Webhooks))
@@ -515,6 +556,7 @@ func (args *WebhookListenerArgs) environment(natsUrls []string) rendering.Listen
 		MentionTrigger:          args.MentionTrigger,
 		SenderMessagesPerMinute: args.SenderMessagesPerMinute,
 		SenderMessageBurst:      args.SenderMessageBurst,
+		NatsAudience:            args.NatsAudience,
 	}
 }
 

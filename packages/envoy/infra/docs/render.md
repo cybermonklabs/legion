@@ -48,13 +48,30 @@ authorization {
     {"nkey": "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO", "permissions": {"publish": {"allow": [">"]}, "subscribe": {"allow": [">"]}}}
   ]
 }
+# one server holds the only copy of each store: a write is on disk before the server acknowledges it
+jetstream {
+  sync_interval: always
+  max_file_store: 2199023255552
+}
 ' > /tmp/nats-server.conf; exec nats-server --config /tmp/nats-server.conf --jetstream --store_dir /data
 ```
+
+The configuration it writes sets JetStream's `sync_interval` to `always`: the component runs one server, which holds the only copy of each store, so a write it acknowledged must be on its disk and survive a power loss.
+It also sets the file store limit, `core.HubFileStoreLimit` (2 TiB), which nats-server takes as given, above the reservation of every store the topology declares, so that no store is refused for the limit nats-server would otherwise derive from the free disk; the disk must still hold what the stores write.
+
+### nats-config
+
+```text
+envoy-infra render nats-config --authorization-file <json> [--config-header <line>]...
+```
+
+Prints the configuration that `nats-start-script` writes, from the same file and header lines, byte for byte, with no script around it.
+The one-machine setup's hub runs `nats-server --config` on it.
 
 ### webhook-listener-env
 
 ```text
-envoy-infra render webhook-listener-env --machine-id <id> --nats-url <url>... [--webhook <name>]... [--reviewer-app-id <id>] [--verdict-app-id <id>] [--mention-trigger <t>] --listen-host <h> --nats-replicas <n> [--sender-messages-per-minute <n>] [--sender-message-burst <n>]
+envoy-infra render webhook-listener-env --machine-id <id> --nats-url <url>... [--webhook <name>]... [--reviewer-app-id <id>] [--verdict-app-id <id>] [--mention-trigger <t>] --listen-host <h> --nats-replicas <n> [--sender-messages-per-minute <n>] [--sender-message-burst <n>] [--nats-audience <aud>]
 ```
 
 Prints `aws:WebhookListener`'s container environment, one `KEY=value` line per variable in the
@@ -92,10 +109,13 @@ refuses is refused naming its flag, so `--sender-message-burst 8` with no
 `refused: --sender-message-burst: senderMessageBurst is given without senderMessagesPerMinute, and the listener refuses a burst with no rate when it boots`
 and exits 2.
 
+`--nats-audience` sets `natsAudience` and prints `NATS_SERVICE_TOKEN_FILE=/run/envoy-nats-token/token` after `ENVOY_NATS_REPLICAS`, as the component writes it.
+An audience that is empty or holds a space or a control character is refused, naming the flag.
+
 ### metric-filters
 
 ```text
-envoy-infra render metric-filters --component nats-service|webhook-listener|dispatch --metric-namespace <ns> --logical-name-prefix <p> [--broker] --json
+envoy-infra render metric-filters --component nats-service|webhook-listener|dispatch --metric-namespace <ns> --logical-name-prefix <p> [--broker] [--nats-token] --json
 ```
 
 Prints a component's log metric filters as a JSON array, in the order the component registers
@@ -103,7 +123,9 @@ them, each with its `logicalName`, `pattern`, `metricName` and `metricNamespace`
 `--logical-name-prefix` is what their logical names start with: an `aws:NatsService`'s
 `metricFilterLogicalNamePrefix`, or the name of an `aws:WebhookListener` or `aws:Dispatch`.
 For `dispatch`, pass `--broker` if the component's `broker` input is set; this includes its
-broker-caller token-written filter. `--json` is required. The first filter for a listener named
+broker-caller token-written filter. Pass `--nats-token` for a `webhook-listener` or a `dispatch`
+whose `natsAudience` is set; this adds its token writer's filter,
+`<prefix>-nats-token-written-filter`, last. `--json` is required. The first filter for a listener named
 `example-listener`:
 
 ```json
@@ -114,3 +136,27 @@ broker-caller token-written filter. `--json` is required. The first filter for a
   "metricNamespace": "example/EnvoyListener"
 }
 ```
+
+### dispatch-containers, secrets-broker-containers, role-service-provision-containers
+
+```text
+envoy-infra render dispatch-containers --name <n> --image <ref> --public-url <url> --nats-url <url> --envoy-url <url> --files-bucket <b> --region <r> --log-group <g> --credentials-secret-arn <arn> --signing-key-secret-arn <arn> --agent-token-secret-arn <arn> --envoy-api-token-secret-arn <arn> [--nats-audience <aud>] [--event-store-url <url> --event-store-schema-user <user> --event-store-schema-password-secret-arn <arn> [--event-store-read-user <user> --event-store-read-password-secret-arn <arn>]] [flags]
+envoy-infra render secrets-broker-containers --name <n> --image <ref> --public-url <url> --secrets-prefix <p> --kms-key-arn <arn> --database-url <url> --region <r> --log-group <g> [--nats-url <url>... --nats-seed-secret-arn <arn> --nats-issuer-seed-secret-arn <arn> --nats-xkey-seed-secret-arn <arn> --sts-issuer <url> --nats-audience <aud> [--nats-service <kind>/<machine id or ->=<role ARN>]...] [flags]
+envoy-infra render role-service-provision-containers --image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --buckets-seed-secret-arn <arn> --region <r> --log-group <g>
+```
+
+Each prints the `containerDefinitions` JSON of one task, exactly as its component registers it, then a newline: `aws:Dispatch`'s service task, `aws:SecretsBroker`'s service task, and `aws:RoleService`'s provisioning task.
+A flag sets the component input its `--help` names; the values the component takes from its own resources, such as the secrets it makes, its log group and the region, are flags too, and ECS secrets are printed as the ARNs given.
+A flag group the component takes whole, such as `dispatch-containers`' sign-in, GitHub App, event store, broker and tailnet flags, or `secrets-broker-containers`' NATS flags, is a usage error when given in part.
+
+With `--nats-audience`, `dispatch-containers` prints Dispatch's container with `NATS_SERVICE_TOKEN_FILE=/run/envoy-nats-token/token`, the `nats-token` volume mounted read-only and a start that waits for the writer, and the `nats-token-writer` container that runs `/usr/local/bin/envoy-identity sts --audience <aud> --token-file /run/envoy-nats-token/token` ([The token writer](aws-roles.md#the-token-writer)).
+
+`dispatch-containers`' `--event-store-read-user` and `--event-store-read-password-secret-arn` set `eventStore.readUser` and `eventStore.readPasswordSecretArn`.
+Give both or neither, and only with `--event-store-url`, `--event-store-schema-user` and `--event-store-schema-password-secret-arn`; an incomplete pair or a pair without the event store is a usage error.
+The read user is `DISPATCH_CLICKHOUSE_READ_USER` in the environment; the read password ARN is `DISPATCH_CLICKHOUSE_READ_PASSWORD` in ECS `secrets` as `valueFrom`, never in the environment.
+Without the read pair, the event store still supplies the schema login, but no read login.
+
+`secrets-broker-containers` with the NATS flags prints the auth service's `BROKER_NATS_*`, `BROKER_AWS_STS_ISSUER` and `BROKER_NATS_SERVICES` settings, and refuses a `--nats-service` that names a role another one names.
+`role-service-provision-containers` prints the provisioning job, which runs the steps in [The provisioning job](aws-roles.md#the-provisioning-job) against `--authority-address`, with the buckets user's seed from `--buckets-seed-secret-arn` as its one secret, `PROVISION_BUCKETS_NKEY_SEED`, and its writer, which is not essential.
+
+A program can run what these print under Docker: give each writer `AWS_ENDPOINT_URL_STS` naming a fake issuer that answers `GetWebIdentityToken`, credentials for it, and `AWS_REGION`, and give each container the secrets as plain variables.

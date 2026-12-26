@@ -1039,6 +1039,32 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 	onHubs(t, 2, cases)
 }
 
+func TestCapReplicasLowersEachCountAboveTheCapAlone(t *testing.T) {
+	t.Parallel()
+	stores := []topology.Store{
+		{Stream: &nats.StreamConfig{Name: "THREE", Replicas: 3}, Consumers: []topology.Consumer{
+			{Config: nats.ConsumerConfig{Durable: "three", Replicas: 3}},
+			{Config: nats.ConsumerConfig{Durable: "one", Replicas: 1}},
+			{Config: nats.ConsumerConfig{Durable: "unset"}},
+		}},
+		{Bucket: &nats.KeyValueConfig{Bucket: "one", Replicas: 1}},
+		{Bucket: &nats.KeyValueConfig{Bucket: "unset"}},
+		{Object: &nats.ObjectStoreConfig{Bucket: "five", Replicas: 5}},
+	}
+	reconcile.CapReplicas(stores, 2)
+	got := map[string]int{}
+	for _, store := range stores {
+		got[store.Name()] = store.Config().Replicas
+		for _, consumer := range store.Consumers {
+			got[store.Name()+"/"+consumer.Config.Durable] = consumer.Config.Replicas
+		}
+	}
+	want := map[string]int{"THREE": 2, "THREE/three": 2, "THREE/one": 1, "THREE/unset": 0, "KV_one": 1, "KV_unset": 1, "OBJ_five": 2}
+	if !maps.Equal(got, want) {
+		t.Fatalf("after CapReplicas at 2 the counts are %v, want %v", got, want)
+	}
+}
+
 type changeKey struct{ stream, consumer, field string }
 
 func changeKeys(changes []reconcile.Change) []changeKey {

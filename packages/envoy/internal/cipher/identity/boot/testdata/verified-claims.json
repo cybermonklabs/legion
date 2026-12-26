@@ -1,5 +1,5 @@
 {
-  "about": "The verified claim maps each identity provider consumes, one per captured source shape. Every value is a neutral example; every JSON type is the captured one. TestEveryIdentityProviderHasATypedClaimsFixture reads them. The GitHub workflow shape is not here: it is internal/cipherclient/testdata/github-actions-token.json's jwt.claims, the one corpus, read in place.",
+  "about": "The verified claim maps each identity provider consumes, one per captured source shape, and one per shape no capture exists for, named (derived), derived from the provider's published claims. Every value is a neutral example; every JSON type is the captured or published one. TestEveryIdentityProviderHasATypedClaimsFixture reads them. The GitHub workflow shape is not here: it is internal/cipherclient/testdata/github-actions-token.json's jwt.claims, the one corpus, read in place.",
   "provenance": {
     "driver": "internal/cipher/identity/cmd/captureclaims verifies each token with oidc.Verifier.VerifyClaims before checking its provider shape and saving a sanitized payload",
     "sources": {
@@ -23,7 +23,10 @@
     },
     "capture_sha256_about": "SHA-256 of each original sanitized capture document, including its acquisition and sanitization report, not of the neutral claim maps below.",
     "verification": "Each capture verified the signature, configured issuer, audience and token lifetime before checking the required provider shape. An unbound Kubernetes token or a Compute identity without google.compute_engine was not accepted as that source shape.",
-    "sanitization": "captureclaims kept allowlisted fields and their JSON types, replaced identity strings with neutral examples or pointer placeholders, masked non-time numeric identifiers, and recorded each retained or substituted leaf. The claim maps below retain those observed field types but use neutral example values, including example timestamps; those substitutions are derived, not observed identities. No raw token or private source identity is retained here."
+    "sanitization": "captureclaims kept allowlisted fields and their JSON types, replaced identity strings with neutral examples or pointer placeholders, masked non-time numeric identifiers, and recorded each retained or substituted leaf. The claim maps below retain those observed field types but use neutral example values, including example timestamps; those substitutions are derived, not observed identities. No raw token or private source identity is retained here.",
+    "derived": {
+      "aws-sts (derived)": "No capture: no AWS account is available to this project's tests to call STS GetWebIdentityToken. The map follows AWS's published claims of a token of TokenType AWSIdentity, SubjectMode AWSIdentity, asked for by an ECS task role's session (IAM User Guide, Understanding token claims, https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound_token_claims.html), with the published JSON types and neutral values. A capture from an AWS account replaces it."
+    }
   },
   "shapes": {
     "kubernetes-pod": {
@@ -84,6 +87,20 @@
       "iat": 1794900000,
       "iss": "https://accounts.google.com",
       "sub": "100000000000000000003"
+    },
+    "aws-sts (derived)": {
+      "aud": "envoy-nats",
+      "exp": 1794903600,
+      "https://sts.amazonaws.com/": {
+        "aws_account": "111122223333",
+        "original_session_exp": "2026-11-17T12:00:00Z",
+        "principal_id": "arn:aws:iam::111122223333:role/example-path/example-role",
+        "source_region": "us-east-1"
+      },
+      "iat": 1794900000,
+      "iss": "https://00000000-0000-4000-8000-000000000005.tokens.sts.global.api.aws",
+      "jti": "00000000-0000-4000-8000-000000000006",
+      "sub": "arn:aws:iam::111122223333:role/example-path/example-role"
     }
   }
 }

@@ -11,6 +11,8 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
@@ -42,6 +44,9 @@ const (
 	varNATSK8sAud    = "envoy-nats"
 	varNATSGoogleAud = "envoy-nats-google"
 	varRegisterAud   = "example-registration"
+	varSTSIssuer     = "https://00000000-0000-4000-8000-000000000005.tokens.sts.global.api.aws"
+	varNATSAWSAud    = "envoy-nats"
+	varListenerRole  = "arn:aws:iam::111122223333:role/envoy/example-listener"
 )
 
 func baseEnv(t *testing.T) map[string]string {
@@ -439,6 +444,37 @@ func TestEachProviderLoadsItsVariables(t *testing.T) {
 			},
 			badWithoutNATS: true,
 			bad:            map[string]string{"BROKER_NATS_GOOGLE_AUDIENCE": varNATSGoogleAud},
+			names:          []string{"BROKER_NATS", "BROKER_NATS_URLS"},
+		},
+		{
+			variable: "BROKER_AWS_STS_ISSUER",
+			good:     map[string]string{"BROKER_AWS_STS_ISSUER": varSTSIssuer, "BROKER_NATS_AWS_AUDIENCE": varNATSAWSAud},
+			nats:     true,
+			read: func(t *testing.T, cfg config.Config) {
+				if roles, _ := boot.ConfigOf[aws.Config](cfg.Identity, aws.Kind); roles.Issuer != varSTSIssuer {
+					t.Errorf("the aws provider's issuer = %q, want %q", roles.Issuer, varSTSIssuer)
+				}
+			},
+			bad:   map[string]string{"BROKER_NATS_AWS_AUDIENCE": varNATSAWSAud},
+			names: []string{"BROKER_AWS_STS_ISSUER", "BROKER_NATS_AWS_AUDIENCE"},
+		},
+		{
+			variable: "BROKER_NATS_AWS_AUDIENCE",
+			good: map[string]string{
+				"BROKER_AWS_STS_ISSUER": varSTSIssuer, "BROKER_NATS_AWS_AUDIENCE": varNATSAWSAud,
+				"BROKER_NATS_SERVICES": "listener/example-hub/*=" + varListenerRole,
+			},
+			nats: true,
+			read: func(t *testing.T, cfg config.Config) {
+				if roles, _ := boot.ConfigOf[aws.Config](cfg.Identity, aws.Kind); roles.NATSAudience != varNATSAWSAud {
+					t.Errorf("the aws provider's NATS audience = %q, want %q", roles.NATSAudience, varNATSAWSAud)
+				}
+				if services := cfg.NATS.Services; len(services) != 1 || services[0].Account != (identity.Account{Kind: aws.Kind, Address: varListenerRole}) {
+					t.Errorf("the NATS services = %+v, want the one listener of %s", services, varListenerRole)
+				}
+			},
+			badWithoutNATS: true,
+			bad:            map[string]string{"BROKER_AWS_STS_ISSUER": varSTSIssuer, "BROKER_NATS_AWS_AUDIENCE": varNATSAWSAud},
 			names:          []string{"BROKER_NATS", "BROKER_NATS_URLS"},
 		},
 	} {
