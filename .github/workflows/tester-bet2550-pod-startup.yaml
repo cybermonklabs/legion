@@ -1,0 +1,856 @@
+name: BET-2550 pod startup proofs
+run-name: BET-2550 pod startup driver a1ad08a7 image b123fb8d · ${{ github.run_id }}
+on:
+  push:
+    branches: ['legion/BET-2550.pod-startup-a1ad08a7']
+
+permissions:
+  contents: read
+
+env:
+  DRIVER_SOURCE: 'a1ad08a7b9094186d070fae56ba8ea01b12ebb18'
+  CHECKOUT_SOURCE: 'a1ad08a7b9094186d070fae56ba8ea01b12ebb18'
+  DRIVER_TREE: '2a202e452404aca6a2d142bc65739f64bc2ae9ee'
+  IMAGE_SOURCE: 'b123fb8df7cf753813b6209f3ebc3c5d45095bd0'
+  IMAGE_TREE: 'ccb276b1fffeee0faf8a6e55392313a84f437ad3'
+  FIXTURE_SOURCE: 'a98206899c9702bb36ccf9bd8b3b70f7b1c916ac'
+  LEGION_E2E_IMAGE: 'ghcr.io/cybermonklabs/legion-worker@sha256:ef1bc15b690e1aa2fa508fd3d99f813ad0942d2fe5e4a608c16e179232d7d7be'
+  IMAGE_PI_LEGION_VERSION: '34.0.5'
+  IMAGE_PI_ENVOY_VERSION: '32.0.6'
+  IMAGE_PROGRAM_INDEX_SHA256: '355a3ba24c72f918a9a5d51fb4d9abd3cde250b077960aa04f8c191e54728889'
+  IMAGE_PROGRAM_FILES_SHA256: '6ef08601ac6daa546dcec51914e7157b38beba8e46a40bc4c2daa1414fe0c338'
+  CONTRACT_ORDER_SHA256: '47667ece8d29321cfe01a72a77cebc96c33193af7f392ebff1bb874c8dc88d14'
+  BUILDER_RUN_ID: '51972849667'
+  BUILDER_RUN_ATTEMPT: '1'
+  PUBLISHER_RUN_ID: '51975051794'
+  PUBLISHER_RUN_ATTEMPT: '1'
+  WORKFLOW_PATH: '.github/workflows/tester-bet2550-pod-startup.yaml'
+
+jobs:
+  first_message:
+    name: first-message-pod-kind.sh
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      PROOF_COMMAND: 'bash scripts/e2e/first-message-pod-kind.sh'
+    steps:
+      - name: Set first-message evidence paths
+        run: |
+          {
+            printf 'EVIDENCE_DIR=%s/first-message-evidence\n' "$RUNNER_TEMP"
+            printf 'FIRST_MESSAGE_POD_EVIDENCE_DIR=%s/first-message-evidence\n' "$RUNNER_TEMP"
+            printf 'DOCKER_CONFIG=%s/first-message-docker\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      - &record_provenance
+        name: Record provenance and reject unresolved inputs
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR" "$DOCKER_CONFIG"
+          jq -n \
+            --arg driver_source "$DRIVER_SOURCE" \
+            --arg checkout_source "$CHECKOUT_SOURCE" \
+            --arg driver_tree "$DRIVER_TREE" \
+            --arg image_source "$IMAGE_SOURCE" \
+            --arg image_tree "$IMAGE_TREE" \
+            --arg fixture_source "$FIXTURE_SOURCE" \
+            --arg workflow_commit "$GITHUB_SHA" \
+            --arg workflow_ref "$WORKFLOW_REF" \
+            --arg workflow_sha "$WORKFLOW_SHA" \
+            --arg workflow_path "$WORKFLOW_PATH" \
+            --arg proof_command "$PROOF_COMMAND" \
+            --arg proof_run_id "$GITHUB_RUN_ID" \
+            --arg proof_run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg builder_run_id "$BUILDER_RUN_ID" \
+            --arg builder_run_attempt "$BUILDER_RUN_ATTEMPT" \
+            --arg publisher_run_id "$PUBLISHER_RUN_ID" \
+            --arg publisher_run_attempt "$PUBLISHER_RUN_ATTEMPT" \
+            --arg worker_image "$LEGION_E2E_IMAGE" \
+            --arg pi_legion_version "$IMAGE_PI_LEGION_VERSION" \
+            --arg pi_envoy_version "$IMAGE_PI_ENVOY_VERSION" \
+            --arg program_index_sha256 "$IMAGE_PROGRAM_INDEX_SHA256" \
+            --arg program_files_sha256 "$IMAGE_PROGRAM_FILES_SHA256" \
+            --arg server "$GITHUB_SERVER_URL" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            '{driver_source: $driver_source, checkout_source: $checkout_source,
+              driver_tree: $driver_tree, image_source: $image_source, image_tree: $image_tree,
+              fixture_source: $fixture_source, workflow_commit: $workflow_commit,
+              workflow_ref: $workflow_ref, workflow_sha: $workflow_sha, workflow_path: $workflow_path,
+              proof: {command: $proof_command, run_id: $proof_run_id, attempt: $proof_run_attempt,
+                url: ($server + "/" + $repository + "/actions/runs/" + $proof_run_id)},
+              builder: {workflow: ".github/workflows/release.yaml", run_id: $builder_run_id,
+                attempt: $builder_run_attempt,
+                url: ($server + "/" + $repository + "/actions/runs/" + $builder_run_id)},
+              publisher: {workflow: ".github/workflows/release-envoy-listener.yaml", run_id: $publisher_run_id,
+                attempt: $publisher_run_attempt,
+                url: ($server + "/" + $repository + "/actions/runs/" + $publisher_run_id)},
+              worker_image: $worker_image,
+              image_plugins: {pi_legion: $pi_legion_version, pi_envoy: $pi_envoy_version},
+              image_comparison: {record: "dispatch://BET-2550/artifact/image-program-inputs-json-gz@v1",
+                record_sha256: "b25e0c1a88ed00183fba0f0f720432a3255a58debf0c9b3819d0934af8581826",
+                compared_source: "55b0113242e985d660a82bab047ef218604a0ae7",
+                program_index_sha256: $program_index_sha256, program_files_sha256: $program_files_sha256,
+                image_rebuilt_at_driver: false},
+              listener: {effective_source: $driver_source,
+                build: "testbuild.EnvoyBinary builds cmd/listener from the mounted checkout",
+                outer_pinned_prerequisite: "live-rig.sh records its separate pinned build in listener.txt; the proof rig overrides it"},
+              limits: {safety_timeout_minutes: 180, issue_create_scope_hosted_time: "unmeasured",
+                issue_create_scope_hosted_disk: "unmeasured", fits_hosted_limits: "not established"},
+              coverage: {composed_workflow_control: "absent from the driver source",
+                full_v_issue_create_scope: "not established by this selected kind route"},
+              driver_binary_sha256: "not emitted or retained by the unchanged shell route"}' \
+            > "$EVIDENCE_DIR/provenance.json"
+          for value in "$DRIVER_SOURCE" "$CHECKOUT_SOURCE" "$DRIVER_TREE" "$IMAGE_SOURCE" "$IMAGE_TREE" "$FIXTURE_SOURCE"; do
+            [[ "$value" =~ ^[0-9a-f]{40}$ ]]
+          done
+          [[ "$LEGION_E2E_IMAGE" =~ ^ghcr\.io/cybermonklabs/legion-worker@sha256:[0-9a-f]{64}$ ]]
+          for value in "$BUILDER_RUN_ID" "$BUILDER_RUN_ATTEMPT" "$PUBLISHER_RUN_ID" "$PUBLISHER_RUN_ATTEMPT"; do
+            [[ "$value" =~ ^[1-9][0-9]*$ ]]
+          done
+          [ "$GITHUB_EVENT_NAME" = push ]
+          [ "$GITHUB_REF" = refs/heads/legion/BET-2550.pod-startup-a1ad08a7 ]
+          [ "$WORKFLOW_SHA" = "$GITHUB_SHA" ]
+          [ "$WORKFLOW_REF" = "$GITHUB_REPOSITORY/$WORKFLOW_PATH@$GITHUB_REF" ]
+          [ "$CHECKOUT_SOURCE" = "$DRIVER_SOURCE" ]
+          [ "$(uname -m)" = x86_64 ]
+
+      - &checkout_driver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'a1ad08a7b9094186d070fae56ba8ea01b12ebb18'
+          fetch-depth: 0
+          persist-credentials: false
+
+      - &bind_source
+        name: Bind the clean driver and sole workflow-only child
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          changed=$(git status --porcelain --untracked-files=all)
+          driver_parents=$(git show -s --format=%P "$DRIVER_SOURCE")
+          workflow_parents=$(git show -s --format=%P "$GITHUB_SHA")
+          workflow_delta=$(git diff --no-renames --name-status "$DRIVER_SOURCE" "$GITHUB_SHA")
+          {
+            printf 'driver_source=%s\ncheckout_source=%s\ndriver_commit=%s\ndriver_tree=%s\n' "$DRIVER_SOURCE" "$CHECKOUT_SOURCE" "$head" "$tree"
+            printf 'driver_parents=%s\n' "$driver_parents"
+            printf 'image_source=%s\nimage_tree=%s\n' "$IMAGE_SOURCE" "$(git rev-parse "$IMAGE_SOURCE^{tree}")"
+            printf 'workflow_commit=%s\nworkflow_parents=%s\n' "$GITHUB_SHA" "$workflow_parents"
+            printf 'driver_status=%s\nworkflow_delta=%s\n' "$changed" "$workflow_delta"
+            printf 'main_history_tip=%s\n' "$(git rev-parse refs/remotes/origin/main)"
+          } > "$EVIDENCE_DIR/source.txt"
+          [ "$head" = "$CHECKOUT_SOURCE" ]
+          [ "$head" = "$DRIVER_SOURCE" ]
+          [ "$tree" = "$DRIVER_TREE" ]
+          [ "$driver_parents" = '55b0113242e985d660a82bab047ef218604a0ae7' ]
+          [ "$(git rev-parse "$IMAGE_SOURCE^{tree}")" = "$IMAGE_TREE" ]
+          [ -z "$changed" ]
+          [ "$GITHUB_SHA" != "$DRIVER_SOURCE" ]
+          [ "$workflow_parents" = "$DRIVER_SOURCE" ]
+          [ "$workflow_delta" = $'A\t.github/workflows/tester-bet2550-pod-startup.yaml' ]
+          git show "$GITHUB_SHA:$WORKFLOW_PATH" > "$EVIDENCE_DIR/workflow.yaml"
+          sha256sum "$EVIDENCE_DIR/workflow.yaml" > "$EVIDENCE_DIR/workflow.sha256"
+          sha256sum bun.lock .bun-version .omp-pin go.work go.work.sum .dockerignore \
+            .github/ci-tools.yaml .github/actions/setup-bun/action.yml .github/scripts/ci-tools.sh \
+            .github/workflows/release.yaml packages/daemon/docker/worker.Dockerfile \
+            scripts/daemon-contract-order.sh scripts/daemon-contract.sh \
+            scripts/e2e/first-message-pod-kind.sh scripts/e2e/issue-create-production-kind.sh \
+            scripts/e2e/lib/live-rig.sh scripts/e2e/lib/live-daemon-proof.sh \
+            scripts/e2e/lib/kind-sandbox.sh scripts/e2e/lib/kind-broker.sh \
+            scripts/e2e/lib/merge-base.sh scripts/e2e/lib/process-tree.sh \
+            scripts/e2e/lib/issue-create-scope-pod.ts \
+            packages/daemon/internal/daemon/first_message_pod_kind_live_test.go \
+            packages/daemon/internal/daemon/first_message_identity_live_test.go \
+            packages/daemon/internal/daemon/issue_create_kind_support_test.go \
+            packages/daemon/internal/daemon/rig_live_test.go \
+            packages/daemon/internal/testbuild/testbuild.go \
+            packages/daemon/internal/testenvoy/pinned.go \
+            > "$EVIDENCE_DIR/source-inputs.sha256"
+
+      - &bind_image_inputs
+        name: Require the exact image-to-driver delta and preserved fixture bytes
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$IMAGE_SOURCE" "$DRIVER_SOURCE"
+          git merge-base --is-ancestor "$FIXTURE_SOURCE" "$DRIVER_SOURCE"
+          printf 'image_source=%s\ndriver_source=%s\nimage_tree=%s\ndriver_tree=%s\nfixture_source=%s\nimage_is_driver_ancestor=true\nfixture_is_driver_ancestor=true\n' \
+            "$IMAGE_SOURCE" "$DRIVER_SOURCE" "$IMAGE_TREE" "$DRIVER_TREE" "$FIXTURE_SOURCE" \
+            > "$EVIDENCE_DIR/image-input-relationship.txt"
+          cat > "$EVIDENCE_DIR/expected-image-to-driver-delta.txt" <<'DELTA'
+          :100644 100644 4d4368fb1aaec6a2afe01aafb67865946f2edb58 cc1751abff8130fe5c0954663c90753d015f737f M	.dispatch/architecture/contracts.md
+          :100644 100644 03681deabef688b0f95fd785f5e07e458d2e05cf 04a1c9c550f378b9a06c734f32fa5e28880c3f87 M	.github/workflows/ci.yaml
+          :100644 100644 ed96e442c8aaa9c989ebb998a716e7dfc8f646d3 d58fb75dd58a8d6f76237fa0d01926d258ad89da M	.github/workflows/main-cache.yaml
+          :100644 100644 ad0934a3b39cd6e24ec025ba63ca7737638871f1 27f570f7579981e1291f8ffd14dbfc08b21d8abf M	MODULE.bazel
+          :100644 100644 eab8a9f84445b43222f174e6ecab3a7a3ff0c30d 7c8218d028895414d0beef804dc50da7a63e8ca3 M	bazel/bun/BUILD.bazel
+          :100755 100755 cea3cb923af0be5e8b1ff46b20466cfc09219941 92b5659ce39d45fcfcd7dd70a18764f2f73da8fc M	bazel/bun/output.sh
+          :100755 100755 310204f81167a56140e4697551bca002265e2d0a fb13ed4d0d0d96b0bf835def9a908cd9dd560daa M	bazel/bun/proof-sdk-offline.sh
+          :000000 100644 0000000000000000000000000000000000000000 bc20916faffecace27c43c277e7bb73efde7f9bf A	bazel/bun/proof_sdk_diagnostics.py
+          :000000 100644 0000000000000000000000000000000000000000 e92a62d108d4eb746e15f5ca460ce65b30c1d573 A	bazel/bun/proof_sdk_diagnostics_test.py
+          :100644 100644 d3393c7cd1af44f26fc1e865fbdd0ab57b1ba62f 409bd1cbcb86e85e77800829feb89683d456589d M	bazel/bun/proof_sdk_offline.bzl
+          :100644 100644 e6d290c2a50a8c6eed84451be2d96062bc5ad0c2 e98cdeb1b36f1ae883e8a3cb3258501da9392647 M	docs/testing/which-tests-a-ci-job-ran.md
+          :000000 100644 0000000000000000000000000000000000000000 65b40e550da80176ec9ad3d04d3d822c6cd82a31 A	packages/envoy/.changes/unreleased/INFRA-10018-Fixed-20261226-123000.yaml
+          :100644 100644 44b762e5b001a36c09d472b2eaf73457deee12cf e2518cb1f7afbaa91a7f075e1c5fb100b1351e9a M	packages/envoy/ARCHITECTURE.md
+          :000000 100644 0000000000000000000000000000000000000000 a94f078ac7b0c89efcc5ad97b4ed83b13af317f0 A	packages/envoy/attributiontext/BUILD.bazel
+          :000000 100644 0000000000000000000000000000000000000000 6421b4f13095fad66935d28be4a0f78a226c27f6 A	packages/envoy/attributiontext/attributiontext.go
+          :000000 100644 0000000000000000000000000000000000000000 b733431296e4c0b4194423a1fa115fb86d755c32 A	packages/envoy/attributiontext/attributiontext_test.go
+          :100644 100644 a4531a515e01a34731bc0ce1db51556cd801842d 0d056bc9f9639d61488ad8797829d7038f5e728e M	packages/envoy/internal/dispatch/delivery/BUILD.bazel
+          :100644 100644 19f041200170218a66a6619dc8c6abb51aa53530 096241ec19074909b2da7c1e58cc7ee8b46a831a M	packages/envoy/internal/dispatch/delivery/attribution.go
+          :100644 100644 675cd6f245ef8c04e08a380e0182e9a28d913275 436c62623a483013641e53e48e3d0f79ff154dfc M	packages/envoy/internal/dispatch/delivery/attribution_reason.go
+          :100644 100644 e0cf10445a7b46c24c7062e037e291cbafb0fb6a 6202e8e7907d42a8a811f945f607a51f7bc45ee3 M	packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+          :100644 100644 ae7473d60d4ecd21934c8c2e63330e20c1dca92b 82907755a9d279d722ca454ba53e38b50d4b8ae6 M	packages/envoy/internal/dispatch/delivery/unique_strings_test.go
+          :100644 100644 0853b4ee805573b4ce2ed86b377aa5f7d5ed030e 28686dc914966a1e63372e4a4cc86c46c1ec596a M	packages/envoy/internal/dispatch/delivery/window_snapshot.go
+          :100644 100644 9106fb29dd3e42f6615a2dec946c781776194bfd e051be301f1c34adf243d0303b79aa7932a5c682 M	packages/envoy/internal/lint/lockwaits/lockwaits.go
+          :000000 100644 0000000000000000000000000000000000000000 93f9805b5973c929167440c041528d66e98609aa A	packages/pi-legion/.changes/unreleased/BET-2550-Changed-20261226-190500.yaml
+          :100644 100644 b02cc20777cad7fc2aadbdfc006bdeb93b401d9e 61026902be71576db35be46f79a9c4ddb6b5c618 M	packages/pi-legion/test/prewarm-omp.ts
+          DELTA
+          git diff --no-ext-diff --no-renames --raw --no-abbrev "$IMAGE_SOURCE" "$DRIVER_SOURCE" \
+            > "$EVIDENCE_DIR/image-to-driver-delta.txt"
+          cmp "$EVIDENCE_DIR/expected-image-to-driver-delta.txt" "$EVIDENCE_DIR/image-to-driver-delta.txt"
+          fixture_inputs=(
+            packages/daemon/.changes/unreleased/pr8632-Fixed-20261226-pod-fixture97.yaml
+            packages/daemon/internal/daemon/first_message_pod_kind_live_test.go
+            scripts/e2e/docs/first-message-pod-kind.md
+          )
+          printf '%s\n' \
+            $'100644 blob 68a18fc9bfa57daf3fccc261017d6fc344e653ea\tpackages/daemon/.changes/unreleased/pr8632-Fixed-20261226-pod-fixture97.yaml' \
+            $'100644 blob 7c098c877e5b72b715b0d23c46e0afda91512daa\tpackages/daemon/internal/daemon/first_message_pod_kind_live_test.go' \
+            $'100644 blob 01cf10fa09fe67d8593be5dc667df1fc3bf3dcfe\tscripts/e2e/docs/first-message-pod-kind.md' \
+            > "$EVIDENCE_DIR/expected-fixture-inputs.txt"
+          git ls-tree "$FIXTURE_SOURCE" -- "${fixture_inputs[@]}" > "$EVIDENCE_DIR/fixture-source-inputs.txt"
+          git ls-tree "$DRIVER_SOURCE" -- "${fixture_inputs[@]}" > "$EVIDENCE_DIR/driver-fixture-inputs.txt"
+          cmp "$EVIDENCE_DIR/expected-fixture-inputs.txt" "$EVIDENCE_DIR/fixture-source-inputs.txt"
+          cmp "$EVIDENCE_DIR/fixture-source-inputs.txt" "$EVIDENCE_DIR/driver-fixture-inputs.txt"
+          sha256sum "${fixture_inputs[@]}" > "$EVIDENCE_DIR/fixture-inputs.sha256"
+          control=scripts/e2e/controls/composed-workflows/apply-caller-create-scope.patch
+          [ ! -e "$control" ]
+          printf 'composed_workflow_control=absent\nfull_v_issue_create_scope=not established\nissue_create_scope_hosted_time=unmeasured\nissue_create_scope_hosted_disk=unmeasured\n' \
+            > "$EVIDENCE_DIR/scope-limitations.txt"
+
+      - &write_program_index_1
+        name: Write the first recorded program-index segment
+        run: |
+          set -euo pipefail
+          cat > "$EVIDENCE_DIR/image-program-index.b64" <<'INDEX'
+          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
+          INDEX
+
+      - &write_program_index_2
+        name: Append the second recorded program-index segment
+        run: |
+          set -euo pipefail
+          cat >> "$EVIDENCE_DIR/image-program-index.b64" <<'INDEX'
+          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
+          INDEX
+
+      - &write_program_index_3
+        name: Append the final recorded program-index segment
+        run: |
+          set -euo pipefail
+          cat >> "$EVIDENCE_DIR/image-program-index.b64" <<'INDEX'
+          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
+          ToGxxGf7AgAAAAAEWVo=
+          INDEX
+
+      - &bind_program_inputs
+        name: Require the recorded six-program maps and Dockerfile sources at both sources
+        run: |
+          set -euo pipefail
+          index="$EVIDENCE_DIR/image-program-index.json"
+          base64 --decode "$EVIDENCE_DIR/image-program-index.b64" | xz --decompress > "$index"
+          printf '%s  %s\n' "$IMAGE_PROGRAM_INDEX_SHA256" "$index" | sha256sum --check --strict
+          mapfile -t program_files < <(jq -r '[.programs[].files[]] | unique | .[]' "$index")
+          [ "${#program_files[@]}" -eq 2307 ]
+          printf '%s\n' \
+            $'100644 blob f93021884501291339581979ac440ffe6cccfcb5\tpackages/proof-editor/proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz' \
+            > "$EVIDENCE_DIR/expected-proof-sdk-archives.txt"
+          work=$(mktemp -d "$RUNNER_TEMP/image-program-inputs.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          for source in image driver; do
+            revision=$IMAGE_SOURCE
+            recorded=image
+            if [ "$source" = driver ]; then
+              revision=$DRIVER_SOURCE
+              recorded=compared
+            fi
+            mkdir "$work/$source"
+            git archive "$revision" -- "${program_files[@]}" | tar -x -C "$work/$source"
+            (cd "$work/$source" && sha256sum -- "${program_files[@]}") > "$EVIDENCE_DIR/$source-program-files.sha256"
+            printf '%s  %s\n' "$IMAGE_PROGRAM_FILES_SHA256" "$EVIDENCE_DIR/$source-program-files.sha256" |
+              sha256sum --check --strict
+            jq -r --arg recorded "$recorded" \
+              '.context_sources | to_entries[] | select(.value[$recorded] != null) | [.value[$recorded], .key] | @tsv' \
+              "$index" > "$EVIDENCE_DIR/expected-$source-context-sources.txt"
+            [ "$(wc -l < "$EVIDENCE_DIR/expected-$source-context-sources.txt")" -eq 90 ]
+            while IFS=$'\t' read -r _ path; do
+              printf '%s\t%s\n' "$(git rev-parse "$revision:$path")" "$path"
+            done < "$EVIDENCE_DIR/expected-$source-context-sources.txt" > "$EVIDENCE_DIR/$source-context-sources.txt"
+            cmp "$EVIDENCE_DIR/expected-$source-context-sources.txt" "$EVIDENCE_DIR/$source-context-sources.txt"
+            git ls-tree "$revision" packages/proof-editor/ |
+              awk -F '\t' '$2 ~ /^packages\/proof-editor\/proof-sdk-.*[.]tgz$/' \
+              > "$EVIDENCE_DIR/$source-proof-sdk-archives.txt"
+            cmp "$EVIDENCE_DIR/expected-proof-sdk-archives.txt" "$EVIDENCE_DIR/$source-proof-sdk-archives.txt"
+          done
+
+      - &bind_notice_inputs
+        name: Require the unchanged image recipe and worker notice inputs
+        run: |
+          set -euo pipefail
+          notice_inputs=(
+            .bazelrc .bazelversion .bun-version .dockerignore
+            .github/actions/setup-bazel .github/actions/worker-notice-sources
+            .github/ci-tools.yaml .github/scripts/ci-tools.sh .github/workflows/release.yaml .omp-pin
+            MODULE.bazel.lock REPO.bazel
+            bazel/bun/finalize-cyclic-bins.mjs bazel/bun/repositories.bzl bazel/ci_tools.bzl
+            bazel/images packages/daemon/docker/codegraph packages/daemon/docker/worker.Dockerfile
+          )
+          cat > "$EVIDENCE_DIR/expected-notice-inputs.txt" <<'NOTICES'
+          100644 blob 44f4179474d3425ef52a6da4537d2c9373c95d59	.bazelrc
+          100644 blob e5c15102d9b926f8a95030fdc7574ed3bdd0b467	.bazelversion
+          100644 blob 1c99cf0e80935dc79a726b43fb1a9de36e07ad46	.bun-version
+          100644 blob 74db8ba07932af5542f58c92ba6f2ea69e4f6c5d	.dockerignore
+          040000 tree 35b3fa18483c94d0099d498e2a2093e147dabc20	.github/actions/setup-bazel
+          040000 tree f69de63a9451c8f198d0a3f78c64eab41d7598ff	.github/actions/worker-notice-sources
+          100644 blob 4d679d3bb59085c07633721e5d1e2f1d12ea3b4d	.github/ci-tools.yaml
+          100644 blob 102d4e43e4f2a44407b85bd83d4d20d8565036d9	.github/scripts/ci-tools.sh
+          100644 blob 7ec75d62ac711d937b90a8f71c0576af13841ca2	.github/workflows/release.yaml
+          100644 blob 2dc18f57c1225a031cceda75cb9ec3cfb2199c57	.omp-pin
+          100644 blob c47723412f7cb8669d171fd9c2f2c12f832aded6	MODULE.bazel.lock
+          100644 blob 09a2f2343ffe4adf09bafa8cf699358f192c3cd9	REPO.bazel
+          100644 blob 3ab1407493d31ba9c857466356e2afaedff69757	bazel/bun/finalize-cyclic-bins.mjs
+          100644 blob 3d19c24a10a5402f354bc58a128cd78685ce309b	bazel/bun/repositories.bzl
+          100644 blob 6ceceda67bddcef5bff32e6f1192f7cbc8f6c779	bazel/ci_tools.bzl
+          040000 tree 83342b3cace475b7114663b61c4c520621106a2f	bazel/images
+          040000 tree 4b1457e138b4be433732edfa7c1c7693cf6b3d42	packages/daemon/docker/codegraph
+          100644 blob 9de5854586b3b0ce3d3b94d61875104b645eb115	packages/daemon/docker/worker.Dockerfile
+          NOTICES
+          for source in image driver; do
+            revision=$IMAGE_SOURCE
+            [ "$source" != driver ] || revision=$DRIVER_SOURCE
+            git ls-tree "$revision" -- "${notice_inputs[@]}" > "$EVIDENCE_DIR/$source-notice-inputs.txt"
+            cmp "$EVIDENCE_DIR/expected-notice-inputs.txt" "$EVIDENCE_DIR/$source-notice-inputs.txt"
+          done
+          git show "$IMAGE_SOURCE:MODULE.bazel" > "$EVIDENCE_DIR/image-MODULE.bazel"
+          git show "$DRIVER_SOURCE:MODULE.bazel" |
+            grep -vxF '        "packages/envoy/internal/prtext/",' > "$EVIDENCE_DIR/driver-MODULE-without-pmdoc-base-path.bazel"
+          cmp "$EVIDENCE_DIR/image-MODULE.bazel" "$EVIDENCE_DIR/driver-MODULE-without-pmdoc-base-path.bazel"
+
+      - &bind_contracts
+        name: Compare both sources full contract order and stamp
+        run: |
+          set -euo pipefail
+          for source in driver image; do
+            revision=$DRIVER_SOURCE
+            [ "$source" != image ] || revision=$IMAGE_SOURCE
+            stamp=$(bash scripts/daemon-contract-order.sh --stamp "$revision")
+            [[ "$stamp" =~ ^v1:[0-9]{14}(,[0-9]{14}){151}$ ]]
+            printf '%s\n' "$stamp" > "$EVIDENCE_DIR/$source-contract-order.txt"
+            printf '%s  %s\n' "$CONTRACT_ORDER_SHA256" "$EVIDENCE_DIR/$source-contract-order.txt" |
+              sha256sum --check --strict
+            bash scripts/daemon-contract-order.sh "$revision" > "$EVIDENCE_DIR/$source-contract-entries.txt"
+            [ "$(wc -l < "$EVIDENCE_DIR/$source-contract-entries.txt")" -eq 152 ]
+            bash scripts/daemon-contract.sh "$revision" > "$EVIDENCE_DIR/$source-contract.txt"
+          done
+          cmp "$EVIDENCE_DIR/driver-contract-order.txt" "$EVIDENCE_DIR/image-contract-order.txt"
+          cmp "$EVIDENCE_DIR/driver-contract-entries.txt" "$EVIDENCE_DIR/image-contract-entries.txt"
+          cmp "$EVIDENCE_DIR/driver-contract.txt" "$EVIDENCE_DIR/image-contract.txt"
+          stamp=$(<"$EVIDENCE_DIR/driver-contract-order.txt")
+          printf 'GOFLAGS=-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=%s\n' "$stamp" >> "$GITHUB_ENV"
+
+      - &setup_bun
+        uses: ./.github/actions/setup-bun
+
+      - &install_dependencies
+        name: Install frozen driver dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - &bind_image
+        name: Bind the published public worker image to its exact source and plugins
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$LEGION_E2E_IMAGE" 2>&1 | tee "$EVIDENCE_DIR/image-pull.log"
+          docker image inspect "$LEGION_E2E_IMAGE" > "$EVIDENCE_DIR/image-inspect.json"
+          jq -e --arg revision "$IMAGE_SOURCE" --arg image "$LEGION_E2E_IMAGE" \
+            'length == 1 and .[0].Os == "linux" and .[0].Architecture == "amd64"
+              and .[0].Config.Labels["org.opencontainers.image.revision"] == $revision
+              and (.[0].RepoDigests | index($image) != null)' \
+            "$EVIDENCE_DIR/image-inspect.json"
+          docker run --rm --network none "$LEGION_E2E_IMAGE" version > "$EVIDENCE_DIR/image-version.txt"
+          docker run --rm --network none --entrypoint legiond "$LEGION_E2E_IMAGE" version > "$EVIDENCE_DIR/image-daemon-version.txt"
+          expected=$(printf 'legion (devel) commit %s\nplugins @sjawhar/pi-legion %s @sjawhar/pi-envoy %s\n' \
+            "$IMAGE_SOURCE" "$IMAGE_PI_LEGION_VERSION" "$IMAGE_PI_ENVOY_VERSION")
+          [ "$(<"$EVIDENCE_DIR/image-version.txt")" = "$expected" ]
+          [ "$(<"$EVIDENCE_DIR/image-daemon-version.txt")" = "legiond${expected#legion}" ]
+          for plugin in pi-envoy claude-envoy; do
+            docker run --rm --network none --entrypoint cat "$LEGION_E2E_IMAGE" \
+              "/opt/legion/$plugin/dist/build-commit" > "$EVIDENCE_DIR/image-$plugin-build-commit.txt"
+            [ "$(<"$EVIDENCE_DIR/image-$plugin-build-commit.txt")" = "$IMAGE_SOURCE" ]
+          done
+          for plugin in pi-legion pi-envoy; do
+            want=$IMAGE_PI_LEGION_VERSION
+            [ "$plugin" != pi-envoy ] || want=$IMAGE_PI_ENVOY_VERSION
+            docker run --rm --network none --entrypoint cat "$LEGION_E2E_IMAGE" \
+              "/opt/legion/$plugin/package.json" > "$EVIDENCE_DIR/image-$plugin-package.json"
+            [ "$(jq -er '.version | strings' "$EVIDENCE_DIR/image-$plugin-package.json")" = "$want" ]
+          done
+          docker run --rm --network none "$LEGION_E2E_IMAGE" version --contracts > "$EVIDENCE_DIR/image-contracts.txt"
+          last=$(jq -e max packages/contracts/fixtures/daemon-api/released-contracts.json)
+          awk -F, -v l="$last" '{ sub(/^v1:/, ""); n = ($0 == "" ? 0 : NF); print "contract", l + n; print "order stamped"; for (k = 1; k <= n; k++) print $k, l + k }' \
+            "$EVIDENCE_DIR/image-contract-order.txt" > "$EVIDENCE_DIR/expected-image-contracts.txt"
+          awk 'NR > 2 && NF == 3 { print $1, $2; next } 1' \
+            "$EVIDENCE_DIR/image-contracts.txt" > "$EVIDENCE_DIR/actual-image-contracts.txt"
+          cmp "$EVIDENCE_DIR/actual-image-contracts.txt" "$EVIDENCE_DIR/expected-image-contracts.txt"
+
+      - name: Run only the first-message pod proof
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$DRIVER_SOURCE" ]
+          [ "$(git rev-parse 'HEAD^{tree}')" = "$DRIVER_TREE" ]
+          [ -z "$(git status --porcelain --untracked-files=all)" ]
+          set +e
+          bash scripts/e2e/first-message-pod-kind.sh 2>&1 | tee "$EVIDENCE_DIR/output.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$EVIDENCE_DIR/proof-exit-code.txt"
+          printf '%s\n' "${statuses[1]}" > "$EVIDENCE_DIR/tee-exit-code.txt"
+          if [ "${statuses[0]}" -ne 0 ]; then
+            exit "${statuses[0]}"
+          fi
+          exit "${statuses[1]}"
+
+      - &hash_evidence
+        name: Hash the retained evidence after success or failure
+        if: always()
+        run: |
+          set -euo pipefail
+          find "$EVIDENCE_DIR" -type f ! -name evidence.sha256 -print0 |
+            sort -z | xargs -0 -r sha256sum > "$EVIDENCE_DIR/evidence.sha256"
+
+      - name: Upload all first-message evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: first-message-driver-a1ad08a7-image-b123fb8d-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/first-message-evidence
+          include-hidden-files: true
+          if-no-files-found: error
+
+  issue_create_scope:
+    name: issue-create-production-kind.sh --scope
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      PROOF_COMMAND: 'bash scripts/e2e/issue-create-production-kind.sh --scope'
+    steps:
+      - name: Set issue-create scope evidence paths
+        run: |
+          {
+            printf 'EVIDENCE_DIR=%s/issue-create-scope-evidence\n' "$RUNNER_TEMP"
+            printf 'ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR=%s/issue-create-scope-evidence\n' "$RUNNER_TEMP"
+            printf 'DOCKER_CONFIG=%s/issue-create-scope-docker\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      - *record_provenance
+      - *checkout_driver
+      - *bind_source
+      - *bind_image_inputs
+      - *write_program_index_1
+      - *write_program_index_2
+      - *write_program_index_3
+      - *bind_program_inputs
+      - *bind_notice_inputs
+      - *bind_contracts
+      - *setup_bun
+      - *install_dependencies
+      - *bind_image
+      - name: Run only the issue-create kind scope proof
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$DRIVER_SOURCE" ]
+          [ "$(git rev-parse 'HEAD^{tree}')" = "$DRIVER_TREE" ]
+          [ -z "$(git status --porcelain --untracked-files=all)" ]
+          set +e
+          bash scripts/e2e/issue-create-production-kind.sh --scope 2>&1 | tee "$EVIDENCE_DIR/output.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$EVIDENCE_DIR/proof-exit-code.txt"
+          printf '%s\n' "${statuses[1]}" > "$EVIDENCE_DIR/tee-exit-code.txt"
+          if [ "${statuses[0]}" -ne 0 ]; then
+            exit "${statuses[0]}"
+          fi
+          exit "${statuses[1]}"
+      - *hash_evidence
+      - name: Upload all issue-create scope evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: issue-create-scope-driver-a1ad08a7-image-b123fb8d-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/issue-create-scope-evidence
+          include-hidden-files: true
+          if-no-files-found: error
