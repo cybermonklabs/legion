@@ -185,24 +185,63 @@ def read_spool(path) -> tuple:
     return (framed(raw, path), warnings)
 
 
+DEPENDENCIES = ("dependencies", "devDependencies", "optionalDependencies")
+
+
+def manifest_shape(path, data) -> str | None:
+    """Why the JSON `data` of the manifest at `path` is not the shape this check reads, or None.
+
+    The shape: an object; its "workspaces", where it has one, a list of strings or an object whose
+    "packages" is one, as Bun writes them; and each of its dependencies, devDependencies and
+    optionalDependencies, where it has one, an object of string to string. JSON of another shape
+    is as unread as a file of broken bytes: the check names the path and reads none of it, where
+    it raised on data.get or on a string it was given a list."""
+    if not isinstance(data, dict):
+        return f"{path}: its JSON is {type(data).__name__}, where a manifest is an object"
+    workspaces = data.get("workspaces")
+    if isinstance(workspaces, dict):
+        workspaces = workspaces.get("packages")
+        if workspaces is None:
+            return f"{path}: its workspaces object names no packages"
+    if workspaces is not None and not (isinstance(workspaces, list)
+                                       and all(isinstance(name, str) for name in workspaces)):
+        return f"{path}: its workspaces are no list of strings"
+    for field in DEPENDENCIES:
+        held = data.get(field)
+        if held is None:
+            continue
+        if not isinstance(held, dict) or not all(isinstance(name, str) and isinstance(spec, str)
+                                                 for name, spec in held.items()):
+            return f"{path}: its {field} are no object of names to strings"
+    return None
+
+
 def read_manifest(path) -> tuple:
     """(what the JSON file at `path` holds, why this check cannot read it or None, the warnings of
-    reading it).
+    reading it). The value it gives is of the shape manifest_shape requires, with its workspaces a
+    list of strings whichever of Bun's two forms the file writes.
 
     A manifest goes through the one opener (file_bytes), so a path this check cannot open or read,
-    bytes that are no UTF-8 text and JSON it cannot parse each give no value and a reason naming
-    the path, where json.loads(Path(path).read_text()) raised and ended the run. A close that
-    fails once every byte is read loses none of them, so it is a warning."""
+    bytes that are no UTF-8 text, JSON it cannot parse and JSON of another shape each give no
+    value and a reason naming the path, where json.loads(Path(path).read_text()) raised and ended
+    the run. A close that fails once every byte is read loses none of them, so it is a warning."""
     raw, trouble = file_bytes(Path(path))
     if raw is None:
         return (None, f"{path}: this check cannot read it ({trouble})", [])
     warnings = [] if trouble is None else [f"{path}: it is read whole, and {trouble}"]
     try:
-        return (json.loads(raw.decode()), None, warnings)
+        data = json.loads(raw.decode())
     except UnicodeDecodeError as error:
         return (None, f"{path}: its bytes are no UTF-8 text ({error.reason})", warnings)
     except json.JSONDecodeError as error:
         return (None, f"{path}: it is no JSON this check can read ({error.msg}, line {error.lineno})", warnings)
+    wrong = manifest_shape(path, data)
+    if wrong is not None:
+        return (None, wrong, warnings)
+    workspaces = data.get("workspaces")
+    if isinstance(workspaces, dict):
+        data = {**data, "workspaces": workspaces["packages"]}
+    return (data, None, warnings)
 
 
 def logged(path) -> tuple:

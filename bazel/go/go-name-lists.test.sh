@@ -556,6 +556,8 @@ import go_name_lists as g
 root = Path(sys.argv[1]); root.mkdir(parents=True, exist_ok=True)
 good = root / 'good'; good.write_text('{"workspaces": ["a"]}')
 good_reads = g.read_manifest(good) == ({'workspaces': ['a']}, None, [])
+bun_form = root / 'bunform'; bun_form.write_text('{"workspaces": {"packages": ["p"]}}')
+bun_reads = g.read_manifest(bun_form)[0] == {'workspaces': ['p']}
 shapes = {}
 malformed = root / 'malformed'; malformed.write_text('{not json'); shapes['no JSON'] = malformed
 nonutf8 = root / 'nonutf8'; nonutf8.write_bytes(b'{"a": "\xff"}'); shapes['no UTF-8'] = nonutf8
@@ -566,6 +568,13 @@ if not dangling.is_symlink():
     os.symlink('nowhere', dangling)
 shapes['a dangling symlink'] = dangling
 missing = root / 'missing'; shapes['a missing file'] = missing
+# Valid JSON of the wrong shape is as unread as a broken file: a reason naming the path.
+for name, text in (('a list', '[1]'), ('a number', '42'), ('a string', '"x"'),
+                   ('workspaces not a list', '{"workspaces": "a"}'),
+                   ('a workspace that is no string', '{"workspaces": [1]}'),
+                   ('dependencies not an object', '{"dependencies": ["x"]}'),
+                   ('a dependency spec that is no string', '{"dependencies": {"x": 1}}')):
+    path = root / name.replace(' ', '_'); path.write_text(text); shapes[name] = path
 reasons = named = raised = 0
 for shape, path in shapes.items():
     try:
@@ -576,11 +585,11 @@ for shape, path in shapes.items():
     reasons += value is None and trouble is not None
     named += trouble is not None and trouble.startswith(str(path) + ':')
 denied.chmod(0o644)
-print(good_reads, len(shapes), reasons, named, raised, sep='|')
+print(good_reads, bun_reads, len(shapes), reasons, named, raised, sep='|')
 INNER
 ) || status=$?
-check "every unreadable or unparsable package.json is a reason naming it, none raises, and a good one reads" \
-  "$(is "$status:$out" '0:True|6|6|6|0')"
+check "every package.json this check cannot read, parse or shape is a reason naming it, none raises" \
+  "$(is "$status:$out" '0:True|True|13|13|13|0')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"

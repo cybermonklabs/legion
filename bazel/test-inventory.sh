@@ -95,6 +95,7 @@ done <<< "$other_tests" > "$scratch/other"
 WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
 read -r -d '' READ_GRAPH <<'PY' || true
+import errno
 import json
 import os
 import subprocess
@@ -176,6 +177,7 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+root_manifest = name_list_manifest("package.json")
 
 
 def label_of(path):
@@ -208,7 +210,7 @@ def workspace_inputs():
     file. A workspace's own package.json is one workspace's input, so one this check cannot read
     is a refusal naming that workspace, and every other workspace still reports: its manifest
     stays in the inputs, and only the file: dependencies it would have named are missing."""
-    root, trouble, warnings = name_list_manifest("package.json")
+    root, trouble, warnings = root_manifest
     for warning in warnings:
         print(warning, file=sys.stderr)
     if root is None:
@@ -218,15 +220,16 @@ def workspace_inputs():
     for workspace in root.get("workspaces") or []:
         manifest = f"{workspace}/package.json"
         inputs.append(manifest)
-        data = {}
-        if Path(manifest).exists() or Path(manifest).is_symlink():
-            data, trouble, warnings = name_list_manifest(manifest)
-            for warning in warnings:
-                print(warning, file=sys.stderr)
-            if data is None:
+        # No permission question is asked of the path: the reader opens it and says what it found,
+        # so a workspace a permission denies is a refusal of that workspace, not a silent nothing.
+        data, trouble, warnings = name_list_manifest(manifest)
+        for warning in warnings:
+            print(warning, file=sys.stderr)
+        if data is None:
+            if not trouble.endswith(f"({os.strerror(errno.ENOENT)})"):
                 problems.append(f"Bun lock inputs: {trouble}, so the inputs {workspace} names are unread, and the "
                                 "other workspaces' inputs stand")
-                data = {}
+            data = {}
         for field in ("dependencies", "devDependencies", "optionalDependencies"):
             for spec in (data.get(field) or {}).values():
                 if isinstance(spec, str) and spec.startswith("file:"):
@@ -251,8 +254,14 @@ else:
         held_by(lock_inputs, installing, "every Bun test target that installs")
 if not problems:
     print("every Bun test target that installs holds the lock inputs")
+# One read of the root package.json serves every check that needs it: the Bun lock inputs and the
+# Bun timeout ratchet, which reads the same manifest. A root this check cannot read is the whole
+# run's one UNKNOWN, and every other finding still reports.
+if root_manifest[0] is None:
+    problems.append(f"test case ratchet: Bun timeout ratchet UNKNOWN: {root_manifest[1]}, so the manifest it reads "
+                    "is unread")
 result = check_test_sizes(
-    graph, scratch, check_cases=check_test_cases,
+    graph, scratch, check_cases=check_test_cases if root_manifest[0] is not None else None,
     base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
 )
 problems.extend(result.errors)
