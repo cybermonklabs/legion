@@ -37,7 +37,7 @@ mkdir -- "$socket"
 "$pg_bin/initdb" -D "$pgdata" --auth=trust --username=v1_compare --no-locale --encoding=UTF8 > "$run/initdb.log"
 config_socket=${socket//\'/\'\'}
 printf "\nlisten_addresses = ''\nunix_socket_directories = '%s'\ntimezone = 'UTC'\n" "$config_socket" >> "$pgdata/postgresql.conf"
-"$pg_bin/pg_ctl" -D "$pgdata" -l "$run/postgres.log" -w start
+"$pg_bin/pg_ctl" -D "$pgdata" -o '-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off' -l "$run/postgres.log" -w start
 trap '"$pg_bin/pg_ctl" -D "$pgdata" -m fast -w stop' EXIT
 export PGHOST="$socket" PGPORT=5432 PGUSER=v1_compare
 unset PGSERVICE PGSERVICEFILE PGDATABASE PGHOSTADDR PGOPTIONS

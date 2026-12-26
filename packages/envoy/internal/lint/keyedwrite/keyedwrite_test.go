@@ -2,6 +2,7 @@ package keyedwrite_test
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +15,7 @@ import (
 
 // If this test fails because it is brittle, delete it.
 func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
-	t.Parallel()
+	t.Setenv("GODEBUG", os.Getenv("GODEBUG")+",embedfollowsymlinks=1")
 	var want []string
 	for _, root := range []string{"cmd/tool", "internal/dispatch/apitest [internal/dispatch/apitest.test]"} {
 		at := func(line int, message string) string {
@@ -22,6 +23,15 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 		}
 		literal := func(line int, message string) string {
 			return at(line, fmt.Sprintf("the function literal at internal/dispatch/api/server.go:%d in api.server.postComment, %s", line, message))
+		}
+		query := func(line int, message string) string {
+			return fmt.Sprintf("%s: internal/dispatch/api/query_builders.go:%d: keyedwrite: a keyed route's handler reaches, in api.runComputedQueries, %s", root, line, message)
+		}
+		batch := func(line int, message string) string {
+			return fmt.Sprintf("%s: internal/dispatch/api/query_builders.go:%d: keyedwrite: a keyed route's handler reaches, in api.server.batchQueries, %s", root, line, message)
+		}
+		option := func(line int, function string) string {
+			return fmt.Sprintf("%s: internal/dispatch/api/query_builders.go:%d: keyedwrite: a keyed route's handler reaches, in api.%s, github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write", root, line, function)
 		}
 		want = append(want,
 			at(108, "api.server.putNote, a bare write: update notes set body = $2 where id = $1"),
@@ -45,6 +55,43 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			at(170, "api.mentionSender.sendBatches, a bare write: delete from lanes where served = true"),
 			at(173, "api.mentionSender.sendBatches, github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
 			at(176, "api.mentionSender.sendBatches, github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
+			query(31, "a bare write:"),
+			query(33, "a bare write:"),
+			query(35, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(38, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(40, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(42, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(45, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(47, "a bare write:"),
+			query(49, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(50, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(51, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(52, "a bare write:"),
+			query(53, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(54, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(55, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(56, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(57, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(60, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(61, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(62, "a bare write:"),
+			query(63, "a bare write:"),
+			query(64, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			query(65, "a bare github.com/sjawhar/envoy/internal/dispatch/api.queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			batch(330, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip whose SQL the rule cannot read, so cannot tell from a write"),
+			batch(333, "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
+			batch(336, "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
+			batch(340, "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
+			batch(344, "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
+			batch(353, "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
+			batch(356, "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
+			batch(373, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip whose SQL the rule cannot read, so cannot tell from a write"),
+			batch(376, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip whose SQL the rule cannot read, so cannot tell from a write"),
+			batch(379, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip whose SQL the rule cannot read, so cannot tell from a write"),
+			option(410, "queueOptions"),
+			option(414, "queueOptions"),
+			option(430, "queueDependentOption"),
+			option(437, "queueDependentOption"),
 		)
 	}
 	slices.Sort(want)

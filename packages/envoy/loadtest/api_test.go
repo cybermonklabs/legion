@@ -290,6 +290,7 @@ func TestCallRetryAsksAgainAfterAnOutage(t *testing.T) {
 }
 
 func TestRouteRequestsKeepWindowCostAndTreeHeaders(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		line, path, person, agent string
 	}{

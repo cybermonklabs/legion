@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -139,10 +140,21 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	return &Store{Pool: newPool(pool, sizes)}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off"}
+var sessionSettings = map[string]string{
+	"jit":                "off",
+	"datestyle":          "ISO",
+	"intervalstyle":      "postgres",
+	"bytea_output":       "hex",
+	"extra_float_digits": "3",
+}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
+		for key := range config.RuntimeParams {
+			if key != name && strings.EqualFold(key, name) {
+				delete(config.RuntimeParams, key)
+			}
+		}
 		config.RuntimeParams[name] = value
 	}
 }

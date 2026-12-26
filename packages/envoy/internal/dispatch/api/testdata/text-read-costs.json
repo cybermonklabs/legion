@@ -277,22 +277,22 @@
   },
   "GET /api/v1/asks/{id} [an ask on the reserved document]": {
     "cold": {
-      "statements": 17,
-      "round_trips": 8
+      "statements": 14,
+      "round_trips": 7
     },
     "warm": {
-      "statements": 17,
-      "round_trips": 5
+      "statements": 14,
+      "round_trips": 4
     }
   },
   "GET /api/v1/asks/{id} [an ask on the reserved document] trees": {
     "cold": {
-      "statements": 17,
-      "round_trips": 8
+      "statements": 14,
+      "round_trips": 7
     },
     "warm": {
-      "statements": 17,
-      "round_trips": 5
+      "statements": 14,
+      "round_trips": 4
     }
   },
   "GET /api/v1/asks/{id} [an ask on the second document]": {

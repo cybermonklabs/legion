@@ -429,6 +429,7 @@ func latencyCommandCells(t *testing.T, text, route string) map[string]string {
 }
 
 func TestSequencedRouteTagsKeepTheRequestWindow(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "window-requests.txt")
 	const requests = "1 cli GET /api/v1/references?to={key_ref}\n2 cli GET /api/v1/references?from={key_ref}\n3 browser GET-IF /api/v1/issues/{key}/events\n4 browser GET /api/v1/inbox\n"

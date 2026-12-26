@@ -335,6 +335,7 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 }
 
 func TestStepNameBoundaryKeepsTagsAndWindowJoins(t *testing.T) {
+	t.Parallel()
 	const sequence = "18446744073709551615"
 	const maxSequence = ^uint64(0)
 	name := strings.Repeat("s", 184)

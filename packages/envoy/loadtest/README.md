@@ -917,11 +917,12 @@ Run this in a build Job from a checkout that contains both commits:
 bash packages/envoy/loadtest/compare-answers.sh "$POSTGRES_BIN_DIR" "$BASE_COMMIT" "$HEAD_COMMIT" "$WORK_DIR"
 ```
 
-Use a non-root user, Go, Python 3, and PostgreSQL binaries with the `vector` extension installed.
+Use a non-root user, Go, Python 3, and PostgreSQL 18 binaries with `vector`, `btree_gin` and `pg_textsearch` 1.5.1 installed.
 Give the Job a work directory short enough to hold a PostgreSQL Unix socket path. The script starts
-its own PostgreSQL server without a TCP listener. It seeds once using the base build and the head's
-test drives, checks that two base replays agree, then compares the head with the base. Each replay
-starts from a new copy of the template. Each GET that writes uses a separate copy.
+its own PostgreSQL server without a TCP listener, preloads `pg_textsearch` and disables posting-segment compression.
+It seeds once using the base build and the head's test drives, checks that two base replays agree, then compares the head with the base.
+Each replay starts from a new copy of the template.
+Each GET that writes uses a separate copy.
 
 The dump walks the mounted `/api/v1` GET table, except the routes its left-out list names
 (`v1AnswerLeftOut`), each a route the dump cannot drive: the test log names each one with its

@@ -318,6 +318,7 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 }
 
 func TestRouteMixKeepsConditionalAndTreeModes(t *testing.T) {
+	t.Parallel()
 	mix, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events trees\n1 browser person GET /api/v1/issues/{key}/events trees")
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -38,7 +40,8 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	if dsn == "" {
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
 	}
-	database, err := store.Open(ctx, testdb.DatabaseOn(t, dsn, "", "dispatch_one_trip"))
+	databaseURL := testdb.DatabaseOn(t, dsn, "", "dispatch_one_trip")
+	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +50,23 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	for _, setting := range []string{
+		"datestyle = 'German, DMY'",
+		"intervalstyle = postgres_verbose",
+		"bytea_output = escape",
+		"extra_float_digits = -12",
+		"timezone = 'Asia/Kathmandu'",
+	} {
+		if _, err := database.Pool.Exec(ctx, "alter database "+pgx.Identifier{database.Pool.Config().ConnConfig.Database}.Sanitize()+" set "+setting); err != nil {
+			t.Fatalf("set the isolated database's default %s: %v", setting, err)
+		}
+	}
+	isolatedURL := store.IsolatedSessionURLForTest(t, databaseURL)
+	isolatedConfig, err := store.PoolConfig(isolatedURL)
+	if err != nil {
+		t.Fatalf("construct the isolated pool configuration: %v", err)
+	}
+	store.RemoveEmptySessionParamsForTest(isolatedConfig.ConnConfig)
 	cut := asof.CutAt(time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC))
 	atCut := asof.WithCut(ctx, cut)
 	const (
@@ -59,6 +79,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	var recorder oneTripTrace
 	sent := &storetest.SentStatements{}
 	pool := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams = isolatedConfig.ConnConfig.RuntimeParams
 		config.MinConns = 0
 		config.MinIdleConns = 0
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
@@ -179,6 +200,124 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	}
 	t.Run("rows and callbacks agree with SendBatch", func(t *testing.T) {
 		readThree(t, database.Pool.SendBatch, false, nil)
+	})
+	t.Run("text values agree with cached binary results", func(t *testing.T) {
+		const scalarSQL = `select timestamptz '2026-11-10 23:45:12.345678+00', make_date(2026, 11, 10),
+			make_interval(years => 1, months => 2, days => -3, hours => -4, mins => -5, secs => -6.000007),
+			decode('00275c80ff', 'hex'), 1.2345678::float4, 1.2345678901234567::float8,
+			timestamptz '2026-11-10 23:45:12.345678+00'::timestamp, current_setting('TimeZone')`
+		type scalarValues struct {
+			stamp, local time.Time
+			date         pgtype.Date
+			interval     pgtype.Interval
+			data         []byte
+			float4       float32
+			float8       float64
+			zone         string
+		}
+		scan := func(row pgx.Row) (scalarValues, error) {
+			var got scalarValues
+			err := row.Scan(&got.stamp, &got.date, &got.interval, &got.data, &got.float4, &got.float8, &got.local, &got.zone)
+			return got, err
+		}
+		controlConfig, err := pgx.ParseConfig(isolatedURL)
+		if err != nil {
+			t.Fatalf("parse the plain cached binary control: %v", err)
+		}
+		store.RemoveEmptySessionParamsForTest(controlConfig)
+		control, err := pgx.ConnectConfig(ctx, controlConfig)
+		if err != nil {
+			t.Fatalf("connect the plain cached binary control: %v", err)
+		}
+		defer func() {
+			if err := control.Close(ctx); err != nil {
+				t.Errorf("close the plain cached binary control: %v", err)
+			}
+		}()
+		var settings [4]string
+		if err := control.QueryRow(ctx, `select current_setting('datestyle'), current_setting('intervalstyle'),
+			current_setting('bytea_output'), current_setting('extra_float_digits')`).Scan(&settings[0], &settings[1], &settings[2], &settings[3]); err != nil {
+			t.Fatalf("read the control's inherited output settings: %v", err)
+		}
+		if want := [4]string{"German, DMY", "postgres_verbose", "escape", "-12"}; settings != want {
+			t.Fatalf("plain control inherited output settings = %q, want %q", settings, want)
+		}
+		rows, err := control.Query(ctx, scalarSQL, pgx.QueryExecModeCacheStatement)
+		if err != nil {
+			t.Fatalf("query the plain cached binary control: %v", err)
+		}
+		defer rows.Close()
+		if !rows.Next() {
+			t.Fatalf("plain cached binary control returned no scalar row: %v", rows.Err())
+		}
+		fields := rows.FieldDescriptions()
+		if len(fields) != 8 {
+			t.Fatalf("plain cached binary control returned %d columns, want eight", len(fields))
+		}
+		for i, field := range fields[:7] {
+			if field.Format != pgtype.BinaryFormatCode {
+				t.Fatalf("plain cached control column %d uses result format %d, want binary", i, field.Format)
+			}
+		}
+		want, err := scan(rows)
+		if err != nil {
+			t.Fatalf("decode the plain cached binary control: %v", err)
+		}
+		if rows.Next() || rows.Err() != nil {
+			t.Fatalf("plain cached binary control returned extra rows or error: %v", rows.Err())
+		}
+		if !want.stamp.Equal(time.Date(2026, 11, 10, 23, 45, 12, 345678000, time.UTC)) ||
+			want.date != (pgtype.Date{Time: time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC), Valid: true}) ||
+			want.interval != (pgtype.Interval{Months: 14, Days: -3, Microseconds: -14706000007, Valid: true}) ||
+			!bytes.Equal(want.data, []byte{0, 39, 92, 128, 255}) ||
+			want.float4 != float32(1.2345678) || want.float8 != 1.2345678901234567 ||
+			!want.local.Equal(time.Date(2026, 11, 11, 5, 30, 12, 345678000, time.UTC)) || want.zone != "Asia/Kathmandu" {
+			t.Fatalf("plain cached binary control lost a scalar value: %+v", want)
+		}
+		for _, tc := range []struct {
+			name string
+			ctx  context.Context
+			held bool
+		}{
+			{"pooled present", ctx, false},
+			{"pooled cut", atCut, false},
+			{"held present", ctx, true},
+			{"held cut", atCut, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				send := pool.SendBatchInOneTrip
+				if tc.held {
+					tx, err := pool.BeginTx(tc.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+					if err != nil {
+						t.Fatalf("begin the held scalar transaction: %v", err)
+					}
+					defer func() { _ = tx.Rollback(ctx) }()
+					send = func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+						return pool.SendTxBatchInOneTrip(ctx, tx, batch)
+					}
+				}
+				before := at()
+				var batch pgx.Batch
+				batch.Queue(scalarSQL)
+				results := send(tc.ctx, &batch)
+				defer func() { _ = results.Close() }()
+				got, err := scan(results.QueryRow())
+				if err != nil {
+					t.Fatalf("one-trip scalar decode failed under hostile output defaults: %v", err)
+				}
+				mustClose(t, results)
+				if !got.stamp.Equal(want.stamp) || got.date != want.date || got.interval != want.interval ||
+					!bytes.Equal(got.data, want.data) || got.float4 != want.float4 || got.float8 != want.float8 ||
+					!got.local.Equal(want.local) || got.zone != want.zone {
+					t.Fatalf("one-trip scalar values differ from cached binary control: got %+v, want %+v", got, want)
+				}
+				if tc.ctx == atCut && !tc.held {
+					checkTrips(t, before, []string{"begin read only"}, []string{scalarSQL}, []string{"rollback"})
+				} else {
+					checkTrips(t, before, []string{scalarSQL})
+				}
+			})
+		}
 	})
 	t.Run("first failure stops the batch", func(t *testing.T) {
 		before := at()

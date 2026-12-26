@@ -575,6 +575,9 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 		return &SQL{Param: index}
 	}
 	text, known := b.fold.Text(expression)
+	if !known {
+		text, known = b.fold.BuiltText(expression)
+	}
 	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
 }
 
@@ -608,11 +611,11 @@ func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, kn
 				return true
 			}
 			queue := directBatchQueue(stack)
-			if queue == nil {
+			if queue == nil || !b.oneTripQueueOptions(n, queue) {
 				opaque = true
 				return false
 			}
-			text, read := b.fold.Text(queue.Args[0])
+			text, read := b.fold.BuiltText(queue.Args[0])
 			statements = append(statements, SQL{Param: -1, Text: sqltext.Collapse(text), Known: read})
 		}
 		return true
@@ -621,6 +624,70 @@ func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, kn
 		return nil, false
 	}
 	return statements, true
+}
+
+func (b *builder) oneTripQueueOptions(n *node, queue *ast.CallExpr) bool {
+	if _, tuple := b.pass.TypesInfo.TypeOf(queue.Args[0]).(*types.Tuple); tuple {
+		return false
+	}
+	if len(queue.Args) == 1 {
+		return true
+	}
+	selector, ok := ast.Unparen(queue.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection := b.pass.TypesInfo.Selections[selector]
+	if selection == nil || selection.Obj().Pkg() == nil {
+		return false
+	}
+	object := selection.Obj().Pkg().Scope().Lookup("QueryRewriter")
+	if object == nil {
+		return false
+	}
+	rewriter, ok := object.Type().Underlying().(*types.Interface)
+	if !ok {
+		return false
+	}
+	for index, argument := range queue.Args[1:] {
+		if queue.Ellipsis.IsValid() && index == len(queue.Args)-2 {
+			return false
+		}
+		typ := b.pass.TypesInfo.TypeOf(argument)
+		if typ == nil {
+			return false
+		}
+		typ = types.Unalias(typ)
+		if named, ok := typ.(*types.Named); ok {
+			object := named.Obj()
+			if object.Pkg() != nil && object.Pkg().Path() == "github.com/jackc/pgx/v5" &&
+				(object.Name() == "NamedArgs" || object.Name() == "StrictNamedArgs" || object.Name() == "QueryExecMode") {
+				continue
+			}
+		}
+		return !types.IsInterface(typ) && !types.Implements(typ, rewriter) && !mayRewriteWhenInstantiated(n, typ)
+	}
+	return true
+}
+
+func mayRewriteWhenInstantiated(n *node, typ types.Type) bool {
+	if pointer, ok := typ.(*types.Pointer); ok {
+		if _, ok := types.Unalias(pointer.Elem()).(*types.TypeParam); ok {
+			return true
+		}
+	}
+	object, _, _ := types.LookupFieldOrMethod(typ, false, nil, "RewriteQuery")
+	if _, ok := object.(*types.Func); !ok {
+		return false
+	}
+	for n != nil {
+		if n.object != nil {
+			signature := n.object.Signature()
+			return signature.TypeParams().Len() > 0 || signature.RecvTypeParams().Len() > 0
+		}
+		n = n.declaring
+	}
+	return false
 }
 
 func directBatchQueue(stack []ast.Node) *ast.CallExpr {

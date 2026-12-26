@@ -24,10 +24,11 @@
 // write. The shared pool's SendBatchInOneTrip sends its batch on a bare connection at the present,
 // so each statement queued in it is judged as a bare statement is, and a batch whose statements
 // the rule cannot read (any but a local batch declared with no value and filled by direct Queue
-// calls) is reported. A statement's SQL is read as package sqltext folds it, through the caller
-// that names it where its function takes it as a parameter it never assigns, and a statement that
-// calls a SQL function of WritingSQLFunctions counts as a write. Allowed names the bare writes a
-// keyed route may make, each with its reason.
+// calls) is reported. A statement's SQL is read as package sqltext folds it, through local bindings
+// and actual builder returns where needed, and through the caller that names it where its function
+// takes it as a parameter it never assigns. A statement that calls a SQL function of
+// WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route may make,
+// each with its reason.
 //
 // A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
 // an interface that has no Commit, such as api's queryer) is judged the same way on each keyed
