@@ -883,7 +883,10 @@ func longStopNinth(t *testing.T, restarts int) {
 	retirement := lastRetirementSource(t, h)
 	stored := sourceStoredAt(t, h.r, retirement)
 	writes := &KeyWatch{}
-	h.r.WatchKeys(t, writes, native.FanoutBucket, listenerwire.CheckpointKey(0))
+	receipts := newLongStopNinthReceipts(t, h.r, writes, restarts)
+	defer receipts.capture(t)
+	h.r.WatchKeys(t, writes, native.FanoutBucket, listenerwire.CheckpointKey(0), store.OwnerKey(0))
+	receipts.baseline(t, h.r, 0, "stopped; h.stop returned before this read")
 	listing := newVcopyHold(t)
 	defer listing.Release()
 	listed := func(opts service.Options) service.Options {
@@ -893,10 +896,11 @@ func longStopNinth(t *testing.T, restarts int) {
 	h.startLate(t, listed(h.quietOptions()))
 	listing.await(t, "the start's reconcile to be held before its markcopy.* listing returns")
 	h.r.AwaitCheckpointPast(t, 0, max(retirement, sources[len(sources)-1]))
-	for range restarts {
+	for restart := range restarts {
 		previous := listing
 		listing = newVcopyHold(t)
 		defer listing.Release()
+		receipts.baseline(t, h.r, restart+1, "unknown; this read precedes the crash while the previous replica still runs")
 		h.crashRestart(t, listed(h.quietOptions()), previous.Release)
 		listing.await(t, "the restarted replica's reconcile to be held before its listing returns")
 		h.r.AwaitCheckpointPast(t, 0, retirement)
