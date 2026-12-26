@@ -1,4 +1,5 @@
 ciphertest/account_session.go internal/dispatch/brokertokens dispatch-internal-from-dispatch-only rm-cut-rest
+cmd/ci-report/files.go internal/gitblob dispatch-reaches-envoy-through-public-packages rm-cut-rest
 cmd/dispatch/boot_config.go internal/roles dispatch-reaches-envoy-through-public-packages rm-cut-rest
 cmd/dispatch/boot_config_core.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-rest
 cmd/dispatch/boot_config_core.go internal/envconf dispatch-reaches-envoy-through-public-packages rm-cut-rest
@@ -223,6 +224,9 @@ internal/cistore/verify_watch_stall_test.go internal/bus dispatch-reaches-envoy-
 internal/cistore/verify_watch_stall_test.go internal/kvwatch dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/cistore/verify_watch_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/cistore/verify_watch_test.go internal/kvwatch dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
+internal/cistore/verify_window_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
+internal/cistore/verify_window_test.go internal/id dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
+internal/cistore/verify_window_test.go internal/kvwatch/kvwatchtest dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/access/store.go internal/principal dispatch-reaches-envoy-through-public-packages rm-cut-rest
 internal/dispatch/agentstream/agentstream.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-rest
 internal/dispatch/agentstream/agentstream_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
@@ -292,6 +296,7 @@ internal/dispatch/api/delegation_fixture_test.go internal/ciphertoken dispatch-c
 internal/dispatch/api/delegation_fixture_test.go internal/ciphertoken/ciphertokentest dispatch-cipher-published-only INFRA-7329
 internal/dispatch/api/delegation_forbidden_test.go internal/cipher/ciphertest dispatch-cipher-published-only INFRA-7329
 internal/dispatch/api/delegation_replay_test.go internal/cipher/ciphertest dispatch-cipher-published-only INFRA-7329
+internal/dispatch/api/deploys_token_test.go internal/ciphertoken dispatch-cipher-published-only rm-cut-rest
 internal/dispatch/api/document_socket.go internal/ciphertoken dispatch-cipher-published-only INFRA-7329
 internal/dispatch/api/document_socket_caller.go internal/ciphertoken dispatch-cipher-published-only INFRA-7329
 internal/dispatch/api/document_socket_door_test.go internal/ciphertoken dispatch-cipher-published-only INFRA-7329
@@ -306,6 +311,7 @@ internal/dispatch/api/first_message_mention_test.go internal/bus dispatch-reache
 internal/dispatch/api/first_message_mention_test.go internal/bus/bustest dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/api/first_message_mention_test.go internal/roles dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/api/handoffs_test.go internal/ciphertoken dispatch-cipher-published-only INFRA-7329
+internal/dispatch/api/issue_assignee.go internal/ciphertoken dispatch-cipher-published-only rm-cut-rest
 internal/dispatch/api/issue_assignee_test.go internal/ciphertoken dispatch-cipher-published-only INFRA-7329
 internal/dispatch/api/issue_assignee_test.go internal/ciphertoken/ciphertokentest dispatch-cipher-published-only INFRA-7329
 internal/dispatch/api/issue_create_scope_test.go internal/ciphertoken dispatch-cipher-published-only INFRA-7329
@@ -358,6 +364,7 @@ internal/dispatch/api/results_ci_events_test.go internal/bodybudget dispatch-rea
 internal/dispatch/api/results_ci_events_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/api/results_ci_events_test.go internal/bus/bustest dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/api/results_ci_events_test.go internal/webhook dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
+internal/dispatch/api/results_ci_listener_test.go internal/cistore dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/api/results_ci_parity_events_test.go internal/bodybudget dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/api/results_ci_parity_events_test.go internal/bus/bustest dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/api/results_ci_parity_events_test.go internal/cistore dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
@@ -467,6 +474,8 @@ internal/dispatch/cireconcile/verify_watch_test.go internal/bus dispatch-reaches
 internal/dispatch/cireconcile/verify_watch_test.go internal/bus/bustest dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/cireconcile/verify_watch_test.go internal/cistore dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/cireconcile/verify_watch_test.go internal/kvwatch dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
+internal/dispatch/delivery/attribution.go internal/prtext dispatch-reaches-envoy-through-public-packages rm-cut-rest
+internal/dispatch/delivery/attribution_reason.go internal/prtext dispatch-reaches-envoy-through-public-packages rm-cut-rest
 internal/dispatch/delivery/callers_loss_recovery_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/delivery/ci_event_intake.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-rest
 internal/dispatch/delivery/ci_event_intake_age_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
@@ -540,6 +549,7 @@ internal/dispatch/delivery/intakes.go internal/bus dispatch-reaches-envoy-throug
 internal/dispatch/delivery/intakes_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/delivery/jobs.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-rest
 internal/dispatch/delivery/jobs_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
+internal/dispatch/delivery/pull_request_heads.go internal/prtext dispatch-reaches-envoy-through-public-packages rm-cut-rest
 internal/dispatch/delivery/pull_request_state_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/delivery/reconcile_delivery_cut_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/delivery/retry_held_loss_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
@@ -551,6 +561,7 @@ internal/dispatch/delivery/takeover_fallback_test.go internal/bus/bustest dispat
 internal/dispatch/delivery/takeover_start.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-rest
 internal/dispatch/delivery/takeover_start_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/delivery/takeover_start_test.go internal/bus/bustest dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
+internal/dispatch/delivery/unique_strings_test.go internal/prtext dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/delivery/window_boot_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/delivery/window_bot_facts_test.go internal/cistore dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/delivery/window_check_apps_test.go internal/cistore dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
@@ -566,6 +577,7 @@ internal/dispatch/delivery/window_github_readiness_fence_test.go internal/bodybu
 internal/dispatch/delivery/window_github_readiness_fence_test.go internal/webhook dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/delivery/window_read_retry_test.go internal/cistore dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/delivery/window_reconcile.go internal/cistore dispatch-reaches-envoy-through-public-packages rm-cut-rest
+internal/dispatch/delivery/window_snapshot.go internal/prtext dispatch-reaches-envoy-through-public-packages rm-cut-rest
 internal/dispatch/deliveryaudit/deliveryaudit_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/deliveryaudit/deliveryaudit_test.go internal/roles dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/dispatch/deliveryaudit/deliveryaudit_test.go internal/session dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
@@ -723,6 +735,7 @@ internal/dispatch/telemetry/telemetrytest/storeimage.go internal/eventstoreimage
 internal/dispatch/telemetry/telemetrytest/storeservice.go internal/eventstoreimage/helper dispatch-reaches-envoy-through-public-packages rm-cut-rest
 internal/githubtest/counter_test.go internal/dispatch/auth dispatch-internal-from-dispatch-only rm-cut-rest
 internal/githubtest/counter_test.go internal/dispatch/githubapp dispatch-internal-from-dispatch-only rm-cut-rest
+internal/lint/sessiontopics/sessiontopics.go internal/contracts/topicprefix dispatch-reaches-envoy-through-public-packages rm-cut-rest
 loadtest/cmd/ci-webhook-replay/keeper.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 loadtest/cmd/ci-webhook-replay/keeper_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 loadtest/cmd/ci-webhook-replay/replay.go internal/verify dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
