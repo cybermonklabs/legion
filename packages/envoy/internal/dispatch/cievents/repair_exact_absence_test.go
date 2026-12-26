@@ -155,9 +155,16 @@ func (r *exactCIRepairRig) pass(t *testing.T) error {
 
 func requireUnresolvedCISequence(t *testing.T, seq uint64, err error) {
 	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), fmt.Sprint(seq)) {
-		t.Errorf("unresolved sequence %d has no error naming it and its cause: %v", seq, err)
+	if err != nil {
+		prefix := fmt.Sprintf("notification sequence %d remains unresolved:", seq)
+		if _, cause, found := strings.Cut(err.Error(), prefix); found {
+			cause, _, _ = strings.Cut(cause, "\n")
+			if strings.TrimSpace(cause) != "" {
+				return
+			}
+		}
 	}
+	t.Errorf("unresolved sequence %d has no error naming it and its cause: %v", seq, err)
 }
 
 func (r *exactCIRepairRig) requireUntouchedDebt(t *testing.T) {
@@ -818,9 +825,6 @@ func TestCICancelledCollectionDoesNotClaimDebtOrAdvanceCursor(t *testing.T) {
 		t.Errorf("cancelled collection returned %v, want context cancellation", err)
 	}
 	requireUnresolvedCISequence(t, 5, err)
-	if err != nil && !strings.Contains(err.Error(), context.Canceled.Error()) {
-		t.Errorf("cancelled collection error lost its cause: %v", err)
-	}
 	logCtx, logCancel := context.WithCancel(testwait.Context(t))
 	defer logCancel()
 	rig.fault.Before(func(read bustest.StoredRead) {

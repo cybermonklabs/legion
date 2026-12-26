@@ -407,6 +407,13 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 	if err := ctx.Err(); err != nil {
 		return min(processed, retryBefore), started, err
 	}
+	if retryBefore < processed {
+		for _, index := range proofIndex[processed:] {
+			if index >= 0 && proofs[index].Presence == bus.SequenceUnknown {
+				return retryBefore, started, nil
+			}
+		}
+	}
 	return processed, started, nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func splitReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, receiptSeq uint64, receiptEpoch int64) Raw {
@@ -354,4 +356,286 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 	if ready, err := step.dedicatedReceiptsReady(ctx, c, r); err != nil || ready {
 		t.Fatalf("a caught-up durable on a different receipt incarnation cannot extend the proof: ready=%t, %v", ready, err)
 	}
+}
+
+func TestCIAllowanceExitRetriesUnsentRepairsBeforeLaterUnknown(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		receipts []exactCIReceipt
+		unknown  uint64
+		targets  []uint64
+	}{
+		{
+			name: "adjacentUnknown",
+			receipts: []exactCIReceipt{
+				{raw: 4, receipt: 7, id: 91, guid: "allowance-first"},
+				{raw: 5, receipt: 8, id: 92, guid: "allowance-second"},
+				{raw: 6, receipt: 9, id: 93, guid: "allowance-unknown"},
+			},
+			unknown: 6,
+			targets: []uint64{4, 5, 6},
+		},
+		{
+			name: "interveningReadable",
+			receipts: []exactCIReceipt{
+				{raw: 4, receipt: 8, id: 91, guid: "allowance-first"},
+				{raw: 5, receipt: 9, id: 92, guid: "allowance-second"},
+				{raw: 6, receipt: 10, id: 93, guid: "allowance-readable"},
+				{raw: 7, receipt: 11, id: 94, guid: "allowance-unknown"},
+			},
+			unknown: 7,
+			targets: []uint64{4, 5, 6, 7},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCIAllowanceRepairRig(t, row.receipts, row.unknown)
+			err := passCIAllowance(t, rig, row.unknown, row.targets)
+			if err != nil {
+				requireUnresolvedCISequence(t, row.unknown, err)
+			}
+			requireCIAllowanceRequests(t, rig, 0,
+				"GET /repos/octo-org/octo-repo/installation",
+				"POST /app/installations/1/access_tokens")
+			if got := rig.objects.Load(); got != 0 {
+				t.Errorf("cold credentials left %d object requests sent, want zero", got)
+			}
+			requireCIAllowanceDebts(t, rig, 0, 0)
+			if got := ciAllowanceCursor(t, rig); got.after != (lossPosition{}) || got.through != 0 && got.through != int64(rig.tail) {
+				t.Errorf("cold allowance exit saved cursor %+v past unsent repairs 4 and 5", got)
+			}
+
+			err = passCIAllowance(t, rig, row.unknown, row.targets)
+			if err != nil {
+				requireUnresolvedCISequence(t, row.unknown, err)
+			}
+			requireCIAllowanceRequests(t, rig, 2,
+				"GET /repos/octo-org/octo-repo/check-runs/91",
+				"GET /repos/octo-org/octo-repo/check-runs/92")
+			requireCIAllowanceDebts(t, rig, 2, 0)
+			afterWarm := ciAllowanceCursor(t, rig)
+			want := interiorCursor{through: int64(rig.tail), after: lossPosition{5, int64(row.receipts[1].receipt), "allowance-second"}}
+			allowed := []interiorCursor{want}
+			remaining := []uint64{6}
+			if row.unknown == 7 {
+				readable := interiorCursor{through: 11, after: lossPosition{6, 10, "allowance-readable"}}
+				allowed = append(allowed, readable)
+				remaining = []uint64{6, 7}
+				if afterWarm == readable {
+					remaining = []uint64{7}
+				}
+			}
+			if !slices.Contains(allowed, afterWarm) {
+				t.Errorf("warm retry cursor = %+v, want legitimate sent progress at one of %+v", afterWarm, allowed)
+			}
+			requireUnresolvedCISequence(t, row.unknown, passCIAllowance(t, rig, row.unknown, remaining))
+			requireCIAllowanceRequests(t, rig, 4)
+			requireCIAllowanceDebts(t, rig, 2, 0)
+			afterUnknown := ciAllowanceCursor(t, rig)
+			if !slices.Contains(allowed, afterUnknown) || afterUnknown.after.raw < afterWarm.after.raw {
+				t.Errorf("unknown retry cursor = %+v after %+v, want no backward movement or progress past unknown", afterUnknown, afterWarm)
+			}
+			settleCIAllowanceAnswers(t, rig)
+		})
+	}
+}
+
+func TestCIAllowanceExitKeepsSentProgressBeforeUnknown(t *testing.T) {
+	t.Parallel()
+	rig := newCIAllowanceRepairRig(t, []exactCIReceipt{
+		{raw: 4, receipt: 7, id: 91, guid: "allowance-first"},
+		{raw: 5, receipt: 8, id: 92, guid: "allowance-second"},
+		{raw: 6, receipt: 9, id: 93, guid: "allowance-unknown"},
+	}, 6)
+	if _, err := rig.app.client.RepositoryToken(testwait.Context(t), "octo-org", "octo-repo"); err != nil {
+		t.Fatal(err)
+	}
+	requireCIAllowanceRequests(t, rig, 0,
+		"GET /repos/octo-org/octo-repo/installation",
+		"POST /app/installations/1/access_tokens")
+	if err := passCIAllowance(t, rig, 6, []uint64{4, 5, 6}); err != nil {
+		requireUnresolvedCISequence(t, 6, err)
+	}
+	requireCIAllowanceRequests(t, rig, 2,
+		"GET /repos/octo-org/octo-repo/check-runs/91",
+		"GET /repos/octo-org/octo-repo/check-runs/92")
+	requireCIAllowanceDebts(t, rig, 2, 0)
+	want := interiorCursor{through: 9, after: lossPosition{5, 8, "allowance-second"}}
+	if got := ciAllowanceCursor(t, rig); got != want {
+		t.Errorf("sent allowance exit cursor = %+v, want %+v", got, want)
+	}
+	requireUnresolvedCISequence(t, 6, passCIAllowance(t, rig, 6, []uint64{6}))
+	requireCIAllowanceRequests(t, rig, 4)
+	requireCIAllowanceDebts(t, rig, 2, 0)
+	if got := ciAllowanceCursor(t, rig); got != want {
+		t.Errorf("unknown retry lost sent progress: cursor = %+v, want %+v", got, want)
+	}
+	settleCIAllowanceAnswers(t, rig)
+}
+
+func TestCIAllowanceExitWithoutLaterUnknownKeepsCleanProgress(t *testing.T) {
+	t.Parallel()
+	rig := newCIAllowanceRepairRig(t, []exactCIReceipt{
+		{raw: 4, receipt: 7, id: 91, guid: "allowance-first"},
+		{raw: 5, receipt: 8, id: 92, guid: "allowance-second"},
+		{raw: 6, receipt: 9, id: 93, guid: "allowance-readable"},
+	}, 0)
+	if err := passCIAllowance(t, rig, 0, []uint64{4, 5, 6}); err != nil {
+		t.Errorf("clean allowance exit: %v", err)
+	}
+	requireCIAllowanceRequests(t, rig, 0,
+		"GET /repos/octo-org/octo-repo/installation",
+		"POST /app/installations/1/access_tokens")
+	requireCIAllowanceDebts(t, rig, 0, 0)
+	want := interiorCursor{through: 9, after: lossPosition{5, 8, "allowance-second"}}
+	if got := ciAllowanceCursor(t, rig); got != want {
+		t.Errorf("no later unknown: cursor = %+v, want clean progress at %+v", got, want)
+	}
+	if err := rig.pass(t); err != nil {
+		t.Errorf("readable remainder: %v", err)
+	}
+	requireCIAllowanceRequests(t, rig, 2)
+	if got := ciAllowanceCursor(t, rig); got != (interiorCursor{}) {
+		t.Errorf("clean sweep cursor = %+v, want reset", got)
+	}
+	if err := passCIAllowance(t, rig, 0, []uint64{4, 5, 6}); err != nil {
+		t.Errorf("warm retry after clean sweep: %v", err)
+	}
+	requireCIAllowanceRequests(t, rig, 2,
+		"GET /repos/octo-org/octo-repo/check-runs/91",
+		"GET /repos/octo-org/octo-repo/check-runs/92")
+	requireCIAllowanceDebts(t, rig, 2, 0)
+	settleCIAllowanceAnswers(t, rig)
+}
+
+func newCIAllowanceRepairRig(t *testing.T, receipts []exactCIReceipt, unknown uint64) *exactCIRepairRig {
+	t.Helper()
+	rig := newExactCIRepairRig(t, receipts...)
+	for _, seq := range []uint64{4, 5} {
+		if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.step.ReadsPerPass = 2
+	rig.fault.Before(func(read bustest.StoredRead) {
+		if read.Kind != bustest.SequenceRead {
+			return
+		}
+		rig.fault.Heal()
+		if read.Seq+1 == unknown {
+			rig.fault.Fail(bustest.SequenceRead, "", -1)
+		}
+	})
+	return rig
+}
+
+func passCIAllowance(t *testing.T, rig *exactCIRepairRig, unknown uint64, wantReads []uint64) error {
+	t.Helper()
+	cursor := ciAllowanceCursor(t, rig)
+	through := cursor.through
+	if through == 0 {
+		through = int64(rig.tail)
+	}
+	page, err := rig.step.receiptPage(testwait.Context(t), rig.epoch, 1, through, cursor.after, lossReceiptScanLimit)
+	if err != nil || len(page) == 0 {
+		t.Fatalf("read selected allowance page after %+v: %d receipts, %v", cursor, len(page), err)
+	}
+	rig.fault.Heal()
+	if uint64(page[0].rawSeq) == unknown {
+		rig.fault.Fail(bustest.SequenceRead, "", -1)
+	}
+	before, snapshots := len(rig.fault.Reads()), rig.info.Detailed()
+	passErr := rig.pass(t)
+	reads := rig.fault.Reads()[before:]
+	if len(reads) != len(wantReads) {
+		t.Errorf("allowance presence reads = %+v, want raw sequences %v", reads, wantReads)
+	}
+	for i, read := range reads {
+		if i < len(wantReads) && (read.Kind != bustest.SequenceRead || read.Seq != wantReads[i] ||
+			!read.NoHeader || read.Unread != (read.Seq == unknown)) {
+			t.Errorf("allowance exact read %d = %+v, want sequence %d and unread=%v", i, read, wantReads[i], wantReads[i] == unknown)
+		}
+	}
+	if got := rig.info.Detailed() - snapshots; got != 1 {
+		t.Errorf("allowance pass used %d detailed snapshots, want one", got)
+	}
+	return passErr
+}
+
+func ciAllowanceCursor(t *testing.T, rig *exactCIRepairRig) interiorCursor {
+	t.Helper()
+	var cursor interiorCursor
+	if err := rig.pool.QueryRow(testwait.Context(t), `select coalesce(max(through_seq),0), coalesce(max(after_raw),0),
+		coalesce(max(after_receipt),0), coalesce(max(after_guid),'') from ci_loss_interior_scan where stream_epoch=$1`, rig.epoch).
+		Scan(&cursor.through, &cursor.after.raw, &cursor.after.receipt, &cursor.after.guid); err != nil {
+		t.Fatal(err)
+	}
+	return cursor
+}
+
+func requireCIAllowanceRequests(t *testing.T, rig *exactCIRepairRig, start int, want ...string) {
+	t.Helper()
+	requests := rig.app.requests()
+	var got []string
+	if start <= len(requests) {
+		for _, request := range requests[start:] {
+			got = append(got, request.method+" "+request.path)
+		}
+	}
+	if start > len(requests) || !slices.Equal(got, want) {
+		t.Errorf("allowance requests after %d of %d = %v, want %v", start, len(requests), got, want)
+	}
+}
+
+func requireCIAllowanceDebts(t *testing.T, rig *exactCIRepairRig, claimed, answered int) {
+	t.Helper()
+	for i, receipt := range rig.receipts {
+		var gotClaimed, gotAnswered int64
+		var checked bool
+		if err := rig.pool.QueryRow(testwait.Context(t), `select claimed_through,answered_through,recovery_checked
+			from ci_receipt_debts where stream_epoch=$1 and delivery_guid=$2`, rig.epoch, receipt.guid).
+			Scan(&gotClaimed, &gotAnswered, &checked); err != nil {
+			t.Fatal(err)
+		}
+		var wantClaimed, wantAnswered int64
+		if i < claimed {
+			wantClaimed = int64(rig.tail) + int64(i)
+		}
+		if i < answered {
+			wantAnswered = int64(rig.tail) + int64(i)
+		}
+		if gotClaimed != wantClaimed || gotAnswered != wantAnswered || checked {
+			t.Errorf("allowance debt %s: claimed=%d answered=%d checked=%v, want %d/%d/false",
+				receipt.guid, gotClaimed, gotAnswered, checked, wantClaimed, wantAnswered)
+		}
+	}
+	stream, err := rig.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stream.State.LastSeq - rig.tail; got != uint64(claimed) {
+		t.Errorf("allowance published %d repair answers, want %d", got, claimed)
+	}
+	var stored int
+	if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) from ci_check_runs`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != answered {
+		t.Errorf("allowance canonical object rows = %d, want %d after intake", stored, answered)
+	}
+}
+
+func settleCIAllowanceAnswers(t *testing.T, rig *exactCIRepairRig) {
+	t.Helper()
+	stream, err := rig.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stream.State.LastSeq != rig.tail+2 {
+		t.Errorf("cannot apply two allowance repair answers: stream tail = %d, want %d", stream.State.LastSeq, rig.tail+2)
+		return
+	}
+	rig.applyRepairAnswers(t, 2)
+	requireCIAllowanceDebts(t, rig, 2, 2)
 }
