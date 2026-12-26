@@ -442,6 +442,12 @@ The image's temporary setup server can answer on the Unix socket while Postgres'
 `approve-check.sh` reads its `dev-stack.sh` banner through that reader but leaves `PATH` unchanged.
 A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if an earlier step failed.
 
+`lib/await.sh` holds the waits of `dev-broker.sh`, `dev-airlock.sh` and `airlock-check.sh`.
+A wait has no time limit of its own: it ends at its fact, at the exit of a process it watches, or when the caller stops the script, and a stopped script prints the wait it was in (`dev-broker: stopped while waiting for …`).
+What the broker's code has already done by the end of a wait is read once, so a broker that does it late fails: the grant once the approval page has answered, the proxy's address once the metrics port's is logged, and the lines of k47's refused calls once those of its allowed calls are there.
+k47 sends its refused calls first for that: the broker logs a refusal before it answers it, and a call that it carried only after.
+`airlock-check.sh`, `judge-check.sh`, `proxy-chain-check.sh` and `github-profile-check.sh` print that line from the log of the stack they stopped.
+
 ## dev-airlock.sh
 
 Brings up the whole local surface the airlock's checks run on, with no container
@@ -542,9 +548,9 @@ so it drives days of a broker's life without a restart, and makes each call at a
 clock with `openssl s_client` under `agent-secrets`, through the grant's own proxy URL,
 verifying the chain the broker presented against the test root alone at that moment
 (`-attime`). A step that needs another broker starts one beside the stack's, with the stack
-broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start, its
-banner reading and the extra-broker launch are `lib/check-stack.sh`, which `judge-check.sh`
-sources too.
+broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start and
+stop, its banner reading and the extra-broker launch are `lib/check-stack.sh`, which
+`judge-check.sh` sources too.
 
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain-check.sh [k27|k21|compat]
@@ -1122,16 +1128,28 @@ Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a p
 `asks.Asks` holds, by that link, the record of each answered ask on a patched server, with the answer and the kinds of harm it covers, and the minimum record, keyed by its NATS release's page, which names that release's build and all three kinds; the pull request that first declares against a record copies it from Dispatch, whichever issue owns the harm.
 `lastseqfault.Run` adds a case's rows of `asks.Declared` to its controls' expectations and refuses a case whose own `Expect` names Envoy's code or a declaration whose writer is none of the listener, catch-up, fan-out and the role service; a harm whose kind the record does not name or whose link no record answers fails its trial, and so does one in a row a service writes declared against a patch unless `natsversion`'s hub rule holds that service on a listed patched build, or against a minimum record whose release the rule's own minimum does not pass (`packages/envoy/README.md`); a rule no release may carry fails every trial of Envoy's code, a varying trial's kinds meet each of these rules, and every declared harm fails once the run's own nats-server is a patched build the rule lists, by version and commit, or is at or above the rule's minimum or, with none set, a minimum record's release; each trial's line of the report carries its `ask` and `answer`.
 `lastseqfault_tests` (`lastseqfault.bzl`) makes their targets, `lastseqfault_<case>_<trial>_test` for `./internal/lastseqfault/`, `lastseqfault_listener_<case>_<trial>_test` for `./cmd/listener/` and `lastseqfault_catchup_<case>_<trial>_test` for `./internal/catchup/`: each runs one trial of one case through `forced-order.sh -binaries -tests <case>/<trial>` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches.
-Every trial starts three servers of its own, and a target holds one trial because two of a listener case, or of the role claim, can pass the 30 s that `testwait` leaves on a loaded runner.
-Four role-claim trials limit the second writer's wait to 2 s in the test: the every-copy fault before reads in the after-landing case and after reads in the before-landing case. In the before-landing case, the wait starts when the harness observes the held publish. On Linux, their file-backed stores use `/dev/shm`, so they still make the same files unreadable and check the declared harms after every copy recovers.
-Each target is `small`, with go test's timeout at Bazel's own (`TEST_TIMEOUT`, which `checkout.sh` expands), as rules_go sets a Go test's, so `testwait` gives up with every goroutine's stack 30 s before it; it takes no deadline, since `forced-order.sh` keeps 60 s of one for a goroutine dump.
-Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming the trial targets. It fails unless exactly one target runs each trial; the census itself runs no trial.
-The targets are tagged `merge-group-placement`, which no route's selection reads, and `no-sandbox`, whose `external` tag keeps them off a pull request's run; as Bazel caches no external test, every merge group runs them side by side.
-They run in the checkout, where the report reads `HEAD`.
-The merge group requires them from the merge that adds them on.
+Each target is `small`, with go test's timeout at Bazel's own (`TEST_TIMEOUT`, which `checkout.sh` expands), as rules_go sets a Go test's, so `testwait` gives up with every goroutine's stack a quarter of it, 15 s, before it; it takes no deadline, since `forced-order.sh` keeps 60 s of one for a goroutine dump.
+Every trial starts three servers of its own, and a target holds one trial because two of a listener case, or of the role claim, can pass what `testwait` leaves of a small target on a loaded runner.
+Under the every-copy fault the second writer's write gets `bus.RequestTimeout` plus 1 s (`everyCopyWriteWait`), and every other write 15 s (`writeWait`): `bus.writtenWithin` resends a write that draws no stream response until `RequestTimeout` after its first send, and a role claim's tries keep back up to 1 s for its cleanup read (`store.ClaimTriesDeadline`).
+The role claim sets `Case.EveryCopyOnMemoryFilesystem` for the four trials its field comment describes.
+The campaign runs only on nats-server 2.15.4: the rig refuses any other server (`lastseqfault.go`'s `start`), and 2.10.29's hooks have no `lastseq.check` or `lastseq.read` point, so a trial's wait for the check could not run there.
+The fault itself is not 2.15.4's alone: 2.10.29's `LoadLastMsg` also answers a block it cannot load as "not found", which a check of expected sequence 0 takes as a match.
+A run waits for its members to agree on the stream's leader and its current copies, read from each member's own state, and for that leader to serve: to lead the stream in its own state and answer a `$JS.API.STREAM.MSG.GET` of the last sequence with its message, or, for an empty stream, a get of sequence 1 with "not found", an answer only the stream's leader gives (`testnats.Cluster.AwaitAgreedStreamLeader` and `MoveAgreedStreamLeader`), not by polling `STREAM.INFO`, which draws no answer while the stream elects a leader.
+Before the fault, a trial waits for the stream's leader to apply the first record (`AwaitMemberApplied`), since a leader refuses a conditional write on a subject whose last write it has not finished applying without reading the subject's last sequence, and reads the last sequence from member 0's own state while member 0 leads the stream (`LeaderLastSeq`).
+A trial that holds the second writer's write fails by name in five cases: the writer's send gave up before its write reached the hold; a writer that always publishes (`Contender.MayDecline` false) answered before its write reached the hold; the release ended 100 ms or less before the moment the writer's send gives up, counted from the write's start (`Contender.SendDeadline`: `bus.PublishBound` for the kept cursor's walk, `sendRequestBound(takeoverRecordWindow)` for the takeover and handover writers, and the role claim's tries, which keep back a cleanup reserve), since past that moment the trial cannot show that the send was still waiting: the role claim then answers from its cleanup read of the record, the takeover and handover writers from a read-back under the same bound, and the kept cursor's claiming write returns the publish's error, which ends the walk; the writer answered before the release; and the server did not report the released write's check before that moment, whatever the writer answered, or the writer's answer came at or past that moment as a success while the record the stream's leader answers then (a `$JS.API.STREAM.MSG.GET` of the subject, as Envoy's read-back reads it) is not owned by that writer alone (`Contender.Owns`), since a read-back that finds another writer's record, or one both writers own, does not show that writer's own write landed.
+The 100 ms (`releaseMargin`) makes it unlikely that the write's own answer just misses the moment the writer's send gives up and gives way to Envoy's read-back: it is about 25 times the longest time measured from a release to the hooked server's `lastseq.check` of the released write, 3.992 ms, a measurement made outside this tree; runs that held the routes frozen across the release (`testnats.Cluster.FreezeRoutes`) are left out.
+The figure leaves out the time from the check to the writer's answer, which the margin must also cover.
+The role claim owns a record as its own read-back requires (`store.RoleClaim.HeldByClaimant`: the record names the claimant's session and client instance), so its success after its send gave up stands when its own write landed.
+After the release it waits for the hooked server to report the write's expected-last-subject-sequence check and, except in the faulted-read control, fails unless that check met the fault: a failed load, on member 0 when the fault is on member 0 alone.
+At the before-reads placement no hold stands: once the second writer answered, the trial waits for the server's last-sequence check of its write and requires that check to have met the fault before anything clears, then applies the last case.
+A writer there that published nothing fails by name when its send gave up first, or when it always publishes; otherwise it is judged as having written nothing.
+A writer's answer is the moment its send answered (`Contender.Write`'s `answered`), not the end of the work it does after it: a claim's handover, or a kept cursor's walk past its first cursor write.
+Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming every target's trial; `Run` then runs no trial and fails unless each trial of its case is in exactly one of them, so a new case or trial fails the census until a target runs it.
+The targets are tagged `no-sandbox`, and so `external`, whose result Bazel never caches: every trial's report reads the checkout's `HEAD`, an input no sandbox declares.
+`ci` runs them on a pull request whose change reaches them through the build graph.
 The cases make a block unreadable by its mode, which root ignores, so they skip as root and without a report; the slice targets set `LASTSEQFAULT_REQUIRE=1`, which makes each skip fail, and under Bazel each target's report goes to its test's outputs, `lastseqfault-report.jsonl`, with the checkout's `HEAD` as its commit.
 Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
-`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
+`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/ ./internal/catchup/`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
@@ -1139,7 +1157,10 @@ deletes the candidate only once its votes are released and it is led: no member 
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 The linked, intake, v2.10.29 and control-walk targets run race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
-`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
+`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server.
+The three-replica shard for each collision order runs the fixed-name control.
+A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order.
+The other topologies still run both cases in their existing shards.
 `controlwalk_seam_test` prebuilds `internal/catchup` against the hooked linked server and selects only `TestForcedOrderControlWalk` through `FORCED_ORDER_PREFIX`.
 The runner defaults that prefix to `TestForcedOrder`, so the other targets keep their full case lists.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
@@ -2037,12 +2058,35 @@ In the build's `scripts` list, use an entry like this:
 To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
 to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
 The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
-It runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
+The script alternates the restored-corpus benchmark from each checkout for five rounds by default, prints
 every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
 base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
 never a fixed number of milliseconds.
 
+The API shard's `TestSearchLatencyOnCorpus` uses its own seeded test database instead.
+It samples the same queries without needing a corpus export and does not stand in for the comparison on production data.
+
 See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
+
+`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on one copy, which
+may also be a seeded database (`cmd/dispatch-seed`). It copies this checkout's
+`TestSearchReadsOnCorpus` into the base, so both are measured by the same test, runs it from each,
+and puts the base's own copy back. For a common, a medium and a rare word, a five-word question and
+a 30-word sentence chosen from the copy's own words (words as written, none of them a stop word), the
+test runs a full search and a `keywords_only` search for a page of 20 and reads, under
+`explain (analyze, buffers, serialize)`, the shared hit and read blocks of the fused statement and
+of the keyword statement that ran. It replays each statement in a transaction with the settings the
+server sent before it, and stops if any setting of that build's own `searchMeaningScan` or
+`searchKeywordScan` does not hold there. Every query's meaning half uses one stored vector, so the
+test serves a comparison of two builds, not a measure of meaning search. The script prints both
+checkouts' blocks for each statement and query, and exits 1 when this checkout reads more than the
+base for any of them or the two did not read the same queries. It prints numbers, query classes and
+salted query hashes only, never a query's words or an item's text. It is check `ce-placement-reads`
+of dispatch://INFRA-5540.
+
+```bash
+DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
+```
 
 ## Measuring the card on a fixed set of questions
 
@@ -3346,8 +3390,8 @@ boots the binary against `DATABASE_URL` with the command bar's model group
 (`DISPATCH_COMMAND_BAR_MODEL_*`) pointed at that model, reads `GET /api/v1/going/capability` and
 refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"}}`,
 seeds a project and an issue whose own text is worth citing through the API as the identity
-header's person, asks a question of that issue over `POST /api/v1/going/requests` and prints the
-run's id and `ends_at`, then prints every frame of `GET /api/v1/going/requests/{id}/stream` as
+header's person, asks a question of that issue over `POST /api/v2/going-requests` and prints the
+run's id and `ends_at`, then prints every frame of `GET /api/v2/going-requests/{id}/stream` as
 `<elapsed ms> <event> <data>` as it arrives, so two builds' runs diff, with the first `text`
 frame's arrival on a line of its own. It ends `going-smoke: OK` only when the stream carried at
 least one `text` frame, exactly one `item` frame naming the seeded issue and exactly one terminal

@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags natslive
 
@@ -693,16 +694,20 @@ exports_files(
     visibility = ["//packages/envoy/alerts:__pkg__"],
 )
 
+_HUB_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
+
 # keep
 go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
     deadline = 60,
+    env = {"LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS[_HUB_NATS]},
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    images = [_HUB_NATS],
     services = [],
     tag = "natslive",
     tags = [
-        "no-sandbox",
+        "requires-docker",
         "requires-network",
     ],
 )

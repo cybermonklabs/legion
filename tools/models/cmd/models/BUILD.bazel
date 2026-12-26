@@ -33,7 +33,11 @@ go_test(
         "group_test.go",
         "main_test.go",
     ],
-    data = ["//tests/models:matrix-leg.sh"],  # keep
+    data = [
+        "//:dispatch_spec",
+        "//tests/models:manifest.json",
+        "//tests/models:matrix-leg.sh",
+    ],  # keep
     deadline = 30,  # keep
     embed = [":models_lib"],
     tools = [
@@ -43,5 +47,7 @@ go_test(
     deps = [
         "//tools/models/internal/manifest",
         "//tools/models/internal/runner",
+        "//tools/models/internal/selection",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

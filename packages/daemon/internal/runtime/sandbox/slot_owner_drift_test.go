@@ -48,10 +48,14 @@ func slotOwnerRig(installs *slotOwnerInstallations) rigOption {
 	})
 }
 
+func isSlotGitHubDrift(reason string, slot claim.Role) bool {
+	return strings.HasPrefix(reason, "gh-"+string(slot)+" ") ||
+		strings.HasPrefix(reason, "role-secrets/"+string(slot)+"/gh ")
+}
+
 func ghVolumeReasons(reasons runtime.DriftReasons, slot claim.Role) runtime.DriftReasons {
-	name := roleVolume(claim.SlotVolumeGH, slot)
 	return slices.DeleteFunc(slices.Clone(reasons), func(reason runtime.DriftReason) bool {
-		return !strings.Contains(reason.Text, name+" ")
+		return !isSlotGitHubDrift(reason.Text, slot)
 	})
 }
 

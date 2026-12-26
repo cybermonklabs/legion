@@ -84,7 +84,7 @@ func (s *session) captureSlots(ctx context.Context, command checker.Command, n i
 	if s.options.Concurrent {
 		n = configuredWorkers(command, n)
 	}
-	release, out := s.holdSlots(ctx, n)
+	release, out := s.holdSlots(ctx, n, false)
 	if release == nil {
 		return out
 	}
@@ -92,7 +92,7 @@ func (s *session) captureSlots(ctx context.Context, command checker.Command, n i
 	return s.captureHeld(ctx, command)
 }
 
-func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output) {
+func (s *session) holdSlots(ctx context.Context, n int, java bool) (func(), checker.Output) {
 	if ctx.Err() != nil {
 		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
 	}
@@ -100,17 +100,18 @@ func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output)
 		return func() {}, checker.Output{}
 	}
 	n = s.slots.weight(n)
-	if err := s.slots.acquire(ctx, n); err != nil {
+	exclusive := java && s.isolateJava
+	if err := s.slots.acquire(ctx, n, exclusive); err != nil {
 		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
 	}
 	if deadline, ok := ctx.Deadline(); ctx.Err() != nil || ok && !time.Now().Before(deadline) {
-		s.slots.release(n)
+		s.slots.release(n, exclusive)
 		if ctx.Err() == nil {
 			<-ctx.Done()
 		}
 		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
 	}
-	return func() { s.slots.release(n) }, checker.Output{}
+	return func() { s.slots.release(n, exclusive) }, checker.Output{}
 }
 
 func (s *session) captureHeld(ctx context.Context, command checker.Command) checker.Output {

@@ -91,7 +91,7 @@ func (s *session) group(ctx context.Context, models []selection.Model, toolsErr 
 				child.work = work
 				prepare := child.PrepareLean
 				child.PrepareLean = func(ctx context.Context, env checker.Env, dir string) error {
-					release, out := child.holdSlots(ctx, 1)
+					release, out := child.holdSlots(ctx, 1, false)
 					if release == nil {
 						return fmt.Errorf("%s", out.Problem)
 					}
@@ -100,7 +100,7 @@ func (s *session) group(ctx context.Context, models []selection.Model, toolsErr 
 				}
 				packages := child.Packages
 				child.Packages = func(ctx context.Context, test manifest.GoTest) (map[string][]string, error) {
-					release, out := child.holdSlots(ctx, 1)
+					release, out := child.holdSlots(ctx, 1, false)
 					if release == nil {
 						return nil, fmt.Errorf("%s", out.Problem)
 					}

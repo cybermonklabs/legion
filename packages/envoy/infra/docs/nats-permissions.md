@@ -702,24 +702,30 @@ broker-minted credential with the same grant. See the [ClickHouse grant test](..
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the info, unfiltered create, pull and acknowledgements of
-`dispatch-ci`, which Dispatch creates itself and never deletes; the info, both create forms, pull
+`dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS`, which Dispatch creates itself, and of
+`dispatch-ci` there, which a release that reads the combined lane creates; the stream info of
+`ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS` and the info, pull and acknowledgements of `dispatch-ci` and
+`dispatch-ci-receipts` on them, which the topology declares and Dispatch only binds; no delete of any
+of these CI durables; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; publication and subscription on
 `dispatch.rooms.>` for document-room messages and their replies under the same prefix; the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
 `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and publication of catch-up's
-removal of a session's follow for its own identity alone,
-`envoy.catchup.v1.unfollow.dispatch.<identity>`, where `<identity>` is the machine id in the
-listener's spelling, a dot written `%2E`, as `listenerwire.CatchupDispatchUnfollowSubject` builds
-it; a machine id that builder refuses gets no such entry. Last it publishes the direct get of
-catch-up's `served` key,
+removal of a session's follow and read of a topic's native followers for its own identity alone,
+`envoy.catchup.v1.unfollow.dispatch.<identity>` and `envoy.catchup.v1.follows.dispatch.<identity>`.
+Here `<identity>` is the machine id in the listener's spelling, a dot written `%2E`, as
+`listenerwire.CatchupDispatchUnfollowSubject` and `listenerwire.CatchupDispatchFollowsSubject`
+build it. A machine id those builders refuse gets neither entry. Last it publishes the direct get
+of catch-up's `served` key,
 `$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served`, as
 `listenerwire.CatchupServedDirectGetSubject` builds it: its one entry that reaches
 `envoy_context_records`. A `gcp:NatsHub` user with `dispatchMachineId`
-holds it, and the hub's duplicate-durable check reserves for that user every durable Dispatch
-binds (`core.DispatchReservedDurables()`): the three above, `dispatch-ci` and
-`merge-bot-runner-events`. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
+holds it, and the hub's duplicate-durable check reserves for that user the durables
+`core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
+and `merge-bot-runner-events`.
+No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
 `notifications.github.>`, and the CI lane, `notifications.ci.>`, from the base entries' deny.

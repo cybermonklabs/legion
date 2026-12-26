@@ -546,8 +546,18 @@ func confirmationControlFull(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.cluster.Callout().SetSendingLife(confirmationLife)
 	log := &confirmationLog{}
+	type confirmationTry struct {
+		started time.Time
+		done    bool
+	}
+	var tries recorder[confirmationTry]
 	var closed recorder[leaseSocket]
-	h := log.hooks(catchup.Hooks{SocketClosed: func(connection string, at time.Time) { closed.add(leaseSocket{connection, at}) }})
+	h := log.hooks(catchup.Hooks{
+		ConfirmTry: func(started time.Time, done bool) { tries.add(confirmationTry{started, done}) },
+		SocketClosed: func(connection string, at time.Time) {
+			closed.add(leaseSocket{connection, at})
+		},
+	})
 	a := r.start("a", 0, replicaConfig{hooks: h})
 	r.cover(a)
 	identity := r.writer.ControlIdentity()
@@ -564,14 +574,44 @@ func confirmationControlFull(t *testing.T) {
 	if time.Since(read.at) >= confirmationWait {
 		t.Fatal("ENVOY_CONTROL filled only after the newer copy's record fell due")
 	}
-	testwait.Until(t, "the refused store of the record that falls due", func() (bool, bool) {
-		for _, event := range log.stores.all() {
-			if event.record.Confirmed >= newer && errors.Is(event.err, bus.ErrStreamRefused) {
-				return true, true
-			}
+	storeBy := func(due time.Time, refused bool) confirmationStoreEvent {
+		t.Helper()
+		want := "stream-refused confirmation attempt while ENVOY_CONTROL is full"
+		if !refused {
+			want = "acknowledged confirmation after ENVOY_CONTROL has room again"
 		}
-		return false, false
-	})
+		bound := due.Add(time.Second)
+		return testwait.Until(t, want, func() (confirmationStoreEvent, bool) {
+			now := time.Now()
+			attempts := tries.all()
+			for _, event := range log.stores.all() {
+				if event.record.StreamID != identity || event.record.Confirmed < newer {
+					continue
+				}
+				if refused && !errors.Is(event.err, bus.ErrStreamRefused) || !refused && (event.err != nil || event.acked.Before(due)) {
+					continue
+				}
+				if slices.ContainsFunc(attempts, func(attempt confirmationTry) bool {
+					return attempt.done && attempt.started.Equal(event.started)
+				}) {
+					return event, true
+				}
+			}
+			if now.Before(bound) {
+				return confirmationStoreEvent{}, false
+			}
+			if len(attempts) > 0 {
+				last := attempts[len(attempts)-1]
+				if !last.done && !last.started.After(bound) {
+					return confirmationStoreEvent{}, false
+				}
+			}
+			t.Fatalf("no %s for copy %d of %s. No confirmation try started by %s remains in flight", want, newer, identity, bound.Format(time.RFC3339Nano))
+			return confirmationStoreEvent{}, false
+		})
+	}
+	refused := storeBy(read.at.Add(confirmationWait), true)
+	requireWaitedFrom(t, read, refused)
 	if n := counter(t, a.service, catchup.LeaseEventsSeries+`{event="store_refused"}`); n < 1 {
 		t.Fatalf("the refused store counted %d under store_refused, want at least 1 from the first", n)
 	}
@@ -593,7 +633,7 @@ func confirmationControlFull(t *testing.T) {
 	requireLocalSendingCloses(t, &closed, r.cluster.Callout().Requests())
 	freed := time.Now()
 	free()
-	stored := log.confirmed(t, identity, newer)
+	stored := storeBy(freed, false)
 	if storeTime := stored.acked.Sub(stored.started); stored.acked.After(freed.Add(time.Second + storeTime)) {
 		t.Errorf("the record landed %s after room freed, later than a second plus its store time %s", stored.acked.Sub(freed), storeTime)
 	}

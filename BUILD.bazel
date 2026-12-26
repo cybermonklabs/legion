@@ -155,6 +155,21 @@ tool_harness_test(
 
 # keep
 harness_test(
+    name = "bazel_cache_reuse_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "bazel_cache_reuse_test",
+    ],
+    data = [
+        ".github/scripts/bazel-cache-reuse.py",
+        ".github/scripts/bazel_cache_reuse_test.py",
+    ],
+)
+
+# keep
+harness_test(
     name = "check_gitleaks_version_test",
     size = "small",
     src = ".github/scripts/check-gitleaks-version.test.sh",
@@ -282,6 +297,13 @@ tool_harness_test(
         "actionlint",
         "shellcheck",
     ],
+)
+
+# keep
+filegroup(
+    name = "workflows",
+    srcs = glob([".github/workflows/*.y*ml"]),
+    visibility = ["//packages/envoy/internal/dispatch/mergebot:__pkg__"],
 )
 
 # keep

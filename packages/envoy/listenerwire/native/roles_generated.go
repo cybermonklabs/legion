@@ -28,6 +28,7 @@ const (
 	LeaseResultNoLease LeaseResult = "no_lease"
 )
 
+// leaseResults is every result, in ROLE_LEASE_RESULTS's order.
 var leaseResults = []LeaseResult{LeaseResultLease, LeaseResultNoLease}
 
 // HolderState is the state of a held lease's holder session, and holderStates every state.
@@ -40,6 +41,7 @@ const (
 	HolderGone         HolderState = "gone"
 )
 
+// holderStates is every state, in ROLE_HOLDER_STATES's order.
 var holderStates = []HolderState{HolderLive, HolderUnresponsive, HolderGone}
 
 // ServingSide is the side that serves a role, and servingSides every side. Generated from
@@ -51,6 +53,7 @@ const (
 	ServingRoleService ServingSide = "role_service"
 )
 
+// servingSides is every side, in ROLE_SERVING_SIDES's order.
 var servingSides = []ServingSide{ServingListener, ServingRoleService}
 
 // RoleSessionVerb is a verb of a session context's request to the role service (RoleServicePrefix),
@@ -63,4 +66,5 @@ const (
 	RoleSessionVerbRead    RoleSessionVerb = "read"
 )
 
+// roleSessionVerbs is every verb, in ROLE_SESSION_VERBS's order.
 var roleSessionVerbs = []RoleSessionVerb{RoleSessionVerbReceipt, RoleSessionVerbRead}
