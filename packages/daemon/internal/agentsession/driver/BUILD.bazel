@@ -233,7 +233,7 @@ go_test_part(
     of = "driver_test",
     args = [
         "-test.run",
-        anchored([]),
+        "^$$",
         "-test.fuzz",
         anchored(["FuzzReplayStoredEvents"]),
         "-test.fuzztime=10s",
