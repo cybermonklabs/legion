@@ -45,16 +45,37 @@ func TestCensus(t *testing.T) {
 			{Test: "TestSiblings", Path: []string{"dup"}, Name: "TestSiblings/dup", File: file, Line: ln(`t.Run("dup"`, 0), Ambiguous: true},
 			{Test: "TestSiblings", Path: []string{"dup"}, Name: "TestSiblings/dup", File: file, Line: ln(`t.Run("dup"`, 1), Ambiguous: true},
 			{Test: "TestViaHelper", Path: []string{"helped"}, Name: "TestViaHelper/helped", File: file, Line: ln(`t.Run("helped"`, 0)},
+			{Test: "TestSubSkip", Path: []string{"inner"}, Name: "TestSubSkip/inner", File: file, Line: ln(`t.Run("inner"`, 0)},
+			{Test: "TestDeepSkip", Path: []string{"outer two"}, Name: "TestDeepSkip/outer_two", File: file, Line: ln(`t.Run("outer two"`, 0)},
+			{Test: "TestDeepSkip", Path: []string{"outer two", "deep inner"}, Name: "TestDeepSkip/outer_two/deep_inner", File: file, Line: ln(`t.Run("deep inner"`, 0)},
+			{Test: "TestSharedHelper", Path: []string{"one"}, Name: "TestSharedHelper/one", File: file, Line: ln(`t.Run("one"`, 0)},
+			{Test: "TestSharedHelper", Path: []string{"two"}, Name: "TestSharedHelper/two", File: file, Line: ln(`t.Run("two"`, 0)},
 		},
 		Computed: []computed{
 			{Test: "TestComputed", Path: []string{}, Expression: "row.name", File: file, Line: ln(`t.Run(row.name`, 0)},
+			{Test: "TestComputedSkip", Path: []string{}, Expression: "row.name", File: file, Line: ln(`t.Run(row.name`, 1)},
 		},
 		Skips: []skipRow{
-			{Test: "TestSkip", File: file, Line: ln(`t.Skip("needs COUNTED")`, 0),
-				Expression: `os.Getenv("COUNTED") == ""`, Environment: []string{"COUNTED"}},
-			{Test: "TestEnvHelper", File: file, Line: ln(`benchtime.Timing(t`, 0),
-				Expression:  `benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))`,
-				Environment: []string{"benchtime.TimingEnv"}, Helper: "benchtime.Timing"},
+			{Test: "TestSkip", Name: "TestSkip", File: file, Line: ln(`t.Skip("needs COUNTED")`, 0),
+				Expression: `os.Getenv("COUNTED") == ""`, Environment: []string{"COUNTED"}, EnvironmentExpressions: []string{}},
+			{Test: "TestEnvHelper", Name: "TestEnvHelper", File: file, Line: ln(`benchtime.Timing(t`, 0),
+				Expression:             `benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))`,
+				Environment:            []string{},
+				EnvironmentExpressions: []string{"benchtime.TimingEnv"}, Helper: "benchtime.Timing"},
+			{Test: "TestSubSkip", Name: "TestSubSkip/inner", File: file, Line: ln(`t.Skip("needs INNER")`, 0),
+				Expression: `os.Getenv("INNER") == ""`, Environment: []string{"INNER"}, EnvironmentExpressions: []string{}},
+			{Test: "TestDeepSkip", Name: "TestDeepSkip/outer_two/deep_inner", File: file, Line: ln(`t.Skip("always")`, 0),
+				Environment: []string{}, EnvironmentExpressions: []string{}},
+			{Test: "TestComputedSkip", Name: "", File: file, Line: ln(`t.Skip("computed")`, 0),
+				Environment: []string{}, EnvironmentExpressions: []string{}},
+			{Test: "TestSharedHelper", Name: "TestSharedHelper/one", File: file, Line: ln(`t.Skip("needs SHARED")`, 0),
+				Expression: `os.Getenv("SHARED") == ""`, Environment: []string{"SHARED"}, EnvironmentExpressions: []string{}},
+			{Test: "TestSharedHelper", Name: "TestSharedHelper/two", File: file, Line: ln(`t.Skip("needs SHARED")`, 0),
+				Expression: `os.Getenv("SHARED") == ""`, Environment: []string{"SHARED"}, EnvironmentExpressions: []string{}},
+			{Test: "TestEnvMixed", Name: "TestEnvMixed", File: file, Line: ln(`benchtime.Timing(t`, 1),
+				Expression:             `benchtime.Timing(t, os.Getenv("DISPATCH_X")+os.Getenv(benchtime.TimingEnv))`,
+				Environment:            []string{"DISPATCH_X"},
+				EnvironmentExpressions: []string{"benchtime.TimingEnv"}, Helper: "benchtime.Timing"},
 		},
 		Unknown: []string{},
 	}
@@ -101,6 +122,32 @@ func TestNoMatch(t *testing.T) {
 	}
 	if len(got.Subtests) != 0 || len(got.Computed) != 0 || len(got.Skips) != 0 {
 		t.Fatalf("want no rows, got %+v", got)
+	}
+}
+
+func TestTwoPackagesInOneRequest(t *testing.T) {
+	p := &program{cache: map[string]entry{}, matched: map[string]bool{}}
+	files := []string{"testdata/twopkg/a_test.go", "testdata/twopkg/b_test.go"}
+	got := p.answerFor(request{Label: "//twopkg:twopkg_test", Files: files, Arch: "amd64"})
+	var names []string
+	for _, s := range got.Subtests {
+		names = append(names, s.Name)
+	}
+	want := []string{
+		"TestInternal/internal", "TestInternal/internal_helper",
+		"TestExternal/external", "TestExternal/external_helper",
+	}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("Subtests = %v, want %v", names, want)
+	}
+	for _, s := range got.Subtests {
+		wantFile := "testdata/twopkg/a_test.go"
+		if strings.HasPrefix(s.Test, "TestExternal") {
+			wantFile = "testdata/twopkg/b_test.go"
+		}
+		if s.File != wantFile {
+			t.Errorf("%s declared in %s, want %s", s.Name, s.File, wantFile)
+		}
 	}
 }
 

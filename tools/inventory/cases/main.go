@@ -48,12 +48,14 @@ type computed struct {
 }
 
 type skipRow struct {
-	Test        string
-	File        string
-	Line        int
-	Expression  string
-	Environment []string
-	Helper      string
+	Test                   string
+	Name                   string
+	File                   string
+	Line                   int
+	Expression             string
+	Environment            []string
+	EnvironmentExpressions []string
+	Helper                 string
 }
 
 type answer struct {
@@ -68,6 +70,7 @@ type answer struct {
 type parsedFile struct {
 	fset    *token.FileSet
 	path    string
+	pkg     string
 	testing map[string]bool
 	dotT    bool
 	osAlias string
@@ -85,6 +88,11 @@ type program struct {
 	matched map[string]bool
 }
 
+type declKey struct {
+	pkg  string
+	name string
+}
+
 type helper struct {
 	file  *parsedFile
 	decl  *ast.FuncDecl
@@ -97,9 +105,9 @@ type binding struct {
 }
 
 type scan struct {
-	consts  map[string]string
-	helpers map[string]helper
-	local   map[string]bool
+	consts  map[declKey]string
+	helpers map[declKey]helper
+	local   map[declKey]bool
 	subs    []subtest
 	comps   []computed
 	skips   []skipRow
@@ -109,9 +117,10 @@ type scan struct {
 type walkCtx struct {
 	file     *parsedFile
 	bindings map[string]binding
+	current  binding
 	inLoop   bool
 	cond     ast.Expr
-	visited  map[string]bool
+	visited  map[declKey]bool
 	test     string
 }
 
@@ -121,7 +130,7 @@ func parseFile(path string) (*parsedFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	pf := &parsedFile{fset: fset, path: path, testing: map[string]bool{}, consts: map[string]string{}}
+	pf := &parsedFile{fset: fset, path: path, pkg: f.Name.Name, testing: map[string]bool{}, consts: map[string]string{}}
 	for _, imp := range f.Imports {
 		name := ""
 		if imp.Name != nil {
@@ -237,8 +246,8 @@ func render(fset *token.FileSet, node ast.Node) string {
 	return b.String()
 }
 
-func copySet(m map[string]bool) map[string]bool {
-	n := make(map[string]bool, len(m)+1)
+func copySet(m map[declKey]bool) map[declKey]bool {
+	n := make(map[declKey]bool, len(m)+1)
 	for k, v := range m {
 		n[k] = v
 	}
@@ -296,7 +305,16 @@ func fullName(test string, path []string) string {
 	return strings.Join(parts, "/")
 }
 
-func (sc *scan) resolveString(expr ast.Expr) (string, bool) {
+// skipName is the name the run reports for the (sub)test a binding stands for, or "" where an
+// enclosing t.Run takes a computed name and the run-reported name is therefore unknown.
+func skipName(test string, b binding) string {
+	if !b.nameable {
+		return ""
+	}
+	return fullName(test, b.path)
+}
+
+func (sc *scan) resolveString(expr ast.Expr, pf *parsedFile) (string, bool) {
 	switch e := expr.(type) {
 	case *ast.BasicLit:
 		if e.Kind == token.STRING {
@@ -305,7 +323,7 @@ func (sc *scan) resolveString(expr ast.Expr) (string, bool) {
 			}
 		}
 	case *ast.Ident:
-		if v, ok := sc.consts[e.Name]; ok {
+		if v, ok := sc.consts[declKey{pf.pkg, e.Name}]; ok {
 			return v, true
 		}
 	}
@@ -325,22 +343,37 @@ func (sc *scan) runReceiver(call *ast.CallExpr, ctx walkCtx) (binding, bool) {
 	return b, bound
 }
 
-func (sc *scan) isSkip(call *ast.CallExpr, ctx walkCtx) bool {
+func (sc *scan) skipReceiver(call *ast.CallExpr, ctx walkCtx) (binding, bool) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
-		return false
+		return binding{}, false
 	}
 	switch sel.Sel.Name {
 	case "Skip", "Skipf", "SkipNow":
 	default:
-		return false
+		return binding{}, false
 	}
 	id, ok := sel.X.(*ast.Ident)
 	if !ok {
-		return false
+		return binding{}, false
 	}
-	_, bound := ctx.bindings[id.Name]
-	return bound
+	b, bound := ctx.bindings[id.Name]
+	return b, bound
+}
+
+// argBinding is the binding of the first bound *testing.T a call is handed. Where the call is
+// handed none, it is the (sub)test the walk is inside, and the second result is false.
+func argBinding(call *ast.CallExpr, ctx walkCtx) (binding, bool) {
+	for _, a := range call.Args {
+		id, ok := a.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if b, bound := ctx.bindings[id.Name]; bound {
+			return b, true
+		}
+	}
+	return ctx.current, false
 }
 
 func (sc *scan) isEnvCall(call *ast.CallExpr, pf *parsedFile) bool {
@@ -374,34 +407,40 @@ func (sc *scan) readsEnv(nodes []ast.Expr, pf *parsedFile) bool {
 	return false
 }
 
-func (sc *scan) envNames(node ast.Node, pf *parsedFile) []string {
-	out := []string{}
-	seen := map[string]bool{}
+// envNames is the literal environment variable names a node reads, and the source text of each
+// read whose name it could not resolve to a literal.
+func (sc *scan) envNames(node ast.Node, pf *parsedFile) ([]string, []string) {
+	names, exprs := []string{}, []string{}
+	seenName, seenExpr := map[string]bool{}, map[string]bool{}
 	ast.Inspect(node, func(n ast.Node) bool {
 		c, ok := n.(*ast.CallExpr)
 		if !ok || !sc.isEnvCall(c, pf) || len(c.Args) == 0 {
 			return true
 		}
-		name, ok := sc.resolveString(c.Args[0])
-		if !ok {
-			name = render(pf.fset, c.Args[0])
+		if name, ok := sc.resolveString(c.Args[0], pf); ok {
+			if !seenName[name] {
+				seenName[name] = true
+				names = append(names, name)
+			}
+			return true
 		}
-		if !seen[name] {
-			seen[name] = true
-			out = append(out, name)
+		expr := render(pf.fset, c.Args[0])
+		if !seenExpr[expr] {
+			seenExpr[expr] = true
+			exprs = append(exprs, expr)
 		}
 		return true
 	})
-	return out
+	return names, exprs
 }
 
-func (sc *scan) runBody(call *ast.CallExpr) (*ast.FuncType, *ast.BlockStmt, *parsedFile) {
+func (sc *scan) runBody(call *ast.CallExpr, pf *parsedFile) (*ast.FuncType, *ast.BlockStmt, *parsedFile) {
 	for _, a := range call.Args[1:] {
 		switch arg := a.(type) {
 		case *ast.FuncLit:
 			return arg.Type, arg.Body, nil
 		case *ast.Ident:
-			if h, ok := sc.helpers[arg.Name]; ok && h.decl.Body != nil {
+			if h, ok := sc.helpers[declKey{pf.pkg, arg.Name}]; ok && h.decl.Body != nil {
 				return h.decl.Type, h.decl.Body, h.file
 			}
 		}
@@ -410,11 +449,12 @@ func (sc *scan) runBody(call *ast.CallExpr) (*ast.FuncType, *ast.BlockStmt, *par
 }
 
 func (sc *scan) descend(call *ast.CallExpr, child binding, ctx walkCtx) {
-	ftype, body, file := sc.runBody(call)
+	ftype, body, file := sc.runBody(call, ctx.file)
 	if body == nil {
 		return
 	}
 	next := ctx
+	next.current = child
 	next.cond = nil
 	if file != nil {
 		next.file = file
@@ -429,7 +469,7 @@ func (sc *scan) descend(call *ast.CallExpr, child binding, ctx walkCtx) {
 
 func (sc *scan) handleRun(call *ast.CallExpr, parent binding, ctx walkCtx) {
 	line := ctx.file.fset.Position(call.Pos()).Line
-	name, literal := sc.resolveString(call.Args[0])
+	name, literal := sc.resolveString(call.Args[0], ctx.file)
 	if !literal {
 		if parent.nameable {
 			sc.comps = append(sc.comps, computed{
@@ -460,7 +500,7 @@ func (sc *scan) handleRun(call *ast.CallExpr, parent binding, ctx walkCtx) {
 }
 
 func (sc *scan) addSkip(row skipRow) {
-	key := fmt.Sprintf("%s\x00%s\x00%d\x00%s\x00%s", row.Test, row.File, row.Line, row.Expression, row.Helper)
+	key := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%s\x00%s", row.Test, row.Name, row.File, row.Line, row.Expression, row.Helper)
 	if sc.seen[key] {
 		return
 	}
@@ -468,19 +508,21 @@ func (sc *scan) addSkip(row skipRow) {
 	sc.skips = append(sc.skips, row)
 }
 
-func (sc *scan) handleSkip(call *ast.CallExpr, ctx walkCtx) {
+func (sc *scan) handleSkip(call *ast.CallExpr, receiver binding, ctx walkCtx) {
 	expr := ""
-	env := []string{}
+	env, exprs := []string{}, []string{}
 	if ctx.cond != nil {
 		expr = render(ctx.file.fset, ctx.cond)
-		env = sc.envNames(ctx.cond, ctx.file)
+		env, exprs = sc.envNames(ctx.cond, ctx.file)
 	}
 	sc.addSkip(skipRow{
-		Test:        ctx.test,
-		File:        ctx.file.path,
-		Line:        ctx.file.fset.Position(call.Pos()).Line,
-		Expression:  expr,
-		Environment: env,
+		Test:                   ctx.test,
+		Name:                   skipName(ctx.test, receiver),
+		File:                   ctx.file.path,
+		Line:                   ctx.file.fset.Position(call.Pos()).Line,
+		Expression:             expr,
+		Environment:            env,
+		EnvironmentExpressions: exprs,
 	})
 }
 
@@ -488,13 +530,17 @@ func (sc *scan) handleEnvCandidate(call *ast.CallExpr, ctx walkCtx) {
 	if !sc.readsEnv(call.Args, ctx.file) {
 		return
 	}
+	env, exprs := sc.envNames(call, ctx.file)
+	held, _ := argBinding(call, ctx)
 	sc.addSkip(skipRow{
-		Test:        ctx.test,
-		File:        ctx.file.path,
-		Line:        ctx.file.fset.Position(call.Pos()).Line,
-		Expression:  render(ctx.file.fset, call),
-		Environment: sc.envNames(call, ctx.file),
-		Helper:      render(ctx.file.fset, call.Fun),
+		Test:                   ctx.test,
+		Name:                   skipName(ctx.test, held),
+		File:                   ctx.file.path,
+		Line:                   ctx.file.fset.Position(call.Pos()).Line,
+		Expression:             render(ctx.file.fset, call),
+		Environment:            env,
+		EnvironmentExpressions: exprs,
+		Helper:                 render(ctx.file.fset, call.Fun),
 	})
 }
 
@@ -503,29 +549,21 @@ func (sc *scan) callHelper(call *ast.CallExpr, ctx walkCtx) bool {
 	if !ok {
 		return false
 	}
-	h, known := sc.helpers[id.Name]
-	if !known || h.decl.Body == nil || ctx.visited[id.Name] {
-		return sc.local[id.Name]
+	key := declKey{ctx.file.pkg, id.Name}
+	h, known := sc.helpers[key]
+	if !known || h.decl.Body == nil || ctx.visited[key] {
+		return sc.local[key]
 	}
-	passed, found := binding{}, false
-	for _, a := range call.Args {
-		arg, ok := a.(*ast.Ident)
-		if !ok {
-			continue
-		}
-		if b, bound := ctx.bindings[arg.Name]; bound {
-			passed, found = b, true
-			break
-		}
-	}
+	passed, found := argBinding(call, ctx)
 	if !found {
 		return true
 	}
 	next := ctx
 	next.file = h.file
+	next.current = passed
 	next.cond = nil
 	next.visited = copySet(ctx.visited)
-	next.visited[id.Name] = true
+	next.visited[key] = true
 	next.bindings = copyBindings(ctx.bindings)
 	next.bindings[h.param] = passed
 	sc.walkStmts(h.decl.Body.List, next)
@@ -539,8 +577,8 @@ func (sc *scan) walkExpr(expr ast.Expr, ctx walkCtx) {
 			sc.handleRun(e, parent, ctx)
 			return
 		}
-		if sc.isSkip(e, ctx) {
-			sc.handleSkip(e, ctx)
+		if receiver, ok := sc.skipReceiver(e, ctx); ok {
+			sc.handleSkip(e, receiver, ctx)
 			return
 		}
 		if !sc.callHelper(e, ctx) {
@@ -552,9 +590,12 @@ func (sc *scan) walkExpr(expr ast.Expr, ctx walkCtx) {
 	case *ast.FuncLit:
 		next := ctx
 		next.cond = nil
-		if name, ok := ctx.file.tParam(e.Type); ok && name != "" {
-			next.bindings = copyBindings(ctx.bindings)
-			delete(next.bindings, name)
+		if name, ok := ctx.file.tParam(e.Type); ok {
+			next.current = binding{nameable: false}
+			if name != "" {
+				next.bindings = copyBindings(ctx.bindings)
+				delete(next.bindings, name)
+			}
 		}
 		sc.walkStmts(e.Body.List, next)
 	case *ast.ParenExpr:
@@ -726,9 +767,9 @@ func (p *program) match(req request, ctxBuild *build.Context) ([]*parsedFile, []
 
 func newScan(files []*parsedFile) *scan {
 	sc := &scan{
-		consts:  map[string]string{},
-		helpers: map[string]helper{},
-		local:   map[string]bool{},
+		consts:  map[declKey]string{},
+		helpers: map[declKey]helper{},
+		local:   map[declKey]bool{},
 		subs:    []subtest{},
 		comps:   []computed{},
 		skips:   []skipRow{},
@@ -736,18 +777,19 @@ func newScan(files []*parsedFile) *scan {
 	}
 	for _, pf := range files {
 		for k, v := range pf.consts {
-			sc.consts[k] = v
+			sc.consts[declKey{pf.pkg, k}] = v
 		}
 		for _, fn := range pf.funcs {
 			if fn.Recv != nil {
 				continue
 			}
-			sc.local[fn.Name.Name] = true
+			key := declKey{pf.pkg, fn.Name.Name}
+			sc.local[key] = true
 			name, ok := pf.tParam(fn.Type)
 			if !ok || name == "" {
 				continue
 			}
-			sc.helpers[fn.Name.Name] = helper{file: pf, decl: fn, param: name}
+			sc.helpers[key] = helper{file: pf, decl: fn, param: name}
 		}
 	}
 	return sc
@@ -768,7 +810,8 @@ func (p *program) answerFor(req request) answer {
 			ctx := walkCtx{
 				file:     pf,
 				bindings: map[string]binding{},
-				visited:  map[string]bool{},
+				current:  binding{path: []string{}, nameable: true},
+				visited:  map[declKey]bool{},
 				test:     test.Name.Name,
 			}
 			if names := test.Type.Params.List[0].Names; len(names) > 0 && names[0].Name != "_" {
