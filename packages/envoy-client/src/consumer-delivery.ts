@@ -9,11 +9,12 @@ import {
   type DedupeIdentity,
   DedupeIdentitySchema,
   type InboundEnvelope,
+  inboundInterestSubject,
   renderInbound,
 } from "./delivery";
 import { type DeliveryLedger, envoyNoticeText } from "./delivery-ledger";
 import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
-import { subjectsOverlap } from "./stream-topics";
+import { interestMatchForms, subjectsOverlap } from "./stream-topics";
 import {
   type DeliveryAnswer,
   type DeliveryRequest,
@@ -293,7 +294,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const followedAt = (subject: string): number | undefined => {
     if (ownsSubject(subject)) return Number.NEGATIVE_INFINITY;
-    const forms = topicForms(subject);
+    const forms = interestMatchForms(subject);
     const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
     let earliest: number | undefined;
     for (const [topic, at] of follows) {
@@ -535,7 +536,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         ? frame.reply
         : undefined;
     if (firstHandling && firstPending === undefined) send(frame.reply, "received");
-    const since = followedAt(frame.subject);
+    const interestSubject = inboundInterestSubject(frame.data, frame.subject);
+    const since = interestSubject === undefined ? undefined : followedAt(interestSubject);
     const unfollowed = since === undefined || frame.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS;
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {

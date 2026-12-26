@@ -7,6 +7,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+func TestStreamCapturesOnlyThePrivateRecordFamily(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		topic string
+		want  bool
+	}{
+		{"private.B.notifications.dispatch.record.B.B-1.plan.recorded", true},
+		{"private.B.notifications.dispatch.record.B.B-1.step.recorded", true},
+		{"private.A.notifications.dispatch.record.A.A-1.plan.recorded", true},
+		{"notifications.dispatch.record.A.A-1.plan.recorded", true},
+		{"private.B.notifications.dispatch.issue.B.B-1.created", false},
+		{"private.B.notifications.legion.B.state", false},
+		{"private.B.extra.notifications.dispatch.record.B.B-1.plan.recorded", false},
+		{"private.B.notifications.dispatch.records.B.B-1.plan.recorded", false},
+		{"private.B.notifications.dispatch.record", false},
+	} {
+		if got := StreamCaptures(row.topic); got != row.want {
+			t.Errorf("StreamCaptures(%q) = %t, want %t", row.topic, got, row.want)
+		}
+	}
+}
+
 func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

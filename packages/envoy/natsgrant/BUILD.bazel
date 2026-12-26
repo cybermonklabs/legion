@@ -48,6 +48,7 @@ go_test(
         "natsgrant_test.go",
         "private_projects_live_test.go",
         "private_projects_test.go",
+        "private_records_grant_test.go",
         "privatehub_test.go",
         "room_subjects_test.go",
         "session_fixture_test.go",
