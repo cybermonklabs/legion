@@ -193,7 +193,7 @@ func (r *newsReconcileRig) machine(issue string, role claim.Role, state supervis
 	r.t.Helper()
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion", Tree: reconcileRoot,
 		Issue: issue, Role: role, State: state, Generation: 1, Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl",
-		SuspendedBy: by, GivenEntry: given}, "")
+		SuspendedBy: by, GivenEntry: given})
 	if err != nil {
 		r.t.Fatalf("create the %s claim of %s: %v", role, issue, err)
 	}

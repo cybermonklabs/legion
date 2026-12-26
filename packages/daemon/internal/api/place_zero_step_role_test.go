@@ -45,6 +45,7 @@ import (
 // claim is not linter-2's, and a worker check that reads linter-2's own run where another claim runs
 // the linter's newest.
 func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		mRuns    bool

@@ -57,6 +57,8 @@ const (
 	TypeLauncherLeakCheckResult      = "launcher_leak_check_result"
 	TypeLauncherAdopt                = "launcher_adopt"
 	TypeLauncherAdoptResult          = "launcher_adopt_result"
+	TypeLauncherRefreshGitHub        = "launcher_refresh_github"
+	TypeLauncherRefreshGitHubResult  = "launcher_refresh_github_result"
 )
 
 const SyntheticModel = "<synthetic>"
@@ -168,6 +170,17 @@ type LauncherAdoptRole struct {
 type LauncherAdoptResult struct {
 	ID    string `json:"id"`
 	Issue string `json:"issue,omitempty"`
+	OK    bool   `json:"ok,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+type LauncherRefreshGitHub struct {
+	ID string            `json:"id"`
+	GH map[string]string `json:"gh"`
+}
+
+type LauncherRefreshGitHubResult struct {
+	ID    string `json:"id"`
 	OK    bool   `json:"ok,omitempty"`
 	Error string `json:"error,omitempty"`
 }
@@ -575,6 +588,8 @@ func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeak
 func (LauncherLeakCheckResult) FrameType() string      { return TypeLauncherLeakCheckResult }
 func (LauncherAdopt) FrameType() string                { return TypeLauncherAdopt }
 func (LauncherAdoptResult) FrameType() string          { return TypeLauncherAdoptResult }
+func (LauncherRefreshGitHub) FrameType() string        { return TypeLauncherRefreshGitHub }
+func (LauncherRefreshGitHubResult) FrameType() string  { return TypeLauncherRefreshGitHubResult }
 func (ModelTotals) FrameType() string                  { return TypeModelTotals }
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
@@ -762,6 +777,16 @@ func (f LauncherAdoptResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherAdoptResult, plain(f))
 }
 
+func (f LauncherRefreshGitHub) MarshalJSON() ([]byte, error) {
+	type plain LauncherRefreshGitHub
+	return marshalFrame(TypeLauncherRefreshGitHub, plain(f))
+}
+
+func (f LauncherRefreshGitHubResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherRefreshGitHubResult
+	return marshalFrame(TypeLauncherRefreshGitHubResult, plain(f))
+}
+
 func (f Hello) Validate() error {
 	if f.BootToken == "" {
 		return fmt.Errorf("%w: hello carries no bootToken", ErrMalformedFrame)
@@ -859,7 +884,13 @@ func (f WorkspaceWorkResult) Validate() error {
 	return nil
 }
 
-var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// commitIDShape is a whole commit id as the workspace names it: 40 lowercase hex digits, or 64 in a
+// SHA-256 repository. It holds a workspace answer's head and commits, and a request's merged heads,
+// which in a SHA-256 repository are the 64-digit commits origin holds that the read again leaves out
+// (runtime/sandbox leaveOutOriginHeld). A shim built before this refuses a request with a 64-digit
+// merged head as malformed; the read again then fails and the first read's work stands, as when the
+// daemon refused to send it.
+var commitIDShape = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func cutForError(value string) string {
 	if len(value) <= 64 {
@@ -1047,10 +1078,6 @@ func (f LauncherStart) Validate() error {
 // role's gh directory or is not in its clean form (path.Clean).
 func (f LauncherAdopt) Validate() error {
 	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_adopt carries no id", ErrMalformedFrame)
-	case f.Issue == "":
-		return fmt.Errorf("%w: launcher_adopt carries no issue", ErrMalformedFrame)
 	case f.Repo == "":
 		return fmt.Errorf("%w: launcher_adopt carries no repo", ErrMalformedFrame)
 	case f.DefaultBranch == "":
@@ -1061,13 +1088,19 @@ func (f LauncherAdopt) Validate() error {
 		return fmt.Errorf("%w: launcher_adopt carries no initArgv", ErrMalformedFrame)
 	case len(f.Provision) == 0:
 		return fmt.Errorf("%w: launcher_adopt carries no provision file", ErrMalformedFrame)
-	case len(f.Roles) == 0:
-		return fmt.Errorf("%w: launcher_adopt carries no role", ErrMalformedFrame)
 	}
 	for name := range f.Provision {
 		if !plainName(name) {
 			return fmt.Errorf("%w: launcher_adopt provision file name %q is not a plain file name", ErrMalformedFrame, name)
 		}
+	}
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_adopt carries no id", ErrMalformedFrame)
+	case f.Issue == "":
+		return fmt.Errorf("%w: launcher_adopt carries no issue", ErrMalformedFrame)
+	case len(f.Roles) == 0:
+		return fmt.Errorf("%w: launcher_adopt carries no role", ErrMalformedFrame)
 	}
 	for role, files := range f.Roles {
 		if !plainName(role) || strings.HasPrefix(role, ".") {
@@ -1267,6 +1300,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherAdopt](trimmed)
 	case TypeLauncherAdoptResult:
 		return decodeInto[LauncherAdoptResult](trimmed)
+	case TypeLauncherRefreshGitHub:
+		return decodeInto[LauncherRefreshGitHub](trimmed)
+	case TypeLauncherRefreshGitHubResult:
+		return decodeInto[LauncherRefreshGitHubResult](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:

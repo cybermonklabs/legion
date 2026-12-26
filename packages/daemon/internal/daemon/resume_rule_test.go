@@ -66,7 +66,7 @@ func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role cla
 	t.Helper()
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -256,7 +256,7 @@ func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role
 	}
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
 		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByUnknown,
-		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}, ""); err != nil {
+		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}); err != nil {
 		t.Fatalf("create the pre-0038 suspended %s: %v", role, err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())

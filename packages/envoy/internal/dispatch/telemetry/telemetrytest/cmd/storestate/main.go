@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -94,7 +95,10 @@ func run() error {
 		} else {
 			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 		}
-		if err != nil || *fill == "" {
+		if err != nil {
+			return err
+		}
+		if err := withoutInsertSyncs(ctx, admin); err != nil || *fill == "" {
 			return err
 		}
 		text, err := os.ReadFile(*fill)
@@ -241,6 +245,20 @@ func closePorts(held []int) {
 	for _, fd := range held {
 		_ = syscall.Close(fd)
 	}
+}
+
+func withoutInsertSyncs(ctx context.Context, admin *telemetry.Client) error {
+	tables, err := admin.Query(ctx, "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree' ORDER BY name FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("list the store's tables: %w", err)
+	}
+	for _, table := range strings.Fields(tables) {
+		statement := "ALTER TABLE events.`" + table + "` MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("turn off the store's insert syncs: %s: %w", statement, err)
+		}
+	}
+	return nil
 }
 
 func withLog(err error, path string) error {

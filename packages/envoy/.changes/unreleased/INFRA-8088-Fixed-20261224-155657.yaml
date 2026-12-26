@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The topology test that plants a source, a mirror, a republish or a subject transform applies the
+  declared topology once on each shared NATS cluster, and each row puts back the store it changed
+  and removes the stream it made. A row no longer clears the cluster and makes the whole topology
+  again, which the meta leader could refuse for insufficient storage while it still counted the
+  deleted streams' reservations.
+time: 2026-12-24T15:56:57Z
+custom:
+  Issue: INFRA-8088

@@ -44,7 +44,7 @@ func TestACapPromptToARetiredRoleEndsAtOnceHeldOrEvicted(t *testing.T) {
 				evictedRetiredClaim(t, sup, pool, token, claim.RoleTester)
 			} else if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion",
 				Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
-				State: supervise.StateRetired}, ""); err != nil {
+				State: supervise.StateRetired}); err != nil {
 				t.Fatalf("create the retired tester's claim: %v", err)
 			}
 			row := mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: claim.RoleTester, Claim: token, Body: "The review round cap is reached."}, time.Now())

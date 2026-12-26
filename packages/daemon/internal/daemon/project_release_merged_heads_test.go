@@ -20,7 +20,7 @@ func mergedHeadsRelease(t *testing.T, pods *releasePods, heads []string, err err
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
+		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}); err != nil {
 		t.Fatal(err)
 	}
 	pods.sandboxes = []runtime.ProjectSandbox{{Name: launcherReadPod, Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-208",
@@ -84,7 +84,7 @@ func TestProjectReleaseRefusesTheShimReadWhenMergedHeadsAreUnreadable(t *testing
 	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
 		State: supervise.StateReady, Locator: workingPane(token),
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	unreadable := errors.New("merged-head lookup unavailable")
@@ -104,7 +104,7 @@ func TestProjectReleaseSendsTheStoredMergedHeadsToTheShim(t *testing.T) {
 	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
 		State: supervise.StateReady, Locator: workingPane(token),
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	heads := []string{"0123456789abcdef0123456789abcdef01234567"}

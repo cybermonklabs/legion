@@ -482,6 +482,15 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/envoy-native/marks.json"],
+    visibility = [
+        "//packages/envoy/internal/fanout/marks:__pkg__",
+        "//packages/envoy/listenerwire/native:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
     [
         "fixtures/github-named-only-follow.json",
     ],

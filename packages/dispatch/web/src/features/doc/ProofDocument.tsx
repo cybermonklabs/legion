@@ -78,7 +78,7 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
-import { buildDispatchReference, documentRoute } from "../refs/routes";
+import { buildDispatchReference, type DocumentOwner, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
@@ -98,6 +98,7 @@ import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import type { Highlight } from "./highlight";
+import { useKeptServedAsks } from "./kept-served-asks";
 import {
   blockOffsets,
   blockPlacements as collectBlockPlacements,
@@ -522,12 +523,16 @@ export function ProofDocument({
       return byBlock.get(blockId);
     };
   }, [artifact.id, asksQuery.data, liveTextQuery.data]);
-  const servedAsks = new Map(
-    askBlockHosts.map((host) => {
-      const blockId = String(host.node.attrs.blockId);
-      return [blockId, servedAsk(blockId)] as const;
-    })
+  const documentProject = owner.kind === "document" ? owner.project : undefined;
+  const documentSlug = owner.kind === "document" ? owner.slug : undefined;
+  const blockOwner = useMemo<DocumentOwner | undefined>(
+    () =>
+      documentProject === undefined || documentSlug === undefined
+        ? undefined
+        : { project: documentProject, slug: documentSlug },
+    [documentProject, documentSlug]
   );
+  const servedAsks = useKeptServedAsks(askBlockHosts, servedAsk);
   const askStates = useRef<ReadonlyMap<string, string>>(new Map());
   askStates.current = new Map(
     [...servedAsks].flatMap(([blockId, served]) =>
@@ -1460,7 +1465,7 @@ export function ProofDocument({
                 inBody={false}
                 key={host.key}
                 onAnswered={blockAnswered}
-                owner={owner.kind === "document" ? owner : undefined}
+                owner={blockOwner}
                 readOnly={blocksReadOnly}
                 rowResolution={isClosed}
                 served={servedAsks.get(blockId)}

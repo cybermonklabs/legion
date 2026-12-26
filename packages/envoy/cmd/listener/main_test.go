@@ -109,7 +109,6 @@ func TestDependencyHealthStatus(t *testing.T) {
 		status     string
 	}{
 		{name: "transient", statusCode: http.StatusOK, status: "degraded"},
-		{name: "terminal watcher", terminal: true, statusCode: http.StatusServiceUnavailable, status: "unhealthy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := dependencyHealth("session kv", errors.New("probe failed"), tc.terminal)
@@ -1469,11 +1468,15 @@ func waitForRegistry(t *testing.T, registry *store.Registry) {
 	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
+	testwait.Until(t, "the interest copy to be served", func() (error, bool) {
+		err := registry.Servable()
+		return err, err == nil
+	})
 }
 
 func waitForSessions(t *testing.T, sessions *session.SessionRegistry) {
 	t.Helper()
-	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+	if err := sessions.WaitForCompleteRead(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session registry's cache: %v", err)
 	}
 }

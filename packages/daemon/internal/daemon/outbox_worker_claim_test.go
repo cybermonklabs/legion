@@ -67,7 +67,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: "r1"}, "")
+		Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: "r1"})
 	if err != nil {
 		t.Fatalf("create the claim of key a: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	}
 
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}, ""); err != nil {
+		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}); err != nil {
 		t.Fatalf("create the earlier version's tester claim: %v", err)
 	}
 	before := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindUpdateAsk, NextAt: time.Now(),
