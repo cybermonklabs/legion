@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -10,7 +11,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -243,20 +247,86 @@ func newRolePushWrapper(t *testing.T, form rolePushForm, behaviour string) *role
 	return f
 }
 
+var rolePushSeed struct {
+	once         sync.Once
+	bare, commit string
+	err          error
+}
+
+func rolePushSeedRepository(git string) (string, string, error) {
+	rolePushSeed.once.Do(func() {
+		rolePushSeed.bare, rolePushSeed.commit, rolePushSeed.err = makeRolePushSeed(git)
+	})
+	return rolePushSeed.bare, rolePushSeed.commit, rolePushSeed.err
+}
+
+func makeRolePushSeed(git string) (string, string, error) {
+	root, err := os.MkdirTemp(legionFixtureDir, "role-push-seed-")
+	if err != nil {
+		return "", "", err
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = os.RemoveAll(root)
+		}
+	}()
+	seeder := &rolePushFixture{home: filepath.Join(root, "home"), tmp: filepath.Join(root, "tmp")}
+	for _, dir := range []string{seeder.home, seeder.tmp} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", "", err
+		}
+	}
+	ctx, cancel, err := standInContext()
+	if err != nil {
+		return "", "", err
+	}
+	defer cancel()
+	env := seeder.env(filepath.Dir(git)+":/usr/bin:/bin", rolePushImplementer)
+	run := func(dir string, args ...string) (string, error) {
+		command := exec.CommandContext(ctx, git, args...)
+		command.Dir, command.Env = dir, env
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
+		command.WaitDelay = time.Second
+		output, err := command.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("role-push seed: %s %s in %s: %w\n%s", git, strings.Join(args, " "), dir, err, output)
+		}
+		return strings.TrimSpace(string(output)), nil
+	}
+	bare, seed := filepath.Join(root, "origin.git"), filepath.Join(root, "seed")
+	for _, args := range [][]string{fixturegit.InitBare(bare, "main"), fixturegit.InitWorkTree(seed, "main")} {
+		if _, err := run(root, args[1:]...); err != nil {
+			return "", "", err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(seed, "README"), []byte("seed\n"), 0o600); err != nil {
+		return "", "", err
+	}
+	for _, args := range [][]string{{"add", "README"}, {"commit", "--quiet", "-m", "seed"}, {"push", "--quiet", bare, "main"}} {
+		if _, err := run(seed, args...); err != nil {
+			return "", "", err
+		}
+	}
+	commit, err := run(seed, "rev-parse", "HEAD")
+	if err != nil {
+		return "", "", err
+	}
+	complete = true
+	return bare, commit, nil
+}
+
 func newRolePushFixture(t *testing.T, form rolePushForm, behaviour string) *rolePushFixture {
 	t.Helper()
 	f := newRolePushWrapper(t, form, behaviour)
 	run := f.runner(f.setupPath, rolePushImplementer)
-	run.Run(f.root, append([]string{f.git}, fixturegit.InitBare(f.bare, "main")[1:]...)...)
-	seed := filepath.Join(f.root, "seed")
-	run.Run(f.root, append([]string{f.git}, fixturegit.InitWorkTree(seed, "main")[1:]...)...)
-	if err := os.WriteFile(filepath.Join(seed, "README"), []byte("seed\n"), 0o600); err != nil {
+	bare, commit, err := rolePushSeedRepository(f.git)
+	if err != nil {
 		t.Fatal(err)
 	}
-	run.Run(seed, f.git, "add", "README")
-	run.Run(seed, f.git, "commit", "--quiet", "-m", "seed")
-	run.Run(seed, f.git, "push", "--quiet", f.bare, "main")
-	f.seed = strings.TrimSpace(run.Out(seed, f.git, "rev-parse", "HEAD"))
+	fixturegit.CopyTree(t, bare, f.bare)
+	f.seed = commit
 	run.Run(f.root, f.git, "clone", "--quiet", f.bare, f.repo)
 	run.Run(f.repo, append([]string{f.real}, fixturegit.JJInit(f.repo, true)[1:]...)...)
 	f.jj(rolePushImplementer, "bookmark", "track", "main", "--remote=origin")

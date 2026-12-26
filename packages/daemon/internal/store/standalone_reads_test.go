@@ -174,17 +174,12 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 	}
 }
 
-// A read the store opens a transaction of its own for joins the transaction its caller has open
-// instead, whatever that transaction's options, rather than being refused for asking for read-only
-// ones (pg.ErrJoinOfOtherOptions): inside a write it reads the rows that write has made, and inside
-// a repeatable-read snapshot it reads that snapshot. A stored notice's fact transaction reads so
-// the claim of an architect no machine holds and the key the outbox published its notice under.
 func TestAStandaloneReadJoinsTheTransactionItsCallerHasOpen(t *testing.T) {
 	t.Parallel()
 	s := migratedStore(t)
 	ctx := pg.Track(context.Background(), pg.ClassUnmarked)
 	committed := tmuxClaim("legion-LEGION-209-implementer")
-	if err := s.PutClaim(ctx, committed); err != nil {
+	if err := claimWritten(s.PutClaim(ctx, committed)); err != nil {
 		t.Fatalf("put the committed claim: %v", err)
 	}
 	const committedKey = "legion-outbox:7:1797000000000000"
@@ -196,7 +191,7 @@ func TestAStandaloneReadJoinsTheTransactionItsCallerHasOpen(t *testing.T) {
 		written := tmuxClaim("legion-LEGION-209-tester")
 		const writtenKey = "legion-outbox:8:1797000000000000"
 		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := s.PutClaimTx(ctx, tx, written); err != nil {
+			if err := claimWritten(s.putClaim(ctx, tx, written)); err != nil {
 				return err
 			}
 			if err := KeepPublishedNoticeKey(ctx, s.pool, writtenKey); err != nil {

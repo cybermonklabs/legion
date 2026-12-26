@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -526,8 +528,131 @@ type stepModelsLive struct {
 	failedAt                                        string
 }
 
+func stepModelsStandinIdentity(t *testing.T) {
+	t.Helper()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, err := composer.Compose(claim.RoleImplementer, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	implementer, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := proofCheckoutRoot(t)
+	subagentLine := deepWorkerSystemLine(t, root)
+	data, err := os.ReadFile(filepath.Join(root, "packages", "pi-legion", "agents", "deep-worker.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, deepWorker, ok := strings.Cut(string(data), "\n---\n")
+	if !ok {
+		t.Fatal("the deep-worker prompt has no body below its frontmatter")
+	}
+	for _, row := range []struct {
+		name, system string
+		subagent     bool
+	}{
+		{name: "implementer", system: implementer},
+		{name: "deep-worker", system: deepWorker, subagent: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const model, marker = "standin-identity-model", "Phase: implementing."
+			s := &stepModelsStandin{
+				modelStandin: &modelStandin{name: "standin-identity"}, harness: runtime.BackendOmp,
+				subagentLine: subagentLine, served: model, asked: model, marker: marker,
+				steps: []stepModelsStep{{ended: true}},
+			}
+			body, err := json.Marshal(map[string]any{
+				"model": model, "stream": true, "max_tokens": 1024,
+				"system": []map[string]string{{"type": "text", "text": row.system}},
+				"tools": []map[string]any{
+					{"name": "bash", "input_schema": map[string]any{"type": "object"}},
+					{"name": "task", "input_schema": map[string]any{"type": "object"}},
+					{"name": "legion", "input_schema": map[string]any{"type": "object"}},
+				},
+				"messages": []map[string]string{{"role": "user", "content": "Issue: STANDIN-1. " + marker}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := httptest.NewRecorder()
+			s.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body)))
+			if response.Code != http.StatusOK {
+				t.Fatalf("stand-in answered HTTP %d: %s", response.Code, response.Body)
+			}
+			if s.count() != 1 {
+				t.Fatalf("stand-in captured %d requests, want one", s.count())
+			}
+			seen := readStandinRequest([]byte(s.requests[0]), time.Time{}, subagentLine)
+			if seen.subagent != row.subagent || !seen.prompt || seen.side {
+				t.Errorf("busy-relaunch classified the request as subagent %t, prompt %t, side %t; want subagent %t, prompt true, side false",
+					seen.subagent, seen.prompt, seen.side, row.subagent)
+			}
+			var text, input strings.Builder
+			var tools []string
+			stop := ""
+			for _, line := range strings.Split(response.Body.String(), "\n") {
+				data, ok := strings.CutPrefix(line, "data: ")
+				if !ok {
+					continue
+				}
+				var event struct {
+					Type         string `json:"type"`
+					ContentBlock struct {
+						Type string `json:"type"`
+						Name string `json:"name"`
+					} `json:"content_block"`
+					Delta struct {
+						Text        string `json:"text"`
+						PartialJSON string `json:"partial_json"`
+						StopReason  string `json:"stop_reason"`
+					} `json:"delta"`
+				}
+				if err := json.Unmarshal([]byte(data), &event); err != nil {
+					t.Fatalf("decode the stand-in's event: %v", err)
+				}
+				switch event.Type {
+				case "content_block_start":
+					if event.ContentBlock.Type == "tool_use" {
+						tools = append(tools, event.ContentBlock.Name)
+					}
+				case "content_block_delta":
+					text.WriteString(event.Delta.Text)
+					input.WriteString(event.Delta.PartialJSON)
+				case "message_delta":
+					stop = event.Delta.StopReason
+				}
+			}
+			if row.subagent {
+				if len(tools) != 0 || stop != "end_turn" || text.String() != stepModelsSubagentReport {
+					t.Fatalf("deep-worker received tools %q, stop %q, text %q; want only its subagent report ending the turn",
+						tools, stop, text.String())
+				}
+				return
+			}
+			if !slices.Equal(tools, []string{"bash"}) || stop != "tool_use" {
+				t.Fatalf("implementer received tools %q, stop %q, text %q; want the first scripted bash call",
+					tools, stop, text.String())
+			}
+			var call struct {
+				Command string `json:"command"`
+			}
+			if err := json.Unmarshal([]byte(input.String()), &call); err != nil || call.Command != "true" {
+				t.Fatalf("bash input = %q (%v), want the scripted command true", input.String(), err)
+			}
+		})
+	}
+}
+
 func TestStepModelsLive(t *testing.T) {
 	t.Parallel()
+	if !t.Run("standin-identity", stepModelsStandinIdentity) {
+		return
+	}
 	r := newStepModelsLive(t)
 	r.run("the-chain", r.driveChain)
 	r.run("the-captures", r.runCaptures)

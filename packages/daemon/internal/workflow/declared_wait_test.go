@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -248,32 +247,62 @@ func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 	}
 }
 
-func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
+func TestNewsEndsDeclaredWaitsWhenTheWorkerReportsIt(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"CI settlement", "role message", "session message"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
 			token := wakeToken(t, claim.RoleImplementer)
+			made, err := rig.pool.Exec(t.Context(), `update claims set state = 'working' where token = $1`, string(token))
+			if err != nil || made.RowsAffected() != 1 {
+				t.Fatalf("make the implementer's claim live: %d rows, %v", made.RowsAffected(), err)
+			}
 			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
 			run = declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "wake-wait", wakeAt)
 			var fact intake.Fact
-			var kind, named string
 			switch name {
 			case "CI settlement":
-				fact, kind, named = settlement("head1", "build"), pods.WakeChecks, "head1"
+				fact = settlement("head1", "build")
 			case "role message":
 				fact = intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "role-news"}
-				kind, named = pods.WakeRoleMessage, "role topic"
 			case "session message":
 				fact = intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "session-news"}
-				kind, named = pods.WakeAgentMessage, "sent to your session"
 			}
 			applyWaitFacts(t, rig.pool, rig.engine, "wake-news", fact)
-			oneWake(t, rig.pool, claim.RoleImplementer, kind, named)
+			if name == "CI settlement" {
+				var messages []record.RoleMessage
+				for _, message := range roleMessagesOf(t, rig.pool, "LEGION-208") {
+					if message.Role == string(token) {
+						messages = append(messages, message)
+					}
+				}
+				if len(messages) != 1 || !strings.Contains(messages[0].Body, "head1") || !strings.Contains(messages[0].Body, "build") {
+					t.Fatalf("the implementer's CI messages = %+v, want one naming head1 and build", messages)
+				}
+			} else if marked := messageMarked(t, rig.pool); !slices.Equal(marked, []string{string(token)}) {
+				t.Fatalf("claims marked for %s = %v, want only %s", name, marked, token)
+			}
+			assertWaitSettlementCause(t, rig.pool, run, run.Wait.ID, "")
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("%s queued starts %+v, want no extra task for the worker's news", name, starts)
+			}
+			result := applyWaitFacts(t, rig.pool, rig.engine, "worker-news", intake.WaitNews{
+				Issue: run.Ref.Issue(), Claim: token, Session: "session-implementer", ID: run.Wait.ID,
+			})
+			if !result.WaitEnded {
+				t.Fatalf("the worker's report of %s did not end its wait: %+v", name, result)
+			}
 			kept := runWaitOf(t, rig.pool, run.Ref)
-			if kept.Wait == nil || kept.Wait.EndedAt == nil || kept.Wait.EndCause != "wake: "+kind {
-				t.Fatalf("%s queued its task but left the wait standing: %+v", name, kept.Wait)
+			if kept.Wait == nil || kept.Wait.ID != run.Wait.ID || kept.Wait.EndedAt == nil ||
+				kept.Wait.EndCause != "news reached the session" || kept.Wait.EndedBy != "news:"+run.Wait.ID {
+				t.Fatalf("the worker's report of %s left wait %+v, want its exact wait ended by its news", name, kept.Wait)
+			}
+			rig.clock.now = run.Wait.WakeAt
+			applyWaitFacts(t, rig.pool, rig.engine, "ended-wait-due", intake.WaitDue{Issue: run.Ref.Issue(), ID: run.Wait.ID})
+			assertWaitSettlementCause(t, rig.pool, run, run.Wait.ID, "news reached the session")
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("the ended wait's timer queued starts %+v, want none", starts)
 			}
 		})
 	}
