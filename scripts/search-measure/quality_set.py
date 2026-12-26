@@ -195,6 +195,7 @@ invalid query row
 invalid response
 invalid saved run
 judge model or prompt hash does not match
+judge shares a family with a model under test
 main, change and steps must name distinct builds
 missing answer
 missing saved run

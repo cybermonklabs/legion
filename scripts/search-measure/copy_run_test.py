@@ -13,7 +13,9 @@ import unittest
 from argparse import Namespace
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from unittest.mock import Mock, call, patch
 
 import copy_frames
@@ -1498,35 +1500,139 @@ class OrderTest(CommandTest):
 
 
 class ScorePropagationTest(CommandTest):
-    def test_select_set_and_score_runs_propagate_explicit_judges_and_half(self):
-        client = reference_set_v3(quality_set_test.person("P003"))
+    def run_candidate(self, option=None, replacement=None):
+        tuning = quality_set_test.agent("A001", pool={"issue:ACME-7": 3}, unreadable=[])
+        held = quality_set_test.person("P003")
+        self.assertFalse(tuning["held_out"])
+        self.assertTrue(held["held_out"])
+        client = Dispatch()
+        client.documents["judge-prompt.md"] = PROMPT
+        client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
+            quality_set_test.sourced(tuning), quality_set_test.sourced(held), meta=quality_set_test.header(3)))
         models = ["claude-opus-5-5", "cohere/rerank-v4.0-fast"]
         judges = {"judge_model": "openai/gpt-6.2-sol", "second_judge": "kimi-k3.1-pro"}
-        request = spec(set={"issue": REFERENCE_SET_ISSUE, "half": "tuning"},
-                       models_under_test=models, **judges)
-        with patch("quality_judge.check_judging", wraps=copy_run.quality_judge.check_judging) as preflight:
-            self.assertEqual(self.invoke(request, client=client), 0, self.error)
-        self.assertEqual(preflight.call_count, 1)
-        selected = preflight.call_args.args[0]
-        self.assertEqual(selected.half, "tuning")
-        self.assertTrue(selected.queries)
-        self.assertTrue(all(not query.held_out for query in selected.queries))
-        self.assertTrue(selected.excluded_query_ids)
-        self.assertEqual({field: preflight.call_args.kwargs[field] for field in judges}, judges)
-        self.assertEqual(preflight.call_args.kwargs["models_under_test"], tuple(models))
+        request = spec(set={"issue": "ACME-1", "half": "tuning"}, models_under_test=models, **judges)
+        self.runner.saved_answers[tuning["id"]] = {"results": [hit("issue", "ACME-7")]}
+        self.gateway_calls = []
 
-        rows = gzip.decompress(manifest_set(self.runner.manifests[-1])).splitlines()
-        worker_ids = [json.loads(line)["id"] for line in rows[1:]]
-        self.assertEqual(worker_ids, [query.id for query in selected.queries])
-        self.assertNotIn("P003", worker_ids)
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def reply(self, payload):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(payload if isinstance(payload, bytes) else json.dumps(payload).encode())
+
+            def do_GET(self):
+                if self.path == f"/api/v1/issues/{REFERENCE_SET_ISSUE}":
+                    self.reply({"children": []})
+                elif self.path == "/api/v1/issues/ACME-7":
+                    self.reply({"key": "ACME-7", "title": "Synthetic parcel", "status": "todo"})
+                elif "/versions/" in self.path:
+                    self.reply(client.get_bytes(self.path))
+                else:
+                    self.reply(client.get(self.path))
+
+            def do_POST(handler):
+                if handler.path != "/v1/chat/completions":
+                    handler.send_error(404)
+                    return
+                body = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+                self.gateway_calls.append((body["model"], body["messages"][-1]["content"]))
+                handler.reply({"choices": [{"message": {"content": '{"score": 3}'}}]})
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        original_run = self.runner.run
+        self.scorer_results = []
+
+        def run(argv, **options):
+            if len(argv) < 3 or Path(argv[1]).name != "score_set.py":
+                return original_run(argv, **options)
+            self.runner.scores.append(argv[2:])
+            argv = list(argv)
+            if option is not None:
+                index = argv.index(option)
+                argv[index:index + 2] = [] if replacement is None else [option, replacement]
+            argv += ["--gateway-url", url, "--gateway-token-file", str(self.gateway_token),
+                     "--cache", str(self.directory / "scorer-cache")]
+            result = subprocess.run(
+                argv, stderr=subprocess.PIPE, timeout=15,
+                env={"DISPATCH_URL": url, "DISPATCH_TOKEN": "synthetic-dispatch-token",
+                     "TMPDIR": str(self.directory), "PYTHONDONTWRITEBYTECODE": "1"},
+                **options,
+            )
+            self.scorer_results.append(result)
+            return result
+
+        with patch.object(self.runner, "run", side_effect=run), patch.dict(os.environ, ANTHROPIC_BASE_URL=url):
+            return self.invoke(request, client=client)
+
+    def assert_scoring_flags(self):
         [argv] = self.runner.scores
         self.assertEqual(argv[0], "score")
         self.assertIn("--no-save", argv)
-        for flag, expected in (("--half", "tuning"), ("--judge-model", judges["judge_model"]),
-                               ("--second-judge", judges["second_judge"])):
+        for flag, expected in (("--half", "tuning"), ("--judge-model", "openai/gpt-6.2-sol"),
+                               ("--second-judge", "kimi-k3.1-pro")):
             self.assertEqual([argv[i + 1] for i, option in enumerate(argv) if option == flag], [expected])
-        self.assertEqual([argv[i + 1] for i, flag in enumerate(argv) if flag == "--model-under-test"], models)
+        self.assertEqual([argv[i + 1] for i, flag in enumerate(argv) if flag == "--model-under-test"],
+                         ["claude-opus-5-5", "cohere/rerank-v4.0-fast"])
+
+    def test_select_set_and_score_runs_propagate_explicit_judges_and_half(self):
+        with patch("quality_judge.check_judging", wraps=copy_run.quality_judge.check_judging) as preflight:
+            status = self.run_candidate()
+        [result] = self.scorer_results
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(status, 0, self.error)
+        self.assertEqual(result.stderr, "")
+        self.assertCountEqual([model for model, _ in self.gateway_calls], ["openai/gpt-6.2-sol", "kimi-k3.1-pro"])
+        for _, prompt in self.gateway_calls:
+            self.assertIn("parcel delivery", prompt)
+            self.assertNotIn("Where is my parcel", prompt)
+        self.assertIn("over 1 pairs", result.stdout)
+        self.assertIn("nDCG@10", result.stdout)
+        self.assertNotIn("held-out", result.stdout)
+        self.assertEqual(preflight.call_count, 1)
+        selected = preflight.call_args.args[0]
+        self.assertEqual(selected.half, "tuning")
+        self.assertEqual([query.id for query in selected.queries], ["A001"])
+        self.assertEqual(selected.excluded_query_ids, {"P003"})
+        self.assertEqual(preflight.call_args.kwargs["judge_model"], "openai/gpt-6.2-sol")
+        self.assertEqual(preflight.call_args.kwargs["second_judge"], "kimi-k3.1-pro")
+        self.assertEqual(preflight.call_args.kwargs["models_under_test"],
+                         ("claude-opus-5-5", "cohere/rerank-v4.0-fast"))
+
+        rows = gzip.decompress(manifest_set(self.runner.manifests[-1])).splitlines()
+        worker_ids = [json.loads(line)["id"] for line in rows[1:]]
+        self.assertEqual(worker_ids, ["A001"])
+        self.assert_scoring_flags()
         self.assertFalse(any(name == "search-gate-record.json" for _, name, _ in self.uploads))
+
+    def assert_scorer_refuses(self, option, diagnostic, replacement=None):
+        self.assertEqual(self.run_candidate(option, replacement), 1, self.error)
+        [result] = self.scorer_results
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(diagnostic, result.stderr)
+        self.assertEqual(self.gateway_calls, [])
+        self.assertNotIn("nDCG@10", result.stdout)
+
+    def test_missing_half_refuses_the_missing_held_out_answer(self):
+        self.assert_scorer_refuses("--half", "saved run query <held-out>: missing answer")
+
+    def test_missing_primary_judge_refuses_the_anthropic_family(self):
+        self.assert_scorer_refuses("--judge-model", "--judge-model: judge shares a family with a model under test")
+
+    def test_missing_second_judge_refuses_the_anthropic_family(self):
+        self.assert_scorer_refuses("--second-judge", "--second-judge: judge shares a family with a model under test")
+
+    def test_wrong_model_under_test_refuses_the_second_judges_family(self):
+        self.assert_scorer_refuses("--model-under-test", "--second-judge: judge shares a family with a model under test",
+                                   replacement="moonshot/kimi-k2")
 
     def test_a_tuning_selection_cannot_be_used_for_a_placement_gate(self):
         request = spec(builds=[build("main", "main"), build("change")],

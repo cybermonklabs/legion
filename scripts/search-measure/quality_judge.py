@@ -114,7 +114,9 @@ def _checked_second_judge(judge_model, models, second_model, *, from_sample=Fals
     family = model_family(judge_model)
     tested_families = {model_family(model) for model in models}
     if family in tested_families:
-        raise ScoreRefused(f"judge {judge_model} shares the {family} family with a model under test")
+        raise with_diagnostics(
+            ScoreRefused(f"judge {judge_model} shares the {family} family with a model under test"),
+            Diagnostic("--judge-model", "judge shares a family with a model under test"))
     if second_model is None:
         second_model = _default_second_judge(family)
     second_family = model_family(second_model)
@@ -124,7 +126,9 @@ def _checked_second_judge(judge_model, models, second_model, *, from_sample=Fals
                                "Use --second-judge to name a judge from another family.")
         raise ScoreRefused(f"second judge {second_model} shares the {family} family with judge {judge_model}")
     if second_family in tested_families:
-        raise ScoreRefused(f"second judge {second_model} shares the {second_family} family with a model under test")
+        raise with_diagnostics(
+            ScoreRefused(f"second judge {second_model} shares the {second_family} family with a model under test"),
+            Diagnostic("--second-judge", "judge shares a family with a model under test"))
     return second_model
 
 
