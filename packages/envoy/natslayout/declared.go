@@ -552,8 +552,8 @@ func writerFamilies() []writerFamily {
 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
 		{RoleAccount, native.MailboxStream, native.RoleMailboxPrefix + ">"},
-		{RoleAccount, bus.Stream, bus.KeptSessionPrefix + ">"},
-		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.KeptSessionSubjectPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.KeptDaemonSubjectPrefix + ">"},
 		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
 		{RoleAccount, bus.Stream, bus.RoleDeadLetterSubjects},
 	}
