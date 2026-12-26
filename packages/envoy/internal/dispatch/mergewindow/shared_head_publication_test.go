@@ -29,59 +29,27 @@ import (
 // where #4 is alone. #11 is a queue entry with no recorded head. #20 takes one place of a queue
 // cap of three (room) or of one (full).
 
-type stLanding int
+// This test reads the dimensions of a shared head from shared_head_own_facts_test.go, which names
+// each landing, holder, own fact, queue entry with no head and queue cap. ownStrictGreen is the
+// one value it adds: a queue place unread under strict head checks while the run's required
+// checks pass.
+type stLanding = sharedLanding
 
-const (
-	landClean stLanding = iota // the member's landing does not conflict with main
-	landUpper                  // the shared commit's change on the member's lower layer conflicts with main
-	landLower                  // the member's lower layer's change conflicts with main
-)
+type stHolder = sharedHolder
 
-var stLandingNames = []string{"clean", "upper-conflicts", "lower-conflicts"}
+type stOwn = sharedOwn
 
-type stHolder int
+type stNoHead = sharedNoHead
 
-const (
-	holdNone   stHolder = iota // the member's peer conflicts with nothing
-	holdAbove                  // the peer, read above the member, conflicts with its lower layer
-	holdBelow                  // the peer, read below the member, conflicts with its lower layer
-	holdUnread                 // the peer, whose rank is owed, conflicts with its lower layer
-)
+type stCap = sharedCap
 
-var stHolderNames = []string{"none", "decided-above", "decided-below", "unread-peer"}
+const ownStrictGreen = ownStaleRank + 1
 
-type stOwn int
+// stOwns is every own fact this fixture builds, in the order its combinations take them.
+var stOwns = []stOwn{ownNone, ownRank, ownReadiness, ownStale, ownStrict, ownStrictGreen}
 
-const (
-	ownNone        stOwn = iota
-	ownRank              // its own delivery rank owed
-	ownReadiness         // its own checks not read
-	ownStale             // its stack not up to date at the shared commit
-	ownStrict            // its queue place not read, under strict head checks, with no successful required check
-	ownStrictGreen       // its queue place not read, under strict head checks, with its required checks green
-)
-
-var stOwnNames = []string{"none", "rank", "readiness", "stale-stack", "strict-queue", "strict-queue-green"}
-
-type stNoHead int
-
-const (
-	noHeadNone stNoHead = iota
-	noHeadQueued
-	noHeadQueueUnread
-)
-
-var stNoHeadNames = []string{"none", "queued-no-head", "queue-unread-no-head"}
-
-type stCap int
-
-const (
-	capNone stCap = iota // no queue cap
-	capRoom              // a cap of three, one place taken by #20
-	capFull              // a cap of one, taken by #20
-)
-
-var stCapNames = []string{"no-cap", "cap-room", "cap-full"}
+var stOwnNames = map[stOwn]string{ownNone: "none", ownRank: "rank", ownReadiness: "readiness",
+	ownStale: "stale-stack", ownStrict: "strict-queue", ownStrictGreen: "strict-queue-green"}
 
 type stMember struct {
 	landing stLanding
@@ -90,7 +58,7 @@ type stMember struct {
 }
 
 func (m stMember) String() string {
-	return stLandingNames[m.landing] + "/" + stHolderNames[m.holder] + "/" + stOwnNames[m.own]
+	return sharedLandingNames[m.landing] + "/" + sharedHolderNames[m.holder] + "/" + stOwnNames[m.own]
 }
 
 // stCase is one combination. sibSingle makes #4 a pull request directly on main at hU, with no
@@ -112,7 +80,7 @@ func (c stCase) key() string {
 	if c.sibSingle {
 		shape = "sib=single"
 	}
-	return strings.Join([]string{order, stCapNames[c.queueCap], "nohead=" + stNoHeadNames[c.noHead], shape, "#1=" + c.top.String(), "#4=" + c.sib.String()}, " ")
+	return strings.Join([]string{order, sharedCapNames[c.queueCap], "nohead=" + sharedNoHeadNames[c.noHead], shape, "#1=" + c.top.String(), "#4=" + c.sib.String()}, " ")
 }
 
 // baseSettled is whether the run of pull request number conflicts with main with no fact of its
@@ -414,7 +382,7 @@ func stRequireRule(t *testing.T, queueCap stCap) {
 	members := make([]stMember, 0, 72)
 	for landing := landClean; landing <= landLower; landing++ {
 		for holder := holdNone; holder <= holdUnread; holder++ {
-			for own := ownNone; own <= ownStrictGreen; own++ {
+			for _, own := range stOwns {
 				if landing == landUpper && own == ownStale {
 					// The worker answers no question of a stale landing, so that landing cannot
 					// also be found to conflict with main; a stale member's conflict is its lower layer's.
@@ -513,7 +481,7 @@ func stRequireRule(t *testing.T, queueCap stCap) {
 			published, unsettled, strictGreen)
 	}
 	t.Logf("%d combinations under %s: %d members judged Not judged and published as a conflict with main, %d judged Not judged and not base-settled, %d of those strict with green required checks",
-		len(cases), stCapNames[queueCap], published, unsettled, strictGreen)
+		len(cases), sharedCapNames[queueCap], published, unsettled, strictGreen)
 	if queueCap != capNone {
 		return
 	}

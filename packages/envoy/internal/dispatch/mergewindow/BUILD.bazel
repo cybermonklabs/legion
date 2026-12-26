@@ -105,6 +105,7 @@ go_test(
         "rank_test.go",
         "ready_reviews_test.go",
         "ready_test.go",
+        "shared_head_own_facts_test.go",
         "shared_head_publication_test.go",
         "stack_lending_events_test.go",
         "stack_lending_test.go",
