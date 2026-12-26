@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "items": {
+        "$ref": "#/components/schemas/StatusChangeEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "$ref": "#/components/schemas/Issue"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "issue",
+    "changed"
+  ],
+  "type": "object"
+}

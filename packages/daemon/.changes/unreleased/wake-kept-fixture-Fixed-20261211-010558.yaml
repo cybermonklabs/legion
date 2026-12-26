@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Make the booted daemon's kept-place test raise a later plugin refresh by ending
+  a connected worker's held turn. The controller stop/retry, fresh-session and
+  operator retry comparisons include that refresh independently of boot order,
+  with all existing assertions unchanged.
+time: 2026-12-11T01:05:58Z
+custom:
+    Issue: wake-kept-fixture

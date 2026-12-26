@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  When Envoy reports a merge-forward ask delivered without naming a holder, the daemon credits
+  the launch it published to. Before, both the row's end and the launch's ready event could send
+  the ask again to that same launch. A later launch still gets the ask.
+
+  Reopening the pull request at the same head keeps the recorded ask and queues it once if the
+  merge is still owed. Delivery skips launches the ask already reached. Reopening at a head
+  pushed while the pull request was closed records that the merge forward landed.
+time: 2026-11-29T18:41:40Z
+custom:
+  Issue: INFRA-6219

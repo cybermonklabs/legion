@@ -1,0 +1,47 @@
+type Row1 = { id: number; name?: string; enabled: boolean };
+function describe1(rows: readonly Row1[]): string {
+  const row = rows.find(({ id }) => id === 1);
+  if (!row?.enabled) return "not available";
+  return `found ${row.name ?? "unknown"}`;
+}
+const row1 = { id: 1, enabled: true } satisfies Row1;
+console.log(describe1([row1]));
+
+type Row2 = { id: number; name?: string; enabled: boolean };
+function describe2(rows: readonly Row2[]): string {
+  const row = rows.find(({ id }) => id === 2);
+  if (!row?.enabled) return "not available";
+  return `found ${row.name ?? "unknown"}`;
+}
+const row2 = { id: 2, enabled: true } satisfies Row2;
+console.log(describe2([row2]));
+
+type Row3 = { id: number; name?: string; enabled: boolean };
+function describe3(rows: readonly Row3[]): string {
+  const row = rows.find(({ id }) => id === 3);
+  if (!row?.enabled) return "not available";
+  return `found ${row.name ?? "unknown"}`;
+}
+const row3 = { id: 3, enabled: true } satisfies Row3;
+console.log(describe3([row3]));
+
+type Row4 = { id: number; name?: string; enabled: boolean };
+function describe4(rows: readonly Row4[]): string {
+  const row = rows.find(({ id }) => id === 4);
+  if (!row?.enabled) return "not available";
+  return `found ${row.name ?? "unknown"}`;
+}
+const row4 = { id: 4, enabled: true } satisfies Row4;
+console.log(describe4([row4]));
+
+type Row5 = { id: number; name?: string; enabled: boolean };
+function describe5(rows: readonly Row5[]): string {
+  const row = rows.find(({ id }) => id === 5);
+  if (!row?.enabled) return "not available";
+  return `found ${row.name ?? "unknown"}`;
+}
+const row5 = { id: 5, enabled: true } satisfies Row5;
+console.log(describe5([row5]));
+
+const greet = (name) => `hello ${name}`;
+const greetTyped = (name: string) => `hello ${name}`;

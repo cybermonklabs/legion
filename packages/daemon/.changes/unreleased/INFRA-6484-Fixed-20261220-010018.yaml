@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+    `legion leak-check pre-push` from a partial clone, such as a `git clone --filter=blob:none`,
+    now fetches the files of the push that its reads need and the clone lacks in one `git fetch`
+    from the clone's promisor remote, before the shared public leak check runs. Before, git
+    fetched each such file alone as the shared check or the guard reached it, one fetch from
+    GitHub of several seconds a file (25 took 121.1 s in one measured push), so a push whose reads reached a few hundred such files stalled for
+    many minutes. In such a clone, under a usable rule file, the guard now reads the destination's
+    visibility and what the push adds before the shared check, so a failure of those two reads
+    refuses the push before the shared check runs; a rule file that cannot be used still refuses
+    it after. A clone that is not partial runs one more `git config` read for a push under a rule
+    file, and nothing else changes; a push with no rule file runs no more git; a partial clone that
+    lacks none of the files fetches nothing; a push under `GIT_NO_LAZY_FETCH` fetches nothing; what
+    the check refuses and prints is unchanged. A fetch that fails prints one `legion leak-check:`
+    line and the reads then fetch each file as before. The shared check's own reads of older
+    versions of a pushed file are not among these files.
+time: 2026-12-20T01:00:18Z
+custom:
+    Issue: INFRA-6484

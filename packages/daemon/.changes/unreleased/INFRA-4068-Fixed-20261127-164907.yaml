@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Two texts that an operator reads now say what the daemon does. The refusal of a `session_store`
+  that keeps sessions as files says that the next launch finds no session to resume, so the claim
+  starts a fresh agent, as `docs/kubernetes/selecting-the-store.md` says about a lost session.
+  `docs/kubernetes/operator-configuration.md` explains why a `pod.volumes` or `pod.volume_mounts`
+  entry for an overlay file replaces the controller's pod at its next launch that installs nothing.
+time: 2026-11-27T16:49:07Z
+custom:
+    Issue: INFRA-4068

@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx b/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
+--- a/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
++++ b/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
+@@ -560,7 +560,7 @@ function DeliveryControls({
+       remove: () => onFilters({ ...filters, [key]: filters[key].filter((one) => one !== value) }),
+     }))
+   );
+-  const inPanel = columnsDrawn ? PANEL_FACETS : FACETS;
++  const inPanel = columnsDrawn ? PANEL_FACETS.filter(({ key }) => key !== "session") : FACETS;
+   return (
+     <>
+       <ControlRow

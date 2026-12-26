@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "by_status": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "claimed": {
+      "type": "integer"
+    },
+    "closed_last_7_days": {
+      "type": "integer"
+    },
+    "newest_event_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "open_asks": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "by_status",
+    "claimed",
+    "open_asks",
+    "closed_last_7_days",
+    "newest_event_at"
+  ],
+  "type": "object"
+}

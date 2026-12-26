@@ -142,18 +142,30 @@ judge() { # workdir
 	python3 "$here/compare.py" "$1" "$D/commits.txt" "$D/programs.tsv" 2>&1
 }
 
-# A run of two commits is bounded too, so a control that waits ends and says so.
-run_arms() { # OUT BIN
-	timeout -k 30 "${SF_RUN_TIMEOUT:-3600}" env SF_OUT="$1" SF_BIN="$2" SF_COMMITS="$D/commits.txt" \
-		SF_PROGRAMS="$D/programs.tsv" SF_JOBS=1 "$here/run.sh" 0 1
+# A run of two commits is bounded too, so a control that waits ends and says so. Each control's
+# archives carry its own name (SF_STORE_PREFIX): c1 and c2 are two builds of the tool in one Job,
+# and one RT_STORE serves both, so without it c1's run takes back the archive c2's run has just
+# stored, runs nothing, and prints c2's own verdict.
+run_arms() { # NAME OUT BIN
+	timeout -k 30 "${SF_RUN_TIMEOUT:-3600}" env SF_OUT="$2" SF_BIN="$3" SF_COMMITS="$D/commits.txt" \
+		SF_PROGRAMS="$D/programs.tsv" SF_JOBS=1 SF_STORE_PREFIX="$1-" "$here/run.sh" 0 1
+}
+
+# ran_itself: the run this control made is its own, and no archive of another tool stood in for it.
+ran_itself() { # NAME LOGFILE
+	grep -q 'restored from an earlier Job' "$2" || return 0
+	say "CONTROL $1 COULD NOT RUN: it took back an archive another run stored, so the tool under it never ran"
+	missed=$((missed + 1))
+	return 1
 }
 
 # ------------------------------------------------------------------ c2 first: the tool that refuses
 say "######## c2: a tool that refuses the old summary and computes the right key"
 if [ ! -f "$D/c2/done/$slug.$variant" ]; then
-	run_arms "$D/c2" "$D/control/testkeys-traced" >"$D/c2.run.out" 2>&1
+	run_arms c2 "$D/c2" "$D/control/testkeys-traced" >"$D/c2.run.out" 2>&1
 	say "c2 run exit $?; tail:"
 	tail -n 5 "$D/c2.run.out"
+	ran_itself c2 "$D/c2.run.out" || exit 1
 fi
 judge "$D/c2" >"$D/c2.verdict"
 sed -n '1,40p' "$D/c2.verdict"
@@ -196,9 +208,10 @@ last_one c2
 # ------------------------------------------------------------------ c1: the tool that takes it
 say "######## c1: a changed tool that takes an old summary as current and uses it"
 if [ ! -f "$D/c1/done/$slug.$variant" ]; then
-	run_arms "$D/c1" "$D/mutant/testkeys-traced" >"$D/c1.run.out" 2>&1
+	run_arms c1 "$D/c1" "$D/mutant/testkeys-traced" >"$D/c1.run.out" 2>&1
 	say "c1 run exit $?; tail:"
 	tail -n 5 "$D/c1.run.out"
+	ran_itself c1 "$D/c1.run.out" || exit 1
 fi
 judge "$D/c1" >"$D/c1.verdict"
 sed -n '1,40p' "$D/c1.verdict"

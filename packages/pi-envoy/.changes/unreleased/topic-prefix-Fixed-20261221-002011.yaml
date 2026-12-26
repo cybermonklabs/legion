@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy_subscribe` accepts documented short topic names and reports their registered
+  `notifications.` names. `envoy_unsubscribe` accepts either spelling.
+  A resume restores saved follows without treating raw registry keys as new follows.
+time: 2026-12-21T00:20:11Z
+custom:
+    Issue: INFRA-3663

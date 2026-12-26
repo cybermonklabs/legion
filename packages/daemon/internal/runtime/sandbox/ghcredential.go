@@ -1,0 +1,597 @@
+package sandbox
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/sjawhar/envoy/githubrate"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
+
+const gitHubRefreshInterval = time.Minute
+
+func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, tick clock.Timer, interval time.Duration) {
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C():
+			r.refreshGitHubCredentials(ctx)
+			r.refreshCacheTokens(ctx)
+			r.readCacheHealth(ctx)
+			r.pushAdoptions(ctx)
+			tick.Reset(interval)
+		}
+	}
+}
+
+func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
+	ctx = githubrate.WithCaller(ctx, runtime.CredentialRefreshCaller)
+	bundles := r.newGitHubBundles()
+	mints := map[string]string{}
+	provisioning := func(repo ghrepo.Repository) string {
+		key := strings.ToLower(repo.String())
+		if token, asked := mints[key]; asked {
+			return token
+		}
+		minting, cancel := call(ctx)
+		token, err := r.tokens.Token(minting, repo)
+		cancel()
+		if err != nil {
+			r.log.Warn("sandbox runtime: provisioning token mint failed", "repo", repo.String(), "err", err)
+			token = ""
+		}
+		mints[key] = token
+		return token
+	}
+	cacheReads := map[string]string{}
+	secrets := r.kube.CoreV1().Secrets(r.namespace)
+	readCacheToken := func(repo ghrepo.Repository, cache, bootToken string) string {
+		if token, read := cacheReads[cache]; read && (token == "" || token == bootToken) {
+			return token
+		}
+		reading, cancel := call(ctx)
+		secret, err := secrets.Get(reading, cacheSecretName(cache), metav1.GetOptions{})
+		cancel()
+		var token string
+		switch {
+		case err == nil:
+			if bearer := secret.Data[cacheTokenKey]; cacheBearerShape.Match(bearer) {
+				token = string(bearer)
+			} else {
+				err = errors.New("the token is not 64 lowercase hex characters")
+			}
+		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
+			err = nil
+		}
+		if err != nil {
+			r.log.Warn("sandbox runtime: repository cache token read failed", "repo", repo.String(), "cache", cache, "err", err)
+		}
+		cacheReads[cache] = token
+		return token
+	}
+	var gitCacheCAOf []byte
+	gitCacheRead, gitCacheLogged := false, false
+	readGitCacheCA := func(boot *corev1.Secret) cacheCredentials {
+		if gitCacheRead && (len(gitCacheCAOf) == 0 || bytes.Equal(boot.Data[gitCacheCASecretKey], gitCacheCAOf)) {
+			return cacheCredentials{ca: gitCacheCAOf}
+		}
+		gitCacheRead = true
+		ca, err := r.gitCacheCA(ctx)
+		if err != nil && !gitCacheLogged {
+			gitCacheLogged = true
+			r.log.Warn("sandbox runtime: git cache CA read failed; pods on the git cache keep the CA their Secret holds", "err", err)
+		}
+		gitCacheCAOf = ca
+		return cacheCredentials{ca: ca}
+	}
+	pods := r.pods.GetStore().List()
+	var issues []string
+	for _, obj := range pods {
+		pod := obj.(*corev1.Pod)
+		if !refreshable(pod) {
+			continue
+		}
+		if issue, provisioned := podIssue(pod); provisioned {
+			issues = append(issues, issue)
+		}
+	}
+	slices.Sort(issues)
+	holders, holdersErr := r.slotHolders(ctx, slices.Compact(issues))
+	if holdersErr != nil {
+		r.log.Warn("sandbox runtime: github credential refresh cannot read the stored claims; issue pods keep their tokens until the next tick", "err", holdersErr)
+	}
+	for _, obj := range pods {
+		pod := obj.(*corev1.Pod)
+		if !refreshable(pod) {
+			continue
+		}
+		kind, err := podKindOf(pod.Labels)
+		if err != nil {
+			continue
+		}
+		owner := metav1.GetControllerOf(pod)
+		if owner == nil {
+			continue
+		}
+		repo, named := fetchRepository(pod)
+		configuredRoles := kind.roles(r.issueRoles)
+		for _, role := range builtRoles(pod.Spec) {
+			if holdersErr != nil && role != claim.RoleController {
+				continue
+			}
+			slot := slotOf(role)
+			if _, runs := holders[slotKey{sandbox: pod.Name, slot: slot}]; !runs && !slices.Contains(configuredRoles, role) {
+				continue
+			}
+			r.refreshGitHubCredential(ctx, pod, owner.UID, slot, holders, repo, bundles)
+		}
+		if _, issue := kind.(issuePod); !issue || !named {
+			continue
+		}
+		lease := provisioning(repo)
+		if gitCacheOf(pod.Spec) != "" {
+			r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, "", readGitCacheCA)
+			continue
+		}
+		cache := CacheSandboxName(r.project, repo)
+		r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, cache, func(boot *corev1.Secret) cacheCredentials {
+			return cacheCredentials{token: readCacheToken(repo, cache, string(boot.Data[cacheTokenKey]))}
+		})
+	}
+}
+
+func refreshable(pod *corev1.Pod) bool {
+	phase := pod.Status.Phase
+	return (phase == corev1.PodPending || phase == corev1.PodRunning) && pod.DeletionTimestamp == nil
+}
+
+type cacheCredentials struct {
+	token string
+	ca    []byte
+}
+
+func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCache func(boot *corev1.Secret) cacheCredentials) {
+	name := secretName(pod.Name)
+	failed := func(err error) {
+		r.log.Warn("sandbox runtime: provisioning token refresh failed", "sandbox", pod.Name, "repo", repo.String(), "err", err)
+	}
+	secrets := r.kube.CoreV1().Secrets(r.namespace)
+	for retried := false; ; retried = true {
+		secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			failed(err)
+			return
+		}
+		if !ownedBySandbox(secret.OwnerReferences, uid) {
+			return
+		}
+		bootToken := string(secret.Data[cacheTokenKey])
+		held := readCache(secret)
+		leaseChanged := lease != "" && string(secret.Data[provisionTokenKey]) != lease
+		cacheChanged := held.token != "" && bootToken != held.token
+		caChanged := cache == "" && len(held.ca) > 0 && !bytes.Equal(secret.Data[gitCacheCASecretKey], held.ca)
+		if !leaseChanged && !cacheChanged && !caChanged {
+			return
+		}
+		if secret.Data == nil {
+			secret.Data = map[string][]byte{}
+		}
+		if leaseChanged {
+			secret.Data[provisionTokenKey] = []byte(lease)
+		}
+		if cacheChanged {
+			secret.Data[cacheTokenKey] = []byte(held.token)
+		}
+		if caChanged {
+			secret.Data[gitCacheCASecretKey] = held.ca
+		}
+		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+		if err == nil {
+			if leaseChanged {
+				r.log.Info("sandbox runtime: provisioning token refreshed", "sandbox", pod.Name, "repo", repo.String())
+			}
+			if cacheChanged {
+				r.log.Info("sandbox runtime: repository cache token refreshed", "sandbox", pod.Name, "repo", repo.String(), "cache", cache)
+			}
+			if caChanged {
+				r.log.Info("sandbox runtime: git cache CA refreshed", "sandbox", pod.Name, "repo", repo.String(), "configmap", gitCacheClientConfigMap)
+			}
+			return
+		}
+		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
+			failed(err)
+			return
+		}
+	}
+}
+
+func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles) {
+	key := slotKey{sandbox: pod.Name, slot: slot}
+	r.launchedMu.Lock()
+	fence := r.slotFences[key]
+	var version uint64
+	inFlight := fence != nil && fence.launches > 0
+	if fence != nil {
+		version = fence.version
+	}
+	r.launchedMu.Unlock()
+	if inFlight {
+		return
+	}
+	judge := func(secret *corev1.Secret) claim.Role {
+		return r.slotAppRole(holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
+	}
+	commit := func(update func() error) error {
+		return r.refreshUpdate(key, fence, version, update)
+	}
+	_, role, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{role: judge, commit: commit})
+	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, appauth.ErrRoleNotDefined) {
+		r.log.Warn("sandbox runtime: github credential refresh failed", "sandbox", pod.Name, "slot", slot, "role", role, "err", err)
+	}
+}
+
+var (
+	errSecretNotOwned = errors.New("the slot's Secret is another Sandbox's")
+	errSlotLaunching  = errors.New("a launch into the slot is in flight or overtook the refresh")
+)
+
+func (r *Runtime) namesApp(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	_, err := r.roleApps.Of(ctx, issue, role)
+	if errors.Is(err, appauth.ErrRoleNotDefined) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+type slotFence struct {
+	launches  int
+	version   uint64
+	updating  chan struct{}
+	forgotten bool
+}
+
+func (r *Runtime) markSlotLaunch(ctx context.Context, key slotKey) (func(), error) {
+	r.launchedMu.Lock()
+	fence := r.slotFences[key]
+	if fence == nil {
+		fence = &slotFence{}
+		r.slotFences[key] = fence
+	}
+	fence.launches++
+	fence.version++
+	updating := fence.updating
+	r.launchedMu.Unlock()
+	unmark := func() { r.endSlotLaunch(key) }
+	if updating != nil {
+		select {
+		case <-updating:
+		case <-ctx.Done():
+			unmark()
+			return nil, ctx.Err()
+		}
+	}
+	return unmark, nil
+}
+
+func (r *Runtime) endSlotLaunch(key slotKey) {
+	r.launchedMu.Lock()
+	defer r.launchedMu.Unlock()
+	fence := r.slotFences[key]
+	fence.launches--
+	r.dropIdleSlotFence(key, fence)
+}
+
+func (r *Runtime) forgetSlot(key slotKey) {
+	r.launchedMu.Lock()
+	defer r.launchedMu.Unlock()
+	if fence := r.slotFences[key]; fence != nil {
+		fence.forgotten = true
+		r.dropIdleSlotFence(key, fence)
+	}
+}
+
+func (r *Runtime) dropIdleSlotFence(key slotKey, fence *slotFence) {
+	if fence.launches == 0 && fence.updating == nil && (fence.forgotten || fence.version == 0) {
+		delete(r.slotFences, key)
+	}
+}
+
+func (r *Runtime) refreshUpdate(key slotKey, observed *slotFence, version uint64, update func() error) error {
+	r.launchedMu.Lock()
+	fence := r.slotFences[key]
+	if fence != observed || (fence != nil &&
+		(fence.launches > 0 || fence.version != version || fence.updating != nil || fence.forgotten)) {
+		r.launchedMu.Unlock()
+		return errSlotLaunching
+	}
+	if fence == nil {
+		fence = &slotFence{}
+		r.slotFences[key] = fence
+	}
+	done := make(chan struct{})
+	fence.updating = done
+	r.launchedMu.Unlock()
+	defer func() {
+		r.launchedMu.Lock()
+		fence.updating = nil
+		r.dropIdleSlotFence(key, fence)
+		close(done)
+		r.launchedMu.Unlock()
+	}()
+	return update()
+}
+
+type slotCredential struct {
+	owner, token, app string
+	changed           bool
+	owners            []string
+}
+
+type slotWrite struct {
+	role     func(*corev1.Secret) claim.Role
+	launched *slotHolder
+	commit   func(update func() error) error
+}
+
+const launchedRoleAnnotation = "legion.dev/launched-role"
+
+func launchedRecord(generation uint64, role claim.Role) string {
+	return strconv.FormatUint(generation, 10) + "/" + string(role)
+}
+
+func readLaunched(record string) (uint64, claim.Role, bool) {
+	at, role, ok := strings.Cut(record, "/")
+	if !ok || role == "" {
+		return 0, "", false
+	}
+	generation, err := strconv.ParseUint(at, 10, 64)
+	return generation, claim.Role(role), err == nil
+}
+
+func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, repo ghrepo.Repository, bundles *appauth.Bundles, write slotWrite) (slotCredential, claim.Role, error) {
+	var role claim.Role
+	launcher := launcherOf(slot)
+	name := roleSecretName(pod.Name, launcher)
+	secrets := r.kube.CoreV1().Secrets(r.namespace)
+	for retried := false; ; retried = true {
+		secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return slotCredential{}, role, err
+		}
+		if !ownedBySandbox(secret.OwnerReferences, uid) {
+			return slotCredential{}, role, errSecretNotOwned
+		}
+		if write.launched != nil {
+			role = write.launched.role
+		} else {
+			role = write.role(secret)
+		}
+		recorded, ok := secret.Data[GitHubDefaultKey]
+		if !ok {
+			return slotCredential{}, role, fmt.Errorf("Secret %s records no %s", name, GitHubDefaultKey)
+		}
+		owner := string(recorded)
+		if owner == "" {
+			if launcher != claim.RoleController || write.launched != nil {
+				return slotCredential{}, role, nil
+			}
+			minting, cancel := call(ctx)
+			_, err = r.controllerCredential(minting, "")
+			cancel()
+			if errors.Is(err, runtime.ErrNoGitHubOwner) {
+				err = nil
+			}
+			return slotCredential{}, role, err
+		}
+		minting, cancel := call(ctx)
+		var bundle ghconfig.Bundle
+		if launcher == claim.RoleController {
+			bundle, err = r.controllerCredential(minting, owner)
+		} else {
+			bundle, err = bundles.Bundle(minting, secret.Annotations[annotationIssue], role, repo)
+		}
+		cancel()
+		if err != nil {
+			return slotCredential{}, role, err
+		}
+		projected, _ := ghProjectionOf(pod, launcher)
+		served := servedLayout(projected, repo, bundle)
+		written, ok := served[owner]
+		if !ok {
+			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
+		}
+		wrote := slotCredential{owner: owner, app: written.App}
+		if write.launched != nil {
+			wrote.token, err = ghconfig.TokenFromHosts([]byte(written.Hosts))
+			if err != nil {
+				return slotCredential{}, role, fmt.Errorf("the credential's %s: %w", owner, err)
+			}
+			if launcher != claim.RoleController {
+				guest := poolGuestSpec(pod.Spec)
+				for _, name := range bundle.InstallationOwners {
+					if (guest || slices.Contains(projected.dirs, name)) && served[name].Hosts == bundle.Dirs[name].Hosts {
+						wrote.owners = append(wrote.owners, name)
+					}
+				}
+			}
+		}
+		var changed []string
+		for _, dir := range slices.Sorted(maps.Keys(served)) {
+			if string(secret.Data[GitHubHostsKey(dir)]) != served[dir].Hosts {
+				changed = append(changed, dir)
+				wrote.changed = wrote.changed || dir == owner
+			}
+		}
+		pairs := ghconfig.RenderPairs(bundle.Pairs)
+		stalePairs := string(secret.Data[GitHubPairsKey]) != pairs
+		stalePrepush := string(secret.Data[PrepushRepositoriesKey]) != r.prepushRepositories
+		record := false
+		if write.launched != nil {
+			_, was, ok := readLaunched(secret.Annotations[launchedRoleAnnotation])
+			record = !ok || was != write.launched.role
+		}
+		if len(changed) == 0 && !stalePairs && !stalePrepush && !record {
+			return wrote, role, nil
+		}
+		for _, dir := range changed {
+			rendered := served[dir]
+			secret.Data[GitHubHostsKey(dir)], secret.Data[GitHubConfigKey(dir)] = []byte(rendered.Hosts), []byte(rendered.Config)
+		}
+		secret.Data[GitHubPairsKey] = []byte(pairs)
+		secret.Data[PrepushRepositoriesKey] = []byte(r.prepushRepositories)
+		if record {
+			if secret.Annotations == nil {
+				secret.Annotations = map[string]string{}
+			}
+			secret.Annotations[launchedRoleAnnotation] = launchedRecord(write.launched.generation, write.launched.role)
+		}
+		err = write.commit(func() error {
+			_, err := secrets.Update(ctx, secret, metav1.UpdateOptions{})
+			return err
+		})
+		if err == nil {
+			if len(changed) > 0 || stalePairs || stalePrepush {
+				message := "sandbox runtime: github credential refreshed"
+				if write.launched != nil {
+					message = "sandbox runtime: a launch wrote its slot's github credential"
+				}
+				r.log.Info(message, "sandbox", pod.Name, "slot", slot, "role", role, "app", written.App,
+					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs, "prepushRepositories", stalePrepush)
+			}
+			return wrote, role, nil
+		}
+		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
+			return slotCredential{}, role, err
+		}
+	}
+}
+
+func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l launch, credentialWait bool, deadline time.Time) (*shimwire.LauncherGitHubCredential, []string, func(), error) {
+	spec, slot := l.spec, l.slot()
+	release, err := r.markSlotLaunch(ctx, slotKey{sandbox: pod.Name, slot: slot})
+	if err != nil {
+		return nil, nil, func() {}, fmt.Errorf("wait out the refresh of its slot's github credential: %w", err)
+	}
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil {
+		return nil, nil, release, fmt.Errorf("write its slot's github credential: pod %s names no Sandbox that owns it", pod.Name)
+	}
+	repo, _ := fetchRepository(pod)
+	wrote, _, err := r.writeSlotCredential(ctx, pod, owner.UID, slot, repo, r.newGitHubBundles(), slotWrite{
+		launched: &slotHolder{role: spec.Role, generation: spec.Generation},
+		commit:   func(update func() error) error { return update() },
+	})
+	if err != nil {
+		return nil, nil, release, fmt.Errorf("write its slot's github credential: %w", err)
+	}
+	if wrote.owner == "" || !credentialWait {
+		return nil, wrote.owners, release, nil
+	}
+	if wrote.changed {
+		r.log.Info("sandbox runtime: the start waits for its slot's gh files to hold its credential",
+			"claim", spec.Claim, "slot", slot, "app", wrote.app, "generation", spec.Generation)
+	}
+	return &shimwire.LauncherGitHubCredential{
+		HostsFile:   wrote.owner + "/" + ghconfig.HostsFile,
+		TokenDigest: shimwire.GitHubTokenDigest(wrote.token),
+		WaitMs:      int(max(deadline.Sub(r.clock.Now()), time.Millisecond).Milliseconds()),
+	}, wrote.owners, release, nil
+}
+
+func (r *Runtime) controllerDefaultUnserved(ctx context.Context, pod *corev1.Pod, l launch) (bool, error) {
+	slot := l.slot()
+	if launcherOf(slot) != claim.RoleController || l.gitHubDefault == "" {
+		return false, nil
+	}
+	minting, cancel := call(ctx)
+	bundle, err := r.controllerCredential(minting, l.gitHubDefault)
+	cancel()
+	switch {
+	case errors.Is(err, runtime.ErrNoGitHubOwner), errors.Is(err, appauth.ErrDefaultOwnerNotInstalled):
+		return true, nil
+	case err != nil:
+		return false, err
+	}
+	repo, _ := fetchRepository(pod)
+	projected, _ := ghProjectionOf(pod, launcherOf(slot))
+	_, served := servedLayout(projected, repo, bundle)[l.gitHubDefault]
+	return !served, nil
+}
+
+type slotKey struct {
+	sandbox string
+	slot    claim.Agent
+}
+
+type slotHolder struct {
+	role       claim.Role
+	generation uint64
+}
+
+func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey]slotHolder, error) {
+	if len(issues) == 0 {
+		return map[slotKey]slotHolder{}, nil
+	}
+	claims, err := r.store.IssuesClaims(ctx, r.project, issues)
+	if err != nil {
+		return nil, err
+	}
+	holders := make(map[slotKey]slotHolder, len(claims))
+	for _, c := range claims {
+		if slot, ok := c.Token.Slot(); ok && c.Role != "" {
+			holders[slotKey{sandbox: r.sandboxOf(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
+		}
+	}
+	return holders, nil
+}
+
+func (r *Runtime) slotAppRole(holders map[slotKey]slotHolder, sandbox string, slot claim.Agent, launched string) claim.Role {
+	holder, held := holders[slotKey{sandbox: sandbox, slot: slot}]
+	if generation, role, ok := readLaunched(launched); ok && (!held || generation >= holder.generation) {
+		return role
+	}
+	if held {
+		return holder.role
+	}
+	return launcherOf(slot)
+}
+
+func servedLayout(projected ghProjection, repo ghrepo.Repository, bundle ghconfig.Bundle) map[string]ghconfig.Rendered {
+	layout := bundle
+	if projected.secret && !projected.pairs {
+		layout = bundle.RoutedByOwner(repo)
+	}
+	served := maps.Clone(layout.Dirs)
+	for _, dir := range projected.dirs {
+		owner, name, nested := strings.Cut(dir, "/")
+		if !nested {
+			continue
+		}
+		routed, _, _ := ghconfig.RouteDir(bundle.Pairs, owner, name)
+		if lease, held := bundle.Dirs[routed]; held {
+			served[dir] = lease
+		}
+	}
+	return served
+}

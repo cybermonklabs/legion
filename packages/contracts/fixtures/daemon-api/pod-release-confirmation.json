@@ -1,0 +1,45 @@
+{
+  "observations": [
+    {
+      "podUid": "pod-a",
+      "operation": "left_pod_close",
+      "evidence": [
+        "architect: the shim refused workspace-work in a response frame",
+        "launcher: it states no readsWorkspace"
+      ],
+      "observedAt": "2026-12-07T04:00:00Z",
+      "lastReadAt": "2026-12-07T04:30:00Z",
+      "lastEvidence": [
+        "architect: the shim refused workspace-work in a response frame",
+        "launcher: it states no readsWorkspace"
+      ],
+      "architectNotice": {
+        "outboxId": 41,
+        "queued": true,
+        "attempts": 0,
+        "nextAt": "2026-12-07T04:00:00Z"
+      },
+      "controllerNotice": {
+        "outboxId": 42,
+        "queued": true,
+        "attempts": 0,
+        "nextAt": "2026-12-07T04:00:00Z"
+      }
+    }
+  ],
+  "confirmations": [
+    {
+      "id": 3,
+      "podUid": "pod-a",
+      "caller": {
+        "kind": "controller",
+        "session": "ses_controller"
+      },
+      "confirmedBy": "a person",
+      "source": "dispatch://ACME-1115/ask/7",
+      "reason": "The person answered the ask and lets the workspace go.",
+      "confirmedAt": "2026-12-07T05:00:00Z",
+      "startedRow": 0
+    }
+  ]
+}

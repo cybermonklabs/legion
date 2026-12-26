@@ -254,8 +254,12 @@ one_program() { # dir variant
 }
 
 # stored_name: the name of a program's archive. A variant holds : + and , which an object name may
-# not, and which tar reads as a remote host in an archive's name.
-stored_name() { printf '%s.%s.tar.gz' "$1" "$2" | tr ':+,' '___'; }
+# not, and which tar reads as a remote host in an archive's name. SF_STORE_PREFIX names what made
+# the archive where one store serves more than one tool: the controls run two builds of testkeys in
+# one Job, under one RT_STORE, and without it c1's run took back the archive c2's run had just
+# stored and ran nothing. The arms leave it empty, so a later Job of the same ref and shard finds
+# what an earlier one stored.
+stored_name() { printf '%s%s.%s.tar.gz' "${SF_STORE_PREFIX:-}" "$1" "$2" | tr ':+,' '___'; }
 
 # store_program: put this program's whole result where a dead pod cannot take it with it: every
 # file that compare.py reads, the traces and the exit statuses among them. A program that could not

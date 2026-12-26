@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    `wholeCarriedBody` now answers the body it read alone, with the mark of an edit or a delete
+    since the event apart from it (`WholeBody`); a deleted post's body is empty. `renderInbound`
+    takes that answer and writes the mark as the card's `body_note`, so the card's body is the
+    stored body alone. `renderWithWholeBody` is the one read every host makes of a card's cut body,
+    under the one bound `WHOLE_BODY_TIMEOUT_MS`.
+time: 2026-12-16T13:00:00Z
+custom:
+    Issue: pr6995

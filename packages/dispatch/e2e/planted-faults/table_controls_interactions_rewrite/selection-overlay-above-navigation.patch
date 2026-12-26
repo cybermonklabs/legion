@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/components/SelectionBar.tsx b/packages/dispatch/web/src/components/SelectionBar.tsx
+--- a/packages/dispatch/web/src/components/SelectionBar.tsx
++++ b/packages/dispatch/web/src/components/SelectionBar.tsx
+@@ -1428,6 +1428,9 @@
+           : `sticky top-0 z-30 flex h-11 min-w-0 shrink-0 items-center text-sm outline-none focus-visible:ring-2 ${phone.leading === undefined ? "gap-1" : ""} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
+       }
+       data-control={CONTROL.selectionBar}
++      style={
++        phone === undefined && window.location.pathname.startsWith("/projects/") ? { zIndex: 60 } : undefined
++      }
+       {...(phone === undefined ? undefined : { [BAR_AT_TOP]: "" })}
+       onChangeCapture={armAtRoot}
+       onClickCapture={armAtRoot}

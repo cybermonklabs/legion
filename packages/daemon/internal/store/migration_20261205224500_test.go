@@ -1,0 +1,511 @@
+package store
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const podReleasesIssueSuspendingVersion = 20261205224500
+
+type planNode struct {
+	NodeType   string     `json:"Node Type"`
+	Relation   string     `json:"Relation Name"`
+	Index      string     `json:"Index Name"`
+	IndexCond  string     `json:"Index Cond"`
+	Loops      float64    `json:"Actual Loops"`
+	SharedHit  int64      `json:"Shared Hit Blocks"`
+	SharedRead int64      `json:"Shared Read Blocks"`
+	Plans      []planNode `json:"Plans"`
+}
+
+func (n planNode) ownBlocks() int64 {
+	own := n.SharedHit + n.SharedRead
+	for _, child := range n.Plans {
+		own -= child.SharedHit + child.SharedRead
+	}
+	return own
+}
+
+type tableScan struct {
+	planNode
+	table string
+}
+
+func (s tableScan) isIndexScan() bool {
+	switch s.NodeType {
+	case "Index Scan", "Index Only Scan", "Bitmap Index Scan":
+		return true
+	}
+	return false
+}
+
+func (s tableScan) bounded() bool {
+	return s.NodeType == "Bitmap Heap Scan" || s.isIndexScan() && s.IndexCond != ""
+}
+
+func (s tableScan) String() string {
+	using := ""
+	if s.Index != "" {
+		using = " using " + s.Index
+	}
+	return fmt.Sprintf("%s on %s%s (Index Cond: %q) x%v", s.NodeType, s.table, using, s.IndexCond, s.Loops)
+}
+
+func tableScans(n planNode, heap string, out []tableScan) []tableScan {
+	table, below := n.Relation, ""
+	switch n.NodeType {
+	case "Bitmap Heap Scan":
+		below = n.Relation
+	case "Bitmap Index Scan":
+		table = heap
+	case "BitmapAnd", "BitmapOr":
+		table, below = "", heap
+	}
+	if table == "pod_resumes" || table == "pod_releases" {
+		out = append(out, tableScan{planNode: n, table: table})
+	}
+	for _, child := range n.Plans {
+		out = tableScans(child, below, out)
+	}
+	return out
+}
+
+type readMeasure struct {
+	scans []tableScan
+	ids   []int64
+}
+
+func (m readMeasure) unbounded() []tableScan {
+	var out []tableScan
+	for _, scan := range m.scans {
+		if !scan.bounded() {
+			out = append(out, scan)
+		}
+	}
+	return out
+}
+
+func pairs(small, large []tableScan) bool {
+	return slices.EqualFunc(small, large, func(a, b tableScan) bool {
+		return a.table == b.table && a.NodeType == b.NodeType && a.Index == b.Index
+	})
+}
+
+func settleResumeTables(t *testing.T, st *Store) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx, `analyze pod_releases, pod_resumes`); err != nil {
+		t.Fatalf("analyze pod_releases and pod_resumes: %v", err)
+	}
+	testwait.Eventually(t, "VACUUM marks every page of pod_releases and pod_resumes all-visible", func() bool {
+		if _, err := st.Pool().Exec(ctx, `vacuum pod_releases, pod_resumes`); err != nil {
+			t.Fatalf("vacuum pod_releases and pod_resumes: %v", err)
+		}
+		var whole bool
+		if err := st.Pool().QueryRow(ctx, `select bool_and(relallvisible = relpages) from pg_class
+			where oid in ('pod_releases'::regclass, 'pod_resumes'::regclass)`).Scan(&whole); err != nil {
+			t.Fatalf("read how much of pod_releases and pod_resumes is all-visible: %v", err)
+		}
+		return whole
+	})
+}
+
+func measureResumesRead(t *testing.T, st *Store, unmarked bool, bound time.Time) readMeasure {
+	t.Helper()
+	ctx := t.Context()
+	var raw []byte
+	if err := st.Pool().QueryRow(ctx, `explain (analyze, buffers, format json) `+podResumesWithoutAFirstTurnQuery(unmarked),
+		"legion", bound).Scan(&raw); err != nil {
+		t.Fatalf("explain the read (unmarked %t): %v", unmarked, err)
+	}
+	var plans []struct{ Plan planNode }
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("read the plan (unmarked %t): %d plans, %v\n%s", unmarked, len(plans), err, raw)
+	}
+	m := readMeasure{scans: tableScans(plans[0].Plan, "", nil)}
+	var resumes []PodResume
+	var err error
+	if unmarked {
+		resumes, err = st.StuckPodResumes(ctx, "legion", bound)
+	} else {
+		resumes, err = unfinishedResumes(ctx, st, "legion", bound)
+	}
+	if err != nil {
+		t.Fatalf("read the resumes (unmarked %t): %v", unmarked, err)
+	}
+	for _, resume := range resumes {
+		m.ids = append(m.ids, resume.ID)
+	}
+	return m
+}
+
+func endedPause(t *testing.T, st *Store, reason string, began, ended time.Time) int64 {
+	t.Helper()
+	var id int64
+	if err := st.Pool().QueryRow(t.Context(), `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
+		values ('LEGION', $1, 'operator', $2, $3, 'operator', '') returning id`, began, reason, ended).Scan(&id); err != nil {
+		t.Fatalf("record the ended pause: %v", err)
+	}
+	return id
+}
+
+func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool][]int64, grow func()) {
+	t.Helper()
+	const (
+		issues           = 100
+		releasesOfIssue  = 10
+		judgedOfIssue    = 3
+		olderJudged      = 2
+		stuckJudged      = 3
+		endedOfIssue     = 24
+		closedEvery      = 20
+		releaseFloor     = 1_000_000
+		newestFloor      = releaseFloor + (releasesOfIssue-1)*issues
+		baseReleases     = issues * releasesOfIssue
+		baseResumes      = issues*(judgedOfIssue+endedOfIssue) + 1
+		goneOfIssue      = 150
+		otherIssues      = 50
+		otherOpenOfIssue = 2
+		otherGone        = 10*baseResumes - issues*goneOfIssue - otherIssues*otherOpenOfIssue
+		olderOfIssue     = 20
+		newerIssues      = 200
+		newerOfIssue     = 25
+		otherReleases    = 10*baseReleases - issues*olderOfIssue - newerIssues*newerOfIssue
+	)
+	ctx := t.Context()
+	exec := func(what, sql string, args ...any) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	clock := woke.Add(-time.Hour)
+	pause := endedPause(t, st, "a pause the held resume waited out", clock.Add(-time.Hour), clock.Add(-30*time.Minute))
+	endedResumes := func(what, prefix string, ofIssue int) {
+		t.Helper()
+		exec(what, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release,
+				first_turn_at, closed_at, claim)
+			select $1::bigint + i, 'legion', 'LEGION-' || (1000 + i), $6::text || j, 'delivery', $4::timestamptz, $4::timestamptz, $1::bigint + i,
+				case when j % $5::int <> 0 then $4::timestamptz + interval '1 minute' end,
+				case when j % $5::int = 0 then $4::timestamptz + interval '1 minute' end,
+				'legion-legion-legion-' || (1000 + i) || '-' || $6::text || j
+			from generate_series(1, $2::int) i, generate_series(1, $3::int) j order by i, j`,
+			newestFloor, issues, ofIssue, clock, closedEvery, prefix)
+	}
+	exec("record the base's releases", `insert into pod_releases (id, project, issue, generation, roles, at)
+		select $1::bigint + (k - 1) * $2::int + i, 'legion', 'LEGION-' || (1000 + i), 1, 'implementer',
+			$4::timestamptz + k * interval '1 minute'
+		from generate_series(1, $3::int) k, generate_series(1, $2::int) i order by k, i`,
+		releaseFloor, issues, releasesOfIssue, clock.Add(-24*time.Hour))
+	exec("record the base's judged resumes", `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release, stuck, claim)
+		select case when j = $4::int then $1::bigint + i - $2::int else $1::bigint + i end, 'legion', 'LEGION-' || (1000 + i),
+			'role-' || lpad(j::text, 2, '0'), 'delivery', $5::timestamptz, $5::timestamptz, $1::bigint + i, j = $6::int,
+			'legion-legion-legion-' || (1000 + i) || '-role-' || lpad(j::text, 2, '0')
+		from generate_series(1, $2::int) i, generate_series(1, $3::int) j order by i, j`,
+		newestFloor, issues, judgedOfIssue, olderJudged, clock, stuckJudged)
+	exec("record the held resume", `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release, pause_id, claim)
+		values (0, 'legion', 'LEGION-1001', 'held', 'delivery', $1, $1, $2, $3, 'legion-legion-legion-1001-held')`, clock, newestFloor+1, pause)
+	endedResumes("record the base's ended resumes", "ended-", endedOfIssue)
+	if got := countRows(t, st, "pod_releases"); got != baseReleases {
+		t.Fatalf("the base holds %d releases, want %d", got, baseReleases)
+	}
+	if got := countRows(t, st, "pod_resumes"); got != baseResumes {
+		t.Fatalf("the base holds %d resumes, want %d", got, baseResumes)
+	}
+
+	marked := func(left string) []int64 {
+		t.Helper()
+		rows, err := st.Pool().Query(ctx, `select id from pod_resumes
+			where role = 'held' or (role like 'role-%' and role <> $1) order by id`, left)
+		if err != nil {
+			t.Fatalf("read the judged resumes but %s: %v", left, err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			t.Fatalf("read the judged resumes but %s: %v", left, err)
+		}
+		return ids
+	}
+	want = map[bool][]int64{
+		false: marked(fmt.Sprintf("role-%02d", olderJudged)),
+		true:  marked(fmt.Sprintf("role-%02d", stuckJudged)),
+	}
+
+	grow = func() {
+		t.Helper()
+		endedResumes("record the base issues' ended resumes", "gone-", goneOfIssue)
+		exec("record another project's open resumes", `insert into pod_resumes (project, issue, role, kind, at, clock_at, claim)
+			select 'widgets', 'WIDGETS-' || i, 'role-' || lpad(j::text, 2, '0'), 'delivery', $3::timestamptz, $3::timestamptz,
+				'legion-widgets-widgets-' || i || '-role-' || lpad(j::text, 2, '0')
+			from generate_series(1, $1::int) i, generate_series(1, $2::int) j order by i, j`,
+			otherIssues, otherOpenOfIssue, clock)
+		exec("record another project's ended resumes", `insert into pod_resumes (project, issue, role, kind, at, clock_at, first_turn_at, closed_at, claim)
+			select 'widgets', 'WIDGETS-' || (n % $2::int + 1), 'gone-' || n, 'delivery', $3::timestamptz, $3::timestamptz,
+				case when n % $4::int <> 0 then $3::timestamptz + interval '1 minute' end,
+				case when n % $4::int = 0 then $3::timestamptz + interval '1 minute' end,
+				'legion-widgets-widgets-' || (n % $2::int + 1) || '-gone-' || n
+			from generate_series(1, $1::int) n order by n`,
+			otherGone, otherIssues, clock, closedEvery)
+		exec("record older releases of the base's issues", `insert into pod_releases (id, project, issue, generation, roles, at)
+			select (i - 1) * $2::int + k, 'legion', 'LEGION-' || (1000 + i), 1, 'implementer', $3::timestamptz + k * interval '1 second'
+			from generate_series(1, $1::int) i, generate_series(1, $2::int) k order by i, k`,
+			issues, olderOfIssue, clock.Add(-48*time.Hour))
+		exec("record newer releases of other issues of legion", `insert into pod_releases (id, project, issue, generation, roles, at)
+			select 2000000 + (k - 1) * $1::int + i, 'legion', 'LEGION-' || (2000 + i), 1, 'implementer', $3::timestamptz + k * interval '1 second'
+			from generate_series(1, $2::int) k, generate_series(1, $1::int) i order by k, i`,
+			newerIssues, newerOfIssue, clock)
+		exec("record another project's releases", `insert into pod_releases (id, project, issue, generation, roles, at)
+			select 3000000 + n, 'widgets', 'WIDGETS-' || (n % $2::int + 1), 1, 'implementer', $3::timestamptz + n * interval '1 second'
+			from generate_series(1, $1::int) n order by n`,
+			otherReleases, otherIssues, clock)
+		if got := countRows(t, st, "pod_releases"); got != 11*baseReleases {
+			t.Fatalf("after the growth pod_releases holds %d rows, want %d: the base's and ten times as many", got, 11*baseReleases)
+		}
+		if got := countRows(t, st, "pod_resumes"); got != 11*baseResumes {
+			t.Fatalf("after the growth pod_resumes holds %d rows, want %d: the base's and ten times as many", got, 11*baseResumes)
+		}
+	}
+	return want, grow
+}
+
+func TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224500(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	forms := []struct {
+		name     string
+		unmarked bool
+		bound    time.Time
+	}{
+		{name: "unfinished", unmarked: false, bound: now},
+		{name: "stuck", unmarked: true, bound: now.Add(-10 * time.Minute)},
+	}
+	for _, schema := range []struct {
+		name    string
+		indexed bool
+		open    func(t *testing.T) *Store
+	}{
+		{name: "before the migration", open: func(t *testing.T) *Store {
+			st := emptyStore(t)
+			migrateThrough(t, st, podReleasesIssueSuspendingVersion-1)
+			return st
+		}},
+		{name: "migrated whole", indexed: true, open: migratedStore},
+	} {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			st := schema.open(t)
+			want, grow := seedUnfinishedReads(t, st, now)
+			settleResumeTables(t, st)
+			before := map[bool]readMeasure{}
+			for _, form := range forms {
+				before[form.unmarked] = measureResumesRead(t, st, form.unmarked, form.bound)
+			}
+			grow()
+			settleResumeTables(t, st)
+			for _, form := range forms {
+				small, large := before[form.unmarked], measureResumesRead(t, st, form.unmarked, form.bound)
+				if !slices.Equal(small.ids, want[form.unmarked]) || !slices.Equal(large.ids, want[form.unmarked]) {
+					t.Errorf("%s, the %s form answers %v at the base and %v after the growth, want %v at both: the growth holds no row the read judges",
+						schema.name, form.name, small.ids, large.ids, want[form.unmarked])
+				}
+				control := !schema.indexed && !form.unmarked
+				if control {
+					if !slices.ContainsFunc(large.unbounded(), func(s tableScan) bool { return s.table == "pod_releases" }) {
+						t.Errorf("%s, the %s form's plan reads pod_releases only through an Index Cond (%v): the control proves nothing",
+							schema.name, form.name, large.scans)
+					}
+				} else {
+					for size, m := range map[string]readMeasure{"at the base": small, "after the growth": large} {
+						if unbounded := m.unbounded(); len(unbounded) != 0 || len(m.scans) == 0 {
+							t.Errorf("%s, the %s form's plan %s reads %v through no Index Cond, of its scans %v; want every scan of pod_resumes and pod_releases through one",
+								schema.name, form.name, size, unbounded, m.scans)
+						}
+					}
+				}
+				if !pairs(small.scans, large.scans) {
+					t.Errorf("%s, the %s form's plan scans %v at the base and %v after the growth; want the same table, node type and index at each position, without which no scan's growth can be read",
+						schema.name, form.name, small.scans, large.scans)
+					continue
+				}
+				for i, scan := range large.scans {
+					base, grown := small.scans[i].ownBlocks(), scan.ownBlocks()
+					t.Logf("%s, the %s form: %v reads %d blocks of its own at the base, %d after the growth",
+						schema.name, form.name, scan, base, grown)
+					pastLoops := grown-base > int64(scan.Loops)
+					switch {
+					case control && scan.table == "pod_releases" && !pastLoops:
+						t.Errorf("%s, the %s form's %v reads %d blocks of its own at the base and %d after the growth, within one more for each of its %v loops: the control proves nothing",
+							schema.name, form.name, scan, base, grown, scan.Loops)
+					case !control && pastLoops:
+						t.Errorf("%s, the %s form's %v reads %d blocks of its own at the base and %d after the growth, over rows it does not judge, past one more block for each of its %v loops",
+							schema.name, form.name, scan, base, grown, scan.Loops)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestTheStuckAndStrandedReadsAnswerTheSameAcross20261205224500(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, podReleasesIssueSuspendingVersion-1)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	unfinishedBound, stuckBound := now, now.Add(-10*time.Minute)
+	woke := now.Add(-time.Hour)
+
+	ended := endedPause(t, st, "a pause its held resumes waited out", woke.Add(-time.Hour), woke.Add(-30*time.Minute))
+	if _, err := st.Pool().Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
+		values ('PAUSED', $1, 'operator', 'a pause that holds its project now')`, woke.Add(-time.Hour)); err != nil {
+		t.Fatalf("record the open pause: %v", err)
+	}
+	for _, release := range []struct {
+		id                    int64
+		project, issue, roles string
+	}{
+		{101, "legion", "LEGION-1", "implementer"},
+		{102, "legion", "LEGION-1", "implementer"},
+		{201, "legion", "LEGION-2", "implementer"},
+		{202, "legion", "LEGION-2", ""},
+		{301, "legion", "LEGION-3", "implementer"},
+		{401, "legion", "LEGION-4", "implementer"},
+		{402, "legion", "LEGION-4", "tester"},
+		{901, "paused", "PAUSED-1", "implementer"},
+	} {
+		if _, err := st.Pool().Exec(ctx, `insert into pod_releases (id, project, issue, generation, roles, at) values ($1, $2, $3, 1, $4, $5)`,
+			release.id, release.project, release.issue, release.roles, woke.Add(-2*time.Hour)); err != nil {
+			t.Fatalf("record release %d: %v", release.id, err)
+		}
+	}
+
+	cases := []struct {
+		name                      string
+		project, issue, role      string
+		release, seen             int64
+		held                      bool
+		closed, firstTurn         bool
+		queued, late, stuck       bool
+		keptUnfinished, keptStuck bool
+		id                        int64
+	}{
+		{name: "a resume of its issue's newest release", project: "legion", issue: "LEGION-1", role: "implementer",
+			release: 102, seen: 102, keptUnfinished: true, keptStuck: true},
+		{name: "a resume of an older release of its issue", project: "legion", issue: "LEGION-1", role: "tester",
+			release: 101, seen: 102, keptUnfinished: false, keptStuck: true},
+		{name: "a resume whose issue's newest release, after its own, suspended no role", project: "legion", issue: "LEGION-2", role: "implementer",
+			release: 201, seen: 202, keptUnfinished: true, keptStuck: true},
+		{name: "a resume a pause held, with no later release that suspended a role", project: "legion", issue: "LEGION-3", role: "implementer",
+			held: true, seen: 301, keptUnfinished: true, keptStuck: true},
+		{name: "a resume a pause held, with a later release that suspended a role", project: "legion", issue: "LEGION-4", role: "implementer",
+			held: true, seen: 401, keptUnfinished: false, keptStuck: true},
+		{name: "a closed resume", project: "legion", issue: "LEGION-1", role: "reviewer",
+			release: 102, seen: 102, closed: true},
+		{name: "a resume with a first turn", project: "legion", issue: "LEGION-1", role: "planner",
+			release: 102, seen: 102, firstTurn: true},
+		{name: "a queued resume", project: "legion", issue: "LEGION-1", role: "merger",
+			release: 102, seen: 102, queued: true},
+		{name: "a resume of a project paused now", project: "paused", issue: "PAUSED-1", role: "implementer",
+			release: 901, seen: 901},
+		{name: "a resume whose clock started after the bound", project: "legion", issue: "LEGION-1", role: "architect",
+			release: 102, seen: 102, late: true},
+		{name: "a resume marked stuck", project: "legion", issue: "LEGION-1", role: "designer",
+			release: 102, seen: 102, stuck: true, keptUnfinished: true, keptStuck: false},
+	}
+	for i := range cases {
+		c := &cases[i]
+		var pause, closedAt, firstTurnAt any
+		if c.held {
+			pause = ended
+		}
+		if c.closed {
+			closedAt = woke.Add(time.Minute)
+		}
+		if c.firstTurn {
+			firstTurnAt = woke.Add(time.Minute)
+		}
+		clock := woke
+		if c.late {
+			clock = now.Add(time.Minute)
+		}
+		if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release,
+				pause_id, closed_at, first_turn_at, queued, stuck, claim)
+			values ($1, $2, $3, $4, 'delivery', $5, $6, $7, $8, $9, $10, $11, $12,
+				'legion-' || $2::text || '-' || lower($3::text) || '-' || $4::text) returning id`,
+			c.release, c.project, c.issue, c.role, woke, clock, c.seen, pause, closedAt, firstTurnAt, c.queued, c.stuck).Scan(&c.id); err != nil {
+			t.Fatalf("record %s: %v", c.name, err)
+		}
+	}
+	var wantUnfinished, wantStuck []int64
+	for _, c := range cases {
+		if c.keptUnfinished {
+			wantUnfinished = append(wantUnfinished, c.id)
+		}
+		if c.keptStuck {
+			wantStuck = append(wantStuck, c.id)
+		}
+	}
+
+	reads := func(when string) {
+		t.Helper()
+		var unfinished, stuck []int64
+		for _, project := range []string{"legion", "paused"} {
+			u, err := unfinishedResumes(ctx, st, project, unfinishedBound)
+			if err != nil {
+				t.Fatalf("%s, the stranded read of %s: %v", when, project, err)
+			}
+			s, err := st.StuckPodResumes(ctx, project, stuckBound)
+			if err != nil {
+				t.Fatalf("%s, the stuck read of %s: %v", when, project, err)
+			}
+			for _, r := range u {
+				unfinished = append(unfinished, r.ID)
+			}
+			for _, r := range s {
+				stuck = append(stuck, r.ID)
+			}
+		}
+		slices.Sort(unfinished)
+		slices.Sort(stuck)
+		for _, form := range []struct {
+			name      string
+			got, want []int64
+		}{
+			{"the stranded read", unfinished, wantUnfinished},
+			{"the stuck read", stuck, wantStuck},
+		} {
+			if slices.Equal(form.got, form.want) {
+				continue
+			}
+			var wrong []string
+			for _, c := range cases {
+				if kept := slices.Contains(form.want, c.id); slices.Contains(form.got, c.id) != kept {
+					wrong = append(wrong, fmt.Sprintf("%s (%d, kept %t)", c.name, c.id, kept))
+				}
+			}
+			t.Errorf("%s, %s answers %v, want %v; the cases it answers otherwise than the table: %s",
+				when, form.name, form.got, form.want, strings.Join(wrong, "; "))
+		}
+	}
+
+	const index = `select indexdef from pg_indexes where tablename = 'pod_releases' and indexname = 'pod_releases_issue_suspending'`
+	if got := rowsAsText(t, st, index); len(got) != 0 {
+		t.Fatalf("pod_releases_issue_suspending before the migration = %v, want none", got)
+	}
+	reads("before the migration")
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if got := rowsAsText(t, st, index); len(got) != 1 || !strings.Contains(got[0], "USING btree (project, issue, id) WHERE (roles <> ''::text)") {
+		t.Fatalf("pod_releases_issue_suspending after the migration = %v, want one btree index on (project, issue, id) where roles <> ''", got)
+	}
+	reads("after the migration")
+}

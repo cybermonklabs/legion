@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The architect and worker skills put a clear defect's fix in its own pull request from `main`, or in a child, and never in an open pull request. The controller's weekly nudge no longer asks an architect to fold work into an open pull request.
+time: 2026-11-30T06:03:29Z
+custom:
+    Issue: INFRA-6769

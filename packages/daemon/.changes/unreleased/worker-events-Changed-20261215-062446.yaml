@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  A refusal of a prompt whose reply timed out reaches the daemon under that prompt's send ID,
+  even if the same connection acknowledged the prompt after the timeout. A repeat refusal
+  produces no second event. The stream logs this case as "worker-stream: prompt refused after
+  its send's wait ran out", separately from a refusal replayed on a later connection.
+  The supervisor log line "supervise: a refused prompt had marked the task as read; the mark
+  is cleared" uses `unawaited` instead of `replayed`.
+time: 2026-12-15T06:24:46Z
+custom:
+    Issue: worker-events

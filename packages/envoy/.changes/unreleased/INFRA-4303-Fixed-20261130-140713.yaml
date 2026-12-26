@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A read of an issue's results at a commit (`?at=` on `GET /api/v1/issues/{key}/results` and
+  `GET /api/v2/issues/{key}/checks`) answers a check CI proves about that commit alone. Its `ci`
+  was the read at the open pull request of the highest number, whatever commit the reader named,
+  so a read at the head of another open pull request of the issue answered with the run of a
+  different change. `ci` is now the read at the head the named commit is. Where the named commit
+  is none of the heads the check is read at, `ci` is `no_result` for the new case
+  `not_derived_at`: its `commit` is the named commit, it names no `repo`, and its `detail` names
+  each head the check is read at. Dispatch reads no check run at the named commit. A read with no
+  commit named, or at the head of the open pull request of the highest number, answers as before.
+time: 2026-11-30T14:07:13Z
+custom:
+    Issue: INFRA-4303

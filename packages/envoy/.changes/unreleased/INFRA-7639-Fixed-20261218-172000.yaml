@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Through Dispatch's tailnet front door, a request with no `Accept-Encoding` got the identity
+  bytes with the gzip representation's strong `ETag`, so a conditional read of
+  `GET /api/v2/openapi` could get the wrong `304` or `200`. Tailscale Serve's proxy asked the app
+  for gzip and decoded the answer. This repository now builds the front-door Tailscale image,
+  `ghcr.io/cybermonklabs/legion/frontdoor-tailscale`
+  (`packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile`, pushed from `main`
+  by `.github/workflows/frontdoor-tailscale-image.yaml`): upstream's v1.104.7 image with only
+  tailscaled rebuilt with that decompression off, by upstream's own Go toolchain. A deployment's
+  `tailscaleImage` pins it (`packages/envoy/infra/README.md`, "The front door").
+time: 2026-12-18T17:20:00Z
+custom:
+  Issue: INFRA-7639

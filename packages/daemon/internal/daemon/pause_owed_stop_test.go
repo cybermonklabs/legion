@@ -1,0 +1,682 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+type owedPauseStop struct {
+	pauses *projectPause
+	armed  atomic.Bool
+}
+
+func (o *owedPauseStop) stopped(ctx context.Context, c supervise.Claim, stop supervise.PauseStop) error {
+	if o.armed.Load() {
+		return brokenConnection()
+	}
+	return o.pauses.stopped(ctx, c, stop)
+}
+
+func newOwedStopRig(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) (*podUpdateRig, *orderPause, *owedPauseStop) {
+	t.Helper()
+	flag, stop := &orderPause{}, &owedPauseStop{}
+	stop.armed.Store(true)
+	opts.paused, opts.pauseStopped = flag.Paused, stop.stopped
+	rig := newPodUpdateRigWith(t, opts, roles...)
+	pods, err := rig.st.PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop.pauses = &projectPause{store: rig.st, records: projectRecords{Store: rig.records, project: "LEGION"}, pods: pods,
+		project: "LEGION", token: podUpdateProject, now: rig.clock.Now, log: quietLogger(), workflow: &workflowRuntime{}}
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	return rig, flag, stop
+}
+
+func (r *podUpdateRig) pauseLegion(flag *orderPause) (int64, error) {
+	id, err := insertLegionPause(r.pool, r.clock.Now())
+	if err != nil {
+		return 0, fmt.Errorf("pause LEGION: %w", err)
+	}
+	flag.id.Store(id)
+	return id, nil
+}
+
+func (r *podUpdateRig) mustPause(flag *orderPause) int64 {
+	r.t.Helper()
+	pause, err := r.pauseLegion(flag)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return pause
+}
+
+func (r *podUpdateRig) resumeLegion(flag *orderPause, pause int64) {
+	r.t.Helper()
+	endLegionPause(r.t, r.pool, pause, r.clock.Now())
+	flag.id.Store(0)
+}
+
+func stopForPause(ctx context.Context, m *supervise.Machine, token claim.Token, pause int64) error {
+	return m.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByReleased, Pause: pause,
+		Reason: "the project is paused"})
+}
+
+func (r *podUpdateRig) stopOwed(role claim.Role, pause int64) {
+	r.t.Helper()
+	err := stopForPause(r.ctx, r.machineOf(role), r.tokens[role], pause)
+	if err == nil {
+		r.t.Fatalf("the pause's stop of the %s answered nil, want the failure of its transaction", role)
+	}
+	r.wantStopOwed(role, pause)
+}
+
+func (r *podUpdateRig) owedStopWrong(role claim.Role, pause int64) error {
+	m, ok := r.sup.Machine(r.tokens[role])
+	if !ok {
+		return fmt.Errorf("the %s is not supervised", role)
+	}
+	if owed := m.OwedPauseStops(); len(owed) != 1 || owed[0].Pause != pause || owed[0].PodUID != podUpdatePod || owed[0].At.IsZero() {
+		return fmt.Errorf("the %s's machine owes the stops %+v, want the one stop of pause %d in pod %s, with its moment", role, owed, pause, podUpdatePod)
+	}
+	if held, err := r.standingHolds(); err != nil || held != 0 {
+		return fmt.Errorf("the store holds %d holds of the pod that stand (%v), want none: the stop's record did not land", held, err)
+	}
+	return nil
+}
+
+func (r *podUpdateRig) wantStopOwed(role claim.Role, pause int64) {
+	r.t.Helper()
+	if err := r.owedStopWrong(role, pause); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *podUpdateRig) standingHolds() (int, error) {
+	var held int
+	err := r.pool.QueryRow(context.Background(), `select count(*) from project_pause_pod_holds
+		where issue = $1 and ended_at is null`, podUpdateIssue).Scan(&held)
+	return held, err
+}
+
+func (r *podUpdateRig) repairOwed(role claim.Role) {
+	r.t.Helper()
+	_ = r.machineOf(role).Handle(r.ctx, supervise.StreamPromptResult{Claim: r.tokens[role], DeliveryID: "no delivery of this claim", AgentInvoked: true})
+}
+
+func (r *podUpdateRig) parkLaunch(role claim.Role) {
+	r.t.Helper()
+	m := r.machineOf(role)
+	if m.View().State == supervise.StateLaunchUncertain {
+		if released, err := m.ReleaseUncertainLaunch(r.ctx); err != nil || !released {
+			r.t.Fatalf("release the %s's uncertain launch = %t, %v; want it released to queued", role, released, err)
+		}
+	}
+	r.handle(role, supervise.RequestSpawn{Claim: r.tokens[role]})
+	if view := m.View(); view.State != supervise.StateLaunching || view.Locator != nil || view.WakeWaiting == nil {
+		r.t.Fatalf("the %s is %s recording %+v with wake %+v, want its launch parked with no process", role, view.State, view.Locator, view.WakeWaiting)
+	}
+}
+
+func (r *podUpdateRig) readScopes() []string {
+	var scopes []string
+	for _, call := range r.rt.Calls() {
+		switch {
+		case call.Method == "WorkspaceWork":
+			agent, _ := call.Token.Slot()
+			scopes = append(scopes, "through the "+string(agent))
+		case call.Method == "PodWorkspaceWork" && call.AllHeads:
+			scopes = append(scopes, "launcher, every head")
+		case call.Method == "PodWorkspaceWork":
+			scopes = append(scopes, "launcher, ordinary")
+		}
+	}
+	return scopes
+}
+
+func (r *podUpdateRig) podDeletions() []string {
+	var made []string
+	for _, call := range r.rt.Calls() {
+		switch call.Method {
+		case "ReplacePod", "ReplaceIssuePod", "ReplaceRoundPodAtLaunch":
+			made = append(made, call.Method)
+		}
+	}
+	return made
+}
+
+func (r *podUpdateRig) wantPodHeld(why string, reads ...string) {
+	r.t.Helper()
+	for range 3 {
+		r.settleAll()
+		r.tick()
+	}
+	r.settleAll()
+	if got := r.readScopes(); !slices.Equal(got, reads) {
+		r.t.Errorf("the pod's workspace was read %q, want %q: %s", got, reads, why)
+	}
+	if made := r.podDeletions(); len(made) != 0 {
+		r.t.Fatalf("the runtime deleted the pod by %q, want no deletion: %s", made, why)
+	}
+}
+
+func (r *podUpdateRig) wantOwedStopLogged(role claim.Role, pause int64) {
+	r.t.Helper()
+	lines := loggedMessages(r.t, r.logs.String(), owedStopHoldsLine)
+	if len(lines) != 1 {
+		r.t.Fatalf("the owed stop's line was logged %d times, want once: %+v", len(lines), lines)
+	}
+	line := lines[0]
+	if line["issue"] != podUpdateIssue || line["claim"] != string(r.tokens[role]) || line["pause"] != float64(pause) || line["pod"] != podUpdatePod {
+		r.t.Errorf("the owed stop's line is %+v, want issue %s, claim %s, pause %d and pod %s", line, podUpdateIssue, r.tokens[role], pause, podUpdatePod)
+	}
+}
+
+func TestAnOwedPauseStopHoldsAPodNoRoleProcessIsLeftIn(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.RoleImplementer
+	rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(stopped, podUpdateRound)
+	rig.settleAll()
+
+	pause := rig.mustPause(flag)
+	rig.stopOwed(stopped, pause)
+	rig.wantPodHeld("the pause's stop of the implementer is owed while the pause is in force")
+	rig.wantOwedStopLogged(stopped, pause)
+	const waitsLine = "supervise: no claim of this update round records a process in its pod, and a project's pause holds the pod; the round waits for the hold to end"
+	if lines := loggedMessages(t, rig.logs.String(), waitsLine); len(lines) == 0 {
+		t.Error("the sweep did not say that a project's pause holds the round's pod")
+	}
+}
+
+func TestAnOwedPauseStopHoldsAPodAnotherRoleStillRunsIn(t *testing.T) {
+	t.Parallel()
+	const stopped, running = claim.RoleImplementer, claim.RoleTester
+	rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped), readyWorker(running))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(stopped, podUpdateRound)
+	rig.awaitAsked(running, podUpdateRound)
+	rig.signal(running, "a1b2c3d")
+	rig.settleAll()
+
+	pause := rig.mustPause(flag)
+	rig.stopOwed(stopped, pause)
+	if c := rig.claimOf(running); podOf(c.Locator) != podUpdatePod {
+		t.Fatalf("the %s records %+v, want its process live in the round's pod", running, c.Locator)
+	}
+	rig.wantPodHeld("the pause's stop of the implementer is owed while the pause is in force")
+	rig.wantOwedStopLogged(stopped, pause)
+	const waitsLine = "supervise: a project's pause holds the pod of this update round; the replacement waits for the hold to end"
+	if lines := loggedMessages(t, rig.logs.String(), waitsLine); len(lines) == 0 {
+		t.Error("the sweep did not say that a project's pause holds the round's pod")
+	}
+}
+
+func TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod(t *testing.T) {
+	t.Parallel()
+	const stopped, member = claim.RoleReviewer, claim.RoleTester
+	for _, byIssue := range []bool{true, false} {
+		route, deletion, ordinary := "through a process", "ReplacePod", "through the tester"
+		if byIssue {
+			route, deletion, ordinary = "by issue", "ReplaceIssuePod", "launcher, ordinary"
+		}
+		for _, outcome := range []string{"owed", "landed", "no stop"} {
+			t.Run(route+", "+outcome, func(t *testing.T) {
+				t.Parallel()
+				disk := newPodDisk()
+				rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{pod: podFacts{disk: disk}},
+					readyWorker(stopped), readyWorker(member))
+				disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+				rig.driftsBy(floorDrift(t))
+				rig.tick()
+				rig.awaitAsked(stopped, podUpdateRound)
+				rig.awaitAsked(member, podUpdateRound)
+				rig.signal(member, "a1b2c3d")
+				rig.settleAll()
+				if byIssue {
+					rig.handle(member, supervise.RequestSuspend{Claim: rig.tokens[member], By: supervise.SuspendedByDaemon})
+				}
+
+				pause := rig.mustPause(flag)
+				switch outcome {
+				case "owed":
+					rig.stopOwed(stopped, pause)
+				case "landed":
+					stop.armed.Store(false)
+					rig.handle(stopped, supervise.RequestSuspend{Claim: rig.tokens[stopped], By: supervise.SuspendedByReleased, Pause: pause})
+				}
+				retired, release, found, err := rig.sup.MachineOf(rig.ctx, rig.tokens[stopped])
+				if err != nil || !found {
+					t.Fatalf("pin the %s's machine: found %v, %v", stopped, found, err)
+				}
+				_ = retired.Handle(rig.ctx, supervise.RequestStop{Claim: rig.tokens[stopped], By: supervise.SuspendedByOperator})
+				if c := retired.Claim(); c.State != supervise.StateRetired {
+					t.Fatalf("the stopped claim is %s, want retired", c.State)
+				}
+				if outcome == "owed" {
+					rig.wantStopOwed(stopped, pause)
+					if rows := rig.stopRowPods(); len(rows) != 0 {
+						t.Fatalf("the store holds stop rows %q, want none while the stop is owed", rows)
+					}
+				} else if owed := retired.OwedPauseStops(); len(owed) != 0 {
+					t.Fatalf("the retired claim owes %+v, want no stop for %s", owed, outcome)
+				}
+				release()
+				if outcome != "no stop" {
+					rig.wantPodHeld("the retired claim's pause stop still holds the pod while paused")
+					if outcome == "owed" {
+						rig.wantOwedStopLogged(stopped, pause)
+					}
+				}
+
+				rig.resumeLegion(flag, pause)
+				stop.pauses.endLiveHolds(rig.ctx, store.Pause{ID: pause, Project: "LEGION"})
+				rig.awaitSwept(member, "the round to end after the resume", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+				if outcome != "no stop" {
+					rig.wantStoppedPodKept("found work", "launcher, every head")
+					if outcome == "owed" {
+						rig.wantStopOwed(stopped, pause)
+					}
+				} else {
+					if reads := rig.readScopes(); !slices.Equal(reads, []string{ordinary}) {
+						t.Errorf("the pod's workspace was read %q, want the ordinary read %q without a pause stop", reads, ordinary)
+					}
+					if made := rig.podDeletions(); !slices.Equal(made, []string{deletion}) {
+						t.Errorf("the runtime deleted the pod by %q, want one %s without a pause stop", made, deletion)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTheLastWordRefusesAReplacementOverAPauseStopOwedUnderTheLaunchTurn(t *testing.T) {
+	t.Parallel()
+	t.Run("by issue", func(t *testing.T) {
+		const parked = claim.RoleReviewer
+		rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{wakePace: pacedUntil(podUpdateStart.Add(4 * time.Hour))},
+			releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester),
+			podUpdateRole{role: parked, state: supervise.StateQueued})
+		rig.parkLaunch(parked)
+
+		rig.underLaunchTurn(rig.rt.HoldReplaceIssuePod, "a replacement by issue to find the reviewer's stop owed under the pod's launch turn", func() {
+			pause := rig.mustPause(flag)
+			rig.stopOwed(parked, pause)
+		})
+
+		if made := rig.podDeletions(); len(made) != 0 {
+			t.Fatalf("the runtime deleted the pod by %q, want the last word under the launch turn to refuse it: the reviewer's stop is owed", made)
+		}
+		rig.wantRefusedUnderTurn(byIssueNotDueLine, "a project's pause holds the pod")
+		rig.wantPodHeld("the reviewer's stop is owed while the pause is in force", "launcher, ordinary")
+		if asked := rig.byIssueAsks(); len(asked) != 1 || asked[0].Method != "ReplaceIssuePodNotDue" {
+			t.Fatalf("the runtime was asked to replace the pod by issue %+v, want only the call the last word refused", asked)
+		}
+	})
+
+	t.Run("through a process", func(t *testing.T) {
+		const stopped = claim.RoleImplementer
+		rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitAsked(stopped, podUpdateRound)
+		rig.signal(stopped, "a1b2c3d")
+		rig.settleAll()
+
+		rig.underLaunchTurn(rig.rt.HoldReplacePod, "a replacement through a process to find the implementer's stop owed under the pod's launch turn", func() {
+			pause := rig.mustPause(flag)
+			rig.stopOwed(stopped, pause)
+		})
+
+		if made := rig.podDeletions(); len(made) != 0 {
+			t.Fatalf("the runtime deleted the pod by %q, want the last word under the launch turn to refuse it: the implementer's stop is owed", made)
+		}
+		rig.wantRefusedUnderTurn(backgroundNotDueLine, "a project's pause holds the pod")
+		rig.wantPodHeld("the implementer's stop is owed while the pause is in force", "through the "+string(stopped))
+		if asked := append(rig.replacements(), rig.notDue()...); len(asked) != 1 || asked[0].Method != "ReplacePodNotDue" {
+			t.Fatalf("the runtime was asked to replace the pod %+v, want only the call the last word refused", asked)
+		}
+	})
+}
+
+func TestALaunchUnderARoundReadsThePauseHoldsAgainAfterItsWorkspaceRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		landed bool
+	}{
+		{name: "the stop is owed"},
+		{name: "the stop's record landed", landed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const launched, parked = claim.RoleTester, claim.RoleReviewer
+			rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{wakePace: pacedUntil(podUpdateStart.Add(4 * time.Hour))},
+				answeredThenSuspended(launched), podUpdateRole{role: parked, state: supervise.StateQueued})
+			stop.armed.Store(!tc.landed)
+			rig.parkLaunch(parked)
+
+			m, token, ctx := rig.machineOf(parked), rig.tokens[parked], rig.worker()
+			stopped := make(chan error, 1)
+			rig.rt.OnWorkspaceWork(func() {
+				rig.rt.OnWorkspaceWork(nil)
+				pause, err := rig.pauseLegion(flag)
+				if err == nil {
+					err = stopForPause(ctx, m, token, pause)
+					if tc.landed && err != nil {
+						err = fmt.Errorf("the pause's stop of the %s, whose record lands: %w", parked, err)
+					} else if !tc.landed {
+						err = rig.owedStopWrong(parked, pause)
+					}
+				}
+				stopped <- err
+			})
+			rig.intoRoundPod(launched)
+			rig.handle(launched, supervise.RequestResume{Claim: rig.tokens[launched], By: supervise.SuspendedByOperator})
+			if err := testwait.Receive(t, "the pause's stop of the reviewer inside the launch's read of the workspace", stopped); err != nil {
+				t.Fatal(err)
+			}
+			if tc.landed {
+				if held, err := rig.standingHolds(); err != nil || held != 1 {
+					t.Fatalf("the store holds %d holds of the pod that stand (%v), want the one the stop's record opened", held, err)
+				}
+			}
+			testwait.Eventually(t, "the launch of the tester to answer the round over the pod", func() bool {
+				return len(rig.launchKeptBecause(launched)) > 0 || len(rig.rt.CallsOf("ReplaceRoundPodAtLaunch")) > 0
+			})
+
+			recorded, err := rig.st.PodReplacements(rig.ctx, podUpdateProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if made := rig.podDeletions(); len(recorded) != 0 || len(made) != 0 {
+				t.Fatalf("the launch recorded %d replacements and the runtime deleted the pod by %q, want neither: the pause's stop holds the pod", len(recorded), made)
+			}
+			if reasons := rig.launchKeptBecause(launched); len(reasons) != 1 ||
+				!strings.Contains(reasons[0], "read again after the read of the pod's workspace: a project's pause holds the pod") {
+				t.Errorf("the launch kept the pod because %q, want once because a project's pause holds the pod at its reading after the read", reasons)
+			}
+			if launches := rig.launchesOf(launched); len(launches) != 1 {
+				t.Errorf("the %s was launched %d times, want once", launched, len(launches))
+			}
+			rig.wantPodHeld("the pause's stop of the reviewer holds the pod", "launcher, ordinary")
+		})
+	}
+}
+
+func TestAPauseStopOwedThroughItsResumeHoldsThePodUnderTheNextPause(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.RoleImplementer
+	rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(stopped, podUpdateRound)
+	rig.settleAll()
+
+	first := rig.mustPause(flag)
+	rig.stopOwed(stopped, first)
+	rig.wantPodHeld("the pause's stop of the implementer is owed while that pause is in force")
+
+	rig.clock.advance(time.Minute)
+	rig.resumeLegion(flag, first)
+	rig.repairOwed(stopped)
+	rig.wantStopOwed(stopped, first)
+	rig.clock.advance(time.Minute)
+	second := rig.mustPause(flag)
+
+	rig.wantPodHeld(fmt.Sprintf("the stop of pause %d is owed while pause %d is in force", first, second))
+	rig.wantStopOwed(stopped, first)
+	rig.wantOwedStopLogged(stopped, first)
+}
+
+func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.RoleImplementer
+	rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(stopped, podUpdateRound)
+	rig.settleAll()
+
+	pause := rig.mustPause(flag)
+	rig.stopOwed(stopped, pause)
+	rig.wantPodHeld("the pause's stop of the implementer is owed while the pause is in force")
+
+	stop.armed.Store(false)
+	rig.repairOwed(stopped)
+	if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
+		t.Fatalf("the %s's machine owes %+v after its repair landed, want nothing", stopped, owed)
+	}
+	if held, err := rig.standingHolds(); err != nil || held != 1 {
+		t.Fatalf("the store holds %d holds of the pod that stand (%v), want the one the landed stop opened", held, err)
+	}
+	rig.wantPodHeld("the store's hold of the pod holds it while the pause is in force")
+	rig.wantOwedStopLogged(stopped, pause)
+
+	rig.clock.advance(time.Minute)
+	rig.resumeLegion(flag, pause)
+	rig.awaitSwept(stopped, "the post-pause round to read its disk and end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	if reads := rig.readScopes(); len(reads) == 0 || slices.ContainsFunc(reads, func(scope string) bool { return scope != "launcher, every head" }) {
+		t.Fatalf("the pod's workspace was read %q, want only the launcher's read of every head", reads)
+	}
+	if made := rig.podDeletions(); len(made) != 1 || made[0] != "ReplaceIssuePod" {
+		t.Fatalf("the runtime deleted the pod by %q, want one replacement by issue after the resume", made)
+	}
+}
+
+func TestAReadOfTheMachinesMadeBeforeAStopWasOwedForgetsNoStopALaterReadLogged(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.RoleImplementer
+	rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+	pause := rig.mustPause(flag)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readHolds := func() {
+		t.Helper()
+		if _, err := rig.s.podPauseHolds(rig.ctx, "", claims, rig.clock.Now()); err != nil {
+			t.Fatalf("read the pause's holds: %v", err)
+		}
+	}
+	overlapped := false
+	rig.s.afterMachinesRead = func() {
+		rig.s.afterMachinesRead = nil
+		if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
+			t.Fatalf("the %s's machine owes %+v at the first read of the machines, want nothing yet", stopped, owed)
+		}
+		rig.stopOwed(stopped, pause)
+		readHolds()
+		rig.wantOwedStopLogged(stopped, pause)
+		overlapped = true
+	}
+	readHolds()
+	if !overlapped {
+		t.Fatal("no second read of the pause's holds ran between the first's read of the machines and its count of their stops")
+	}
+	readHolds()
+	rig.wantStopOwed(stopped, pause)
+	rig.wantOwedStopLogged(stopped, pause)
+}
+
+func TestAReadOfTheMachinesMadeBeforeAStopsRepairDoesNotLogTheStopAgain(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.RoleImplementer
+	rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+	pause := rig.mustPause(flag)
+	rig.stopOwed(stopped, pause)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readHolds := func() {
+		t.Helper()
+		if _, err := rig.s.podPauseHolds(rig.ctx, "", claims, rig.clock.Now()); err != nil {
+			t.Fatalf("read the pause's holds: %v", err)
+		}
+	}
+	overlapped := false
+	rig.s.afterMachinesRead = func() {
+		rig.s.afterMachinesRead = nil
+		rig.wantStopOwed(stopped, pause)
+		readHolds()
+		rig.wantOwedStopLogged(stopped, pause)
+
+		stop.armed.Store(false)
+		rig.repairOwed(stopped)
+		if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
+			t.Fatalf("the %s's machine owes %+v after its repair landed, want nothing", stopped, owed)
+		}
+		if held, err := rig.standingHolds(); err != nil || held != 1 {
+			t.Fatalf("the store holds %d holds of the pod that stand (%v), want the one the landed stop opened", held, err)
+		}
+		readHolds()
+		rig.wantOwedStopLogged(stopped, pause)
+		overlapped = true
+	}
+	readHolds()
+	if !overlapped {
+		t.Fatal("no repair and later read of the pause's holds ran between the stale read's snapshot and its count of the stops")
+	}
+	rig.wantOwedStopLogged(stopped, pause)
+	readHolds()
+	rig.wantOwedStopLogged(stopped, pause)
+}
+
+func TestAProcessReplacementsLastWordKeepsThePodForAPauseStopStillInADecision(t *testing.T) {
+	t.Parallel()
+	const stopped, running = claim.RoleReviewer, claim.RoleTester
+	flag := &orderPause{}
+	stop, inside, gate := gatedBrokenStop()
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused, pauseStopped: stop},
+		readyWorker(stopped), readyWorker(running))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(stopped, podUpdateRound)
+	rig.awaitAsked(running, podUpdateRound)
+	rig.signal(stopped, "a1b2c3d")
+	rig.signal(running, "a1b2c3d")
+	rig.settleAll()
+	rig.clockAt(podUpdateBound)
+
+	m := rig.machineOf(stopped)
+	var decided chan error
+	release := sync.OnceFunc(func() {
+		close(gate)
+		if decided != nil {
+			if err := testwait.Receive(t, "the pause's held stop to fail its transaction", decided); err == nil {
+				t.Error("the pause's stop answered nil, want the broken connection that leaves it owed")
+			}
+		}
+	})
+	t.Cleanup(release)
+	ran := false
+	rig.rt.HoldReplacePod(func() {
+		rig.rt.HoldReplacePod(nil)
+		pause := rig.mustPause(flag)
+		decided = make(chan error, 1)
+		go func() { decided <- stopForPause(rig.worker(), m, rig.tokens[stopped], pause) }()
+		testwait.Receive(t, "the pause's stop to wait in its transaction under the launch turn", inside)
+		if owed := m.OwedPauseStops(); len(owed) != 0 {
+			t.Fatalf("the stop is already owed %+v, want it still in its decision", owed)
+		}
+		if held, err := rig.standingHolds(); err != nil || held != 0 {
+			t.Fatalf("the store holds %d standing pod holds (%v), want none before the stop's transaction answers", held, err)
+		}
+		ran = true
+	})
+	testwait.Eventually(t, "the process replacement's last word to read the pause stop in flight", func() bool {
+		rig.tick()
+		return ran
+	})
+	if reads := rig.readScopes(); len(reads) != 1 || !strings.HasPrefix(reads[0], "through the ") {
+		t.Errorf("the pod's workspace was read %q, want one ordinary read through a process before the pause began", reads)
+	}
+	if made := rig.podDeletions(); len(made) != 0 {
+		t.Fatalf("the runtime deleted the pod by %q, want none while the pause's stop is still in its decision", made)
+	}
+	rig.wantRefusedUnderTurn(backgroundNotDueLine, "the machine of the reviewer is in a decision")
+	release()
+}
+
+func TestAReadOfOneIssuesPauseStopsAnswersNoStopAnotherIssuesMachineOwes(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.RoleImplementer
+	const other, otherPod, livePod = defaultChangeSecondIssue, defaultChangeSecondPod, podUpdateReplacementPod
+	rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+	otherToken := rig.secondIssue(other, otherPod)
+	rig.stoppedInPod(stopped, "")
+
+	pause := rig.mustPause(flag)
+	rig.stopOwed(stopped, pause)
+	otherMachine, ok := rig.sup.Machine(otherToken)
+	if !ok {
+		t.Fatalf("the implementer of %s is not supervised", other)
+	}
+	if err := stopForPause(rig.ctx, otherMachine, otherToken, pause); err == nil {
+		t.Fatalf("the pause's stop of the implementer of %s answered nil, want the failure of its transaction", other)
+	}
+	if owed := otherMachine.OwedPauseStops(); len(owed) != 1 || owed[0].PodUID != otherPod {
+		t.Fatalf("the implementer of %s owes the stops %+v, want the one stop in its pod %s", other, owed, otherPod)
+	}
+	rig.resumeLegion(flag, pause)
+	rig.rt.ScriptIssuePod(podUpdateIssue, livePod)
+
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOwnStops := func(read string, holds map[string]podPause) {
+		t.Helper()
+		if stops := holds[podUpdateIssue].stops; !stops.Covers(podUpdatePod) || !stops.Covers(livePod) || stops.Covers(otherPod) || stops.Unbound {
+			t.Errorf("%s: the stops say %+v of the rig's issue's pods, want P (%s) from the owed stop and R (%s) from the bound row, and not %s's pod Q (%s)",
+				read, stops, podUpdatePod, livePod, other, otherPod)
+		}
+	}
+	holds, err := rig.s.podPauseHolds(rig.ctx, podUpdateIssue, claimsOf(claims, podUpdateIssue), rig.clock.Now())
+	if err != nil {
+		t.Fatalf("read the pause's holds over the rig's issue's claims: %v", err)
+	}
+	wantOwnStops("the read over the rig's issue's claims", holds)
+	if stops := holds[other].stops; len(stops.Pods) != 0 || stops.Unbound {
+		t.Errorf("the read over the rig's issue's claims says %+v of %s's pods, want no stop: the read is not over that issue", stops, other)
+	}
+
+	holds, err = rig.s.podPauseHolds(rig.ctx, "", claims, rig.clock.Now())
+	if err != nil {
+		t.Fatalf("read the pause's holds over every issue's claims: %v", err)
+	}
+	wantOwnStops("the read over every issue's claims", holds)
+	if stops := holds[other].stops; !slices.Equal(stops.Pods, []string{otherPod}) || stops.Unbound {
+		t.Errorf("the read over every issue's claims says %+v of %s's pods, want its owed stop of Q (%s) alone", stops, other, otherPod)
+	}
+
+	holds, err = rig.s.podPauseHolds(rig.ctx, other, nil, rig.clock.Now())
+	if err != nil {
+		t.Fatalf("read the pause's holds for %s over none of its claims: %v", other, err)
+	}
+	if stops := holds[other].stops; !slices.Equal(stops.Pods, []string{otherPod}) || stops.Unbound {
+		t.Errorf("the read for %s over none of its claims says %+v of its pods, want its owed stop of Q (%s): the read is for that issue", other, stops, otherPod)
+	}
+	if pods := rig.stopRowPods(); !slices.Equal(pods, []string{livePod}) {
+		t.Errorf("the rig's issue's stop rows name %q, want the one row bound to R (%s)", pods, livePod)
+	}
+	if bound := loggedMessages(t, rig.logs.String(), pauseStopsBoundLine); len(bound) != 1 || bound[0]["issue"] != podUpdateIssue || bound[0]["pod"] != livePod {
+		t.Errorf("the bind of the stop rows was logged %+v, want once, naming the rig's issue and R (%s)", bound, livePod)
+	}
+}

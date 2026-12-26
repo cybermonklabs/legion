@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `GET /api/v1/issues/{key}?referenced_by_count=none` reads no count of the issue's backlinks and
+  answers `referenced_by_count` null, for a caller that shows no such count. A read with no
+  `referenced_by_count` counts as before; any other value, an empty one or the key given twice is
+  400 INVALID_QUERY.
+time: 2026-12-08T06:05:53Z

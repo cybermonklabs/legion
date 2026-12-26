@@ -1,0 +1,23 @@
+package api
+
+import (
+	"context"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const searchRecordRetention = 90 * 24 * time.Hour
+
+const searchRecordSweepLimit = 1000
+
+func sweepSearchRecords(ctx context.Context, pool *store.Pool) error {
+	_, err := pool.Exec(ctx, `
+		delete from search_records where id in (
+			select id from search_records
+			where searched_at < now() - make_interval(secs => $1)
+			order by searched_at, id
+			limit $2)
+	`, searchRecordRetention.Seconds(), searchRecordSweepLimit)
+	return err
+}

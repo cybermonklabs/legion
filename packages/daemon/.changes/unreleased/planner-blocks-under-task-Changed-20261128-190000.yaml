@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The planner sets `parent` on each task block in its plan so it stands under the block of its
+  task. For the `default` task, the planner writes the `default` block first if the plan has
+  none. When a planner's task blocks stand at the top and there is no `default` block, the
+  owner adds `default` and sets `parent` on each of the planner's blocks.
+  The planner's and the owner's writes of `parent` need a Dispatch that serves block schema 8
+  or later, so deploy that Dispatch first. A Dispatch below 8 refuses an upload that puts `parent`
+  into a `plan.md` that holds none.
+time: 2026-11-28T19:00:00Z
+custom:
+    Issue: planner-blocks-under-task

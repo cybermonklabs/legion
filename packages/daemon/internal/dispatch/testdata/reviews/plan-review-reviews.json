@@ -1,0 +1,19 @@
+[
+  {
+    "id": "f87c3a7d-7705-4e45-8f1e-1a40c16f4ea5",
+    "artifact_id": "448d18a5-31ed-44e0-81aa-43e0403b03e5",
+    "version": 1,
+    "state": "approved",
+    "kind": "plan_review",
+    "carries_version": null,
+    "actor": {
+      "kind": "session",
+      "id": "00000000-0000-7000-8000-000000000001"
+    },
+    "reason": null,
+    "ask_id": null,
+    "created_at": "2026-12-01T11:18:00.946381Z",
+    "content_sha256": "da3a1124228370b5f55bb9d4cbfb770124f2b0ffa1ed2bf78bd93b1bde1a60f3",
+    "content_sha256_source": "insert"
+  }
+]

@@ -1,0 +1,469 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// If this test fails because it is brittle, delete it.
+func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	first := rig.invoke(rig.spec, "trade-off", "alice", map[string]any{"findings": []string{"The first lens's finding."}})
+	finding := first.Findings[0].Address
+	onLens := rig.invoke(first.Address, "trade-off", "alice", map[string]any{"findings": []string{"Said of the first lens."}})
+	onFinding := rig.invoke(finding, "trade-off", "alice", map[string]any{"findings": []string{"Said of the first lens's finding."}})
+	hidden := rig.invoke(first.Address, "trade-off", "bob", map[string]any{
+		"visibility": graphstore.VisibilityAuthor, "findings": []string{"Bob keeps this one."}})
+
+	rig.writeState(first.Address, graphstore.StateGone)
+	under := map[string]string{
+		"the first lens's finding":                    finding,
+		"the lens on the first lens":                  onLens.Address,
+		"the finding of the lens on the first lens":   onLens.Findings[0].Address,
+		"the lens on the first lens's finding":        onFinding.Address,
+		"that lens's own finding":                     onFinding.Findings[0].Address,
+		"bob's author-only lens on the first lens":    hidden.Address,
+		"the finding of bob's author-only lens on it": hidden.Findings[0].Address,
+	}
+	for name, address := range under {
+		if state := storedNodeOf(t, rig.database, address).State; state != graphstore.StateGone {
+			t.Errorf("after alice took the lens %s to gone, %s %s is %s, want gone with it", first.Address, name, address, state)
+		}
+	}
+
+	premortem := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", nil)
+	riskWrite := rig.post("/risks", map[string]any{
+		"lens": premortem.Address, "heading": "The cache goes cold.", "early_warning": "Misses climb.", "prevention": "Warm it first.",
+	}, "alice")
+	if riskWrite.Code != http.StatusCreated {
+		t.Fatalf("write the risk: status=%d body=%s", riskWrite.Code, riskWrite.Body.String())
+	}
+	risk := decodeBody[riskWritten](t, riskWrite)
+	onRisk := rig.invoke(risk.Address, "trade-off", "alice", map[string]any{"findings": []string{"Said of the risk."}})
+	constraintWrite := rig.post("/constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, "alice")
+	if constraintWrite.Code != http.StatusCreated {
+		t.Fatalf("write the constraint: status=%d body=%s", constraintWrite.Code, constraintWrite.Body.String())
+	}
+	constraint := decodeBody[riskWritten](t, constraintWrite).Address
+	onConstraint := rig.invoke(constraint, "trade-off", "alice", nil)
+
+	rig.writeState(risk.Address, graphstore.StateGone)
+	rig.writeState(constraint, graphstore.StateGone)
+	for name, address := range map[string]string{
+		"the lens on the risk": onRisk.Address, "that lens's finding": onRisk.Findings[0].Address,
+		"the lens on the constraint": onConstraint.Address,
+	} {
+		if state := storedNodeOf(t, rig.database, address).State; state != graphstore.StateGone {
+			t.Errorf("after alice took its parent to gone, %s %s is %s, want gone with it", name, address, state)
+		}
+	}
+
+	token := personalTokenOwnedBy(t, rig.database, "alice")
+	asAgent := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		body["actor"] = map[string]any{"kind": "session", "id": "ses_alice_gone_agent"}
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, brokerRequest(t, http.MethodPost, path, body, "Bearer "+token, ""))
+		return response
+	}
+	issuePath := "/api/v1/issues/" + rig.issue
+	ownRisk := asAgent(issuePath+"/risks", map[string]any{
+		"lens": premortem.Address, "heading": "A job runs twice.", "early_warning": "Two drainers.", "prevention": "One drainer.",
+	})
+	ownConstraint := asAgent(issuePath+"/constraints", map[string]any{"standard": "RFC 9111", "reference": "section 4"})
+	ownLens := asAgent(issuePath+"/lenses", map[string]any{"on": rig.spec, "kind": "trade-off", "findings": []string{"The agent's own finding."}})
+	if ownLens.Code != http.StatusCreated {
+		t.Fatalf("the agent invokes its own lens: status=%d body=%s", ownLens.Code, ownLens.Body.String())
+	}
+	ownFinding := decodeBody[lensInvoked](t, ownLens).Findings[0].Address
+	written := map[string]*httptest.ResponseRecorder{"risk": ownRisk, "constraint": ownConstraint}
+	for name, response := range written {
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the agent writes its own %s: status=%d body=%s", name, response.Code, response.Body.String())
+		}
+	}
+	for name, address := range map[string]string{
+		"risk": decodeBody[riskWritten](t, ownRisk).Address, "constraint": decodeBody[riskWritten](t, ownConstraint).Address,
+		"finding": ownFinding,
+	} {
+		refused := asAgent(statePath(rig.issue, address, "state"), map[string]any{"state": graphstore.StateGone})
+		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), codeStateNotPermitted) ||
+			!strings.Contains(refused.Body.String(), address) {
+			t.Errorf("the agent's gone on its own %s %s answers %d %s, want 403 %s naming it: a person alone takes a %s to gone",
+				name, address, refused.Code, refused.Body.String(), codeStateNotPermitted, name)
+		}
+		if state := storedNodeOf(t, rig.database, address).State; state != graphstore.StateLive {
+			t.Errorf("after the agent's gone on its own %s %s, it is %s, want the live it held", name, address, state)
+		}
+		if overtaken := asAgent(statePath(rig.issue, address, "state"), map[string]any{"state": graphstore.StateOvertaken}); overtaken.Code != http.StatusOK {
+			t.Errorf("the agent marks its own %s %s overtaken: status=%d body=%s, want 200", name, address, overtaken.Code, overtaken.Body.String())
+		}
+	}
+
+	settle := newSettleRig(t)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	takeGone := func(name, address string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := writeStateAs(t, settle.handler, settle.issue.Key, address, graphstore.StateGone, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("alice's gone on %s %s: status=%d body=%s, want 200: a person takes a lens, a finding, a risk or a constraint to gone",
+				name, address, response.Code, response.Body.String())
+		}
+		return response
+	}
+	hiddenFromAlice := func(name, address string) {
+		t.Helper()
+		if read := dispatchReferences(t, settle.handler, address, "alice"); read.Code != http.StatusNotFound {
+			t.Fatalf("alice reads %s %s: status=%d body=%s, want 404: the test's premise is that she may not see it",
+				name, address, read.Code, read.Body.String())
+		}
+	}
+
+	l1 := settle.invoke(t, "alice's trade-off analysis L1 on the spec", settle.asAlice, map[string]any{
+		"on": settle.spec, "kind": "trade-off", "findings": []string{"F1, the one finding of L1."},
+	})
+	f1 := l1.Findings[0]
+	l3 := settle.invoke(t, "the first agent's lens L3 on L1", settle.asFirst, map[string]any{"on": l1.Address, "kind": "trade-off"})
+	l4 := settle.invoke(t, "the second agent's lens L4 on F1", settle.asSecond, map[string]any{
+		"on": f1.Address, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor, "findings": []string{"F4, the one finding of L4."},
+	})
+	f4 := l4.Findings[0]
+	l5 := settle.invoke(t, "the second agent's lens L5 on F4", settle.asSecond, map[string]any{
+		"on": f4.Address, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
+	})
+	tree := []struct {
+		name, address, id string
+		hidden            bool
+	}{
+		{"F1", f1.Address, f1.BlockID, false}, {"L3", l3.Address, l3.ID, false}, {"L4", l4.Address, l4.ID, true},
+		{"F4", f4.Address, f4.BlockID, true}, {"L5", l5.Address, l5.ID, true},
+	}
+	treeTuples := map[string]int{}
+	for _, node := range tree {
+		if node.hidden {
+			hiddenFromAlice(node.name, node.address)
+		}
+		treeTuples[node.name] = len(stateHistoryOf(t, settle.database, node.address))
+	}
+	taken := takeGone("L1", l1.Address)
+	wantTaken := nodeStateWritten{
+		Node:     reasoningEnd{Address: l1.Address, Kind: graphstore.KindLens, State: graphstore.StateGone, Visibility: graphstore.VisibilityProject},
+		Previous: graphstore.StateLive,
+	}
+	if answer := decodeBody[nodeStateWritten](t, taken); answer != wantTaken {
+		t.Errorf("alice's gone on L1 answers %+v, want %+v: L1 alone, moved from live to gone", answer, wantTaken)
+	}
+	l1History := stateHistoryOf(t, settle.database, l1.Address)
+	takenAt := l1History[len(l1History)-1].At
+	for _, node := range tree {
+		if strings.Contains(taken.Body.String(), node.address) || strings.Contains(taken.Body.String(), node.id) {
+			t.Errorf("alice's gone on L1 answers %s, which names %s %s: its answer names L1 alone", taken.Body.String(), node.name, node.address)
+		}
+		if state := storedNodeOf(t, settle.database, node.address).State; state != graphstore.StateGone {
+			t.Errorf("alice's gone on L1 %s left %s %s at %s, want gone with it: a node's gone takes its whole part_of subtree, at every depth and whoever may see each node",
+				l1.Address, node.name, node.address, state)
+			continue
+		}
+		history := stateHistoryOf(t, settle.database, node.address)
+		newest := history[len(history)-1]
+		if len(history) != treeTuples[node.name]+1 || newest.ToID != graphstore.StateGone || !newest.Who.SameAs(alice) || !newest.At.Equal(takenAt) {
+			t.Errorf("%s %s holds %d state tuples, the newest %s written by %+v at %s; want %d, the newest gone written by alice at %s, in L1's own write",
+				node.name, node.address, len(history), newest.ToID, newest.Who, newest.At, treeTuples[node.name]+1, takenAt)
+		}
+	}
+	requireReadsAsALensNobodyWrote(t, func(read, status, login string) string {
+		return fmt.Sprintf("%s's %s once L1 is gone answers %s, want 404 NOT_FOUND as for a lens nobody wrote", login, read, status)
+	}, lensReader{"the first agent", settle.asFirst, l3}, lensReader{"the second agent", settle.asSecond, l4},
+		lensReader{"the second agent", settle.asSecond, l5})
+
+	requireTakenWith := func(parentName, parent, name, address string) {
+		t.Helper()
+		if state := storedNodeOf(t, settle.database, address).State; state != graphstore.StateGone {
+			t.Errorf("alice's gone on %s %s left %s %s at %s, want gone with it: a node's gone takes its whole part_of subtree, at every depth and whoever invoked each node",
+				parentName, parent, name, address, state)
+		}
+	}
+	alicePremortem := settle.invoke(t, "alice's pre-mortem", settle.asAlice, map[string]any{"on": settle.spec, "kind": graphstore.LensKindPreMortem})
+	r := settle.risk(t, "R, alice's risk", settle.asAlice, alicePremortem.Address)
+	l6 := settle.invoke(t, "the first agent's lens L6 on R", settle.asFirst, map[string]any{"on": r.Address, "kind": "trade-off"})
+	aliceConstraint := decodeBody[riskWritten](t, settle.posted(t, "alice's constraint", "/constraints", settle.asAlice,
+		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"})).Address
+	onAliceConstraint := settle.invoke(t, "the first agent's lens on alice's constraint", settle.asFirst, map[string]any{"on": aliceConstraint, "kind": "trade-off"})
+	takeGone("R", r.Address)
+	requireTakenWith("R", r.Address, "L6", l6.Address)
+	takeGone("her constraint", aliceConstraint)
+	requireTakenWith("her constraint", aliceConstraint, "the first agent's lens on it", onAliceConstraint.Address)
+
+	refusedGone := func(name, address, id string) string {
+		t.Helper()
+		held := storedStateOf(t, settle.database, address)
+		response := settle.asFirst(http.MethodPost, statePath(settle.issue.Key, address, "state"), map[string]any{"state": graphstore.StateGone})
+		t.Logf("%s: status=%d body=%s", name, response.Code, response.Body.String())
+		refused := response.Code == http.StatusForbidden
+		if refused {
+			refusal := decodeBody[refusalAnswer](t, response)
+			refused = refusal.Code == codeStateNotPermitted && strings.Contains(refusal.Error, address)
+		}
+		if !refused {
+			t.Errorf("%s answers %d %s, want 403 %s naming %s: a person alone takes a lens, a finding, a risk or a constraint to gone, its author included",
+				name, response.Code, response.Body.String(), codeStateNotPermitted, address)
+		}
+		after := storedStateOf(t, settle.database, address)
+		if after.state != held.state {
+			t.Errorf("%s left %s at %s, want the %s it held", name, address, after.state, held.state)
+		}
+		if after.tuples != held.tuples {
+			t.Errorf("%s left %s with %d state tuples, want the %d it held", name, address, after.tuples, held.tuples)
+		}
+		return strings.ReplaceAll(response.Body.String(), id, "<node>")
+	}
+	agentPremortem := settle.invoke(t, "the first agent's pre-mortem", settle.asFirst, map[string]any{"on": settle.spec, "kind": graphstore.LensKindPreMortem})
+	bare := settle.risk(t, "The first agent's risk with nothing under it", settle.asFirst, agentPremortem.Address)
+	covered := settle.risk(t, "The first agent's risk alice looks at", settle.asFirst, agentPremortem.Address)
+	settle.invoke(t, "alice's lens on the first agent's second risk, reserved for her", settle.asAlice, map[string]any{
+		"on": covered.Address, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
+	})
+	bareRefusal := refusedGone("the first agent's gone on its own risk "+bare.Address+", with nothing under it", bare.Address, bare.ID)
+	coveredRefusal := refusedGone("the first agent's gone on its own risk "+covered.Address+", under which alice keeps a lens", covered.Address, covered.ID)
+	if bareRefusal != coveredRefusal {
+		t.Errorf("the first agent's gone on its risk %s with nothing under it answers %s, and on its risk %s under which alice keeps a lens %s: want the two alike",
+			bare.Address, bareRefusal, covered.Address, coveredRefusal)
+	}
+	agentConstraint := decodeBody[riskWritten](t, settle.posted(t, "the first agent's constraint", "/constraints", settle.asFirst,
+		map[string]any{"standard": "RFC 9111", "reference": "section 4"}))
+	refusedGone("the first agent's gone on its own constraint "+agentConstraint.Address, agentConstraint.Address, agentConstraint.ID)
+	if marked := settle.asFirst(http.MethodPost, statePath(settle.issue.Key, bare.Address, "state"),
+		map[string]any{"state": graphstore.StateOvertaken}); marked.Code != http.StatusOK {
+		t.Errorf("the first agent marks its own risk %s overtaken: status=%d body=%s, want 200", bare.Address, marked.Code, marked.Body.String())
+	}
+
+	analysis := settle.invoke(t, "the first agent's trade-off analysis", settle.asFirst, map[string]any{
+		"on": settle.spec, "kind": "trade-off", "findings": []string{"F7, the first agent's own finding."},
+	})
+	f7 := analysis.Findings[0]
+	l7 := settle.invoke(t, "the second agent's lens L7 on F7", settle.asSecond, map[string]any{
+		"on": f7.Address, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
+	})
+	hiddenFromAlice("L7", l7.Address)
+	l7Held := storedNodeOf(t, settle.database, l7.Address).State
+	refusedGone("the first agent's gone on its own finding F7 "+f7.Address, f7.Address, f7.BlockID)
+	if state := storedNodeOf(t, settle.database, l7.Address).State; state != l7Held {
+		t.Errorf("the first agent's gone on F7 %s left L7 %s at %s, want the %s it held", f7.Address, l7.Address, state, l7Held)
+	}
+	takeGone("F7", f7.Address)
+	requireTakenWith("F7", f7.Address, "L7", l7.Address)
+}
+
+func TestAWriteOnALensOnARemovedDocumentIsRefusedAsGone(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	type lensed struct {
+		document     model.Artifact
+		address      string
+		lens, hidden lensInvoked
+		finding      lensFinding
+		risk         riskWritten
+	}
+	riskUnder := func(lens string) map[string]any {
+		return map[string]any{"lens": lens, "heading": "The import stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
+	}
+	makeLensed := func(name string) lensed {
+		t.Helper()
+		document := emptyDocument(t, rig.handler, rig.issue, name)
+		made := lensed{document: document, address: "dispatch://" + rig.issue + "/artifact/" + document.Slug}
+		made.lens = rig.invoke(made.address, graphstore.LensKindPreMortem, "alice", nil)
+		made.finding = decodeBody[lensFinding](t, created(t, "alice's finding under "+made.lens.Address,
+			rig.post(nodePath(made.lens.Address, "findings"), map[string]any{"text": "The import holds a lock."}, "alice")))
+		made.risk = decodeBody[riskWritten](t, created(t, "alice's risk under "+made.lens.Address,
+			rig.post("/risks", riskUnder(made.lens.Address), "alice")))
+		made.hidden = rig.invoke(made.address, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
+		return made
+	}
+	requireHeld := func(when string, d lensed, want string) {
+		t.Helper()
+		for _, address := range []string{d.lens.Address, d.finding.Address, d.risk.Address, d.hidden.Address} {
+			if state := storedNodeOf(t, rig.database, address).State; state != want {
+				t.Fatalf("%s, %s reads %s in the store; the test's premise is %s", when, address, state, want)
+			}
+		}
+	}
+	requireGoneNamed := func(name string, response *httptest.ResponseRecorder, address string) {
+		t.Helper()
+		refusal := decodeBody[refusalAnswer](t, response)
+		if response.Code != http.StatusConflict || refusal.Code != codeNodeGone || !graphstoretest.NamesAsAWord(refusal.Error, address) {
+			t.Errorf("%s answers %d %s, want 409 %s naming %s", name, response.Code, response.Body.String(), codeNodeGone, address)
+		}
+	}
+	nobodysID := uuid.NewString()
+	nobodys := refs.StoreRef(graphstore.KindLens, nobodysID)
+	requireRefusedAsGone := func(when string, d lensed) {
+		t.Helper()
+		for _, node := range []struct{ name, address string }{
+			{"the pre-mortem", d.lens.Address}, {"its finding", d.finding.Address}, {"its risk", d.risk.Address},
+			{"her own analysis", d.hidden.Address},
+		} {
+			requireGoneNamed(fmt.Sprintf("%s, alice's overtaken on %s %s", when, node.name, node.address),
+				writeStateAs(t, rig.handler, rig.issue, node.address, graphstore.StateOvertaken, "alice"), node.address)
+		}
+		requireGoneNamed(when+", a finding alice adds to the pre-mortem "+d.lens.Address,
+			rig.post(nodePath(d.lens.Address, "findings"), map[string]any{"text": "One more."}, "alice"), d.lens.Address)
+		requireGoneNamed(when+", a risk alice writes under the pre-mortem "+d.lens.Address,
+			rig.post("/risks", riskUnder(d.lens.Address), "alice"), d.lens.Address)
+		requireNobodysAnswer(t, when+", bob's overtaken on alice's own analysis "+d.hidden.Address,
+			writeStateAs(t, rig.handler, rig.issue, d.hidden.Address, graphstore.StateOvertaken, "bob"),
+			writeStateAs(t, rig.handler, rig.issue, nobodys, graphstore.StateOvertaken, "bob"), d.hidden.ID, nobodysID)
+		requireNobodysAnswer(t, when+", a finding bob adds to alice's own analysis "+d.hidden.Address,
+			rig.post(nodePath(d.hidden.Address, "findings"), map[string]any{"text": "Bob's."}, "bob"),
+			rig.post(nodePath(nobodys, "findings"), map[string]any{"text": "Bob's."}, "bob"), d.hidden.ID, nobodysID)
+	}
+
+	d, e := makeLensed("Notes D.md"), makeLensed("Notes E.md")
+	removeAsABuildStatingTheNodeGone(t, rig.database, d.document)
+	sweepAsTheTick(t, rig.database)
+	requireHeld("after D's removal as a build stating its node gone removes it, and the sweep", d, graphstore.StateGone)
+	removeAsTheReleaseBefore(t, rig.database, e.document)
+	requireHeld("after E's removal as the release before this one removes it", e, graphstore.StateLive)
+
+	lenses, partOfs := rig.counts(graphstore.KindLens, graphstore.TuplePartOf)
+	states := stateTupleCount(t, rig.database)
+	requireRefusedAsGone("after D's removal", d)
+	requireGoneNamed("after D's removal, a lens alice invokes on D",
+		rig.post("/lenses", map[string]any{"on": d.address, "kind": "trade-off"}, "alice"), d.address)
+	requireRefusedAsGone("after E's removal as the release before this one removes it", e)
+	if nodes, tuples := rig.counts(graphstore.KindLens, graphstore.TuplePartOf); nodes != lenses || tuples != partOfs {
+		t.Errorf("the refused writes moved the lenses from %d to %d and the part_of tuples from %d to %d", lenses, nodes, partOfs, tuples)
+	}
+	if after := stateTupleCount(t, rig.database); after != states {
+		t.Errorf("the refused writes moved the state tuples from %d to %d", states, after)
+	}
+}
+
+func TestALensOnARemovedBlockOrARetiredDocumentNamesItsParent(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	onBlock := rig.invoke(rig.secondCheck, "trade-off", "alice", nil)
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "verification.md", checkServing("k1", rig.requirement))
+	if removed := dispatchReferences(t, rig.handler, rig.secondCheck, "alice"); removed.Code != http.StatusNotFound {
+		t.Fatalf("version 2 of the verification document drops k2, yet %s answers %d %s", rig.secondCheck, removed.Code, removed.Body.String())
+	}
+	if state := storedNodeOf(t, rig.database, onBlock.Address).State; state != graphstore.StateLive {
+		t.Errorf("the lens %s on the removed block is %s, want live", onBlock.Address, state)
+	}
+	pinned := rig.secondCheck + "@v1"
+	if read := rig.lenses(onBlock.Address, "alice"); read.Lens == nil || read.Lens.On == nil || *read.Lens.On != pinned {
+		t.Errorf("the lens read of %s answers on=%v, want %s, the block at the last version that held it", onBlock.Address, lensOn(read), pinned)
+	}
+	requireNamedParent(t, rig, onBlock.Address, rig.secondCheck)
+
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nOne paragraph.\n")
+	document := "dispatch://" + rig.issue + "/artifact/" + notes.Artifact.Slug
+	block := refs.BlockRef(document, firstBlockOf(t, rig.handler, notes.Artifact.ID))
+	onDocument := rig.invoke(document, "trade-off", "alice", nil)
+	onNotesBlock := rig.invoke(block, "trade-off", "alice", nil)
+	ctx := context.Background()
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the retirement: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := docs.RetireDocument(ctx, tx, notes.Artifact.ID, model.Actor{Kind: "user", ID: "alice"}, "The test retires the notes."); err != nil {
+		t.Fatalf("retire %s: %v", document, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the retirement: %v", err)
+	}
+	for address, on := range map[string]string{onDocument.Address: document, onNotesBlock.Address: block} {
+		if state := storedNodeOf(t, rig.database, address).State; state != graphstore.StateLive {
+			t.Errorf("the lens %s on %s of the retired document is %s, want live", address, on, state)
+		}
+		if read := rig.lenses(address, "alice"); read.Lens == nil || read.Lens.On == nil || *read.Lens.On != on+"@v1" {
+			t.Errorf("the lens read of %s answers on=%v, want %s@v1, at the last version of the retired document", address, lensOn(read), on)
+		}
+		requireNamedParent(t, rig, address, on)
+	}
+}
+
+func lensOn(read nodeLenses) string {
+	if read.Lens == nil || read.Lens.On == nil {
+		return "<nil>"
+	}
+	return *read.Lens.On
+}
+
+func requireNamedParent(t *testing.T, rig reasoningRig, address, want string) {
+	t.Helper()
+	response := dispatchReferences(t, rig.handler, address, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%s", address, response.Code, response.Body.String())
+	}
+	node := decodeBody[model.GraphReferences](t, response).Node
+	if node.Parent == nil || (node.Parent.Ref != want && node.Parent.Ref != want+"@v1") {
+		t.Errorf("GET /api/v1/references of %s answers parent %+v, want one naming %s", address, node.Parent, want)
+	}
+	if node.ParentVersion == nil || *node.ParentVersion != 1 {
+		t.Errorf("GET /api/v1/references of %s answers parent_version %v, want 1, the last version that held its parent", address, node.ParentVersion)
+	}
+}
+
+func TestAFindingAskedForProjectUnderAnAuthorOnlyLensIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	lens := rig.invoke(rig.spec, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
+	nodes, tuples := rig.counts(refs.BlockNodeKind, graphstore.TuplePartOf)
+	asked := "a finding asked for project under alice's author-only lens " + lens.Address
+	answer := requireRefusedNaming(t, asked, rig.post(nodePath(lens.Address, "findings"), map[string]any{
+		"text": "Every reader would see this.", "visibility": graphstore.VisibilityProject}, "alice"),
+		http.StatusBadRequest, codeVisibilityWiderThanParent, lens.Address)
+	if !strings.HasPrefix(answer.Error, lens.Address+"#b-") {
+		t.Errorf("%s is refused %q, want it to name the finding it drew, %s#b-<id>, first", asked, answer.Error, lens.Address)
+	}
+	if afterNodes, afterTuples := rig.counts(refs.BlockNodeKind, graphstore.TuplePartOf); afterNodes != nodes || afterTuples != tuples {
+		t.Errorf("the refused finding left %d block nodes and %d part_of tuples, want the %d and %d before it", afterNodes, afterTuples, nodes, tuples)
+	}
+	unasked := rig.post(nodePath(lens.Address, "findings"), map[string]any{"text": "Alice keeps this."}, "alice")
+	if unasked.Code != http.StatusCreated {
+		t.Fatalf("a finding asked for no visibility under %s: status=%d body=%s", lens.Address, unasked.Code, unasked.Body.String())
+	}
+	if written := decodeBody[lensFinding](t, unasked); written.Visibility != graphstore.VisibilityAuthor {
+		t.Errorf("a finding asked for no visibility under the author-only lens %s is %q, want author, its lens's", lens.Address, written.Visibility)
+	}
+}
+
+func stateHistoryOf(t *testing.T, database *store.Store, address string) []graphstore.Tuple {
+	t.Helper()
+	node := storedNodeOf(t, database, address)
+	return stateHistoryOfNode(t, database, node.Kind, node.ID)
+}
+
+func stateHistoryOfNode(t *testing.T, database *store.Store, kind, id string) []graphstore.Tuple {
+	t.Helper()
+	history, err := graphstore.History(context.Background(), database.Pool, kind, id, graphstore.AttributeState)
+	if err != nil {
+		t.Fatalf("read the state history of %s %s: %v", kind, id, err)
+	}
+	return history
+}
+
+type storedState struct {
+	state  string
+	tuples int
+}
+
+func storedStateOf(t *testing.T, database *store.Store, address string) storedState {
+	t.Helper()
+	node := storedNodeOf(t, database, address)
+	return storedState{state: node.State, tuples: len(stateHistoryOfNode(t, database, node.Kind, node.ID))}
+}

@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cancelled": {
+      "type": "integer"
+    },
+    "failure": {
+      "type": "integer"
+    },
+    "median_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "n": {
+      "type": "integer"
+    },
+    "p90_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "success": {
+      "type": "integer"
+    },
+    "success_rate": {
+      "type": [
+        "null",
+        "number"
+      ]
+    }
+  },
+  "required": [
+    "n",
+    "median_minutes",
+    "p90_minutes",
+    "success",
+    "failure",
+    "cancelled",
+    "success_rate"
+  ],
+  "type": "object"
+}

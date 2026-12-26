@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    When Oh My Pi supports tagged user input, Pi Legion tags the automatic start prompt of a controller
+    the operator launches. Compatible Pi Envoy and Dispatch versions show the prompt as a controller
+    event, not a person's message.
+time: 2026-12-04T17:22:36.030873163Z
+custom:
+    Issue: pr6995

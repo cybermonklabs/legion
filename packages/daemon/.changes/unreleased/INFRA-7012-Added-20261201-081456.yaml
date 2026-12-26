@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    The worker image carries GNU patch at `/usr/bin/patch`, so `packages/envoy/scripts/forced-order.sh`
+    and `approve-check.sh`, which apply their patches with it, run in a Legion pod. The image's final
+    smoke step prints the first line of `patch --version` and fails the build of an image whose
+    `patch` is missing, is at another path or is not GNU patch.
+time: 2026-12-01T08:14:56Z
+custom:
+    Issue: INFRA-7012

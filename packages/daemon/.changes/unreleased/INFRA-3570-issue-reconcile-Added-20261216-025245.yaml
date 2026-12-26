@@ -1,0 +1,14 @@
+kind: Added
+body: >-
+  The daemon repairs its record of an issue from Dispatch where its intake knows
+  it lost an event: a give-up of a Dispatch message reads that issue at once,
+  and the Dispatch consumer created past a gap (at the next message, or at a
+  stored position older than the stream's first message) reads every issue of
+  the project. Each read applies the status, `legion` label or parent Dispatch
+  shows down the path that move's event takes, so a person's backlog or done
+  whose event was given up still stops the issue. Each repair is logged at WARN
+  with the issue, the field and the count since the daemon started, and the read
+  makes no Dispatch write of its own.
+time: 2026-12-16T02:52:45Z
+custom:
+    Issue: INFRA-3570-issue-reconcile

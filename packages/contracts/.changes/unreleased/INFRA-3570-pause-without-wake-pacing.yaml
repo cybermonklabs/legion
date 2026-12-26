@@ -1,0 +1,5 @@
+kind: Fixed
+body: The daemon's pause and resume routes support projects with wake pacing off. The request and response shapes do not change.
+time: 2026-12-23T06:03:14Z
+custom:
+  Issue: INFRA-3570

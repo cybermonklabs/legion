@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Search results can include snippet_tree_task_comments, the ordinals of empty
+  HTML comments in snippet_tree that belong to a task's empty first paragraph.
+  The optional field lets display clients hide those comments without changing
+  the returned Markdown or tree. Test-only document routes support exact stored
+  versions, source excerpts, and task-progress worker barriers.
+time: 2026-12-09T20:36:51Z
+custom:
+  Issue: pr8471

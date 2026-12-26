@@ -1,0 +1,797 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/steprecord"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const (
+	stepIssue    = "LEGION-1"
+	stepRecordID = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
+)
+
+const stepRefusedLine = "outbox step record refused by Dispatch and dropped"
+
+type stepPut struct {
+	Issue      string
+	ID         string
+	Write      dispatch.StepWrite
+	Rating     *dispatch.PlanRating
+	Experiment *dispatch.StepExperiment
+}
+
+type stepRecordDispatch struct {
+	*outboxDispatch
+	mu       sync.Mutex
+	answer   func(n int) error
+	hold     chan struct{}
+	puts     []stepPut
+	plans    []planPut
+	statuses []string
+}
+
+func (d *stepRecordDispatch) PutStep(ctx context.Context, key, id string, write dispatch.StepWrite) error {
+	return d.putStep(ctx, stepPut{Issue: key, ID: id, Write: write})
+}
+
+func (d *stepRecordDispatch) PutStepRating(ctx context.Context, key, id string, write dispatch.StepWrite, rating dispatch.PlanRating) error {
+	return d.putStep(ctx, stepPut{Issue: key, ID: id, Write: write, Rating: &rating})
+}
+
+func (d *stepRecordDispatch) PutStepExperiment(ctx context.Context, key, id string, write dispatch.StepWrite, experiment dispatch.StepExperiment) error {
+	return d.putStep(ctx, stepPut{Issue: key, ID: id, Write: write, Experiment: &experiment})
+}
+
+func (d *stepRecordDispatch) putStep(ctx context.Context, put stepPut) error {
+	d.mu.Lock()
+	d.puts = append(d.puts, put)
+	n, answer, hold := len(d.puts)+len(d.plans)-1, d.answer, d.hold
+	d.mu.Unlock()
+	return recordPutAnswer(ctx, n, answer, hold)
+}
+
+func (d *stepRecordDispatch) PutPlan(ctx context.Context, key, id string, plan dispatch.PlanWrite) error {
+	d.mu.Lock()
+	d.plans = append(d.plans, planPut{Issue: key, ID: id, Plan: plan})
+	n, answer, hold := len(d.puts)+len(d.plans)-1, d.answer, d.hold
+	d.mu.Unlock()
+	return recordPutAnswer(ctx, n, answer, hold)
+}
+
+func recordPutAnswer(ctx context.Context, n int, answer func(int) error, hold chan struct{}) error {
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if answer == nil {
+		return nil
+	}
+	return answer(n)
+}
+
+func (d *stepRecordDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
+func (d *stepRecordDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.statuses = append(d.statuses, status)
+	return dispatch.Issue{}, nil
+}
+
+func (d *stepRecordDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+
+func (d *stepRecordDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
+func (d *stepRecordDispatch) received() []stepPut {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.puts)
+}
+
+func (d *stepRecordDispatch) receivedPlans() []planPut {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.plans)
+}
+
+func (d *stepRecordDispatch) statusWrites() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.statuses)
+}
+
+func stepRecordOf() record.StepRecord {
+	started := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC)
+	ended := started.Add(time.Hour)
+	session, model, result, report := "ses-reviewer", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
+	setModel, profile := "anthropic/claude-opus-5-5", "rebuilt"
+	startCommit, endCommit := "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	returnedTo := 2
+	return record.StepRecord{ID: stepRecordID, Task: "default", Step: 4, Kind: "step", Role: "reviewer", Type: "review",
+		Agent: "legion-legion-legion-1-reviewer", Generation: 1, Session: &session, Model: &model, SetModel: &setModel,
+		Answers: &[]record.ModelCalls{{Model: "anthropic/claude-opus-5-5", Calls: 41}, {Model: "anthropic/claude-opus-5", Calls: 3}},
+		Profile: &profile, StartedAt: &started, EndedAt: &ended, Result: &result, ReturnedTo: &returnedTo, Report: &report,
+		StartCommit: &startCommit, EndCommit: &endCommit}
+}
+
+type stepRecordRig struct {
+	t      *testing.T
+	pool   *store.Pool
+	runner *outbox
+	client *stepRecordDispatch
+	clock  *heldClock
+	logs   *syncBuffer
+}
+
+func newStepRecordRig(t *testing.T, answer func(int) error) *stepRecordRig {
+	t.Helper()
+	return newStepRecordRigOf(t, stepRecordOf(), answer)
+}
+
+func newStepRecordRigOf(t *testing.T, rec record.OutboxPayload, answer func(int) error) *stepRecordRig {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	logs := &syncBuffer{}
+	client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}, answer: answer}
+	rig := &stepRecordRig{t: t, pool: pool, client: client, clock: microClock(), logs: logs}
+	rig.runner = &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client,
+		log: slog.New(slog.NewJSONHandler(logs, nil)), now: rig.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock.Now}
+	enqueueOutbox(t, pool, record.NewStore(), mustOutboxRow(t, stepIssue, rec, rig.clock.Now()))
+	return rig
+}
+
+func (r *stepRecordRig) run() {
+	r.t.Helper()
+	if err := r.runner.RunOnce(context.Background()); err != nil {
+		r.t.Fatalf("drain the outbox: %v", err)
+	}
+	r.clock.advance(2 * fault.BackoffMost)
+}
+
+func (r *stepRecordRig) left() int { return outboxRowsOf(r.t, r.pool, stepIssue) }
+
+func (r *stepRecordRig) endedWithOneWarning(line, idKey, id string, refusal *dispatch.Error) {
+	t := r.t
+	t.Helper()
+	logs := r.logs.String()
+	warned := loggedLines(t, logs, `"level":"WARN"`)
+	if len(warned) != 1 || warned[0]["msg"] != line {
+		t.Fatalf("warnings = %v, want the one %q: %s", warned, line, logs)
+	}
+	for key, want := range map[string]any{"issue": stepIssue, idKey: id, "code": refusal.Code, "status": float64(refusal.Status)} {
+		if warned[0][key] != want {
+			t.Errorf("%q names %s %v, want %v", line, key, warned[0][key], want)
+		}
+	}
+	if failed := loggedLines(t, logs, "outbox row failed"); len(failed) != 0 {
+		t.Fatalf("logged %d failed attempts, want none for a refusal no retry changes: %s", len(failed), logs)
+	}
+}
+
+func (r *stepRecordRig) waitedNeverFailed(dropped string, levels []string) {
+	t := r.t
+	t.Helper()
+	logs := r.logs.String()
+	if errored := loggedLines(t, logs, `"level":"ERROR"`); len(errored) != 0 {
+		t.Errorf("logged %d ERROR lines while Dispatch had no route, want none: %s", len(errored), logs)
+	}
+	if said := loggedLines(t, logs, dropped); len(said) != 0 {
+		t.Errorf("logged the write dropped %d times, want never: %s", len(said), logs)
+	}
+	var logged []string
+	for _, line := range loggedLines(t, logs, `"msg":"outbox row waits"`) {
+		level, _ := line["level"].(string)
+		logged = append(logged, level)
+	}
+	if !slices.Equal(logged, levels) {
+		t.Fatalf("the waits logged at %v, want %v:\n%s", logged, levels, logs)
+	}
+}
+
+func (r *stepRecordRig) retriedThenLanded(refused int) []stepPut {
+	t := r.t
+	t.Helper()
+	for attempt := 1; attempt <= refused; attempt++ {
+		r.run()
+		if left := r.left(); left != 1 {
+			t.Fatalf("rows left after attempt %d = %d, want the record kept for its retry", attempt, left)
+		}
+		if puts := r.client.received(); len(puts) != attempt {
+			t.Fatalf("PUTs of the record after attempt %d = %d, want one for each attempt", attempt, len(puts))
+		}
+	}
+	r.run()
+	if left := r.left(); left != 0 {
+		t.Fatalf("rows left after Dispatch took the record = %d, want none", left)
+	}
+	puts := r.client.received()
+	if len(puts) != refused+1 {
+		t.Fatalf("PUTs of the record = %d, want %d: %d Dispatch refused and one it stored", len(puts), refused+1, refused)
+	}
+	for i, put := range puts[1:] {
+		if !reflect.DeepEqual(put, puts[0]) {
+			t.Fatalf("PUT %d wrote %+v, want the same record under the same id as the first, %+v", i+1, put, puts[0])
+		}
+	}
+	logs := r.logs.String()
+	if failed := loggedLines(t, logs, "outbox row failed"); len(failed) != refused {
+		t.Fatalf("logged %d failed attempts, want the %d Dispatch refused: %s", len(failed), refused, logs)
+	}
+	if warned := loggedLines(t, logs, `"level":"WARN"`); len(warned) != 0 {
+		t.Fatalf("logged %d warnings, want none for a record that landed: %s", len(warned), logs)
+	}
+	return puts
+}
+
+func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
+	t.Parallel()
+	rig := newStepRecordRig(t, nil)
+	rig.runner.log = slog.New(slog.NewJSONHandler(rig.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	route := "/api/v1/issues/" + stepIssue + "/steps/" + stepRecordID
+
+	var mu sync.Mutex
+	routed, asked := false, 0
+	var landed []stepPut
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked++
+		w.Header().Set("Content-Type", "application/json")
+		if !routed || req.Method != http.MethodPut || (req.URL.Path != route && req.URL.Path != route+"/commit-set") {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"code": "NOT_FOUND", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v1 lists every route",
+			})
+			return
+		}
+		if req.URL.Path == route+"/commit-set" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": stepRecordID})
+			return
+		}
+		var write dispatch.StepWrite
+		if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		landed = append(landed, stepPut{Issue: stepIssue, ID: stepRecordID, Write: write})
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": stepRecordID})
+	}))
+	t.Cleanup(server.Close)
+	rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil))
+
+	const tries = waitWarnAttempts + 1
+	for try := 1; try <= tries; try++ {
+		rig.run()
+		var attempts int
+		if err := rig.pool.QueryRow(context.Background(), `select attempts from outbox where kind = $1 and issue = $2`,
+			string(record.OutboxKindStepRecord), stepIssue).Scan(&attempts); err != nil {
+			t.Fatalf("after try %d, read the row: %v", try, err)
+		}
+		if attempts != try {
+			t.Fatalf("after try %d the row has %d attempts, want %d: the record kept for its next run", try, attempts, try)
+		}
+		mu.Lock()
+		reached := asked
+		mu.Unlock()
+		if reached != try {
+			t.Fatalf("after try %d the stand-in was asked %d times, want once a try", try, reached)
+		}
+	}
+
+	mu.Lock()
+	routed = true
+	mu.Unlock()
+	rig.run()
+	started, ended := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC), time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
+	session, model, result, report := "ses-reviewer", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
+	setModel, profile := "anthropic/claude-opus-5-5", "rebuilt"
+	returnedTo := 2
+	want := []stepPut{{Issue: stepIssue, ID: stepRecordID, Write: dispatch.StepWrite{Task: "default", Step: 4, Kind: "step",
+		Role: "reviewer", Type: "review", Agent: "legion-legion-legion-1-reviewer", Generation: 1, Session: &session,
+		Model: &model, SetModel: &setModel,
+		Answers:   &[]dispatch.ModelCalls{{Model: "anthropic/claude-opus-5-5", Calls: 41}, {Model: "anthropic/claude-opus-5", Calls: 3}},
+		Profile:   &profile,
+		StartedAt: &started, EndedAt: &ended, Result: &result, ReturnedTo: &returnedTo, Report: &report}}}
+	if !reflect.DeepEqual(landed, want) {
+		t.Fatalf("once the route was served the stand-in took %+v, want %+v", landed, want)
+	}
+	if left := rig.left(); left != 0 {
+		t.Fatalf("after the record landed the issue has %d rows left, want none", left)
+	}
+
+	rig.waitedNeverFailed(stepRefusedLine, []string{"INFO", "DEBUG", "DEBUG", "DEBUG", "DEBUG", "DEBUG", "DEBUG", "WARN"})
+}
+
+func TestAStepRecordSendsItsVariantAfterItsRecord(t *testing.T) {
+	t.Parallel()
+	started := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC)
+	session := "ses-implementer"
+	pair := &record.StepExperiment{Experiment: "planning", Variant: "b"}
+	start := record.StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
+		Type: "implementation", Agent: "legion-legion-legion-1-implementer", Generation: 1, Session: &session, StartedAt: &started}
+	named := start
+	named.StepExperiment = pair
+	rated := ratingRecordOf()
+	rated.StepExperiment = pair
+	routeOf := func(put stepPut) string {
+		switch {
+		case put.Rating != nil:
+			return "rating"
+		case put.Experiment != nil:
+			return "experiment"
+		}
+		return "step"
+	}
+	outage := &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "maintenance"}
+	for _, tc := range []struct {
+		name       string
+		rec        record.StepRecord
+		answers    []error
+		first, all []string
+	}{
+		{name: "a start that names the pair", rec: named, first: []string{"step", "experiment"}, all: []string{"step", "experiment"}},
+		{name: "a retro's rating that names the pair", rec: rated, first: []string{"rating", "experiment"}, all: []string{"rating", "experiment"}},
+		{name: "a start that names no pair", rec: start, first: []string{"step"}, all: []string{"step"}},
+		{name: "a start that names the pair, whose record Dispatch does not take at first", rec: named, answers: []error{outage},
+			first: []string{"step"}, all: []string{"step", "step", "experiment"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newStepRecordRigOf(t, tc.rec, answersInTurn(tc.answers...))
+			routes := func() []string {
+				var routes []string
+				for _, put := range rig.client.received() {
+					if put.Issue != stepIssue || put.ID != tc.rec.ID {
+						t.Errorf("a write went to record %s under %s, want record %s under %s", put.ID, put.Issue, tc.rec.ID, stepIssue)
+					}
+					routes = append(routes, routeOf(put))
+				}
+				return routes
+			}
+			rig.run()
+			if got := routes(); !slices.Equal(got, tc.first) {
+				t.Fatalf("after the first run the writes went to %q, want %q", got, tc.first)
+			}
+			for range len(tc.answers) {
+				rig.run()
+			}
+			if got := routes(); !slices.Equal(got, tc.all) {
+				t.Fatalf("the writes went to %q, want %q", got, tc.all)
+			}
+			if left := rig.left(); left != 0 {
+				t.Fatalf("after Dispatch took every write the issue has %d rows left, want none", left)
+			}
+		})
+	}
+}
+
+func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
+	t.Parallel()
+	started := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC)
+	ended := started.Add(time.Hour)
+	session, model, result, report := "ses-implementer", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
+	start := record.StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
+		Type: "implementation", Agent: "legion-legion-legion-1-implementer", Generation: 1,
+		StepExperiment: &record.StepExperiment{Experiment: "planning", Variant: "b"}}
+	end := start
+	start.Session, start.StartedAt = &session, &started
+	end.Session, end.Model, end.EndedAt, end.Result, end.Report = &session, &model, &ended, &result, &report
+	rig := newStepRecordRigOf(t, start, nil)
+	rig.runner.log = slog.New(slog.NewJSONHandler(rig.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, stepIssue, end, rig.clock.Now()))
+
+	board := newLiveDispatch(t, "LEGION")
+	stepRoute := "/api/v1/issues/" + stepIssue + "/steps/" + stepRecordID
+	experimentRoute := stepRoute + "/experiment"
+	var mu sync.Mutex
+	served := false
+	taken := map[string][]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			t.Errorf("read the write to %s: %v", req.URL.Path, err)
+			return
+		}
+		mu.Lock()
+		taken[req.URL.Path] = append(taken[req.URL.Path], string(body))
+		routed := served
+		mu.Unlock()
+		if req.URL.Path == experimentRoute && !routed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"code": "NOT_FOUND", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v1 lists every route",
+			})
+			return
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		board.ServeHTTP(w, req)
+	}))
+	t.Cleanup(server.Close)
+	rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil))
+	held := func() map[string]any {
+		board.mu.Lock()
+		defer board.mu.Unlock()
+		return maps.Clone(board.steps[stepRecordID])
+	}
+	stepBodies := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(taken[stepRoute])
+	}
+	want := map[string]any{"id": stepRecordID, "issue": stepIssue, "task": "default", "step": float64(2), "kind": "step",
+		"role": "implementer", "type": "implementation", "agent": "legion-legion-legion-1-implementer", "generation": float64(1),
+		"session": session, "model": model, "started_at": "2026-11-16T22:00:00Z", "ended_at": "2026-11-16T23:00:00Z",
+		"result": result, "report": report}
+
+	rig.run()
+	if got := held(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the first run Dispatch holds the record %v, want every field of the start and the end and no variant, %v", got, want)
+	}
+	if left := rig.left(); left != 2 {
+		t.Fatalf("after the first run the issue has %d rows left, want the start and the end kept for their variant", left)
+	}
+	logs := rig.logs.String()
+	var levels []string
+	for _, line := range loggedLines(t, logs, `"msg":"outbox row waits"`) {
+		level, _ := line["level"].(string)
+		levels = append(levels, level)
+	}
+	if !slices.Equal(levels, []string{"INFO", "INFO"}) {
+		t.Fatalf("the first run logged its waits at %v, want one INFO wait for each row:\n%s", levels, logs)
+	}
+	if errored := loggedLines(t, logs, `"level":"ERROR"`); len(errored) != 0 {
+		t.Fatalf("logged %d ERROR lines while the variant waited for its route, want none: %s", len(errored), logs)
+	}
+
+	before := held()
+	rig.run()
+	if left := rig.left(); left != 2 {
+		t.Fatalf("after the second run the issue has %d rows left, want both still waiting for their variant", left)
+	}
+	counts := map[string]int{}
+	for _, body := range stepBodies() {
+		counts[body]++
+	}
+	twice := len(counts) == 2
+	for _, n := range counts {
+		twice = twice && n == 2
+	}
+	if !twice {
+		t.Fatalf("the step route took %q, want each of the two writes twice with the same body", stepBodies())
+	}
+	if got := held(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("the writes sent again changed the record Dispatch holds from %v to %v", before, got)
+	}
+
+	mu.Lock()
+	served = true
+	mu.Unlock()
+	rig.run()
+	if left := rig.left(); left != 0 {
+		t.Fatalf("once Dispatch served the route the issue has %d rows left, want none", left)
+	}
+	want["experiment"], want["variant"] = "planning", "b"
+	if got := held(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("once Dispatch served the route it holds the record %v, want %v", got, want)
+	}
+	if dropped := loggedLines(t, rig.logs.String(), stepRefusedLine); len(dropped) != 0 {
+		t.Errorf("logged a record dropped %d times, want never: %s", len(dropped), rig.logs.String())
+	}
+}
+
+func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
+	t.Parallel()
+	recordType, writeType := reflect.TypeFor[record.StepRecord](), reflect.TypeFor[dispatch.StepWrite]()
+	recordFields := map[string]reflect.StructField{}
+	for i := range recordType.NumField() {
+		field := recordType.Field(i)
+		if name := field.Name; name != "ID" && name != "PlanRating" && name != "StepExperiment" &&
+			name != "StartCommit" && name != "EndCommit" {
+			recordFields[field.Name] = field
+		}
+	}
+	if len(recordFields) != writeType.NumField() {
+		t.Errorf("record.StepRecord has %d fields beside its ID, its rating, its commits and its experiment, dispatch.StepWrite %d: a field of one is not a field of the other",
+			len(recordFields), writeType.NumField())
+	}
+	answersType, writeAnswersType := reflect.TypeFor[*[]record.ModelCalls](), reflect.TypeFor[*[]dispatch.ModelCalls]()
+	pullType, writePullType := reflect.TypeFor[*record.StepPullRequest](), reflect.TypeFor[*dispatch.StepPullRequest]()
+	for i := range writeType.NumField() {
+		field := writeType.Field(i)
+		mirror, ok := recordFields[field.Name]
+		sameType := ok && (mirror.Type == field.Type || mirror.Type == answersType && field.Type == writeAnswersType ||
+			mirror.Type == pullType && field.Type == writePullType)
+		if !sameType || mirror.Tag.Get("json") != field.Tag.Get("json") {
+			t.Errorf("dispatch.StepWrite's %s is %s %q; record.StepRecord's is %s %q (present: %t)", field.Name,
+				field.Type, field.Tag.Get("json"), mirror.Type, mirror.Tag.Get("json"), ok)
+		}
+	}
+	for _, mirrored := range []struct{ record, write reflect.Type }{
+		{reflect.TypeFor[record.ModelCalls](), reflect.TypeFor[dispatch.ModelCalls]()},
+		{reflect.TypeFor[record.StepPullRequest](), reflect.TypeFor[dispatch.StepPullRequest]()},
+		{reflect.TypeFor[record.PlanRating](), reflect.TypeFor[dispatch.PlanRating]()},
+		{reflect.TypeFor[record.StepExperiment](), reflect.TypeFor[dispatch.StepExperiment]()},
+	} {
+		if mirrored.record.NumField() != mirrored.write.NumField() {
+			t.Errorf("%s has %d fields, %s %d", mirrored.record, mirrored.record.NumField(), mirrored.write, mirrored.write.NumField())
+			continue
+		}
+		for i := range mirrored.write.NumField() {
+			w, r := mirrored.write.Field(i), mirrored.record.Field(i)
+			if w.Name != r.Name || w.Type != r.Type || w.Tag.Get("json") != r.Tag.Get("json") {
+				t.Errorf("%s's field %d is %s %s %q; %s's is %s %s %q", mirrored.write, i, w.Name, w.Type, w.Tag.Get("json"),
+					mirrored.record, r.Name, r.Type, r.Tag.Get("json"))
+			}
+		}
+	}
+	end, noCall, rating := stepRecordOf(), stepRecordOf(), ratingRecordOf()
+	noCall.Answers = &[]record.ModelCalls{}
+	end.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
+	noCall.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
+	rating.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "a"}
+	end.StepPullRequest = &record.StepPullRequest{Repo: "sjawhar/legion", Number: 42}
+	fixtures := []struct {
+		name string
+		rec  record.StepRecord
+	}{
+		{"the end of a review that asked for changes", end},
+		{"the end of a step with no call", noCall},
+		{"the rating of a retro", rating},
+	}
+	for i := range recordType.NumField() {
+		set := false
+		for _, fixture := range fixtures {
+			set = set || !reflect.ValueOf(fixture.rec).Field(i).IsZero()
+		}
+		if !set {
+			t.Errorf("no fixture sets %s, so a write that dropped it would pass", recordType.Field(i).Name)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	shown := func(v reflect.Value) any {
+		if v.Kind() == reflect.Pointer && !v.IsNil() {
+			return v.Elem().Interface()
+		}
+		return v.Interface()
+	}
+	for _, fixture := range fixtures {
+		t.Run(fixture.name, func(t *testing.T) {
+			rec := fixture.rec
+			client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}}
+			runner := &outbox{dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			if err := runner.run(context.Background(), mustOutboxRow(t, stepIssue, rec, time.Now())); err != nil {
+				t.Fatalf("publish the record: %v", err)
+			}
+			puts := client.received()
+			if len(puts) != 2 {
+				t.Fatalf("PUTs = %+v, want the record's own write and then its variant's", puts)
+			}
+			var rating *dispatch.PlanRating
+			if rec.PlanRating != nil {
+				rating = new(dispatch.PlanRating(*rec.PlanRating))
+			}
+			for n, sent := range []struct {
+				route      string
+				rating     *dispatch.PlanRating
+				experiment *dispatch.StepExperiment
+			}{
+				{"the record's own route", rating, nil},
+				{"the experiment route", nil, new(dispatch.StepExperiment(*rec.StepExperiment))},
+			} {
+				put := puts[n]
+				if put.Issue != stepIssue || put.ID != rec.ID {
+					t.Errorf("the write to %s is of record %s under %s, want record %s under %s", sent.route, put.ID, put.Issue, rec.ID, stepIssue)
+				}
+				written, value := reflect.ValueOf(put.Write), reflect.ValueOf(rec)
+				for i := range writeType.NumField() {
+					field := writeType.Field(i)
+					got, want := written.Field(i), value.FieldByName(field.Name)
+					if field.Name == "Answers" {
+						want = reflect.ValueOf(dispatchAnswersOf(rec.Answers))
+					}
+					if field.Name == "StepPullRequest" {
+						want = reflect.ValueOf(dispatchPullRequestOf(rec.StepPullRequest))
+					}
+					if !reflect.DeepEqual(got.Interface(), want.Interface()) {
+						t.Errorf("the write to %s has %s = %v, want the record's %v", sent.route, field.Name, shown(got), shown(want))
+					}
+				}
+				if !reflect.DeepEqual(put.Rating, sent.rating) {
+					t.Errorf("the write to %s carries the rating %+v, want %+v", sent.route, put.Rating, sent.rating)
+				}
+				if !reflect.DeepEqual(put.Experiment, sent.experiment) {
+					t.Errorf("the write to %s carries the experiment %+v, want %+v", sent.route, put.Experiment, sent.experiment)
+				}
+			}
+		})
+	}
+}
+
+func TestAMergeStepEndPublishesItsPullRequest(t *testing.T) {
+	t.Parallel()
+	start := record.StepRecord{ID: stepRecordID, Task: "default", Kind: record.PlaceMerge, Role: "merger",
+		Agent: "legion-legion-legion-1-merger", Generation: 1, StartedAt: new(time.Now().UTC())}
+	rig := newStepRecordRigOf(t, start, nil)
+	var puts []map[string]json.RawMessage
+	path := "/api/v1/issues/" + stepIssue + "/steps/" + start.ID
+	rig.runner.dispatch = dispatch.New("https://dispatch.example", api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		if req.Method != http.MethodPut || req.URL.Path != path {
+			t.Errorf("got %s %s, want PUT %s", req.Method, req.URL.Path, path)
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		puts = append(puts, body)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}))
+	publish := func(repo, number string) {
+		t.Helper()
+		rig.run()
+		if len(puts) != 1 || rig.left() != 0 {
+			t.Fatalf("got %d PUTs and %d rows left, want one PUT and no rows left: %s", len(puts), rig.left(), rig.logs)
+		}
+		if gotRepo, gotNumber := string(puts[0]["repo"]), string(puts[0]["pull_request"]); gotRepo != repo || gotNumber != number {
+			t.Fatalf("PUT has repo %q and pull_request %q, want %q and %q (empty means omitted)", gotRepo, gotNumber, repo, number)
+		}
+		puts = nil
+	}
+	publish("", "")
+
+	end := start
+	end.EndedAt, end.Result = new(start.StartedAt.Add(time.Minute)), new("passed")
+	end.StepPullRequest = &record.StepPullRequest{Repo: "acme/widgets", Number: 12}
+	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, stepIssue, end, rig.clock.Now()))
+	publish(`"acme/widgets"`, "12")
+}
+
+func dispatchAnswersOf(answers *[]record.ModelCalls) *[]dispatch.ModelCalls {
+	if answers == nil {
+		return nil
+	}
+	converted := make([]dispatch.ModelCalls, len(*answers))
+	for i, answer := range *answers {
+		converted[i] = dispatch.ModelCalls(answer)
+	}
+	return &converted
+}
+
+func dispatchPullRequestOf(pull *record.StepPullRequest) *dispatch.StepPullRequest {
+	if pull == nil {
+		return nil
+	}
+	return &dispatch.StepPullRequest{Repo: pull.Repo, Number: pull.Number}
+}
+
+func TestAReturnToTheRetroReachesDispatchAsPlaceZero(t *testing.T) {
+	t.Parallel()
+	ended := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	session, model, result, retro := "ses-merger", "anthropic/claude-opus-5", "failed", 0
+	rig := newStepRecordRigOf(t, record.StepRecord{ID: stepRecordID, Task: "default", Kind: "merge", Role: "merger",
+		Agent: "legion-legion-legion-1-merger", Generation: 1, Session: &session, Model: &model, EndedAt: &ended,
+		Result: &result, ReturnedTo: &retro}, nil)
+	rig.run()
+	if left := rig.left(); left != 0 {
+		t.Fatalf("rows left after Dispatch took the record = %d, want none", left)
+	}
+	puts := rig.client.received()
+	if len(puts) != 1 {
+		t.Fatalf("PUTs of the record = %d, want one", len(puts))
+	}
+	if got := puts[0].Write.ReturnedTo; got == nil || *got != 0 {
+		t.Fatalf("the write's returned_to = %v, want a pointer to 0, the retro's place", got)
+	}
+}
+
+func TestAStepRecordRetriesAnOutageAndACredential(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "503", err: &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "maintenance"}},
+		{name: "a transport failure", err: &dispatch.TransientError{Err: errors.New("dial tcp: connection refused")}},
+		{name: "401", err: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "token expired"}},
+		{name: "403 ACTOR_SESSION_MISMATCH", err: &dispatch.Error{Status: http.StatusForbidden, Code: "ACTOR_SESSION_MISMATCH", Message: "the bearer names another session"}},
+		{name: "a handler's 404 NOT_FOUND", err: &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}},
+		{name: "408", err: &dispatch.Error{Status: http.StatusRequestTimeout, Code: "TIMEOUT", Message: "slow"}},
+		{name: "429", err: &dispatch.Error{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", Message: "later"}},
+		{name: "a codeless 400", err: &dispatch.Error{Status: http.StatusBadRequest, Message: "Bad Request"}},
+		{name: "an older Dispatch's refusal of a newer field", err: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_JSON",
+			Message: `invalid JSON body: json: unknown field "labels_add"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newStepRecordRig(t, answersInTurn(tc.err)).retriedThenLanded(1)
+		})
+	}
+}
+
+func TestAStepRecordThatDispatchRefusesEndsWithAWarning(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  *dispatch.Error
+	}{
+		{name: "404 ISSUE_NOT_FOUND", err: &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "no issue LEGION-1"}},
+		{name: "400 " + steprecord.CodeInput, err: &dispatch.Error{Status: http.StatusBadRequest, Code: steprecord.CodeInput, Message: "result must be one of passed failed stopped"}},
+		{name: "400 INVALID_JSON", err: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: "invalid JSON body: unexpected EOF"}},
+		{name: "403 " + steprecord.CodeWriter, err: &dispatch.Error{Status: http.StatusForbidden, Code: steprecord.CodeWriter, Message: "only the session legion-daemon:LEGION writes a step record of LEGION-1"}},
+		{name: "409 " + steprecord.CodeOtherIssue, err: &dispatch.Error{Status: http.StatusConflict, Code: steprecord.CodeOtherIssue, Message: "the step belongs to LEGION-9"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newStepRecordRig(t, answersInTurn(tc.err))
+			rig.run()
+			if left := rig.left(); left != 0 {
+				t.Fatalf("rows left after Dispatch refused the record = %d, want none", left)
+			}
+			if puts := rig.client.received(); len(puts) != 1 {
+				t.Fatalf("PUTs of the record = %d, want the one Dispatch refused", len(puts))
+			}
+			rig.endedWithOneWarning(stepRefusedLine, "step", stepRecordID, tc.err)
+		})
+	}
+}
+
+func TestAStepRecordHoldsNoStatusWrite(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	putOutboxIssue(t, pool, record.NewStore(), claimReleaseRoot())
+	putOutboxIssue(t, pool, record.NewStore(), parkedIssue())
+	clock := microClock()
+	hold := make(chan struct{})
+	client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{issue: dispatch.Issue{Key: claimIssue, Status: "backlog"}}, hold: hold}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", dispatch: client, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner.records = wakingRecords(runner)
+	runLanes(t, runner, clock, func() { close(hold) })
+
+	commitRows(t, pool, runner.records, "record", mustOutboxRow(t, claimIssue, stepRecordOf(), clock.Now()))
+	testwait.Eventually(t, "the record's PUT reached Dispatch and waits there", func() bool {
+		return len(client.received()) == 1
+	})
+	commitRows(t, pool, runner.records, "board",
+		mustOutboxRow(t, claimIssue, record.OrdinaryStatusWrite("icebox", "backlog", ""), clock.Now()))
+	testwait.Eventually(t, "the status write ran while the record's PUT waited", func() bool {
+		return slices.Equal(client.statusWrites(), []string{"icebox"})
+	})
+	var left int
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+		left = outboxRowsOf(t, pool, claimIssue)
+		return left == 1
+	}) {
+		t.Fatalf("rows left on %s = %d, want the waiting record alone", claimIssue, left)
+	}
+}

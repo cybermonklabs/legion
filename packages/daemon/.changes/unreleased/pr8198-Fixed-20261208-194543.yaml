@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    On Linux, recorded-helper cleanup opens a pidfd before checking the helper's identity and
+    signals only through that descriptor, so PID reuse cannot redirect cleanup to another process.
+time: 2026-12-08T19:45:43Z
+custom:
+    Issue: pr8198

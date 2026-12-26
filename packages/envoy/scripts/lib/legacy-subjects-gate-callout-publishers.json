@@ -1,0 +1,23 @@
+{
+  "kinds": {
+    "capture-read": false,
+    "consumer-age": false,
+    "consumer-drill": false,
+    "daemon": false,
+    "dispatch": true,
+    "edge-listener": true,
+    "intake-receiver": false,
+    "jsread": false,
+    "listener": true,
+    "measure": false,
+    "operator": false,
+    "ossv-find": false,
+    "ossv-find-consumers": false,
+    "probe": false,
+    "proof-frontier": false,
+    "stepdown": false,
+    "topology": false,
+    "webhook-listener": true
+  },
+  "session": false
+}
