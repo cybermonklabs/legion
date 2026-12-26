@@ -828,8 +828,17 @@ export function IssueBoard({
     const landing = card ?? rail ?? null;
     if (landing !== null && landing !== document.activeElement) {
       claim.held = landing;
-      if (claim.scrolled) landing.focus({ preventScroll: true });
-      else landing.focus();
+      // Landing on a rail must not fight a reader who scrolled, so it keeps its place. Landing on
+      // the card the move names is the end of that move: the reader is taken to the card, which a
+      // kept place would leave off screen.
+      if (card !== null) {
+        landing.focus();
+        landing.scrollIntoView({ block: "nearest", inline: "nearest" });
+      } else if (claim.scrolled) {
+        landing.focus({ preventScroll: true });
+      } else {
+        landing.focus();
+      }
       claim.at = claim.where();
     }
     // A card the board is still drawing has no element to take the focus yet, and the claim is
