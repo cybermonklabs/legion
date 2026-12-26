@@ -93,6 +93,13 @@ EOF
     [ "$(runtime_entry PATH="$path" "$root/bazel/sh/test_path_ci" \
       "$runtime_work/runfiles/payload" 'public argument')" = 'public argument' ]
   done
+  [ "$(runtime_entry "$root/bazel/sh/test_path_ci" /bin/sh -c \
+    'printf "%s|%s\n" "${LD_LIBRARY_PATH+x}" "${LD_LIBRARY_PATH-}"')" = '|' ]
+  [ "$(runtime_entry LD_LIBRARY_PATH= "$root/bazel/sh/test_path_ci" /bin/sh -c \
+    'printf "%s|%s\n" "${LD_LIBRARY_PATH+x}" "${LD_LIBRARY_PATH-}"')" = 'x|' ]
+  [ "$(runtime_entry LD_LIBRARY_PATH='/caller/a path:/caller/b' \
+    "$root/bazel/sh/test_path_ci" /bin/sh -c \
+    'printf "%s|%s\n" "${LD_LIBRARY_PATH+x}" "${LD_LIBRARY_PATH-}"')" = 'x|/caller/a path:/caller/b' ]
   [ "$(runtime_entry "$root/bazel/sh/deadline.sh" 10 \
     "$runtime_work/runfiles/payload" 'deadline argument')" = 'deadline argument' ]
   [ "$(runtime_entry LEGION_WRAPPED_TEST=payload \

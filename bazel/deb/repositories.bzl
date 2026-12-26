@@ -6,9 +6,7 @@ _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm6
 _RUNNER = """#!{interpreter}
 wrapper=$(readlink -f -- "$0") || exit
 here=$(CDPATH= cd -- "$(dirname -- "$wrapper")/.." && pwd) || exit
-LD_LIBRARY_PATH="$here/root/usr/lib/{triplet}"
-export LD_LIBRARY_PATH
-{execute} "$here/root/{path}" "$@"
+{library_path}{execute} "$here/root/{path}" "$@"
 """
 
 def _host_runtime(rctx, machine):
@@ -86,7 +84,7 @@ def _deb_package_impl(rctx):
         rctx.file("bin/" + name, _RUNNER.format(
             interpreter = "/bin/sh" if name == "bash" else "/usr/bin/env bash",
             execute = "exec" if name == "bash" else "exec -a \"$(basename -- \"$0\")\"",
-            triplet = _TRIPLET[machine],
+            library_path = "" if name == "bash" else "LD_LIBRARY_PATH=\"$here/root/usr/lib/%s\"\nexport LD_LIBRARY_PATH\n" % _TRIPLET[machine],
             path = path,
         ), executable = True)
         build.append("filegroup(name = %s, srcs = [%s], data = [\":files\"])" % (json.encode(name), json.encode("bin/" + name)))

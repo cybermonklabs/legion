@@ -167,7 +167,8 @@ On Linux, `//bazel/sh:runtime` resolves the existing checksum-pinned `@dispatch_
 The shared deadline, tools, harness, checkout, Python-test, Go-service and PostgreSQL startup/readiness entries carry the same runtime for independent launches, including an alternate `--run_under`.
 The POSIX Go public wrapper keeps its interpreter and activates that `PATH` before it runs its binary or checks.
 The CI path sentinel still selects the undeclared-tool refusals; the declared Bash directory stays ahead of them, and service and backend checks inherit it.
-The Debian Bash launcher starts with `/bin/sh` and execs its pinned Bash directly, so it does not look itself up through `env bash`; the other Debian tools retain their existing `argv[0]` handling.
+The Debian Bash launcher starts with `/bin/sh` and execs its pinned Bash directly, preserving the caller's `LD_LIBRARY_PATH` state and value, so it does not look itself up through `env bash`.
+The other Debian tools retain their existing library-path assignment and `argv[0]` handling.
 The `DISPATCH_TEST_BASH` and `DISPATCH_TEST_BUSYBOX` tool variables still name their original pinned runfiles.
 Only Linux selects that runtime: Darwin retains its existing Bash from `PATH` and resolves no Linux ELF.
 Source-script invocations outside a Bazel or runfiles environment retain the caller's Bash from `PATH`.
