@@ -504,12 +504,20 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
 	ctx := t.Context()
+	phase := time.Now()
+	step := func(name string) {
+		t.Logf("PROBE corpus phase %s %v", name, time.Since(phase).Round(time.Millisecond))
+		phase = time.Now()
+	}
 	database.TextVersionsReachMargin = asOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
+	step("newAsOfSyntheticCorpus")
 	corpus.copyEvents(t, database)
+	step("copyEvents")
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
+	step("deriveAsOfCorpus")
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
@@ -517,7 +525,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	dropAsOfSyntheticVectorIndexes(t, database)
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
+	step("dropIndexesAndTriggers")
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
+	step("loadCutReadsWindows")
 	if ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
@@ -528,10 +538,15 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 			}
 		}
 	}
+	step("ties")
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, cut)
-	asOfSyntheticFinish(t, database, "128MB", 0)
+	step("fillOfflineTextVersionsPast")
+	for _, s := range asOfSyntheticFinish(t, database, "128MB", 0) {
+		t.Logf("PROBE corpus finish %s", s)
+	}
+	step("asOfSyntheticFinish")
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
 		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {

@@ -345,7 +345,11 @@ func cutScenarioName(crossing bool) string {
 }
 
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
+	opened := time.Now()
 	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+	t.Logf("PROBE OpenFilled %v", time.Since(opened).Round(time.Millisecond))
+	body := time.Now()
+	t.Cleanup(func() { t.Logf("PROBE case body %v", time.Since(body).Round(time.Millisecond)) })
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
@@ -472,6 +476,8 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	corpus := cutReadsCorpusFilled(t, counts, true)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
+			scenario := time.Now()
+			defer func() { t.Logf("PROBE scenario fill %v", time.Since(scenario).Round(time.Millisecond)) }()
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
