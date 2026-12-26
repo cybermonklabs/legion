@@ -25,6 +25,10 @@ python3 tools/inventory/cli.py plan --rules out/rules.jsonl --out out/plan.json 
 
 It needs the rule graph, which it loads from the file `--rules` names, or asks Bazel for once and saves there (`bazel query //... --output=streamed_jsonproto`).
 
+`--executables` names the answer of the configured graph that `collect.sh` gathers: one `<label><tab><path of the file Bazel runs, in the runfiles tree>` a line.
+A rule declares its executable in its implementation, so no `bazel query` holds it, and it is the name of the one case of a report Bazel writes itself.
+A plan that is given no such answer, or one that names no file for a target, says so for each target whose runner enumerates no case of its own, and those targets are UNKNOWN: the alternative is to take the name from the run the inventory judges.
+
 Without `--target` the plan holds every public test target.
 Each `--target` narrows it to the named targets, and the plan records in `restricted` every public test target that the selection left out: a plan of one target and a plan of the whole repository are otherwise the same document, and an inventory made from either would hold a run to whatever its caller asked for.
 
@@ -41,6 +45,11 @@ It needs everything `collect.sh` gathers: the lists the test binaries declare, t
 Some of the expected tests exist only because a run reported them, so the inventory records in `evidence_run` the run whose events `--bep` names, with the options that run was given: an inventory made from the run under test expects of that run what it did, and `compare` refuses it for that.
 It carries over the `restricted` and `excluded` lists of the plan, and `--unreadable` brings in what the gatherer itself could not read, so a judgement over the saved files reads a gathering that reported UNKNOWN as one, not as a gathering that found everything.
 The inventory records those items in `unreadable`, an empty list where the gatherer had none, and records `null` there where no `--unreadable` file was given or that file could not be read: a gathering that reported UNKNOWN and a gatherer nobody asked are otherwise one document. The observations of a run record the same, and `compare` refuses either document without the list.
+A target whose runner enumerates no case of its own is read by the writer of its report.
+Bazel writes a report only where the test wrote none: it holds one case, named after the file Bazel ran, which the plan gives from the configured graph, and for a rule Bazel shards, one report for each shard, each case named after its shard.
+A report the test wrote names its own cases, which nothing but a run that executed them names, so they are those of the evidence run, which is a reference by design.
+A target with no report, with no file named, whose cases are not the ones the graph gives, or whose reports come from both writers, stays incomplete and named.
+
 Both routes to a Go target's declared tests are read: the unchanged binary's own `-test.list` and the lists the run left. Where the runner's lists are the only route, nothing confirms what the runner under test wrote, and the target is UNKNOWN.
 The inventory to judge a run by is the one a **reference** gather wrote, never the one gathered in the run under test: `collect.sh` builds both documents of a run from that run's own events, so an inventory from the run under test records it as its evidence run, and `compare` refuses it for that. A filtered evidence run is refused as well: the names only a run can give are in the list because that run reported them.
 
@@ -89,6 +98,7 @@ What left tests out by name is read from the options the run's own events record
 A filter is read on every run and not on the reference alone: a subtest whose name the code computes is expected only because a run reported it, so a filter on the run under test takes names out of the run that nothing else would name.
 A run read a second time under another name is the same run, which the invocation its events carry says where its id does not.
 A target no reference ended a test of is held to nothing either, and is named: a reference of one target says nothing about the names of another.
+Every run is held to the writer the inventory names: Bazel writes a report only where the test wrote none, so a run whose report came from the other writer did not report the same thing, whatever names it holds.
 Where two references ran the same target, a name one ended and the other did not is a disagreement: the comparison names it and is incomplete, rather than falling back to a count.
 
 The inventory is judged too. One that does not say whether it holds every public test target, which tests no full run selects, what of it or of its evidence could not be read, or which run that evidence came from, is UNKNOWN; one made from the run under test holds that run to its own names and is refused.
@@ -112,6 +122,7 @@ A target the inventory could not read whole is UNKNOWN, and the tests it did enu
 tools/inventory/collect.sh --out <directory> [--test-arg <arg>]... [--run-id <name>] [--role reference|under-test|decision|control] [--rules <saved query answer>] <public test label>...
 ```
 
+It asks the configured graph, with the flags of the run it serves, for the file Bazel runs for each label (`executables.tsv`), since another configuration can build another file; a refused query leaves every target whose report Bazel writes UNKNOWN and named.
 It writes the rule graph, the plan, the build event file and the whole output of the run, the reports, the lists each test binary declares (by its own `-test.list`, and again as the shard the wrapper runs), the lists the run itself left in its undeclared outputs, the static census of the sources, the Bun rows, the inventory and the observations, with `unknown.txt` naming every item it could not read and `labels.tsv` mapping each mangled file name back to its label.
 
 A `-test.run` or `-test.skip` test argument does not narrow the target's own filter: Go's flag parsing takes the last value of a flag, so the run executes another set of tests than the public target does, and `unknown.txt` says so. A `-t` or `--test-name-pattern` leaves Bun tests out by name in the same way. Such a run is no reference.
