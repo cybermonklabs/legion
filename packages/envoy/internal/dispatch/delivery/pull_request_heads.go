@@ -935,6 +935,8 @@ var upsertHeadPullID = `coalesce(
 	case when not ` + upsertHeadReplaced + ` then excluded.pull_request_id end,
 	case when ` + upsertHeadSameIdentity + ` then stored.pull_request_id end)`
 
+// Keep the reset on the event path for read/write parity because answeredHeadsRelation passes
+// an empty fromEvent to headLaidRules and therefore omits event writes.
 var upsertHeadEnvelopeIdentityDue = `($17::boolean and excluded.state = 'merged' and excluded.attribution_complete
 	and excluded.issue_key is not null and ` + upsertHeadPullID + ` is null)`
 
