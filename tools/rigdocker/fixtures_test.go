@@ -246,6 +246,8 @@ func TestTheCheckerFailsClosedOnARigFileItCannotReadOrName(t *testing.T) {
 func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 	const child = "packages/pi-legion/scripts/skill-scenarios/review-fixture/child.sh"
 	const invocation = `bash "$root/` + child + `"` + "\n"
+	const afterDash = `bash - "$root/` + child + `"`
+	const fromReadme = `bash "$(dirname -- README.md)/` + child + `"`
 	const hereChild = "scripts/e2e/lib/rig.sh"
 	scriptDir := path.Dir(skillRig)
 	for _, tc := range []struct {
@@ -258,6 +260,12 @@ func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 		{name: "missing", rig: invocation, want: []string{child + ":0"}},
 		{name: "missing sh with flags", rig: `sh -e -- "$here/review-fixture/child.sh"`, want: []string{child + ":0"}},
 		{name: "missing after bash plus option", rig: `bash +e "$root/` + child + `"`, want: []string{child + ":0"}},
+		{name: "missing after bash single dash", rig: afterDash, want: []string{child + ":0"}},
+		{
+			name: "missing after bash single dash with readable alternate", rig: afterDash,
+			alternate: path.Join(scriptDir, child), want: []string{child + ":0"},
+		},
+		{name: "harmless after bash single dash", rig: afterDash, body: "exit 0\n"},
 		{
 			name: "missing root child with readable alternate", rig: invocation,
 			alternate: path.Join(scriptDir, child), want: []string{child + ":0"},
@@ -266,6 +274,13 @@ func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 			name: "missing script-directory child with readable alternate", rig: `bash "$here/` + hereChild + `"`,
 			alternate: hereChild, want: []string{path.Join(scriptDir, hereChild) + ":0"},
 		},
+		{
+			name:      "missing dirname script child with readable alternate",
+			rig:       `bash "$(dirname -- "${BASH_SOURCE[0]}")/` + hereChild + `"`,
+			alternate: hereChild, want: []string{path.Join(scriptDir, hereChild) + ":0"},
+		},
+		{name: "harmless checkout child through literal dirname", rig: fromReadme, body: "exit 0\n"},
+		{name: "raw Docker in checkout child through literal dirname", rig: fromReadme, body: "docker ps\n", want: []string{child + ":1"}},
 		{name: "raw Docker", rig: invocation, body: "docker ps\n", want: []string{child + ":1"}},
 		{name: "harmless", rig: invocation, body: "exit 0\n"},
 		{name: "shell string argument", rig: `bash -c ':' "$root/` + child + `"`},

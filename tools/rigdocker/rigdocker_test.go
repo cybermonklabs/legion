@@ -504,11 +504,7 @@ func wordPaths(file string, word *syntax.Word, scriptOperand bool) ([]string, bo
 			named = false
 		}
 	case *syntax.CmdSubst:
-		named = named && len(first.Stmts) == 1
-		if named {
-			call, ok := first.Stmts[0].Cmd.(*syntax.CallExpr)
-			named = ok && commandName(call) == "dirname"
-		}
+		named = named && dirnameOfScript(first)
 	default:
 		named = false
 	}
@@ -516,6 +512,44 @@ func wordPaths(file string, word *syntax.Word, scriptOperand bool) ([]string, bo
 		return []string{primary}, true
 	}
 	return []string{primary, alternate}, named
+}
+
+// dirnameOfScript recognizes dirname of the current script, not of an arbitrary path.
+func dirnameOfScript(subst *syntax.CmdSubst) bool {
+	if len(subst.Stmts) != 1 || subst.ReplyVar {
+		return false
+	}
+	stmt := subst.Stmts[0]
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || commandName(call) != "dirname" || len(stmt.Redirs) != 0 {
+		return false
+	}
+	args := call.Args[1:]
+	if len(args) == 2 {
+		if option, _ := literal(args[0]); option == "--" {
+			args = args[1:]
+		}
+	}
+	if len(args) != 1 || len(args[0].Parts) != 1 {
+		return false
+	}
+	quoted, ok := args[0].Parts[0].(*syntax.DblQuoted)
+	if !ok || len(quoted.Parts) != 1 {
+		return false
+	}
+	p, ok := quoted.Parts[0].(*syntax.ParamExp)
+	if !ok || p.Param == nil || p.Excl || p.Length || p.Slice != nil || p.Repl != nil || p.Names != 0 || p.Exp != nil {
+		return false
+	}
+	if p.Index == nil {
+		return p.Param.Value == "0" || p.Param.Value == "BASH_SOURCE"
+	}
+	index, ok := p.Index.(*syntax.Word)
+	if !ok || p.Param.Value != "BASH_SOURCE" {
+		return false
+	}
+	value, _ := literal(index)
+	return value == "0"
 }
 
 func (c *checker) sourcesOf(file string) []source {
@@ -587,7 +621,7 @@ func shellScriptOperand(args []*syntax.Word) *syntax.Word {
 	for i := 0; i < len(args); i++ {
 		word, _ := literal(args[i])
 		switch {
-		case word == "--":
+		case word == "--" || word == "-":
 			if i+1 < len(args) {
 				return args[i+1]
 			}
