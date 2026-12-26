@@ -1,17 +1,40 @@
 import { expect, test } from "bun:test"
+import { generateKeyPairSync } from "node:crypto"
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
-import { join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
+import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
+import { TOKEN_PATH } from "@legion/cipher-client/wire"
+import { legacyAgentSubject } from "@legion/contracts"
+import { LegionWaitNewsRequest, LegionWaitRequest } from "@legion/contracts/legion-api"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
+import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { z } from "zod"
+import relayConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption.json"
 import { queueCodexRelayDelivery, readCodexRelayDelivery, readRecoverableCodexRelayDeliveries } from "../src/codex/codex-cli"
-import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
+import { codexInboxDirectory, takenBy } from "../src/codex/codex-inbox"
+import { processStarted } from "../src/codex/codex-process-reads"
+import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
+import {
+  codexPhaseNewsDirectory,
+  readCodexPhaseNews,
+  readManagedCodexHandoff,
+  readPreparedCodexHandoffs,
+} from "../src/legion/codex-phase-news"
+import { FakeNatsServer } from "./fake-nats-server"
+import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const nativeBinary = process.env["LEGION_TEST_CODEX"]
 const socketPrefix = "cx-relay-"
@@ -373,3 +396,713 @@ test.skipIf(nativeBinary === undefined)(
   },
   60_000,
 )
+
+const queuedOrdinary = "A person asks the implementer to recheck the artifact."
+const fixtureMessage = "33333333-3333-4333-8333-333333333333"
+const firstWait = "managed-fixture-original-wait"
+const replacementWait = "managed-fixture-replacement-wait"
+const ManagedUserItem = UserItem.extend({
+  item: UserItem.shape.item.extend({ clientId: z.string().nullish() }),
+})
+
+function managedUserItems(frames: readonly z.output<typeof Frame>[]) {
+  return frames.flatMap(({ method, params }) => {
+    if (method !== "item/completed") return []
+    const parsed = ManagedUserItem.safeParse(params)
+    return parsed.success ? [parsed.data] : []
+  })
+}
+
+type ManagedCase =
+  | "pending before POST"
+  | "pending after pre-commit 500"
+  | "confirmed direct wait"
+  | "ordinary idle delivery"
+  | "ordinary hook-deferred delivery"
+  | "ordinary consumption binds a wait declared after queueing"
+  | "no-wait handoff survives Envoy restart and interruption before add"
+  | "lost add reply does not resubmit the same ordinary handoff"
+  | "restart lifecycle before Envoy"
+  | "restart Envoy before lifecycle"
+
+async function checkManagedLifecycle(binary: string, variant: ManagedCase): Promise<void> {
+  const root = await realpath(scratch())
+  const home = join(root, "home")
+  const workspace = join(root, "checkout")
+  const state = join(root, "state")
+  await Promise.all([home, workspace, state].map((dir) => mkdir(dir, { mode: 0o700 })))
+  await mkdir(join(home, ".legion-phase-news"), { mode: 0o700 })
+  const brokerToken = fixtureSecret("envoy")
+  const projectedToken = fixtureSecret("project")
+  const bootToken = fixtureSecret("boot")
+  const tokenFile = join(root, "projected-token")
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+  await writeFile(tokenFile, `${projectedToken}\n`, { mode: 0o600 })
+  await writeFile(join(home, ROLE_KEY_FILE), privateKey.export({ type: "pkcs8", format: "pem" }), {
+    mode: 0o600,
+  })
+
+  const hub = new FakeNatsServer({ host: loopbackHost(), nonce: crypto.randomUUID() })
+  const heldResponse = Promise.withResolvers<void>()
+  const providerRequests: string[][] = []
+  const waitRequests: z.output<typeof LegionWaitRequest>[] = []
+  const owedWaits = new Set<string>()
+  const reports: z.output<typeof LegionWaitNewsRequest>[] = []
+  const accepted: unknown[] = []
+  let registrations = 0
+  let generation = 1
+  let activeSecret = fixtureSecret("claim")
+  let threadId = ""
+  let waiting: { id: string; waitingOn: string; wakeAt: string } | undefined
+  let holdPrompt: string | undefined
+  let providerFailure: unknown
+  const claimToken = "legion-fixture-managed-codex-implementer"
+  const acceptRoute = `/api/v1/messages/${fixtureMessage}/deliveries/1/accept`
+  const server = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: keyedLayer(async (request: Request) => {
+      const path = new URL(request.url).pathname
+      switch (path) {
+        case TOKEN_PATH:
+          return Response.json({
+            access_token: brokerToken,
+            issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            token_type: "DPoP",
+            expires_in: 600,
+            credential_id: "fixture-managed-codex",
+          })
+        case "/v1/responses": {
+          try {
+            const { input } = ProviderInput.parse(await request.json())
+            const users = input.flatMap(({ role, content }) => {
+              if (role !== "user") return []
+              if (typeof content === "string") return [content]
+              return (content ?? []).flatMap(({ text }) => text === undefined ? [] : [text])
+            })
+            providerRequests.push(users)
+            const id = `managed_fixture_${providerRequests.length}`
+            if (holdPrompt !== undefined && users.at(-1) === holdPrompt) await heldResponse.promise
+            const rows = [
+              { type: "response.created", response: { id } },
+              { type: "response.output_item.done", item: {
+                id: `msg_${id}`, type: "message", role: "assistant", status: "completed",
+                content: [{ type: "output_text", text: "Managed fixture turn finished.", annotations: [] }],
+              } },
+              { type: "response.completed", response: { id, usage: {
+                input_tokens: 1, input_tokens_details: { cached_tokens: 0 },
+                output_tokens: 1, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 2,
+              } } },
+            ]
+            return new Response(rows.map((row) => `event: ${row.type}\ndata: ${JSON.stringify(row)}\n\n`).join(""), {
+              headers: { "content-type": "text/event-stream" },
+            })
+          } catch (error) {
+            providerFailure = error
+            return Response.json({ error: { message: "managed fixture provider failed" } }, { status: 400 })
+          }
+        }
+        case "/legion/v1/claims/register":
+          return Response.json({
+            claimToken, tree: "LEGION-208", issue: "LEGION-208", role: "implementer", generation,
+            secret: activeSecret, promptAgents: [],
+          })
+        case "/legion/v1/claims/ready":
+          return new Response(null, { status: 204 })
+        case "/legion/v1/claims/wait": {
+          const body = LegionWaitRequest.parse(await request.json())
+          expect(body).toMatchObject({ claimToken, sessionId: threadId, secret: activeSecret })
+          waitRequests.push(body)
+          if (variant === "pending after pre-commit 500") {
+            return Response.json({ code: "FACT_APPLY_FAILED", error: "fixture refused before committing" }, { status: 500 })
+          }
+          waiting = { id: generation === 1 ? firstWait : replacementWait, waitingOn: body.waitingOn, wakeAt: body.wakeAt }
+          return Response.json({ wait: waiting })
+        }
+        case "/legion/v1/claims/owed":
+          if (waiting !== undefined) owedWaits.add(waiting.id)
+          return Response.json({ owes: true, work: "the managed implementation", ...(waiting === undefined ? {} : { wait: waiting }) })
+        case "/legion/v1/claims/task":
+          return Response.json({ task: "" })
+        case "/legion/v1/claims/wait-news": {
+          const news = LegionWaitNewsRequest.parse(await request.json())
+          reports.push(news)
+          const ended = waiting?.id === news.waitId
+          if (ended) waiting = undefined
+          return Response.json({ ended })
+        }
+        case "/v1/interests/subscribe":
+        case "/v1/roles/set":
+        case "/v1/roles/set-if-holder": {
+          const body = z.object({ session_id: z.string(), topics: z.array(z.string()).optional(), dir: z.string().optional() })
+            .parse(await request.json())
+          expect(body.session_id).toBe(threadId)
+          if (path === "/v1/interests/subscribe") registrations += 1
+          return Response.json({
+            session_id: threadId, machine_id: "fixture", dir: body.dir ?? workspace,
+            topics: body.topics ?? [legacyAgentSubject(threadId)], delivery: consumerDelivery(threadId),
+          })
+        }
+        case acceptRoute:
+          expect(request.headers.get("Authorization")).toBe(`DPoP ${brokerToken}`)
+          accepted.push(await request.json())
+          return Response.json({ message_id: fixtureMessage, body: queuedOrdinary, delivery: "steer" })
+        default:
+          if (request.method === "DELETE") return new Response(null, { status: 204 })
+          return new Response(null, { status: 404 })
+      }
+    }),
+  })
+  const envoyConfig = join(root, "envoy.json")
+  const roleEntry = resolve(import.meta.dir, "../src/legion/codex-role-server.ts")
+  const channelEntry = resolve(import.meta.dir, "../bin/envoy-channel.ts")
+  const hookEntry = resolve(import.meta.dir, "../hooks/codex-tool-hook.ts")
+  const stops: (() => Promise<void>)[] = []
+  let transcript = ""
+  let environment: Record<string, string> = {}
+  let queueRemote = ""
+
+  async function registerRole(): Promise<void> {
+    const privateDir = join(home, `launch-${generation}`)
+    await mkdir(privateDir, { mode: 0o700 })
+    const bootFile = join(privateDir, "boot")
+    const marker = join(home, `thread-${generation}.json`)
+    await writeFile(bootFile, `${bootToken}\n`, { mode: 0o600 })
+    await writeFile(marker, JSON.stringify({ threadId, transcriptPath: transcript }), { mode: 0o600 })
+    environment = {
+      ...NO_TRANSPILER_CACHE,
+      PATH: process.env["PATH"] ?? "", HOME: home, CODEX_HOME: home, PLUGIN_DATA: state,
+      XDG_RUNTIME_DIR: root,
+      LEGION_BOOT_TOKEN_FILE: bootFile,
+      LEGION_CODEX_THREAD_FILE: marker,
+      LEGION_CODEX_CLAIM_FILE: join(privateDir, "claim.json"),
+      LEGION_CODEX_QUEUE_REMOTE: queueRemote,
+      LEGION_DAEMON_URL: server.url.origin,
+      LEGION_GENERATION: String(generation), LEGION_ISSUE: "LEGION-208", LEGION_ROLE: "implementer",
+      LEGION_STALL_RESUME_MS: "60000", LEGION_STALL_REMINDER_MS: "60000",
+      ENVOY_CONFIG_FILE: envoyConfig, ENVOY_NATS_URL: hub.url, DISPATCH_TOKEN_BROKER: "1",
+      AGENT_SECRETS_URL: server.url.origin, AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile, AGENT_SECRETS_KEY_DIR: home,
+    }
+    const child = Bun.spawn([process.execPath, roleEntry, "register"], {
+      cwd: home, env: environment, stdout: "ignore", stderr: "pipe",
+    })
+    const [exit, stderr] = await settled("the role to register the native parent", Promise.all([
+      child.exited, new Response(child.stderr).text(),
+    ]))
+    expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" })
+  }
+
+  async function startPhase() {
+    const child = Bun.spawn([process.execPath, roleEntry, "lifecycle", binary], {
+      cwd: home, env: environment, stdin: "pipe", stdout: "pipe", stderr: "pipe",
+    })
+    const stdout = collected(child.stdout)
+    const stderr = collected(child.stderr)
+    let total = 0
+    const handled = async () => {
+      const expected = `ready\n${"handled\n".repeat(total)}`
+      await until("the live role to acknowledge the phase frames", () =>
+        stdout.text() === expected || child.exitCode !== null || child.signalCode !== null,
+      )
+      if (stdout.text() !== expected) {
+        throw new Error(`the phase lifecycle returned ${JSON.stringify(stdout.text())}: ${stderr.text()}`)
+      }
+    }
+    const phase = {
+      async send(...events: object[]) {
+        total += events.length
+        child.stdin.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""))
+        await child.stdin.flush()
+        await handled()
+      },
+      async stop() {
+        if (child.signalCode === null && child.exitCode === null) child.kill("SIGKILL")
+        await settled("the role process to stop", child.exited)
+        await Promise.all([stdout.ended, stderr.ended])
+      },
+    }
+    stops.push(phase.stop)
+    await handled()
+    return phase
+  }
+
+  async function declareWait(waitingOn = "CI", preload?: string, interrupt?: () => Promise<void>) {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [...(preload === undefined ? [] : ["--preload", preload]), roleEntry],
+      cwd: home, env: environment, stderr: "pipe",
+    })
+    const client = new Client({ name: "managed-phase-fixture", version: "1" })
+    try {
+      await client.connect(transport)
+      const call = client.callTool({ name: "legion", _meta: { threadId }, arguments: {
+        op: "declare_wait", waiting_on: waitingOn, wake_at: new Date(Date.now() + 60_000).toISOString(),
+      } })
+      if (interrupt !== undefined) {
+        void call.catch(() => undefined)
+        await interrupt()
+        const pid = transport.pid
+        if (pid === null) throw new Error("the role MCP process exited before the pre-POST fence")
+        process.kill(pid, "SIGKILL")
+      }
+      return await call
+    } finally {
+      await client.close()
+    }
+  }
+
+  async function startEnvoy(preload?: string) {
+    const since = registrations
+    const priorConnects = hub.connects.length
+    const parent = Bun.spawn([
+      "/bin/sh", "-c",
+      'exec 3<&0; "$@" <&3 >/dev/null & child=$!; printf "%s\n" "$child"; wait "$child"',
+      "codex-exec-fixture", process.execPath, ...(preload ? ["--preload", preload] : []),
+      channelEntry, "--host", "codex",
+    ], { cwd: state, env: environment, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+    const stdout = collected(parent.stdout)
+    const stderr = collected(parent.stderr)
+    const envoy = {
+      async stop() {
+        const child = Number(stdout.text().trim())
+        if (parent.exitCode === null && Number.isInteger(child) && child > 1) {
+          try { process.kill(child, "SIGKILL") } catch (error) {
+            if (!hasErrnoCode(error, "ESRCH")) throw error
+          }
+        }
+        if (parent.exitCode === null && parent.signalCode === null) await parent.stdin.end()
+        await settled("the exact Envoy fixture process to stop", parent.exited)
+        await Promise.all([stdout.ended, stderr.ended])
+      },
+    }
+    stops.push(envoy.stop)
+    const started = processStarted(parent.pid)
+    if (started === undefined) throw new Error("the Envoy fixture's parent has no process identity")
+    await writeCodexSessionRecord(codexSessionRecordFile(state, parent.pid), {
+      codex_started: started, codex_home: home, codex_executable: binary, cwd: workspace,
+      session_id: threadId, transcript_path: transcript, source: "startup",
+    })
+    await until("the real Envoy process to subscribe and register the pinned thread", () => {
+      if (parent.exitCode !== null) throw new Error(stderr.text())
+      return registrations > since && hub.openSubscribers(deliverSubject(threadId)).length === 1
+    })
+    expect(hub.connects.slice(priorConnects)).toContainEqual(expect.objectContaining({
+      auth_token: brokerToken,
+      sig: expect.stringMatching(/\S+/),
+    }))
+    return envoy
+  }
+
+  function sendOrdinary(): void {
+    const subject = legacyAgentSubject(threadId)
+    const actor = { kind: "user", id: "fixture-person" }
+    const at = new Date()
+    hub.deliverRelay(threadId, {
+      subject, seq: 1, reply: "_INBOX.managed-ordinary",
+      payload: JSON.stringify({
+        event_id: "fixture-managed-ordinary", source: "dispatch", source_event_id: fixtureMessage,
+        topic: subject, dedupe_key: `agent.${threadId}.${fixtureMessage}:steer`,
+        issued_at: at.getTime(), payload_summary: queuedOrdinary, trace_id: "fixture-managed-ordinary",
+        payload: JSON.stringify({
+          event: { type: "message.created", actor, issue_key: null, payload: {
+            author: actor, body: queuedOrdinary, created_at: at.toISOString(), deliveries: [],
+            id: fixtureMessage, in_reply_to: null, issue_key: null, target: `session:${threadId}`,
+          } },
+          delivery: { attempt: 1, mode: "steer" },
+        }),
+      }),
+    })
+  }
+
+  try {
+    await writeFile(envoyConfig, JSON.stringify({
+      envoy: { url: server.url.origin }, dispatch: { serverUrl: server.url.origin },
+    }))
+    await writeFile(join(home, "config.toml"), [
+      `model = ${JSON.stringify(modelName)}`, 'model_provider = "fixture"', "check_for_update_on_startup = false",
+      "[model_providers.fixture]", 'name = "fixture"',
+      `base_url = ${JSON.stringify(`${server.url.origin}/v1`)}`, 'wire_api = "responses"',
+      "requires_openai_auth = false", "request_max_retries = 0", "stream_max_retries = 0",
+    ].join("\n"), { mode: 0o600 })
+    const native = await startNativeApp(binary, home, workspace, join(root, "first.sock"))
+    stops.push(native.close)
+    queueRemote = native.remote
+    const { thread } = Thread.parse(await native.rpc("thread/start", { cwd: workspace }))
+    threadId = thread.id
+    transcript = thread.path
+    const startTurn = async (text: string) => z.object({ turn: z.object({ id: z.string() }) }).parse(
+      await native.rpc("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }] }),
+    ).turn.id
+    const completed = (id: string) => until("the real native turn to complete", () => {
+      native.check()
+      if (providerFailure !== undefined) throw providerFailure
+      return native.frames.some(({ method, params }) => {
+        if (method !== "turn/completed") return false
+        const result = TurnCompleted.parse(params)
+        return result.threadId === threadId && result.turn.id === id && result.turn.status === "completed"
+      })
+    })
+    await completed(await startTurn("Materialize this managed role's native transcript."))
+    await registerRole()
+    let role = await startPhase()
+
+    if (variant === "pending before POST" || variant === "pending after pre-commit 500" || variant === "confirmed direct wait") {
+      if (variant === "pending before POST") {
+        const gate = join(root, "before-wait-post")
+        const preload = join(root, "hold-wait-post.ts")
+        await writeFile(preload, `
+import { writeFileSync } from "node:fs"
+const fetch = globalThis.fetch
+globalThis.fetch = (url, options) => {
+  if (String(url).endsWith("/legion/v1/claims/wait")) {
+    writeFileSync(${JSON.stringify(gate)}, "", { mode: 0o600 })
+    process.kill(process.pid, "SIGSTOP")
+    throw new Error("the paused wait unexpectedly resumed")
+  }
+  return fetch(url, options)
+}
+`)
+        await expect(declareWait("CI", preload, async () => {
+          await until("the authenticated MCP role to stop before its wait POST", () => Bun.file(gate).exists())
+        })).rejects.toThrow("Connection closed")
+        expect(waitRequests).toEqual([])
+      } else if (variant === "pending after pre-commit 500") {
+        await expect(declareWait()).rejects.toThrow("fixture refused before committing")
+        expect(waitRequests).toHaveLength(1)
+      } else {
+        const answer = await declareWait()
+        expect(answer.content).toEqual([{ type: "text", text: expect.stringContaining(firstWait) }])
+      }
+      const confirmed = variant === "confirmed direct wait"
+      const journal = await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, false)
+      expect(journal.wait).toMatchObject({ id: confirmed ? firstWait : null, waitingOn: "CI" })
+      expect(waiting?.id).toBe(confirmed ? firstWait : undefined)
+      await role.stop()
+      generation = 2
+      activeSecret = fixtureSecret("resumed")
+      await registerRole()
+      role = await startPhase()
+      const text = "Direct native input after the role was replaced."
+      const turn = await startTurn(text)
+      await until("the actual direct prompt to enter the native provider", () => providerRequests.some((users) => users.at(-1) === text))
+      const direct = await until("the pinned direct user item to complete", () =>
+        managedUserItems(native.frames).find(({ threadId: source, turnId, item }) =>
+          source === threadId && turnId === turn && item.content.some((part) => part.text === text),
+        ),
+      )
+      await role.send({ event: "turn-started", text: direct.item.content.map((part) => part.text).join("\n") })
+      await completed(turn)
+      expect(reports).toEqual(confirmed ? [{ claimToken, sessionId: threadId, secret: activeSecret, waitId: firstWait }] : [])
+      expect(waiting).toBeUndefined()
+      await role.send({ event: "turn-ended", turnId: turn, lastAssistantText: "Managed fixture turn finished." })
+      return
+    }
+
+    const beforeAdd = variant === "no-wait handoff survives Envoy restart and interruption before add"
+    const lostReply = variant === "lost add reply does not resubmit the same ordinary handoff"
+    const gate = join(root, "queue-stage")
+    const adds = join(root, "private-queue-adds")
+    const queueProbe = async (pause?: "before" | "reply") => {
+      const path = join(root, `queue-probe-${pause ?? "observe"}.ts`)
+      await writeFile(path, `
+import { appendFileSync, writeFileSync } from "node:fs"
+const Ws = require("ws")
+const send = Ws.prototype.send
+Ws.prototype.send = function (data, ...args) {
+  if (this.url === "ws://localhost/" && typeof data === "string") {
+    const packet = JSON.parse(data)
+    if (${JSON.stringify(pause)} === "before" && packet.method === "initialized") {
+      writeFileSync(${JSON.stringify(gate)}, "before")
+      process.kill(process.pid, "SIGSTOP")
+    }
+    if (packet.method === "thread/queue/add") {
+      appendFileSync(${JSON.stringify(adds)}, packet.params.clientUserMessageId + "\\n")
+    }
+  }
+  return send.call(this, data, ...args)
+}
+if (${JSON.stringify(pause)} === "reply") {
+  const on = Ws.prototype.on
+  Ws.prototype.on = function (event, handler) {
+    if (event !== "message" || this.url !== "ws://localhost/") return on.call(this, event, handler)
+    return on.call(this, event, function (data, ...args) {
+      const queued = JSON.parse(String(data)).result?.queuedSubmission
+      if (queued?.clientUserMessageId) {
+        writeFileSync(${JSON.stringify(gate)}, queued.clientUserMessageId)
+        process.kill(process.pid, "SIGSTOP")
+      }
+      return handler.call(this, data, ...args)
+    })
+  }
+}
+`)
+      return path
+    }
+    let envoy = await startEnvoy(lostReply ? await queueProbe("reply") : undefined)
+    const busy = variant !== "ordinary idle delivery"
+    const unbound = variant === "ordinary consumption binds a wait declared after queueing"
+    const cleanup = variant === "restart lifecycle before Envoy" || variant === "restart Envoy before lifecycle"
+    let earlierTurn: string | undefined
+    if (busy) {
+      holdPrompt = "Keep this turn running while Dispatch hands off the message."
+      earlierTurn = await startTurn(holdPrompt)
+      await until("the actual Codex provider to hold its open turn", () => providerRequests.some((users) => users.at(-1) === holdPrompt))
+      const Started = z.object({
+        type: z.literal("event_msg"),
+        payload: z.object({ type: z.literal("task_started"), turn_id: z.string() }),
+      })
+      await until("the held native turn to be visible to Envoy in the rollout", async () => {
+        const text = await readFile(transcript, "utf8")
+        return text.slice(0, text.lastIndexOf("\n") + 1).split("\n").some((line) => {
+          if (line === "") return false
+          const row = Started.safeParse(JSON.parse(line))
+          return row.success && row.data.payload.turn_id === earlierTurn
+        })
+      })
+      await role.send({ event: "turn-started", text: holdPrompt })
+    }
+    const receipts = codexPhaseNewsDirectory(home, threadId)
+    if (unbound) {
+      await queueCodexRelayDelivery(native.remote, home, threadId, queuedOrdinary, undefined, AbortSignal.timeout(5_000))
+      expect(Queued.parse(await native.rpc("thread/queue/list", { threadId })).data).toHaveLength(1)
+      expect(waitRequests).toEqual([])
+    }
+    if (!beforeAdd) {
+      await declareWait()
+      expect(waiting?.id).toBe(firstWait)
+      const declared = (await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, false)).wait
+      expect(declared).toMatchObject({ id: firstWait })
+      expect(await readFile(join(receipts, "wait-declaration-sequence"), "utf8")).toBe(String(declared?.sequence))
+    }
+    if (!unbound) {
+      sendOrdinary()
+      await until("the real Envoy process to accept the plain Dispatch delivery", () => accepted.length === 1)
+      expect(accepted).toEqual([
+        expect.objectContaining({ actor: { kind: "session", id: threadId } }),
+      ])
+    }
+    const inbox = codexInboxDirectory(state, threadId)
+    let entry: string | undefined
+    if (busy && !unbound) {
+      entry = await until("the real Envoy delivery to enter the in-turn hook inbox", async () => {
+        if (variant === "ordinary hook-deferred delivery") {
+          try {
+            const names = await readdir(join(inbox, "waiting"))
+            return names.find((name) => name.endsWith(".json"))
+          } catch (error) {
+            if (!hasErrnoCode(error, "ENOENT")) throw error
+            return undefined
+          }
+        }
+        for await (const path of new Bun.Glob("waiting/*.json").scan({ cwd: inbox })) return basename(path)
+        return undefined
+      })
+      if (variant === "ordinary hook-deferred delivery") {
+        expect(await Bun.file(join(inbox, "waiting", entry)).json()).toMatchObject({
+          dispatchMessageId: fixtureMessage,
+          content: queuedOrdinary,
+        })
+        expect(await takenBy(inbox, entry)).toBeUndefined()
+        const queue = Queued.parse(await native.rpc("thread/queue/list", { threadId }))
+        expect(queue.data).toEqual([])
+        expect(providerRequests.some((users) => users.at(-1) === queuedOrdinary)).toBe(false)
+      }
+      expect(hub.published.some(({ subject, payload }) => subject === "_INBOX.managed-ordinary" && payload === "done")).toBe(false)
+    }
+
+    const source = () => ({ home, sessionID: threadId, claimToken, generation })
+    let retainedClientId: string | undefined
+    if (beforeAdd || lostReply) {
+      if (entry === undefined) throw new Error("the managed test has no staged inbox entry")
+      const handoff = await readManagedCodexHandoff(source(), inbox, entry)
+      expect(handoff).toMatchObject({ admission: "prepared", waitId: beforeAdd ? null : firstWait })
+      retainedClientId = handoff?.clientId
+      if (beforeAdd) expect(handoff).toMatchObject({ declaration: null, waitId: null })
+      if (retainedClientId === undefined) throw new Error("the staged handoff has no native ID")
+      if (beforeAdd) {
+        expect(waitRequests).toEqual([])
+        await envoy.stop()
+        envoy = await startEnvoy(await queueProbe("before"))
+        expect(await Bun.file(join(inbox, "waiting", entry)).json()).toMatchObject({
+          dispatchMessageId: fixtureMessage, content: queuedOrdinary,
+        })
+        expect(await readManagedCodexHandoff(source(), inbox, entry)).toEqual(handoff)
+      }
+    }
+
+    if (cleanup) {
+      if (entry === undefined || earlierTurn === undefined) throw new Error("the recovery fixture needs a held turn and its inbox entry")
+      const hook = Bun.spawn([process.execPath, hookEntry], {
+        cwd: workspace, env: environment, stdin: new TextEncoder().encode(JSON.stringify({
+          session_id: threadId, turn_id: earlierTurn, hook_event_name: "PostToolUse", tool_name: "Bash",
+        })), stdout: "pipe", stderr: "pipe",
+      })
+      const [code, output, errors] = await settled("the real hook to take the unresolved handoff", Promise.all([
+        hook.exited, new Response(hook.stdout).text(), new Response(hook.stderr).text(),
+      ]))
+      expect({ code, errors }).toEqual({ code: 0, errors: "" })
+      expect(output).toContain(queuedOrdinary)
+      expect(await takenBy(inbox, entry)).toBe("hook")
+      expect(await recordedTakes(state, threadId)).toEqual(new Set())
+      const old = await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, true)
+      expect(old.hooks).toEqual([expect.objectContaining({ inbox, entry, hostConfirmed: 0 })])
+      await envoy.stop()
+      await role.stop()
+      generation = 2
+      activeSecret = fixtureSecret("resumed")
+      await registerRole()
+      if (variant === "restart Envoy before lifecycle") {
+        envoy = await startEnvoy()
+        expect(await takenBy(inbox, entry)).toBe("hook")
+      }
+      role = await startPhase()
+      const restored = Bun.file(join(inbox, "waiting", entry))
+      const waitingItem = await restored.json()
+      expect(waitingItem).toMatchObject({ dispatchMessageId: fixtureMessage, content: queuedOrdinary })
+      if (variant === "restart lifecycle before Envoy") envoy = await startEnvoy()
+      expect(await restored.exists()).toBe(true)
+      if (variant === "restart Envoy before lifecycle") {
+        await envoy.stop()
+        envoy = await startEnvoy()
+        expect(await restored.exists()).toBe(true)
+      }
+      await role.send({ event: "probe" })
+      expect(await restored.json()).toEqual(waitingItem)
+      expect(await recordedTakes(state, threadId)).toEqual(new Set())
+      expect(hub.published.some(({ subject, payload }) =>
+        subject === "_INBOX.managed-ordinary" && payload === "done",
+      )).toBe(false)
+      expect(reports).toEqual([])
+      const recovered = await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, true)
+      expect(recovered.hooks).toEqual([expect.objectContaining({ inbox, entry, hostConfirmed: 0 })])
+      return
+    }
+
+    if (earlierTurn !== undefined) {
+      holdPrompt = undefined
+      heldResponse.resolve()
+      await completed(earlierTurn)
+    }
+    if (beforeAdd || lostReply) {
+      if (entry === undefined) throw new Error("the fixture has no recoverable server take")
+      await until("the Envoy fixture to reach the exact queue interruption", () => Bun.file(gate).exists())
+      await envoy.stop()
+      expect(await takenBy(inbox, entry)).toBe("server")
+      expect(await Bun.file(join(inbox, "waiting", entry)).exists()).toBe(false)
+      expect(await readManagedCodexHandoff(source(), inbox, entry)).toMatchObject({
+        clientId: retainedClientId,
+        admission: beforeAdd ? "prepared" : "attempted",
+      })
+      expect(hub.published.some(({ subject, payload }) =>
+        subject === "_INBOX.managed-ordinary" && payload === "done",
+      )).toBe(false)
+      if (beforeAdd) {
+        expect(await Bun.file(adds).exists()).toBe(false)
+        expect(Queued.parse(await native.rpc("thread/queue/list", { threadId })).data).toEqual([])
+        await declareWait()
+        expect(waiting?.id).toBe(firstWait)
+      } else {
+        expect(await readFile(gate, "utf8")).toBe(retainedClientId)
+        expect(await readPreparedCodexHandoffs(source(), inbox)).toEqual([])
+      }
+      envoy = await startEnvoy(await queueProbe())
+      if (lostReply) sendOrdinary()
+    }
+    const consumed = await until("the accepted item to be consumed by the actual pinned native thread", () => {
+      native.check()
+      return managedUserItems(native.frames).find((event) =>
+        event.threadId === threadId && event.item.content.some(({ text }) => text === queuedOrdinary),
+      )
+    })
+    if (variant === "ordinary hook-deferred delivery" || unbound) {
+      expect(consumed.turnId).not.toBe(earlierTurn)
+    }
+    await until("the consumed item to reach a pinned provider request", () =>
+      providerRequests.some((users) => users.at(-1) === queuedOrdinary),
+    )
+    await until("the actual consumed native item to appear in the rollout", async () => {
+      const lines = await readFile(transcript, "utf8")
+      return lines.split("\n").some((line) => line.includes(consumed.item.id) && line.includes(queuedOrdinary))
+    })
+    const clientId = consumed.item.clientId
+    if (clientId == null) throw new Error("the managed ordinary input had no native client ID")
+    if (beforeAdd || lostReply) expect(clientId).toBe(retainedClientId)
+    const receipt = JSON.parse(await readFile(join(receipts, `${clientId}.json`), "utf8"))
+    expect(receipt).toMatchObject({ threadId })
+    expect(receipt).not.toHaveProperty("deliveryKey")
+    expect(receipt).not.toHaveProperty("binding")
+    if (unbound || beforeAdd) expect(receipt).not.toHaveProperty("prepared")
+    else expect(receipt).toMatchObject({ prepared: { target: { kind: "wait", id: firstWait } } })
+    await writeFile(
+      join(receipts, `${clientId}.consumed.json`),
+      `${JSON.stringify({
+        ...relayConsumptionWire, threadId, clientId,
+        declarationSequence: Number(await readFile(join(receipts, "wait-declaration-sequence"), "utf8")),
+      })}\n`,
+      { mode: 0o600, flag: "wx" },
+    )
+    if (beforeAdd || lostReply) {
+      if (lostReply) {
+        await until("the replayed managed relay to settle after exact consumption", () =>
+          hub.published.some(({ subject, payload }) =>
+            subject === "_INBOX.managed-ordinary" && payload === "done",
+          ),
+        )
+      }
+      expect((await readFile(adds, "utf8")).trim().split("\n")).toEqual([clientId])
+    }
+    expect(reports).toEqual([])
+    await role.stop()
+    generation = 2
+    activeSecret = fixtureSecret("resumed")
+    await registerRole()
+    await declareWait("replacement CI")
+    role = await startPhase()
+    await role.send({ event: "probe" })
+    await until("the resumed role to report news or reach the replacement's owed read", () =>
+      reports.length > 0 || owedWaits.has(replacementWait),
+    )
+    expect(reports).toEqual([expect.objectContaining({
+      claimToken, sessionId: threadId, secret: activeSecret, waitId: firstWait,
+    })])
+    expect(waiting?.id).toBe(replacementWait)
+    expect(await readRecoverableCodexRelayDeliveries(home, threadId)).toEqual([])
+    await role.send({ event: "probe" })
+    expect(reports).toHaveLength(1)
+    expect(waiting?.id).toBe(replacementWait)
+    if (beforeAdd || lostReply) expect(await recordedTakes(state, threadId)).toEqual(new Set([fixtureMessage]))
+  } finally {
+    heldResponse.resolve()
+    try {
+      await Promise.allSettled(stops.reverse().map((stop) => stop()))
+    } finally {
+      await Promise.all([server.stop(true), hub.stop()])
+    }
+  }
+}
+
+const managedCases = [
+  "pending before POST",
+  "pending after pre-commit 500",
+  "confirmed direct wait",
+  "ordinary idle delivery",
+  "ordinary hook-deferred delivery",
+  "ordinary consumption binds a wait declared after queueing",
+  "no-wait handoff survives Envoy restart and interruption before add",
+  "lost add reply does not resubmit the same ordinary handoff",
+  "restart lifecycle before Envoy",
+  "restart Envoy before lifecycle",
+] as const satisfies readonly ManagedCase[]
+
+for (const variant of managedCases) {
+  test.skipIf(nativeBinary === undefined)(`managed Codex worker lifecycle boundary: ${variant}`, async () => {
+    useRowGuard(50_000)
+    if (nativeBinary === undefined) throw new Error("LEGION_TEST_CODEX must name pinned Codex")
+    const binary = resolve(nativeBinary)
+    const version = Bun.spawn([binary, "--version"], { stdout: "pipe", stderr: "ignore" })
+    const [code, text] = await Promise.all([version.exited, new Response(version.stdout).text()])
+    expect({ code, version: text.trim() }).toEqual({ code: 0, version: "codex-cli 0.171.0" })
+    await checkManagedLifecycle(binary, variant)
+  }, 60_000)
+}

@@ -29,16 +29,21 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The worker's Unix account defines the file access boundary.
   The role process publishes its receipt after the daemon accepts readiness, and Codex Envoy waits for the receipt and claims its role under one deadline while its ordinary tools remain available.
   The role server prepares a working copy through the runtime's Legion executable using the branch of the authenticated claim's active task and the runtime's issue workspace.
+  The fixed command and its subprocesses run under the native filesystem restrictions that protect the worker's claim and model credentials.
+  Remote Git operations use the authorized repository from the launch and a private, read-only configuration. Local working copies use the retained checkout.
   The role records a wait declaration in the private native thread journal before calling the daemon.
   If the reply is lost, the lifecycle can reconcile an exact standing wait from the daemon.
   Receipts remain pending when the standing wait cannot identify their declaration.
   A PostToolUse take reserves its inbox receipt before moving the item.
   The relay acknowledges the take after the native app server reports successful hook context for the parent turn and the lifecycle matches its digest with the protected receipt.
-  Failed writes return the items to the inbox, and recovery returns unconfirmed takes from ended turns or earlier launches.
-  Before queueing a native relay, Envoy records the client message ID, delivery key, claim generation, and original wait if its declaration is known.
-  The bridge writes a separate private receipt after the native app server reports that the parent turn consumed the exact message ID.
-  The receipt records which version of the update acknowledgment the input supersedes.
-  On restart, the lifecycle can recover confirmed receipts with a known original wait even if it never saved the wait report.
+  Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
+  Before staging a person's managed message, Envoy records one native client ID and its known wait target or the absence of one in the private same-parent journal.
+  A server take keeps that ID on fallback and across restart.
+  The journal records the attempt before submitting the add, so recovery can resume an interrupted server take before submission and leaves an unanswered add pending without submitting it again.
+  The queue reply settles admission, and only exact parent consumption or confirmed hook completion settles a managed take.
+  A delivery key exists only for an authenticated Envoy envelope and is independent of the native message ID.
+  The bridge writes a separate private receipt after the native app server reports that the parent turn consumed the exact message ID, preserving the wait declaration sequence and the version of the update acknowledgment it observed.
+  The lifecycle uses the target sealed before queue submission or, if that target was unknown, the declaration sequence recorded at consumption, and can retry the report with the resumed claim.
   Queue acceptance or removal does not confirm consumption.
 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
