@@ -109,11 +109,14 @@ These route-specific exclusions do not exempt unknown string leaves, including v
 
 The proxy validates JSON with `JSON.parse`, then uses TypeScript's token scanner to inspect decoded member names before duplicate members disappear from the parsed body.
 Exact duplicates and names equivalent under Go's Unicode simple case folding, including long-s and Kelvin-sign aliases, make the body ambiguous within that object.
+Member identity replaces each lone UTF-16 surrogate with U+FFFD and preserves valid surrogate pairs, as Go's JSON decoder does.
+Body lookup, classification and ambiguity inspection share the Go 1.27.3 Unicode 17 folding tables; query and multipart names keep their exact matching rules.
+An accepted singleton alias such as `reaſon` or `wordſ` supplies the same prose as its declared body member.
 The same names in separate objects or array entries are not ambiguous.
 The proxy forwards the original bytes and retains the ordinary redacted parsed `body`.
 It adds `bodyIncomplete: "ambiguous-members"` when it finds an alias or duplicate.
-Member-name inspection has a per-object budget of 16,384 UTF-16 code units, charging at least one unit per name, and 4,096 Unicode regex comparisons.
-The character budget bounds name storage and regex compilation; the comparison budget bounds pairwise alias matching without replacing Unicode folding with lowercasing.
+Member-name inspection has a per-object budget of 16,384 UTF-16 code units, charging at least one unit per name, and 4,096 Unicode member comparisons.
+The character budget bounds stored folded names; the comparison budget bounds pairwise alias matching without depending on the JavaScript runtime's Unicode tables.
 When either budget would be exceeded, inspection stops and records `bodyIncomplete: "member-inspection-limit"`, not a clean result or a claim that an alias exists.
 The marker contains no submitted member name, value, count or exception.
 
@@ -127,6 +130,9 @@ Recorded carries require readable `reason`; Going request and run creation requi
 These requirements also apply to older captures, where the scorer applies the same bounded inspection to parsed member names.
 An absent marker does not prove that an older capture retained every raw member; discarded duplicate values cannot be recovered.
 Refused writes and carry previews still supply no judged text.
+
+The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose and quoted bearers separated by a literal tab.
+It preserves JSON member names and text eligibility, and binds browser judgments to the redacted projection.
 
 Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
 A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.
