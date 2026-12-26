@@ -443,7 +443,9 @@ func openMessageIDReaderStore(t *testing.T) *Store {
 		case <-server.Exited:
 		default:
 			server.Terminate(t)
-			server.WaitExit(t, "SIGTERM")
+			if _, exited := testwait.Within(server.Exited, testwait.CleanupShare()); !exited {
+				t.Fatalf("private reader-grant Postgres did not exit within %s after SIGTERM", testwait.CleanupShare())
+			}
 		}
 		if !server.Cmd.ProcessState.Success() {
 			t.Errorf("private reader-grant Postgres exited with %v:\n%s", server.Cmd.ProcessState, server.Output)
@@ -477,7 +479,14 @@ func openMessageIDReaderStore(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		testwait.Returns(t, "every private reader-grant pool connection to close", st.Pool.Close)
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			st.Pool.Close()
+		}()
+		if _, returned := testwait.Within(closed, testwait.CleanupShare()); !returned {
+			t.Errorf("every private reader-grant pool connection did not close within %s", testwait.CleanupShare())
+		}
 	})
 	withTestDeadline(t, st)
 	finishPhase("select prerequisite migrations")

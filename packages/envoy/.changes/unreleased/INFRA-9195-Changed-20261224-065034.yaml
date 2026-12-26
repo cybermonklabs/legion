@@ -13,6 +13,8 @@ body: |-
   moves `image` to this release; a Dispatch that boots first fails with `permission denied to create
   role`, which its log explains. On GCP, theorem-labs/agent-infra's Job `legion-dispatch-read` must
   stop granting the role every table before the Dispatch pin moves to this release.
+  The private reader-grant fixture waits for its pool and PostgreSQL process to finish within
+  their existing cleanup allowance, including after the ordinary test-work cutoff.
 time: 2026-12-24T06:50:34Z
 custom:
   Issue: INFRA-9195
