@@ -659,3 +659,36 @@ test("reads changed paths only for a repository placed by folder, never for one 
   ).toBe(0);
   db.close();
 });
+
+test("a merge set that is not complete with nothing placed is unknown, and a complete one is a zero", async () => {
+  const root = await temp();
+  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const db = model();
+  await refresh(db, {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "alpha", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      {
+        repo: widgets,
+        program: "nested-beta",
+        commit: commits.both ?? "",
+        deployedAt: at("09:00:00"),
+      },
+    ],
+    merges: [merge(widgets, 1, commits.alphaOnly ?? "")],
+    repository: reader(["alpha", "nested/beta"], { [commits.alphaOnly ?? ""]: ["alpha/main.go"] }),
+  });
+  // A selection whose merge set is itself incomplete, with no merge placed: no zero to show.
+  const partial = readProduction(db, [], false);
+  expect(partial?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 0 });
+  expect(partial?.unknownReason).toBe(
+    "none of this selection's merges could be placed in a running build"
+  );
+  // The same with a complete merge set is a true zero: the selection simply merged nothing.
+  const complete = readProduction(db, [], true);
+  expect(complete?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 0 });
+  expect(complete?.unknownReason).toBeNull();
+  // One placed merge is a figure either way, incomplete set or not.
+  expect(readProduction(db, [{ repository: widgets, number: 1 }], false)?.unknownReason).toBeNull();
+  db.close();
+});

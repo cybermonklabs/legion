@@ -360,6 +360,8 @@ class CheckinRead {
       prerequisites: current,
       searched: claims.openPulls.state === "complete",
       production: merges,
+      mergesCurrent:
+        this.sources.pulls.state === "current" && this.sources.pulls.completeFrom === null,
     });
     if (this.pullRead === null) this.sources = pullsRefused(this.sources);
     else

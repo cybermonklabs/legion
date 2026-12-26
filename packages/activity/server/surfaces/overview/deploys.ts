@@ -592,10 +592,13 @@ export type ProductionReader = typeof readProduction;
 /**
  * How the merges of a check-in stand in the running builds, from the step's own tables; null when
  * no refresh has prepared them. A merge the tables do not cover is not known, never waiting.
+ * `mergesComplete` says whether the selection's merge set itself is complete: with an incomplete
+ * set and nothing placed, there is no zero to show, only an unknown figure with its reason.
  */
 export function readProduction(
   db: Database,
-  merges: readonly { repository: string; number: number }[]
+  merges: readonly { repository: string; number: number }[],
+  mergesComplete = true
 ): Production | null {
   const publication = db
     .query<{ observed: number; covers_from: number }, []>(
@@ -671,8 +674,13 @@ export function readProduction(
       newestDeployAt: row.newest_deploy,
     })),
     unknownReason:
-      merges.length > 0 && counts.inProduction + counts.partly + counts.waiting === 0
-        ? [...rows.values()].every(({ reason }) => reason === notKnownReasons.noDeploys)
+      // Nothing placed and either some merge was named but none could be read, or the merge set
+      // itself is incomplete: an incomplete set with no placed merge is unknown, not a shown zero.
+      // A complete set with no merge at all is a true zero and keeps its complete 0/0/0.
+      counts.inProduction + counts.partly + counts.waiting === 0 &&
+      (merges.length > 0 || !mergesComplete)
+        ? merges.length > 0 &&
+          [...rows.values()].every(({ reason }) => reason === notKnownReasons.noDeploys)
           ? notKnownReasons.noDeploys
           : "none of this selection's merges could be placed in a running build"
         : null,

@@ -439,11 +439,18 @@ test("S5 with rows the last read left behind: the Pulls figures and the Done and
     expect(behind.states).toEqual({
       ...complete,
       merged: "partial",
+      production: "partial",
       openPulls: "partial",
       doneThrough: "partial",
       notMergedThrough: "partial",
     });
-    for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
+    for (const figure of [
+      "merged",
+      "production",
+      "openPulls",
+      "doneThrough",
+      "notMergedThrough",
+    ] as const) {
       const detail = behind.claims[figure].detail ?? "";
       expect([figure, detail.includes("1 pull request")]).toEqual([figure, true]);
       expect([figure, detail.includes("20:15")]).toEqual([figure, true]);
@@ -883,7 +890,7 @@ test("C1: the production claim reads the deploy records, so a missing deploys ma
   expect(missingDeploys.detail).toContain("the last refresh did not prepare it");
 });
 
-test("C2: the production claim keeps its not-placed gap, with the merges and each reason", () => {
+test("C2: the production claim keeps its not-placed gap, and states the reasons in one place only", () => {
   const claim = claimsFor(
     {
       ...base,
@@ -899,9 +906,10 @@ test("C2: the production claim keeps its not-placed gap, with the merges and eac
   ).production;
   expect(claim.state).toBe("partial");
   const detail = claim.detail ?? expect.unreachable();
-  // The gap names the count and every reason, and says the answer is selection-shaped.
-  expect(detail).toContain("3 of this selection's merges are not known");
-  expect(detail).toContain("the mirror does not hold the merge commit (2)");
-  expect(detail).toContain("a changed path lies outside every program folder (1)");
+  // The gap says the answer is selection-shaped, which the card cannot say for itself.
   expect(detail).toContain("not a count for a whole repository");
+  // The card states the count and each reason under the figure, so the gap must not repeat them.
+  expect(detail).not.toContain("3 of this selection's merges are not known");
+  expect(detail).not.toContain("the mirror does not hold the merge commit");
+  expect(detail).not.toContain("a changed path lies outside every program folder");
 });

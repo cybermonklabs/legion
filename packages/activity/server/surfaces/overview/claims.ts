@@ -265,11 +265,11 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     ]
       .filter((text) => text !== null)
       .join(" ") || null;
+  // The card states the not-known count and each reason under its own figure, so this gap says
+  // only what the card cannot: that the answer covers this selection's merges and no others.
   const notPlaced =
     sources.productionNotKnown && sources.productionNotKnown.merges > 0
-      ? `Production is answered for the merges of this selection, not read for the rest, so it is not a count for a whole repository. ${count(sources.productionNotKnown.merges)} of this selection's merges are not known: ${sources.productionNotKnown.reasons
-          .map((entry) => `${entry.reason} (${count(entry.merges)})`)
-          .join("; ")}.`
+      ? "Production is answered for the merges of this selection, not read for the rest, so it is not a count for a whole repository."
       : null;
 
   const figure = (
@@ -339,7 +339,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         missing(deploys, productionData) ??
         sources.productionUnknown ??
         null,
-      [pullData, productionData, notPlaced]
+      [pullData, productionData, unknownPulls, notPlaced]
     ),
     finished: pageRecords,
     records: pageRecords,
