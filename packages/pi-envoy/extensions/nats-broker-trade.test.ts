@@ -54,7 +54,6 @@ describe("envoy OMP extension", () => {
       await withEnvoyTimings({ heartbeatMs: passMs, passDeadlineMs: passMs }, async () => {
         const tokenFile = join(configDirectory, "projected-token");
         writeFileSync(tokenFile, `${MACHINE_IDENTITY_TOKEN}\n`);
-        process.env.NATS_AUTH = "broker";
         process.env.AGENT_SECRETS_URL = "http://broker.test";
         process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
         process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = tokenFile;

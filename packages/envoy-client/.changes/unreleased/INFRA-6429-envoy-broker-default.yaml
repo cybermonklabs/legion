@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Envoy uses the session's broker token for NATS when a broker route is configured, even when
+  the process has no `NATS_AUTH` setting. A failed token trade stops the initial dial and reports
+  the reason. Sessions without a broker route keep the legacy credential selection.
+time: 2026-12-25T12:45:28Z
+custom:
+  Issue: INFRA-6429

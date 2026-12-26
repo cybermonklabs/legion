@@ -19,7 +19,7 @@ import {
   offWithNotice,
   type SectionOff,
 } from "./envoy-config";
-import { messageFor } from "./errors";
+import { LoggableError, messageFor } from "./errors";
 import {
   NATS_AUTH_VAR,
   type NatsCredential,
@@ -207,12 +207,18 @@ async function natsCredential(
     }
     return { kind: "seed", seed };
   }
-  if (auth?.value !== "broker") return { kind: "none" };
   const route = brokerRouteConfigured(env);
-  if (!route.traded) throw new Error(`${auth.source} is broker, but ${route.gap}`);
-  if (named === undefined) requireFileServers(section, namedNatsUrls, filePath, "NATS_AUTH=broker");
-  if (session === undefined) throw new NoSessionNamedError(auth.source);
-  return { kind: "broker", broker: sessionNatsCredential(env, session, auth.source) };
+  const explicitBroker = auth?.value === "broker" ? auth.source : undefined;
+  if (!route.traded) {
+    if (explicitBroker === undefined) return { kind: "none" };
+    throw new LoggableError(`${explicitBroker} is broker, but ${route.gap}`);
+  }
+  if (explicitBroker !== undefined && named === undefined) {
+    requireFileServers(section, namedNatsUrls, filePath, "NATS_AUTH=broker");
+  }
+  const source = explicitBroker ?? "the NATS credential";
+  if (session === undefined) throw new NoSessionNamedError(source);
+  return { kind: "broker", broker: sessionNatsCredential(env, session, source) };
 }
 
 const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;

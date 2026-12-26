@@ -78,9 +78,7 @@ export interface ReadyOptions {
 }
 
 export function noAuthService(source: string): string {
-  const remedy =
-    source === NATS_AUTH_VAR ? `unset ${NATS_AUTH_VAR}` : "take natsAuth out of that file";
-  return `${source} is broker, but the NATS server sent no nonce to sign: it runs no auth service, so ${remedy} for this hub`;
+  return `${source} is broker, but the NATS server sent no nonce to sign: it runs no auth service. Use a NATS server with broker authentication`;
 }
 
 export class NoSessionNamedError extends LoggableError {
