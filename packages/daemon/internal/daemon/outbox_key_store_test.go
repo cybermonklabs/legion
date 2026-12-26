@@ -478,6 +478,31 @@ func TestAReportOfAnAttemptAfterARefusalFindsItsRow(t *testing.T) {
 func TestTheControllerReadsBackANoticeDeliveredAfterARefusalByItsDeliverysKey(t *testing.T) {
 	t.Parallel()
 	listener := newListenerStandIn(t, 0, "")
+	for _, gap := range incompleteSavedPublicationCases {
+		for _, callerHasPin := range []bool{false, true} {
+			t.Run("an incomplete saved publication, "+gap.name+", caller has pin "+fmt.Sprint(callerHasPin), func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				listener := newListenerStandIn(t, 0, "")
+				listener.answersAsRoleService(answeredTaken).holderTakes()
+				runner, id, _ := queueControllerNotice(t, listener)
+				savedKey := fmt.Sprintf("legion-outbox:%d:%d", id, rowCreatedAt(t, runner.pool, id).Add(-time.Hour).UnixMicro())
+				first := record.FirstPublish{DedupeKey: savedKey, Message: "the saved controller summary",
+					Payload: fmt.Sprintf(`{"reason":%q,"kind":"held","role":"tester","phase":"testing","origin":"daemon","class":"escalation","key":%q}`,
+						gap.sentinel, savedKey)}
+				row, saved := claimIncompleteSavedPublication(t, runner, id, first, gap, callerHasPin)
+				executed := runner.execute(ctx, row)
+				runner.settle(ctx, row, executed)
+				if sent := listener.publishes(); len(sent) != 0 {
+					t.Errorf("the controller's incomplete saved publication sent %+v; want no HTTP publication", sent)
+				}
+				wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, 0)
+				if retained, ok, err := store.PublishedControllerNotice(ctx, runner.pool, runner.dispatchProject, id, runner.now()); err != nil || ok {
+					t.Errorf("the controller can read retained publication %+v, found %t (%v); want none for the incomplete saved record", retained, ok, err)
+				}
+			})
+		}
+	}
 	for _, callerHasPin := range []bool{false, true} {
 		t.Run("a saved publication, caller has pin "+fmt.Sprint(callerHasPin), func(t *testing.T) {
 			t.Parallel()
@@ -516,11 +541,7 @@ func TestTheControllerReadsBackANoticeDeliveredAfterARefusalByItsDeliverysKey(t 
 			if err != nil || !ok || retained.Key != savedKey {
 				t.Fatalf("retained publication %+v, found %t (%v), want saved key %s", retained, ok, err, savedKey)
 			}
-			var retainedBody markedNotice
-			if err := json.Unmarshal(retained.Payload, &retainedBody); err != nil || retainedBody.Key != sent[0].DedupeKey ||
-				retainedBody.Reason != notice.Reason || retainedBody.Role != notice.Role {
-				t.Fatalf("retained payload %s (%v), want the delivered saved publication", retained.Payload, err)
-			}
+			requireSameJSONB(t, runner.pool, retained.Payload, []byte(first.Payload))
 			var encoded []byte
 			if err := runner.pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, id).Scan(&encoded); err != nil {
 				t.Fatal(err)
@@ -551,13 +572,13 @@ func TestTheControllerReadsBackANoticeDeliveredAfterARefusalByItsDeliverysKey(t 
 				}
 				if tc.want == http.StatusOK {
 					var read api.ControllerNoticeResponse
-					var found markedNotice
 					if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
 						t.Fatal(err)
 					}
-					if err := json.Unmarshal(read.Notice, &found); err != nil || found.Key != savedKey || found.Reason != notice.Reason {
-						t.Fatalf("read-back %s (%v), want the saved delivered key and instructions", read.Notice, err)
+					if read.Issue != row.Issue {
+						t.Fatalf("read-back issue %q, want saved publication's issue %q", read.Issue, row.Issue)
 					}
+					requireSameJSONB(t, runner.pool, read.Notice, []byte(first.Payload))
 				}
 			}
 		})

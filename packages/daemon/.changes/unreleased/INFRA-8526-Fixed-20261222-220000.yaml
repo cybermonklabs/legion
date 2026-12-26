@@ -17,9 +17,11 @@ body: |-
   `legion-outbox:<id>:<created_at>:r<n>`, and `legion-update-ask:<claim>:<row>:<created_at>:r<n>`.
   A question the answer loop forwards to its running agent counts its refused forwards the same
   way (`answer_questions.forward_refusals`) and goes out again under `legion-answer:<id>:r<n>`.
-  A merge-queue removal or conflict notice for a launch's session goes out only
-  while the listener names no other session the role's holder, so an earlier launch's session whose
-  stop has not landed no longer takes it. Where the holder changes between that read and the
+  A merge-queue removal or conflict notice waits until its launch records a target session,
+  including after a fresh launch stops before registration. A queued claim with a retained target
+  session still receives the notice. It goes out only while the listener names no other session
+  the role's holder, so an earlier launch's session whose stop has not landed no longer takes it.
+  Where the holder changes between that read and the
   publish and another session takes it, the take is counted once and the row waits while the
   listener names a session other than the launch's, then goes out under the counted key. Every
   other retry sends the key its last attempt sent: no answer at all, an answer whose body cannot be
@@ -33,7 +35,11 @@ body: |-
   refusal; its later keys name the original row, the copy's stable created_at and count.
   A complete saved publication always supplies its saved key, message and payload together,
   including notice-key retention and controller read-back, even if a different candidate was
-  composed before the store returned the saved publication. Every retry of
+  composed before the store returned the saved publication. A decoded saved record missing its
+  key, message or valid JSON payload sends nothing and stays pending before any executor exit,
+  with its saved record unchanged. Its durable error names the physical row and invalid field
+  without payload bytes, and later notices for the same architect wait behind it. No field comes
+  from a new composition. Every retry of
   one row under one key sends the bytes that row's first attempt under that key kept
   (`outbox.first_publish`); a counted refusal or take drops them, so the first attempt under the
   next key sends what its executor composes then, a controller notice naming that key. A re-held

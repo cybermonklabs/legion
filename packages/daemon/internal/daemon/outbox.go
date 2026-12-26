@@ -295,9 +295,28 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 		return record.FirstPublish{}, nil, fmt.Errorf("keep the first publish of outbox row %d before it is sent: %w", row.ID, err)
 	}
 	if kept != composed {
+		if err := validateFirstPublish(row.ID, kept); err != nil {
+			return record.FirstPublish{}, nil, err
+		}
 		return kept, json.RawMessage(kept.Payload), nil
 	}
 	return kept, payload, nil
+}
+
+func validateFirstPublish(row int64, first record.FirstPublish) error {
+	var field string
+	switch {
+	case first.DedupeKey == "":
+		field = "dedupe_key"
+	case first.Message == "":
+		field = "message"
+	case !json.Valid([]byte(first.Payload)):
+		field = "payload"
+	}
+	if field != "" {
+		return fmt.Errorf("outbox row %d: saved first publication has missing or invalid %s", row, field)
+	}
+	return nil
 }
 
 func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
@@ -901,6 +920,11 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 }
 
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
+	if row.FirstPublish != nil {
+		if err := validateFirstPublish(row.ID, *row.FirstPublish); err != nil {
+			return err
+		}
+	}
 	err := r.run(ctx, row)
 	if waitsForTheRoute(row.Kind) && dispatch.NoRoute(err) {
 		return wait.Errorf("outbox row %d (%s) of %s waits for a Dispatch that serves the route: %v", row.ID, row.Kind, row.Issue, err)
@@ -2175,7 +2199,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	first, sent, err := r.firstPublish(ctx, row, noticeSummary(payload.Kind, row.Issue), notice, dedupeKey, withholding)
 	if err != nil {
-		return r.noticeAnswered(ctx, row, payload, tree, architect, dedupeKey, err)
+		return err
 	}
 	dedupeKey = first.DedupeKey
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {

@@ -151,7 +151,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s's claim's first launch to register its session: no launch of that claim holds the role yet",
 			m.what, m.role)
 	}
-	if supervise.Unregistered(launch.State) && (launch.State != supervise.StateQueued || !launch.Launched()) {
+	if supervise.Unregistered(launch.State) && (launch.State != supervise.StateQueued || launch.Session == "") {
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, launch.Generation, launch.State)
 	}

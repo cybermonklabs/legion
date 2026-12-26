@@ -280,7 +280,7 @@ func targetTakes(t *testing.T, listener *listenerStandIn, service *roleService, 
 	service.holderTakes()
 }
 
-func relaunchedOn(t *testing.T, runner *outbox, role, session string) {
+func stoppedLaunch(t *testing.T, runner *outbox, role string) *supervise.Machine {
 	t.Helper()
 	token := claim.Token(role)
 	machine, ok := runner.supervisor.Machine(token)
@@ -293,8 +293,23 @@ func relaunchedOn(t *testing.T, runner *outbox, role, session string) {
 	if err := decisionsEnded(t, machine); err != nil {
 		t.Fatal(err)
 	}
+	if got := machine.Claim(); got.State != supervise.StateQueued {
+		t.Fatalf("after the operator's stop %s is %s, want queued", token, got.State)
+	}
+	return machine
+}
+
+func relaunchedOn(t *testing.T, runner *outbox, role, session string) {
+	t.Helper()
+	machine := stoppedLaunch(t, runner, role)
 	retriedIntoAFreshSession(t, runner, machine)
-	generation := machine.Claim().Generation
+	registeredLaunchOn(t, runner, machine, session)
+}
+
+func registeredLaunchOn(t *testing.T, runner *outbox, machine *supervise.Machine, session string) {
+	t.Helper()
+	launch := machine.Claim()
+	token, generation := launch.Token, launch.Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: t.TempDir() + "/resumed.jsonl"},
@@ -307,7 +322,7 @@ func relaunchedOn(t *testing.T, runner *outbox, role, session string) {
 	if err := decisionsEnded(t, machine); err != nil {
 		t.Fatal(err)
 	}
-	if got := launchSession(t, runner, role); got != session {
+	if got := launchSession(t, runner, string(token)); got != session {
 		t.Fatalf("UNKNOWN: %s's launch %d records session %s, want %s", token, generation, got, session)
 	}
 }
@@ -318,6 +333,91 @@ func publishedKeys(listener *listenerStandIn) []string {
 		keys = append(keys, published.DedupeKey)
 	}
 	return keys
+}
+
+type incompleteSavedPublicationCase struct {
+	name, field, sentinel string
+	missing               bool
+	value                 string
+}
+
+var incompleteSavedPublicationCases = []incompleteSavedPublicationCase{
+	{name: "missing dedupe_key", field: "dedupe_key", sentinel: "pin-key-absent", missing: true},
+	{name: "empty dedupe_key", field: "dedupe_key", sentinel: "pin-key-empty"},
+	{name: "missing message", field: "message", sentinel: "pin-msg-absent", missing: true},
+	{name: "empty message", field: "message", sentinel: "pin-msg-empty"},
+	{name: "absent payload", field: "payload", missing: true},
+	{name: "empty payload", field: "payload"},
+	{name: "invalid JSON payload", field: "payload", sentinel: "pin-json-bad", value: "pin-json-bad{"},
+}
+
+func claimIncompleteSavedPublication(t *testing.T, runner *outbox, id int64, first record.FirstPublish,
+	gap incompleteSavedPublicationCase, callerHasPin bool,
+) (record.OutboxRow, []byte) {
+	t.Helper()
+	var row record.OutboxRow
+	if !callerHasPin {
+		row = claimedRow(t, runner, id)
+	}
+	fields := map[string]string{"dedupe_key": first.DedupeKey, "message": first.Message, "payload": first.Payload}
+	if gap.missing {
+		delete(fields, gap.field)
+	} else {
+		fields[gap.field] = gap.value
+	}
+	saved, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.pool.Exec(t.Context(), `update outbox set first_publish = $2::jsonb where id = $1`, id, string(saved)); err != nil {
+		t.Fatal(err)
+	}
+	if callerHasPin {
+		row = claimedRow(t, runner, id)
+	}
+	if (row.FirstPublish != nil) != callerHasPin {
+		t.Fatalf("row %d has a loaded saved publication: %t, want %t", id, row.FirstPublish != nil, callerHasPin)
+	}
+	return row, saved
+}
+
+func wantIncompleteSavedPublicationHeld(t *testing.T, runner *outbox, row record.OutboxRow, saved []byte,
+	gap incompleteSavedPublicationCase, publishedBefore int,
+) {
+	t.Helper()
+	var samePin, sameRow bool
+	var lastError string
+	var published, retained int
+	if err := runner.pool.QueryRow(t.Context(), `select first_publish = $2::jsonb,
+		kind = $3 and issue = $4 and payload = $5::jsonb and created_at = $6 and refusals = $7,
+		last_error, (select count(*) from processed_events where source = 'outbox-notice-published'),
+		(select count(*) from published_controller_notices) from outbox where id = $1`,
+		row.ID, string(saved), string(row.Kind), row.Issue, string(row.Payload), row.CreatedAt, row.Refusals).
+		Scan(&samePin, &sameRow, &lastError, &published, &retained); err != nil {
+		t.Fatalf("read the incomplete saved publication's retained physical row %d: %v", row.ID, err)
+	}
+	if !samePin || !sameRow {
+		t.Errorf("row %d kept its exact saved publication: %t, and its identity, payload and refusal count: %t; want both unchanged",
+			row.ID, samePin, sameRow)
+	}
+	if !strings.Contains(lastError, fmt.Sprintf("row %d", row.ID)) || !strings.Contains(lastError, gap.field) {
+		t.Errorf("row %d's durable last_error is %q; want its physical row and bad saved field %s", row.ID, lastError, gap.field)
+	}
+	if gap.sentinel != "" && strings.Contains(lastError, gap.sentinel) {
+		t.Errorf("row %d's durable last_error disclosed its saved payload sentinel: %q", row.ID, lastError)
+	}
+	if published != publishedBefore || retained != 0 {
+		t.Errorf("the incomplete saved publication left %d architect published-key marks and %d retained controller notices; want %d and 0",
+			published, retained, publishedBefore)
+	}
+}
+
+func requireSameJSONB(t testing.TB, pool rowReader, got, want []byte) {
+	t.Helper()
+	var same bool
+	if err := pool.QueryRow(context.Background(), `select $1::jsonb = $2::jsonb`, string(got), string(want)).Scan(&same); err != nil || !same {
+		t.Fatalf("JSON payload %s, want complete semantic payload %s (%v)", got, want, err)
+	}
 }
 
 func refusalsOf(t *testing.T, pool *store.Pool, id int64) int {
@@ -517,7 +617,8 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				t.Fatalf("the row is kept: %t, and the target took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), second)
 			}
 		})
-		for _, then := range []string{"", " before the daemon stops", " whose own id the next launch resumes"} {
+		for _, then := range []string{"", " before the daemon stops", " whose own id the next launch resumes",
+			" before a stopped launch with a known target", " before a fresh launch stops without registering"} {
 			t.Run(row.name+", taken by another session"+then, func(t *testing.T) {
 				t.Parallel()
 				listener := newListenerStandIn(t, 0, "")
@@ -539,8 +640,52 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 					t.Fatalf("publishes under %v and %d refusals counted while ses_other holds the role; want the one publish ses_other took, counted once",
 						keys, refusalsOf(t, runner.pool, id))
 				}
-				if then == " whose own id the next launch resumes" {
+				switch then {
+				case " whose own id the next launch resumes":
 					relaunchedOn(t, runner, role, "ses_other")
+				case " before a stopped launch with a known target", " before a fresh launch stops without registering":
+					machine := stoppedLaunch(t, runner, role)
+					if got := machine.Claim(); got.Generation == 0 || got.Session != target {
+						t.Fatalf("the stopped launch is generation %d with session %q, want a launched claim recording %q",
+							got.Generation, got.Session, target)
+					}
+					waitWithoutPublishing := func(when string) {
+						runner = restarted(runner)
+						for range 3 {
+							runRowAt(t, runner, id, 5*time.Minute)
+							_, kept := outboxRowOf(t, runner.pool, id)
+							counted := 0
+							if kept {
+								counted = refusalsOf(t, runner.pool, id)
+							}
+							if keys := publishedKeys(listener); !slices.Equal(keys, []string{first}) || !kept || counted != 1 {
+								t.Fatalf("%s: publishes under %v, row retained: %t, counted takes: %d; want only %s, the row retained, and the first take counted once",
+									when, keys, kept, counted, first)
+							}
+						}
+					}
+					if then == " before a fresh launch stops without registering" {
+						retriedIntoAFreshSession(t, runner, machine)
+						generation := machine.Claim().Generation
+						stoppedLaunch(t, runner, role)
+						if got := machine.Claim(); got.Generation != generation || got.Session != "" {
+							t.Fatalf("the fresh launch stopped at generation %d with session %q, want generation %d with no target session",
+								got.Generation, got.Session, generation)
+						}
+						waitWithoutPublishing("while the queued fresh launch has no target session")
+						if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: claim.Token(role), By: supervise.AskedByOperator}); err != nil {
+							t.Fatalf("retry the launch stopped before registration: %v", err)
+						}
+						if err := decisionsEnded(t, machine); err != nil {
+							t.Fatal(err)
+						}
+						if got := machine.Claim(); got.State != supervise.StateLaunching || got.Generation <= generation || got.Session != "" {
+							t.Fatalf("the replacement is %s at generation %d with session %q, want a fresh launch after generation %d",
+								got.State, got.Generation, got.Session, generation)
+						}
+						registeredLaunchOn(t, runner, machine, "ses_replacement")
+					}
+					waitWithoutPublishing("while ses_other holds the role instead of the recorded target")
 				}
 				targetTakes(t, listener, service, runner, row, topic)
 				runRowAt(t, runner, id, 5*time.Minute)
@@ -805,6 +950,180 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		}
 		return listener, service, runner, source, copied, key
 	}
+	for _, gap := range incompleteSavedPublicationCases {
+		for _, callerHasPin := range []bool{false, true} {
+			t.Run("an incomplete saved publication, "+gap.name+", caller has pin "+strconv.FormatBool(callerHasPin), func(t *testing.T) {
+				t.Parallel()
+				listener, _, runner, _, copied, key := legacyCopy(t)
+				at := runner.now().Add(5 * time.Minute)
+				runner.now = func() time.Time { return at }
+				createdAt := rowCreatedAt(t, runner.pool, copied)
+				laterNotice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "the later notice's instructions"}
+				later := mustOutboxRow(t, "LEGION-2", laterNotice, at)
+				later.CreatedAt = createdAt.Add(time.Second)
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					later.ID, err = runner.records.EnqueueID(ctx, tx, later)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if later.ID <= copied || !rowCreatedAt(t, runner.pool, later.ID).After(createdAt) {
+					t.Fatalf("later row %d at %s does not follow earlier copy %d at %s", later.ID, later.CreatedAt, copied, createdAt)
+				}
+				laterKey := fmt.Sprintf("legion-outbox:%d:%d", later.ID, later.CreatedAt.UnixMicro())
+				first := record.FirstPublish{DedupeKey: key, Message: "the saved copy's summary",
+					Payload: fmt.Sprintf(`{"reason":%q,"kind":"pull-request-missing","role":"architect","phase":"","resends":1}`, gap.sentinel)}
+				row, saved := claimIncompleteSavedPublication(t, runner, copied, first, gap, callerHasPin)
+				var publishedBefore int
+				if err := runner.pool.QueryRow(ctx, `select count(*) from processed_events where source = 'outbox-notice-published'`).Scan(&publishedBefore); err != nil {
+					t.Fatal(err)
+				}
+				executed := runner.execute(ctx, row)
+				runner.settle(ctx, row, executed)
+				if keys := publishedKeys(listener); !slices.Equal(keys, []string{key}) {
+					t.Errorf("the incomplete saved publication sent HTTP keys %v; want only the original legacy attempt %s", keys, key)
+				}
+				wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, publishedBefore)
+				laterWaits := func() {
+					t.Helper()
+					runRowAt(t, runner, later.ID, 5*time.Minute)
+					if keys := publishedKeys(listener); !slices.Equal(keys, []string{key}) {
+						t.Errorf("the later due notice sent HTTP keys %v while earlier row %d was pending; want only %s", keys, copied, key)
+					}
+					var lastError string
+					if err := runner.pool.QueryRow(ctx, `select last_error from outbox where id = $1`, later.ID).Scan(&lastError); err != nil ||
+						!strings.Contains(lastError, fmt.Sprintf("waits behind its row %d", copied)) {
+						t.Fatalf("later physical row %d's durable last_error is %q (%v); want it queued behind row %d", later.ID, lastError, err, copied)
+					}
+				}
+				laterWaits()
+				wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, publishedBefore)
+				complete, err := json.Marshal(first)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := runner.pool.Exec(ctx, `update outbox
+					set first_publish = jsonb_set(first_publish, array[$2::text], $3::jsonb -> $2::text) where id = $1`,
+					copied, gap.field, string(complete)); err != nil {
+					t.Fatal(err)
+				}
+				laterWaits()
+				runRowAt(t, runner, copied, 0)
+				sent := listener.publishes()
+				if len(sent) != 2 || sent[1].DedupeKey != key || sent[1].Message != first.Message || sent[1].Payload == nil {
+					t.Fatalf("the repaired earlier copy's HTTP publications are %+v; want its saved key %s and summary %q before the later notice",
+						sent, key, first.Message)
+				}
+				requireSameJSONB(t, runner.pool, []byte(*sent[1].Payload), []byte(first.Payload))
+				runRowAt(t, runner, later.ID, 5*time.Minute)
+				sent = listener.publishes()
+				if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, laterKey}) ||
+					sent[2].Message != "pull-request-missing on LEGION-2" || sent[2].Payload == nil {
+					t.Fatalf("HTTP publications after the field-only repair are %+v; want the original attempt, repaired earlier copy, then later notice under %s",
+						sent, laterKey)
+				}
+				requireSameJSONB(t, runner.pool, []byte(*sent[2].Payload),
+					[]byte(`{"kind":"pull-request-missing","role":"architect","reason":"the later notice's instructions"}`))
+				for _, id := range []int64{copied, later.ID} {
+					if _, kept := outboxRowOf(t, runner.pool, id); kept {
+						t.Errorf("physical row %d is still queued after both notices delivered", id)
+					}
+				}
+			})
+		}
+	}
+	t.Run("an incomplete saved publication before an otherwise terminal notice", func(t *testing.T) {
+		t.Parallel()
+		listener, _, runner, _, copied, key := legacyCopy(t)
+		at := runner.now().Add(5 * time.Minute)
+		runner.now = func() time.Time { return at }
+		createdAt := rowCreatedAt(t, runner.pool, copied)
+		if _, err := runner.pool.Exec(ctx, `update outbox set payload = payload || jsonb_build_object('kind', 'task-stopped', 'stoppedBy', $2::text) where id = $1`,
+			copied, string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect))); err != nil {
+			t.Fatal(err)
+		}
+		laterNotice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "the later notice after a self-stopped copy"}
+		later := mustOutboxRow(t, "LEGION-2", laterNotice, at)
+		later.CreatedAt = createdAt.Add(time.Second)
+		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			later.ID, err = runner.records.EnqueueID(ctx, tx, later)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		laterKey := fmt.Sprintf("legion-outbox:%d:%d", later.ID, later.CreatedAt.UnixMicro())
+		first := record.FirstPublish{DedupeKey: key, Message: "the saved summary",
+			Payload: `{"kind":"task-stopped","role":"architect","reason":"pin-terminal"}`}
+		gap := incompleteSavedPublicationCase{field: "message", sentinel: "pin-terminal", missing: true}
+		row, saved := claimIncompleteSavedPublication(t, runner, copied, first, gap, true)
+		executed := runner.execute(ctx, row)
+		runner.settle(ctx, row, executed)
+		wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, 0)
+		runRowAt(t, runner, later.ID, 5*time.Minute)
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key}) {
+			t.Fatalf("the later due notice sent HTTP keys %v while incomplete terminal-eligible row %d was pending; want only %s", keys, copied, key)
+		}
+		var laterErr string
+		if err := runner.pool.QueryRow(ctx, `select last_error from outbox where id = $1`, later.ID).Scan(&laterErr); err != nil ||
+			!strings.Contains(laterErr, fmt.Sprintf("waits behind its row %d", copied)) {
+			t.Fatalf("later physical row %d's durable last_error is %q (%v); want it queued behind row %d", later.ID, laterErr, err, copied)
+		}
+		encoded, err := json.Marshal(first.Message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runner.pool.Exec(ctx, `update outbox set first_publish = jsonb_set(first_publish, '{message}', $2::jsonb) where id = $1`,
+			copied, string(encoded)); err != nil {
+			t.Fatal(err)
+		}
+		runRowAt(t, runner, copied, 5*time.Minute)
+		if _, kept := outboxRowOf(t, runner.pool, copied); kept {
+			t.Fatal("the complete saved publication stayed queued after its architect stopped its task")
+		}
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key}) {
+			t.Fatalf("the incomplete or self-stopped notice sent HTTP keys %v, want only the original attempt %s", keys, key)
+		}
+		runRowAt(t, runner, later.ID, 5*time.Minute)
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, laterKey}) {
+			t.Fatalf("after repairing and finishing row %d, HTTP keys are %v; want %s then later notice %s", copied, keys, key, laterKey)
+		}
+		if _, kept := outboxRowOf(t, runner.pool, later.ID); kept {
+			t.Fatalf("later physical row %d stayed queued after earlier row %d finished", later.ID, copied)
+		}
+	})
+	t.Run("an incomplete saved publication before an out-of-round update ask", func(t *testing.T) {
+		t.Parallel()
+		listener := newListenerStandIn(t, 0, "")
+		listener.answersAsRoleService(answeredTaken).holderTakes()
+		runner, id, _ := queueUpdateAsk(t, listener)
+		if _, err := runner.pool.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{round}', '"pod:ended"'::jsonb) where id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		first := record.FirstPublish{DedupeKey: publishKey(t, runner.pool, id), Message: "the saved update ask",
+			Payload: `"pin-update-ask"`}
+		gap := incompleteSavedPublicationCase{field: "dedupe_key", sentinel: "pin-update-ask", missing: true}
+		row, saved := claimIncompleteSavedPublication(t, runner, id, first, gap, true)
+		executed := runner.execute(ctx, row)
+		runner.settle(ctx, row, executed)
+		wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, 0)
+		encoded, err := json.Marshal(first.DedupeKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runner.pool.Exec(ctx, `update outbox set first_publish = jsonb_set(first_publish, '{dedupe_key}', $2::jsonb) where id = $1`,
+			id, string(encoded)); err != nil {
+			t.Fatal(err)
+		}
+		runRowAt(t, runner, id, 5*time.Minute)
+		if _, kept := outboxRowOf(t, runner.pool, id); kept {
+			t.Fatal("the complete out-of-round update ask stayed queued after repairing its saved key")
+		}
+		if sent := listener.publishes(); len(sent) != 0 {
+			t.Fatalf("the out-of-round update ask published %+v, want none", sent)
+		}
+	})
 	t.Run("an unpublished legacy copy across restart and retention pruning", func(t *testing.T) {
 		t.Parallel()
 		listener, service, runner, source, copied, key := legacyCopy(t)
