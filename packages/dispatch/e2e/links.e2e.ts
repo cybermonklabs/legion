@@ -716,6 +716,176 @@ async function keepsPressedLink<T>(
   return answer;
 }
 
+async function observeFoldedSource(
+  page: Page,
+  card: Locator,
+  folded: Locator,
+  link: Locator,
+  seed: LinkSeed,
+  step: string,
+  press: () => Promise<string>
+): Promise<string> {
+  const [sourceCard, sourceHeader, disclosure, pressed] = await Promise.all([
+    card.elementHandle(),
+    page.getByTestId("issue-header").elementHandle(),
+    folded.elementHandle(),
+    link.elementHandle(),
+  ]);
+  const observation = await page.evaluateHandle(
+    ({ sourceCard, sourceHeader, disclosure, pressed, destination }) => {
+      const state = {
+        folded: true,
+        replyFocused: false,
+        pressedLinkKept: true,
+        navigations: 0,
+        unmounted: false,
+      };
+      const atDestination = () =>
+        location.pathname === destination || location.pathname.startsWith(`${destination}/`);
+
+      const identityAttribute = sourceCard.hasAttribute("data-turn") ? "data-turn" : "data-testid";
+      const identity = sourceCard.getAttribute(identityAttribute);
+      if (identity === null) throw new Error("the source comment has no identity");
+      const sourceSelector = `[${identityAttribute}="${CSS.escape(identity)}"]`;
+
+      function pathTo(node: Node, stop: Node | null): Set<Node> {
+        const path = new Set<Node>();
+        for (let at: Node | null = node; at !== null && at !== stop; at = at.parentNode) {
+          path.add(at);
+        }
+        return path;
+      }
+
+      const sourcePath = pathTo(sourceCard, null);
+      const pressedPath = pathTo(pressed, sourceCard);
+      const onFocus = (event: FocusEvent) => {
+        const target = event.target;
+        if (
+          !state.unmounted &&
+          sourceCard.isConnected &&
+          target instanceof Element &&
+          (target instanceof HTMLTextAreaElement || target.closest("[data-thread-reply]") !== null)
+        ) {
+          state.replyFocused = true;
+        }
+      };
+
+      function recordChanges(records: MutationRecord[]): void {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (
+              node instanceof Element &&
+              (node.matches(sourceSelector) || node.querySelector(sourceSelector) !== null)
+            ) {
+              state.pressedLinkKept = false;
+            }
+          }
+        }
+        for (const [index, change] of records.entries()) {
+          if (state.unmounted) break;
+          if (
+            change.type === "attributes" &&
+            change.target === disclosure &&
+            change.attributeName === "aria-expanded"
+          ) {
+            const next = records
+              .slice(index + 1)
+              .find(
+                (record) =>
+                  record.type === "attributes" &&
+                  record.target === disclosure &&
+                  record.attributeName === "aria-expanded"
+              );
+            const expanded =
+              next === undefined ? disclosure.getAttribute("aria-expanded") : next.oldValue;
+            if (expanded !== "false") state.folded = false;
+          }
+          for (const removed of change.removedNodes) {
+            if (sourcePath.has(removed) || removed.contains(sourceCard)) {
+              if (!atDestination() || sourceHeader.isConnected) state.pressedLinkKept = false;
+              state.unmounted = true;
+              break;
+            }
+            if (pressedPath.has(removed) || removed.contains(pressed))
+              state.pressedLinkKept = false;
+          }
+        }
+        if (!state.unmounted) {
+          state.folded &&= disclosure.getAttribute("aria-expanded") === "false";
+          state.pressedLinkKept &&=
+            sourceCard.contains(pressed) && pressed.checkVisibility({ visibilityProperty: true });
+        }
+      }
+
+      const observer = new MutationObserver(recordChanges);
+      observer.observe(document, {
+        attributeFilter: ["aria-expanded", "class", "hidden", "style"],
+        attributeOldValue: true,
+        childList: true,
+        subtree: true,
+      });
+      document.addEventListener("focusin", onFocus, true);
+
+      const { pushState, replaceState } = history;
+      function observeBeforeNavigation(navigate: History["pushState"]): History["pushState"] {
+        return function (this: History, ...args) {
+          recordChanges(observer.takeRecords());
+          const sourceWasMounted = !state.unmounted && sourceCard.isConnected && !atDestination();
+          navigate.apply(this, args);
+          if (sourceWasMounted && atDestination()) state.navigations += 1;
+        };
+      }
+      history.pushState = observeBeforeNavigation(pushState);
+      history.replaceState = observeBeforeNavigation(replaceState);
+
+      return () => {
+        recordChanges(observer.takeRecords());
+        observer.disconnect();
+        document.removeEventListener("focusin", onFocus, true);
+        history.pushState = pushState;
+        history.replaceState = replaceState;
+        return state;
+      };
+    },
+    { sourceCard, sourceHeader, disclosure, pressed, destination: `/issues/${seed.other.key}` }
+  );
+
+  try {
+    const opened = await press();
+    await expectInApp(page, seed, step);
+    await expect(
+      page.getByTestId("issue-header").getByRole("heading", {
+        exact: true,
+        level: 1,
+        name: seed.other.title,
+      }),
+      `${step} renders the destination issue`
+    ).toBeVisible();
+    await expect(card, `${step} removes the source card when its view unmounts`).toHaveCount(0);
+    return opened;
+  } finally {
+    const state = await observation.evaluate((finish) => finish()).catch(() => undefined);
+    await Promise.all([
+      sourceCard.dispose(),
+      sourceHeader.dispose(),
+      disclosure.dispose(),
+      pressed.dispose(),
+      observation.dispose(),
+    ]);
+    expect.soft(state?.folded, `${step} keeps the source comment folded`).toBe(true);
+    expect
+      .soft(state?.replyFocused, `${step} does not focus a Reply box in the source`)
+      .toBe(false);
+    expect
+      .soft(state?.pressedLinkKept, `${step} keeps the original link until source unmount`)
+      .toBe(true);
+    expect.soft(state?.unmounted, `${step} unmounts its original source card`).toBe(true);
+    expect
+      .soft(state?.navigations ?? 0, `${step} navigates from its mounted source`)
+      .toBeGreaterThan(0);
+  }
+}
+
 // SLOW(>=2s): the Conversation tab or the spec opened for each of ten presses.
 // @firefox: the click each engine sends on a link (k-link-click's first row says why).
 test("k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a press on a link leaves the comment folded and the link in the page, and a Ctrl+click and a middle click open its dispatch:// link in a new page @firefox", async ({
@@ -884,9 +1054,13 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
       if (how === "click" && name !== "the web link") {
         await markDocument(page);
         expect
-          .soft(await heldPressOpens(context, page, link, how), `${step} opens no new page`)
+          .soft(
+            await observeFoldedSource(page, card, folded, link, seed, step, () =>
+              heldPressOpens(context, page, link, how)
+            ),
+            `${step} opens no new page`
+          )
           .toBe("none");
-        await expectInApp(page, seed, step);
         if (name === "the dispatch:// link") await open();
         continue;
       }
