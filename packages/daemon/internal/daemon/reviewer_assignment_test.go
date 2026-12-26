@@ -131,7 +131,7 @@ func newAssignedReviewerRigWithClaims(t *testing.T, github string, persistClaims
 		t.Fatal(err)
 	}
 	if rig.machine, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: "CAPTURE-1",
-		Issue: "CAPTURE-1", Role: claim.RoleReviewer, State: supervise.StateQueued}, ""); err != nil {
+		Issue: "CAPTURE-1", Role: claim.RoleReviewer, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
 	}
 	rig.conn = fake.NewConn()
@@ -187,7 +187,7 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	}
 
 	rig.assign(42, assignedHead)
-	rig.handle(supervise.RequestAskedRetry{Claim: rig.token, By: supervise.SuspendedByController})
+	rig.handle(supervise.RequestAskedRetry{Claim: rig.token, By: supervise.AskedByController})
 	spawns := rig.rt.CallsOf("Spawn")
 	if len(spawns) != 1 || spawns[0].Spec.ReviewHead != assignedHead || spawns[0].Spec.ReviewBase != assignedBase {
 		t.Fatalf("the retried reviewer's launches = %+v, want exactly one, reviewing %s..%s", spawns, assignedBase, assignedHead)
@@ -342,7 +342,7 @@ func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.
 	}
 
 	rig.assign(42, assignedMovedHead)
-	if err := rig.machine.ForgetLaunchFailures(context.Background(), "legion-CAPTURE-1-architect"); err != nil {
+	if _, err := rig.machine.PrepareAskedRetry(context.Background(), "legion-CAPTURE-1-architect", false); err != nil {
 		t.Fatalf("forget the reviewer's failed launches: %v", err)
 	}
 	rig.handle(supervise.RequestRetry{Claim: rig.token})

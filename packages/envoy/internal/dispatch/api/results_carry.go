@@ -138,7 +138,7 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 	if err := words.annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}
-	state := subjectState(atSource, model.CheckBasis{Commit: from}, passAndFailCommits(atSource), nil)
+	state := subjectState(atSource, model.CheckBasis{Commit: from}, repo, false, passAndFailCommits(atSource), nil)
 	if state.Answer != model.PassStandsYes {
 		return nil, errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)

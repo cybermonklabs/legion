@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,6 +68,29 @@ const cmdTestParallelism = 8
 const testJJWordBoundEnv = "LEGION_TEST_JJ_WORD_BOUND"
 
 const testJJArgMaxEnv = "LEGION_TEST_JJ_ARG_MAX"
+
+const testSteppedClockEnv = "LEGION_CMD_TEST_STEPPED_CLOCK"
+
+type steppedClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *steppedClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *steppedClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	return nil
+}
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--test-private-names-graphql-stdin" {
@@ -610,8 +634,6 @@ github_apps:
 const tmuxCapabilityGaps = "capability secrets is open: the tmux runtime enrolls no process with the secrets broker; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n" +
 	"capability resource-limits is open: the tmux runtime sets no requests or limits on a pane; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\"\n"
 
-const tmuxPauseUnavailable = "pause unavailable: runtime: tmux\n"
-
 func productionCheckTesterLine(key string) string {
 	return "projects." + key + ".production_check: tester — a merge that closes one of its issues opens a production check the tester works\n"
 }
@@ -716,7 +738,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
 		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
-		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
+		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -734,7 +756,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
 		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, tester]" + runs +
-		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
+		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -764,7 +786,7 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 
 	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
 	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
-	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
+	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps
 	got := out.String()
 	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
 	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) || rest != tail {
@@ -787,7 +809,7 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 
 		want := demoCheckConfigOK +
 			"plan_guidance: " + guidance + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it\n" +
-			tmuxCapabilityGaps + tmuxPauseUnavailable
+			tmuxCapabilityGaps
 		if code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
@@ -835,7 +857,7 @@ func TestConfigCheckValidatesAndStartsNothing(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("legion config check = %d, stderr %q", code, errb.String())
 	}
-	if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; out.String() != want {
+	if want := demoCheckConfigOK + tmuxCapabilityGaps; out.String() != want {
 		t.Fatalf("stdout = %q, want %q", out.String(), want)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -898,7 +920,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 		var out, errb bytes.Buffer
 		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-		head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps+tmuxPauseUnavailable
+		head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps
 		warning, opens := strings.CutPrefix(out.String(), head)
 		warning, closes := strings.CutSuffix(warning, tail)
 		if code != 0 || !opens || !closes || strings.Count(warning, "\n") != 1 || !strings.HasSuffix(warning, "\n") ||
@@ -1070,7 +1092,7 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 				t.Fatalf("the check printed a seed: stdout %q stderr %q", out.String(), errb.String())
 			}
 			if tc.refusal == nil {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal(path); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -1130,7 +1152,7 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 				}
 			}
 			if tc.refusal == "" {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal; code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -1406,7 +1428,7 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 		config, _ := workflowConfig(t, 13370, "")
 		var out, errb bytes.Buffer
 		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-		if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+		if want := demoCheckConfigOK + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
@@ -1438,7 +1460,7 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	}
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
-	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume\n"
+	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume\n"
 	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -1613,8 +1635,9 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 		`"callId":"toolu_impl_3","argsBytes":128,"argsHash":"9b2e45c0d1f8a673","startedAt":"2026-09-23T01:14:00Z"}`
 	ended := `"step":{"at":"2026-09-23T01:12:00Z","turnStartedAt":"2026-09-23T01:10:00Z","tool":"read",` +
 		`"callId":"toolu_arch_2","argsBytes":74,"argsHash":"3f7c1a9d62b40e58","startedAt":"2026-09-23T01:11:00Z","endedAt":"2026-09-23T01:12:00Z"}`
-	claim := func(session, state, step string) string {
-		return `{"session":"` + session + `","state":"` + state + `","pluginContract":0,` + step + `}`
+	claim := func(session, state string, inTurn bool, step string) string {
+		return `{"session":"` + session + `","state":"` + state + `","inTurn":` + strconv.FormatBool(inTurn) +
+			`,"pluginContract":0,` + step + `}`
 	}
 	issue := func(architect, implementer string) string {
 		workers := `{}`
@@ -1624,12 +1647,12 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 		return `{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress",` +
 			`"architect":` + architect + `,"workers":` + workers + `}}`
 	}
-	stepping := issue(claim("ses_a", "working", ended), claim("ses_i", "working", open))
-	idle := issue(claim("ses_a", "working", ended), "")
+	stepping := issue(claim("ses_a", "running", true, ended), claim("ses_i", "running", true, open))
+	idle := issue(claim("ses_a", "running", true, ended), "")
 	openArchitect := `"step":{"at":"2026-09-22T18:40:00Z","turnStartedAt":"2026-09-22T18:30:00Z","tool":"edit",` +
 		`"callId":"toolu_arch_7","argsBytes":96,"argsHash":"5d0e8a1c7b3f2946","startedAt":"2026-09-22T18:40:00Z"}`
-	retiredBeside := issue(claim("ses_a", "retired", openArchitect), claim("ses_i", "working", open))
-	noneWorking := issue(claim("ses_a", "retired", openArchitect), claim("ses_i", "suspended", open))
+	queuedBeside := issue(claim("ses_a", "queued", false, openArchitect), claim("ses_i", "running", true, open))
+	noneInTurn := issue(claim("ses_a", "queued", false, openArchitect), claim("ses_i", "running", false, open))
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -1639,13 +1662,13 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 			want:   "agents in a tool call: 1 — LEGION-208 implementer \"bash toolu_impl_3 since 2026-09-23T01:14:00Z\"\n",
 		},
 		{
-			name:   "a working claim in a call beside a retired claim whose record keeps one",
-			issues: retiredBeside,
+			name:   "a claim in a call in a turn beside a queued claim whose record keeps one",
+			issues: queuedBeside,
 			want:   "agents in a tool call: 1 — LEGION-208 implementer \"bash toolu_impl_3 since 2026-09-23T01:14:00Z\"\n",
 		},
 		{
-			name:   "open calls only on retired and suspended claims",
-			issues: noneWorking,
+			name:   "open calls only on a queued claim and a running claim between turns",
+			issues: noneInTurn,
 			want:   "agents in a tool call: none\n",
 		},
 		{name: "every call ended", issues: idle, want: "agents in a tool call: none\n"},
@@ -2178,7 +2201,6 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 	for name, args := range map[string][]string{
 		"claims list":           {"list"},
 		"claims retry --failed": {"retry", "--failed"},
-		"claims suspend":        {"suspend", "--claim", "legion-demo-1-architect"},
 	} {
 		t.Run("an answer that does not decode/"+name, func(t *testing.T) {
 			const secret = "madeUpClaimsPassword0123"
@@ -2311,147 +2333,6 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
-				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
-			}
-			if !strings.Contains(out.String(), tc.want) {
-				t.Fatalf("legion state printed %q, want the line %q", out.String(), tc.want)
-			}
-		})
-	}
-}
-
-func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
-	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"pendingStatusWrites":[]`
-	type recorded struct{ issue, at, role, state, by string }
-	status := map[string]string{"implementing": "in_progress", "testing": "testing", "reviewing": "needs_review"}
-	issuesOf := func(claims []recorded) string {
-		var keys []string
-		phases, architects, workers := map[string]string{}, map[string]string{}, map[string][]string{}
-		for _, c := range claims {
-			if _, seen := phases[c.issue]; !seen {
-				keys = append(keys, c.issue)
-			}
-			phases[c.issue] = c.at
-			view := `{"session":"ses_` + strings.ToLower(c.issue) + `_` + c.role + `","state":"` + c.state + `","pluginContract":48}`
-			if c.role == "architect" {
-				architects[c.issue] = view
-				continue
-			}
-			workers[c.issue] = append(workers[c.issue], `"`+c.role+`":{"claim":`+view+`}`)
-		}
-		records := make([]string, len(keys))
-		for i, key := range keys {
-			records[i] = `"` + key + `":{"key":"` + key + `","generation":1,"phase":"` + phases[key] + `","status":"` + status[phases[key]] +
-				`","tree":"` + key + `","architect":` + architects[key] + `,"workers":{` + strings.Join(workers[key], ",") + `}}`
-		}
-		return `{` + strings.Join(records, ",") + `}`
-	}
-	listOf := func(claims []recorded) string {
-		entries := make([]string, len(claims))
-		for i, c := range claims {
-			by := ""
-			if c.by != "" {
-				by = `,"suspendedBy":"` + c.by + `"`
-			}
-			entries[i] = `{"token":"legion-legion-` + strings.ToLower(c.issue) + `-` + c.role + `","issue":"` + c.issue +
-				`","role":"` + c.role + `","state":"` + c.state + `"` + by + `,"pluginContract":48}`
-		}
-		return `{"claims":[` + strings.Join(entries, ",") + `]}`
-	}
-	releasedClaims := []recorded{
-		{"LEGION-208", "implementing", "architect", "ready", ""},
-		{"LEGION-208", "implementing", "implementer", "suspended", "released"},
-		{"LEGION-209", "testing", "architect", "ready", ""},
-		{"LEGION-209", "testing", "tester", "suspended", "operator"},
-		{"LEGION-210", "reviewing", "architect", "ready", ""},
-		{"LEGION-210", "reviewing", "reviewer", "failed", ""},
-	}
-	released := `[{"issue":"LEGION-208","role":"implementer","state":"suspended"},` +
-		`{"issue":"LEGION-209","role":"tester","state":"suspended"},` +
-		`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`
-	const workflowStart = "failed or retired, needs a workflow start: legion claims retry for the current worker, a transition into the phase, or a tree close and re-admission"
-	for _, tc := range []struct {
-		name, stranded, want string
-		claims               []recorded
-		bearer               bool
-	}{
-		{
-			name: "every move",
-			claims: []recorded{
-				{"LEGION-208", "implementing", "architect", "suspended", "operator"},
-				{"LEGION-208", "implementing", "implementer", "suspended", "operator"},
-				{"LEGION-210", "implementing", "architect", "failed", ""},
-				{"LEGION-210", "implementing", "implementer", "working", ""},
-				{"LEGION-211", "reviewing", "architect", "ready", ""},
-				{"LEGION-211", "reviewing", "reviewer", "failed", ""},
-			},
-			stranded: `[{"issue":"LEGION-208","role":"architect","state":"suspended"},{"issue":"LEGION-208","role":"implementer","state":"suspended"},` +
-				`{"issue":"LEGION-210","role":"architect","state":"failed"},{"issue":"LEGION-211","role":"reviewer","state":"failed"}]`,
-			want: "claims nothing will wake: 4 — resume LEGION-208 architect; suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-208 implementer; failed, retry LEGION-210 architect; " +
-				workflowStart + " LEGION-211 reviewer\n",
-		},
-		{
-			name: "only failed",
-			claims: []recorded{
-				{"LEGION-210", "reviewing", "architect", "ready", ""},
-				{"LEGION-210", "reviewing", "reviewer", "failed", ""},
-			},
-			stranded: `[{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`,
-			want:     "claims nothing will wake: 1 — " + workflowStart + " LEGION-210 reviewer\n",
-		},
-		{
-			name: "a released claim apart from a suspended and a failed one", bearer: true,
-			claims: releasedClaims, stranded: released,
-			want: "claims nothing will wake: 3 — suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-209 tester; " +
-				"released, woken over ten minutes ago and the pod never came back LEGION-208 implementer; " + workflowStart + " LEGION-210 reviewer\n",
-		},
-		{
-			name: "no bearer to read the suspensions with", claims: releasedClaims, stranded: released,
-			want: "claims nothing will wake: 3 — suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-208 implementer, LEGION-209 tester; " +
-				workflowStart + " LEGION-210 reviewer\n",
-		},
-		{
-			name: "a retired claim beside a failed one", bearer: true,
-			claims: []recorded{
-				{"LEGION-208", "implementing", "architect", "ready", ""},
-				{"LEGION-208", "implementing", "implementer", "retired", "released"},
-				{"LEGION-210", "reviewing", "architect", "ready", ""},
-				{"LEGION-210", "reviewing", "reviewer", "failed", ""},
-			},
-			stranded: `[{"issue":"LEGION-208","role":"implementer","state":"retired"},` +
-				`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`,
-			want: "claims nothing will wake: 2 — " + workflowStart + " LEGION-208 implementer, LEGION-210 reviewer\n",
-		},
-		{name: "none", stranded: `[]`, want: "claims nothing will wake: none\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			served := "{" + daemon + `,"issues":` + issuesOf(tc.claims) + `,"strandedClaims":` + tc.stranded + "}"
-			listing := listOf(tc.claims)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Path == claimsRoute {
-					if r.Header.Get("Authorization") != "Bearer operator-token" {
-						w.WriteHeader(http.StatusUnauthorized)
-						return
-					}
-					_, _ = w.Write([]byte(listing))
-					return
-				}
-				_, _ = w.Write([]byte(served))
-			}))
-			defer server.Close()
-			t.Chdir(t.TempDir())
-
-			t.Setenv("LEGION_DAEMON_URL", server.URL)
-
-			args := []string{"legion", "state"}
-			if tc.bearer {
-				args = append(args, "--operator-token-file", writeFile(t, "operator-token", "operator-token\n"))
-			}
-
-			var out, errb bytes.Buffer
-			if code := run(context.Background(), args, &out, &errb); code != 0 {
 				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
 			}
 			if !strings.Contains(out.String(), tc.want) {
