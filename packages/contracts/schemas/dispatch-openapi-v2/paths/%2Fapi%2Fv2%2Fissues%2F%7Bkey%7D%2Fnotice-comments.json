@@ -1,0 +1,143 @@
+{
+  "post": {
+    "description": "Post one raw queued notice as an ordinary root issue comment, including on a closed issue. Only a credential proving legion-daemon:\u003cPROJECT\u003e for the issue's project may call it, with that exact actor; legion-status is not required. body ends with \\n\\n\u003c!-- legion-outbox:N --\u003e for a positive int64 N. Normalize line endings once, then apply ordinary raw block count, 32000 UTF-16 units per block and decision-block rules. The default Go JSON encoding of only normalized body and actor is at most 1048576 bytes; alternate spelling and additive members buy no base room. Optional artifact_refusal has only status (400..599) and code ([A-Z][A-Z0-9_]{0,127}), at most 172 canonical bytes of overhead; the physical request ceiling is 1048748 bytes. Malformed metadata is 400 NOTICE_ARTIFACT_REFUSAL_INVALID in the decoder before key claim. Placement, mentions, delivery, turn, suggestion and visibility members are refused, including null. Dispatch adds only required party-address backslashes and the fixed bounded artifact-refusal sentence before the marker, without reapplying ordinary source bounds to that generated growth. A delivering party or decision in final source is 500 NOTICE_RENDER_FAILED and writes nothing; an unproven or non-daemon caller is 403 NOTICE_DAEMON_REQUIRED, a different project is 403 PROJECT_SCOPE, and a wrong supplied actor is 403 ACTOR_SESSION_MISMATCH. Returns 201 with the ordinary comment response and keyed comment recovery under the original row key. A receiver without this route leaves the sender's row pending; no ordinary-route fallback is permitted.",
+    "operationId": "postApiV2IssuesByKeyNoticeComments",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/NoticeCommentInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CommentWriteResponseWithWriteAdvice"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-cli": {
+      "no_command": "program-only:daemon notices"
+    },
+    "x-refusal-codes": {
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANCHOR_MISSING": 409,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
+      "ASK_ID_INPUT": 400,
+      "AUTHOR_NAMES_NOBODY": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
+      "DECISION_BLOCK_IN_BODY": 400,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DOCUMENT_UNLOADABLE": 409,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "DOC_SERVICE_UNAVAILABLE": 503,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_ANCHOR": 400,
+      "INVALID_COMMENT": 400,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "MENTION_INPUT": 400,
+      "NOTICE_ARTIFACT_REFUSAL_INVALID": 400,
+      "NOTICE_DAEMON_REQUIRED": 403,
+      "NOTICE_RENDER_FAILED": 500,
+      "NOT_DOCUMENT": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "POST_DELETED": 409,
+      "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "ROUTE_CHANGED": 409,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "TARGET_AMBIGUOUS": 409,
+      "TARGET_NOT_FOUND": 404,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TURN_REQUIRES_ASK": 400,
+      "UNAUTHORIZED": 401,
+      "VISIBILITY_NOT_ADMITTED": 400
+    },
+    "x-write-scope": "project"
+  }
+}

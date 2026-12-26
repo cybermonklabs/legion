@@ -50,11 +50,13 @@ func (s *server) uploadRefusal(err error) error {
 var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
-	if tooLarge == errUploadTooLarge {
-		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
-	}
+	version := route.Version
 	return func(w http.ResponseWriter, r *http.Request) {
+		selected := commentEditReadLimit(r, route.BodyLimit)
+		limit, tooLarge := selected.Bytes, selected.TooLarge
+		if tooLarge == errUploadTooLarge {
+			tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
+		}
 		if r.Body == nil || r.Body == http.NoBody {
 			handler(w, r)
 			return

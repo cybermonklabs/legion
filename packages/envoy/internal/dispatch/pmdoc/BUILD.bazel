@@ -191,6 +191,7 @@ go_test(
         "display_cache_heap_test.go",
         "display_encode_test.go",
         "display_json_test.go",
+        "display_places_test.go",
         "display_test.go",
         "display_tree_version_test.go",
         "edit_quote_finder_test.go",
@@ -317,6 +318,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         # fence_cases_test.go reads the shared fence cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep

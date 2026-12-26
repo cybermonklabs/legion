@@ -1235,7 +1235,6 @@
 ["TestPollHoldReleaseAppliesNoPositionShortOfTheTarget"]	120
 ["TestPollHoldReleaseRetriesAFailedClosingPass"]	120
 ["TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound"]	120
-["TestPostMessageSendsTheRowsKeyOnEveryTry"]	120
 ["TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot"]	120
 ["TestPrepareReadsTheDispatchChainAboveAParent"]	120
 ["TestPrepareResolvesThePluginPairFromTheConfiguration"]	120

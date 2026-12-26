@@ -50,6 +50,7 @@ go_library(
         "merge_reads.go",
         "merger_completion.go",
         "news_holders.go",
+        "notice_acceptance.go",
         "observed.go",
         "outbox.go",
         "outbox_agent_message.go",
@@ -156,6 +157,7 @@ go_library(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/cievidence",
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/listenerwire",
         "//packages/envoy/steprecord",
@@ -253,6 +255,7 @@ go_test(
         "mirror_parent_test.go",
         "news_holders_test.go",
         "next_change_start_head_test.go",
+        "notice_acceptance_test.go",
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
@@ -369,6 +372,7 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":record"],

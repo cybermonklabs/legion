@@ -43,7 +43,7 @@ interface StallPane extends Omit<LegionPane, "resume"> {
   readonly roundReport: string;
   readonly owedAnswers: () => LegionOwed[];
   readonly recordReads: () => number;
-  readonly askReads: () => AskReadKind[];
+  readonly askReads: () => readonly AskRead[];
   readonly resume: (
     replies: readonly Reply[],
     prompt: string | readonly (string | StallStep)[]
@@ -66,25 +66,51 @@ export const ASKS_ROUTE = "/api/v1/asks/open";
 
 type AskReadKind = "arming" | "turn-end" | "self-check";
 
+interface AskRead {
+  readonly gap: number;
+  readonly kind: AskReadKind;
+}
+
+function routeReads(
+  requests: readonly Request[],
+  turns: readonly Request[],
+  route: string
+): { gap: number; request: Request }[] {
+  const conversation = new Set(turns);
+  const reads: { gap: number; request: Request }[] = [];
+  let gap = 0;
+  for (const request of requests) {
+    if (conversation.has(request)) gap += 1;
+    if (request.path === route) reads.push({ gap, request });
+  }
+  return reads;
+}
+
 function askReadKinds(
   requests: readonly Request[],
   turns: readonly Request[],
   queries: readonly URLSearchParams[]
-): AskReadKind[] {
-  const conversation = new Set(turns);
-  let turnsBefore = 0;
-  const kinds: AskReadKind[] = [];
-  for (const request of requests) {
-    if (conversation.has(request)) turnsBefore += 1;
-    if (request.path !== ASKS_ROUTE) continue;
-    const query = queries[kinds.length];
-    if (query === undefined) {
-      throw new Error(`the stand-in kept no query of open-ask read ${kinds.length + 1}`);
-    }
-    if (query.has("since")) kinds.push("self-check");
-    else kinds.push(turnsBefore === 0 ? "arming" : "turn-end");
+): AskRead[] {
+  const reads = routeReads(requests, turns, ASKS_ROUTE);
+  if (reads.length !== queries.length) {
+    const missing =
+      queries.length < reads.length
+        ? `the stand-in kept no query of open-ask read ${queries.length + 1}; `
+        : "";
+    throw new Error(
+      `${missing}the pane sent ${reads.length} open-ask reads and the stand-in recorded ${queries.length} queries`
+    );
   }
-  return kinds;
+  return reads.map(({ gap }, index) => {
+    const query = queries[index];
+    if (query === undefined) {
+      throw new Error(`the stand-in kept no query of open-ask read ${index + 1}`);
+    }
+    return {
+      gap,
+      kind: query.has("since") ? "self-check" : gap === 0 ? "arming" : "turn-end",
+    };
+  });
 }
 
 /**
@@ -93,40 +119,43 @@ function askReadKinds(
  */
 export function expectOwedAnswers(
   pane: Pick<StallPane, "requests" | "turns" | "owedAnswers">,
-  firstReads: readonly LegionOwed[]
+  expected: ReadonlyMap<number, LegionOwed>
 ): void {
-  const conversation = new Set(pane.turns());
+  const reads = routeReads(pane.requests, pane.turns(), OWED_ROUTE);
   const answers = pane.owedAnswers();
-  const gaps: number[] = [];
-  let turnsBefore = 0;
-  for (const request of pane.requests) {
-    if (conversation.has(request)) turnsBefore += 1;
-    else if (request.path === OWED_ROUTE) gaps.push(turnsBefore);
-  }
+  const gaps = reads.map(({ gap }) => gap);
   if (gaps.length !== answers.length) {
     throw new Error(
       `the pane sent ${gaps.length} owed reads, after ${JSON.stringify(gaps)} model requests, and the stand-in recorded ${answers.length} answers: ${JSON.stringify(answers)}`
     );
   }
-  const firsts: LegionOwed[] = [];
-  let timerReadsOweNothing = true;
-  const reads = answers.map((answer, index) => {
-    const gap = gaps[index];
-    const first = index === 0 || gap !== gaps[index - 1];
-    if (first) firsts.push(answer);
-    else if (
-      !Bun.deepEquals(firsts.at(-1), OWES_NOTHING) ||
-      !Bun.deepEquals(answer, OWES_NOTHING)
-    ) {
-      timerReadsOweNothing = false;
-    }
-    return `after ${gap} model requests, ${first ? "first" : "later"}: ${JSON.stringify(answer)}`;
-  });
-  if (timerReadsOweNothing && Bun.deepEquals(firsts, firstReads)) return;
+  const groups = new Map<number, LegionOwed[]>();
+  for (const [index, answer] of answers.entries()) {
+    const gap = reads[index].gap;
+    const group = groups.get(gap);
+    if (group === undefined) groups.set(gap, [answer]);
+    else group.push(answer);
+  }
+  const matches =
+    groups.size === expected.size &&
+    [...expected].every(([gap, first]) => {
+      const group = groups.get(gap);
+      if (group === undefined || !Bun.deepEquals(group[0], first)) return false;
+      return Bun.deepEquals(first, OWES_NOTHING)
+        ? group.every((answer) => Bun.deepEquals(answer, OWES_NOTHING))
+        : group.length === 1;
+    });
+  if (matches) return;
+  const diagnostics = [...groups].flatMap(([gap, group]) =>
+    group.map(
+      (answer, index) =>
+        `after ${gap} model requests, ${index === 0 ? "first" : "later"}: ${JSON.stringify(answer)}`
+    )
+  );
   throw new Error(
     [
-      `expected the first owed read after each count of model requests to be ${JSON.stringify(firstReads)}, and each later read of a count to owe nothing after a first read that owes nothing; the reads:`,
-      ...reads,
+      `expected owed reads in exactly these model-request gaps with these first answers: ${JSON.stringify([...expected])}; a nonempty answer permits one read, and an empty answer permits only empty repeats; the reads:`,
+      ...diagnostics,
     ].join("\n  ")
   );
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -64,7 +65,7 @@ func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 			"defect is required: say what is wrong in the change, with its evidence; nothing was recorded")
 		return
 	}
-	if over := dispatchbody.Check(record.LongestPost(req.Defect)); over != nil {
+	if over := record.CheckNewNotice(req.Defect, dispatch.DaemonSession(s.dispatchProject)); over != nil {
 		if dispatchbody.IsDecisionBlock(over) {
 			s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_TEXT_DECISION_BLOCK", fmt.Sprintf(
 				"the defect holds a decision block, which close-wait.md and the notices would carry where nobody can answer it: %s; nothing was recorded, so report it again stating what is wrong rather than asking", over))
@@ -117,7 +118,7 @@ func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 			"reason is required: close-wait.md names the withdrawn defect with it; nothing was withdrawn")
 		return
 	}
-	if over := dispatchbody.Check(record.LongestPost(req.Reason)); over != nil {
+	if over := record.CheckNewNotice(req.Reason, dispatch.DaemonSession(s.dispatchProject)); over != nil {
 		if dispatchbody.IsDecisionBlock(over) {
 			s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_REASON_DECISION_BLOCK", fmt.Sprintf(
 				"the reason holds a decision block, which close-wait.md would carry where nobody can answer it: %s; nothing was withdrawn, so withdraw it again stating why rather than asking", over))

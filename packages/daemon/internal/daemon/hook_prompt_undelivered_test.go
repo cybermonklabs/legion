@@ -235,6 +235,8 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	testerHook.Role, testerHook.Hook, testerHook.Prompt = claim.RoleTester, "tester-loop", "Run the failing case first."
 	againHook := firedHook
 	againHook.Hook, againHook.Prompt = "back-again", "Start from the failing test."
+	finalHook := loopHook
+	finalHook.Prompt = "Read dispatch://role/a and ask [@O'Connor](dispatch://person/o'connor@example.co.uk) before the final save."
 
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Hour-time.Minute))
 	opened := drainAt(t, runner, 0, "the first prompt's end")
@@ -247,7 +249,7 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	restarted, sup := restartedHookRunner(t, pool, publisher, posted)
 	failedClaim(t, sup, claim.RoleImplementer)
 	failedClaim(t, sup, claim.RoleTester)
-	hookRowMadeAt(t, restarted, pool, loopHook, time.Now())
+	hookRowMadeAt(t, restarted, pool, finalHook, time.Now())
 	hookRowMadeAt(t, restarted, pool, testerHook, time.Now())
 	later := drainAt(t, restarted, 20*time.Minute, "the prompts that end 20 minutes later")
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
@@ -262,13 +264,19 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	}
 	requireSays(t, held[0].body, "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
 		firedHook.Prompt, "the hour after the hook fired passed and no session of the implementer took it",
-		loopHook.Prompt, "the implementer's claim is failed, so no session of it will hold the role again")
+		finalHook.Prompt, "the implementer's claim is failed, so no session of it will hold the role again")
 	requireDueAt(t, held[0], opened.Add(time.Hour), "the implementer's message, with its second prompt")
 	requireSays(t, held[1].body, "Legion hook prompts to the tester of LEGION-208 were not delivered.", testerHook.Prompt)
 	if strings.Contains(held[1].body, firedHook.Prompt) || strings.Contains(held[0].body, testerHook.Prompt) {
 		t.Fatalf("a role's message names another role's prompt: %+v", held)
 	}
 	requireDueAt(t, held[1], later.Add(time.Hour), "the tester's message")
+	var finalID int64
+	if err := pool.QueryRow(context.Background(), `select id from outbox where issue='LEGION-208' and kind=$1 order by id limit 1`, string(record.OutboxKindDispatchMessage)).Scan(&finalID); err != nil {
+		t.Fatal(err)
+	}
+	wantFinal := strings.ReplaceAll(held[0].body, "dispatch://role/a", `dispatch\://role/a`)
+	wantFinal = strings.ReplaceAll(wantFinal, "dispatch://person/o'connor@example.co.uk", `dispatch\://person/o'connor@example.co.uk`) + "\n\n" + record.MessageMarker(finalID)
 
 	drainAt(t, restarted, 61*time.Minute, "the end of the implementer's hour")
 	if len(posted.messages) != 1 {
@@ -276,7 +284,10 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	}
 	t.Logf("the comment posted on the issue: %s", posted.messages[0])
 	requireSays(t, posted.messages[0], "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
-		"Legion hook back-to-implementing fired", firedHook.Prompt, "Legion hook review-loop fired", loopHook.Prompt)
+		"Legion hook back-to-implementing fired", firedHook.Prompt, "Legion hook review-loop fired")
+	if posted.messages[0] != wantFinal {
+		t.Fatalf("the final mutable prompt source = %q, want the complete final body %q", posted.messages[0], wantFinal)
+	}
 	if held = heldMessages(t, pool); len(held) != 1 || !strings.Contains(held[0].body, testerHook.Prompt) {
 		t.Fatalf("after the implementer's message posted the outbox holds %+v, want the tester's alone", held)
 	}

@@ -1227,7 +1227,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) backwardReasonRefused(w http.ResponseWriter, r *http.Request, from, to phase.Phase, by claim.Role, reason string) bool {
-	code, why := backwardReasonRefusal(from, to, by, reason)
+	code, why := backwardReasonRefusal(from, to, by, reason, dispatch.DaemonSession(s.dispatchProject))
 	if code == "" {
 		return false
 	}
@@ -1235,8 +1235,8 @@ func (s *server) backwardReasonRefused(w http.ResponseWriter, r *http.Request, f
 	return true
 }
 
-func backwardReasonRefusal(from, to phase.Phase, by claim.Role, reason string) (string, string) {
-	over := dispatchbody.Check(record.LongestPost(coreworkflow.BackwardMoveReason(coreworkflow.Phase(from), coreworkflow.Phase(to), string(by), reason)))
+func backwardReasonRefusal(from, to phase.Phase, by claim.Role, reason, daemonSession string) (string, string) {
+	over := record.CheckNewNotice(coreworkflow.BackwardMoveReason(coreworkflow.Phase(from), coreworkflow.Phase(to), string(by), reason), daemonSession)
 	if over == nil {
 		return "", ""
 	}
@@ -1324,7 +1324,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact := intake.CloseRoot{Issue: req.Issue, Reason: req.Reason}
-	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
+	if over := record.CheckNewNotice(fact.Message(), dispatch.DaemonSession(s.dispatchProject)); over != nil {
 		if dispatchbody.IsDecisionBlock(over) {
 			s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_DECISION_BLOCK",
 				fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a comment, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))

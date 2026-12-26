@@ -1,0 +1,378 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type noticeReceiverRig struct {
+	t *testing.T
+	*brokerTokenRig
+	caller *brokerCaller
+	issue  string
+}
+
+func newNoticeReceiverRig(t *testing.T) *noticeReceiverRig {
+	t.Helper()
+	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+	caller := newBrokerCaller(t)
+	rig.broker.Says("notice-daemon", liveDaemonTokenOf(caller.jkt, "TEST"))
+	withoutStatus := liveDaemonTokenOf(caller.jkt, "TEST")
+	withoutStatus.Scope = ""
+	rig.broker.Says("notice-daemon-no-status", withoutStatus)
+	ordinary := liveNamedToken(caller.jkt)
+	ordinary.Projects = []string{"TEST"}
+	rig.broker.Says("notice-session", ordinary)
+	rig.broker.Says("notice-other-daemon", liveDaemonTokenOf(caller.jkt, "OTHER"))
+	issue := createInteractionIssue(t, rig.handler, "TEST", "Notice receiver", "the source")
+	return &noticeReceiverRig{t: t, brokerTokenRig: rig, caller: caller, issue: issue.Key}
+}
+
+func (rig *noticeReceiverRig) input(body string) map[string]any {
+	return map[string]any{"body": body, "actor": model.Actor{Kind: "session", ID: "legion-daemon:TEST"}}
+}
+
+func (rig *noticeReceiverRig) send(token, key string, input any) *httptest.ResponseRecorder {
+	rig.t.Helper()
+	request := rig.caller.presenting(rig.t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/notice-comments", token, input)
+	if key != "" {
+		request.Header.Set("Idempotency-Key", key)
+	}
+	return rig.serve(request)
+}
+
+func (rig *noticeReceiverRig) raw(method, path, token, key string, data []byte) *http.Request {
+	rig.t.Helper()
+	request := rig.caller.presenting(rig.t, method, path, token, nil)
+	request.Body = io.NopCloser(bytes.NewReader(data))
+	request.ContentLength = int64(len(data))
+	request.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		request.Header.Set("Idempotency-Key", key)
+	}
+	return request
+}
+
+func (rig *noticeReceiverRig) fingerprint() string {
+	rig.t.Helper()
+	var fingerprint string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select concat(
+		(select count(*) from comments), ':', (select count(*) from events), ':',
+		(select count(*) from comment_mentions), ':', (select count(*) from comment_deliveries), ':',
+		(select count(*) from item_person_mentions), ':', (select count(*) from user_threads))`).Scan(&fingerprint); err != nil {
+		rig.t.Fatal(err)
+	}
+	return fingerprint
+}
+
+func requireNoticeAnswer(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	if response.Code != status {
+		t.Fatalf("answer = %d %s, want %d %s", response.Code, response.Body.String(), status, code)
+	}
+	if code != "" && decodeBody[refusalAnswer](t, response).Code != code {
+		t.Fatalf("answer = %s, want code %s", response.Body.String(), code)
+	}
+}
+
+func TestANoticeRouteRequiresAProvenDaemon(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeReceiverRig(t)
+	const body = "A notice.\n\n<!-- legion-outbox:7 -->"
+	for _, token := range []string{"notice-daemon", "notice-daemon-no-status"} {
+		response := rig.send(token, "", rig.input(body))
+		requireNoticeAnswer(t, response, http.StatusCreated, "")
+		comment := decodeBody[model.Comment](t, response)
+		if comment.Body != body || comment.Author.ID != "legion-daemon:TEST" || len(comment.Mentions) != 0 || len(comment.Deliveries) != 0 {
+			t.Fatalf("notice = %#v", comment)
+		}
+	}
+	for _, row := range []struct{ name, token, actor, code string }{
+		{"ordinary session", "notice-session", brokerTestSession, "NOTICE_DAEMON_REQUIRED"},
+		{"other project", "notice-other-daemon", "legion-daemon:OTHER", "PROJECT_SCOPE"},
+		{"wrong actor", "notice-daemon", "ses_impostor", "ACTOR_SESSION_MISMATCH"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := rig.fingerprint()
+			input := rig.input(body)
+			input["actor"] = model.Actor{Kind: "session", ID: row.actor}
+			requireNoticeAnswer(t, rig.send(row.token, "", input), http.StatusForbidden, row.code)
+			if after := rig.fingerprint(); before != after {
+				t.Fatalf("refusal changed content fingerprint: %s -> %s", before, after)
+			}
+		})
+	}
+	before := rig.fingerprint()
+	response := sessionRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/notice-comments", rig.input(body))
+	requireNoticeAnswer(t, response, http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
+	if after := rig.fingerprint(); before != after {
+		t.Fatalf("unproven actor changed content fingerprint: %s -> %s", before, after)
+	}
+}
+
+func noticeCanonicalBoundary(t *testing.T, rig *noticeReceiverRig, bytes int) string {
+	t.Helper()
+	body := strings.Repeat(strings.Repeat("x", 30000)+"\n\n", 34) + "\n\n<!-- legion-outbox:9223372036854775807 -->"
+	encoded, err := json.Marshal(rig.input(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = strings.Repeat("y", bytes-len(encoded)-4) + "\n\n" + body
+	encoded, err = json.Marshal(rig.input(body))
+	if err != nil || len(encoded) != bytes {
+		t.Fatalf("canonical boundary = %d bytes (%v), want %d", len(encoded), err, bytes)
+	}
+	return body
+}
+
+func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeReceiverRig(t)
+	const suffix = "\n\n<!-- legion-outbox:7 -->"
+	const annotation = "\n\nDispatch refused the full list that this comment links, with status 599 and code Z."
+	for _, row := range []struct {
+		name, raw, want string
+		refusal         any
+		status          int
+		code            string
+	}{
+		{"party growth", strings.Repeat("dispatch://role/a ", 1760) + suffix, strings.Repeat(`dispatch\://role/a `, 1760) + suffix, nil, 201, ""},
+		{"astral units", strings.Repeat("😀", 16000) + suffix, strings.Repeat("😀", 16000) + suffix, nil, 201, ""},
+		{"astral units plus one", strings.Repeat("😀", 16000) + "x" + suffix, "", nil, 400, "CAP_EXCEEDED"},
+		{"line endings once", "one\r\ntwo\r\n\r\n<!-- legion-outbox:7 -->", "one\ntwo" + suffix, nil, 201, ""},
+		{"annotation", "keep the whole text" + suffix, "keep the whole text" + annotation + suffix, map[string]any{"status": 599, "code": "Z"}, 201, ""},
+		{"empty", suffix, "", nil, 400, "INVALID_COMMENT"},
+		{"zero marker", "body\n\n<!-- legion-outbox:0 -->", "", nil, 400, "INVALID_COMMENT"},
+		{"overflow marker", "body\n\n<!-- legion-outbox:9223372036854775808 -->", "", nil, 400, "INVALID_COMMENT"},
+		{"malformed marker", "body\n\n<!-- legion-outbox:7 -->\n", "", nil, 400, "INVALID_COMMENT"},
+		{"decision", ":::ask{urgency=\"med\"}\nWhich transport?\n\n- A: first\n- B: second\n:::" + suffix, "", nil, 400, "DECISION_BLOCK_IN_BODY"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := rig.input(row.raw)
+			if row.refusal != nil {
+				input["artifact_refusal"] = row.refusal
+			}
+			before := rig.fingerprint()
+			response := rig.send("notice-daemon", "", input)
+			requireNoticeAnswer(t, response, row.status, row.code)
+			if row.status == 201 {
+				if got := decodeBody[model.Comment](t, response).Body; got != row.want {
+					t.Fatalf("stored source = %q, want %q", got, row.want)
+				}
+			} else if after := rig.fingerprint(); after != before {
+				t.Fatalf("refusal changed content: %s -> %s", before, after)
+			}
+		})
+	}
+	for _, field := range []string{"anchor", "reply_to", "reply_to_block", "quote", "occurrence", "ask_id", "mentions", "delivery", "turn", "suggestion", "visibility"} {
+		for _, value := range []any{nil, "forbidden"} {
+			input := rig.input("body" + suffix)
+			input[field] = value
+			before := rig.fingerprint()
+			requireNoticeAnswer(t, rig.send("notice-daemon", "", input), 400, "INVALID_COMMENT")
+			if before != rig.fingerprint() {
+				t.Fatalf("forbidden %s wrote content", field)
+			}
+		}
+	}
+	for index, metadata := range []any{nil, "bad", []any{}, map[string]any{}, map[string]any{"status": "400", "code": "BAD"}, map[string]any{"status": 399, "code": "BAD"}, map[string]any{"status": 600, "code": "BAD"}, map[string]any{"status": 400, "code": strings.Repeat("Z", 129)}, map[string]any{"status": 400, "code": "bad-token"}, map[string]any{"status": 400, "code": "BAD\x00CODE"}, map[string]any{"status": 400, "code": "BAD", "message": "extra"}} {
+		key := fmt.Sprintf("metadata-%d", index)
+		input := rig.input("metadata preserved" + suffix)
+		input["artifact_refusal"] = metadata
+		before := rig.fingerprint()
+		requireNoticeAnswer(t, rig.send("notice-daemon", key, input), 400, "NOTICE_ARTIFACT_REFUSAL_INVALID")
+		if before != rig.fingerprint() {
+			t.Fatalf("metadata %d wrote content", index)
+		}
+		if countRows(t, rig.database, "select count(*) from request_keys where idempotency_key=$1", key) != 0 {
+			t.Fatalf("metadata %d claimed a key", index)
+		}
+		delete(input, "artifact_refusal")
+		again := rig.send("notice-daemon", key, input)
+		requireNoticeAnswer(t, again, 201, "")
+		if again.Header().Get("Idempotency-Replayed") != "" {
+			t.Fatal("decoder refusal was replayed")
+		}
+	}
+	for _, additive := range []bool{false, true} {
+		input := rig.input(noticeCanonicalBoundary(t, rig, (1<<20)+1))
+		if additive {
+			input["unknown"] = true
+		}
+		before := rig.fingerprint()
+		requireNoticeAnswer(t, rig.send("notice-daemon", "", input), 413, "REQUEST_TOO_LARGE")
+		if before != rig.fingerprint() {
+			t.Fatal("canonical base overflow wrote content")
+		}
+	}
+	for _, delta := range []int{0, 1} {
+		body := noticeCanonicalBoundary(t, rig, (1<<20)+delta)
+		input := rig.input(body)
+		input["artifact_refusal"] = map[string]any{"status": 599, "code": strings.Repeat("Z", 128)}
+		encoded, _ := json.Marshal(input)
+		if len(encoded) != (1<<20)+delta+172 {
+			t.Fatalf("maximum metadata overhead = %d, want 172", len(encoded)-(1<<20)-delta)
+		}
+		response := rig.send("notice-daemon", "", input)
+		if delta == 0 {
+			requireNoticeAnswer(t, response, 201, "")
+			want := strings.TrimSuffix(body, "\n\n<!-- legion-outbox:9223372036854775807 -->") + "\n\nDispatch refused the full list that this comment links, with status 599 and code " + strings.Repeat("Z", 128) + ".\n\n<!-- legion-outbox:9223372036854775807 -->"
+			if got := decodeBody[model.Comment](t, response).Body; got != want {
+				t.Fatal("full base plus annotation was not stored whole")
+			}
+		} else {
+			requireNoticeAnswer(t, response, 413, "REQUEST_TOO_LARGE")
+		}
+	}
+	const (
+		wireHead  = `{"body":"`
+		wireActor = `","actor":{"kind":"session","id":"legion-daemon:TEST"}`
+	)
+	path := "/api/v2/issues/" + rig.issue + "/notice-comments"
+	expanded := strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 5) + strings.Repeat("&", 24000) + "\n\na<>\u2028\u2029" + suffix
+	canonical := len(wireHead) + len(wireActor) + len("}")
+	for _, char := range expanded {
+		switch char {
+		case '&', '<', '>', '\u2028', '\u2029':
+			canonical += len(`\u0026`)
+		case '\n':
+			canonical += len(`\n`)
+		default:
+			canonical++
+		}
+	}
+	padding := (1 << 20) - canonical - len(`\n\n`)
+	for _, row := range []struct {
+		name, metadata string
+		over           int
+	}{
+		{"at the base", "", 0},
+		{"one byte over the base", "", 1},
+		{"one byte over the base inside the metadata reserve", `,"artifact_refusal":{"status":400,"code":"A"}`, 1},
+	} {
+		body := strings.Repeat("y", padding+row.over) + "\n\n" + expanded
+		wire := wireHead + strings.ReplaceAll(body, "\n", `\n`) + wireActor + row.metadata + "}"
+		if len(wire) >= 1<<19 {
+			t.Fatalf("%s: the wire request is %d bytes, want one far under the physical ceiling", row.name, len(wire))
+		}
+		encoded, err := json.Marshal(rig.input(body))
+		if err != nil || len(encoded) != (1<<20)+row.over {
+			t.Fatalf("%s: the default Go encoding is %d bytes (%v), want %d", row.name, len(encoded), err, (1<<20)+row.over)
+		}
+		before := rig.fingerprint()
+		response := rig.serve(rig.raw(http.MethodPost, path, "notice-daemon", "", []byte(wire)))
+		if row.over == 0 {
+			requireNoticeAnswer(t, response, 201, "")
+			if got := decodeBody[model.Comment](t, response).Body; got != body {
+				t.Fatalf("%s: the stored body is not the submitted one", row.name)
+			}
+			continue
+		}
+		requireNoticeAnswer(t, response, 413, "REQUEST_TOO_LARGE")
+		if before != rig.fingerprint() {
+			t.Fatalf("%s: the refusal wrote content", row.name)
+		}
+	}
+	const (
+		badMetadata  = `,"artifact_refusal":{"status":399,"code":"BAD"}}`
+		goodMetadata = `,"artifact_refusal":{"status":400,"code":"BAD"}}`
+		plainBody    = `kept\n\n<!-- legion-outbox:7 -->`
+		nulBody      = `ke\u0000pt\n\n<!-- legion-outbox:7 -->`
+	)
+	for index, row := range []struct{ name, wire, code string }{
+		{"malformed metadata before a second JSON value", wireHead + plainBody + wireActor + badMetadata + ` {}`, "NOTICE_ARTIFACT_REFUSAL_INVALID"},
+		{"malformed metadata beside a stored NUL", wireHead + nulBody + wireActor + badMetadata, "NOTICE_ARTIFACT_REFUSAL_INVALID"},
+		{"valid metadata before a second JSON value", wireHead + plainBody + wireActor + goodMetadata + ` {}`, "INVALID_JSON"},
+		{"valid metadata beside a stored NUL", wireHead + nulBody + wireActor + goodMetadata, "NUL_CHARACTER"},
+	} {
+		key := fmt.Sprintf("decoder-order-%d", index)
+		before := rig.fingerprint()
+		response := rig.serve(rig.raw(http.MethodPost, path, "notice-daemon", key, []byte(row.wire)))
+		if response.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, response).Code != row.code {
+			t.Fatalf("%s: %d %s, want 400 %s", row.name, response.Code, response.Body.String(), row.code)
+		}
+		if before != rig.fingerprint() {
+			t.Fatalf("%s wrote content", row.name)
+		}
+		if countRows(t, rig.database, "select count(*) from request_keys where idempotency_key=$1", key) != 0 {
+			t.Fatalf("%s claimed a key", row.name)
+		}
+	}
+	for _, count := range []int{32767, 32768} {
+		body := strings.Repeat("x\n\n", count) + "<!-- legion-outbox:7 -->"
+		input := rig.input(body)
+		input["artifact_refusal"] = map[string]any{"status": 599, "code": "Z"}
+		response := rig.send("notice-daemon", "", input)
+		if count == 32767 {
+			requireNoticeAnswer(t, response, 201, "")
+		} else {
+			requireNoticeAnswer(t, response, 400, "CAP_EXCEEDED")
+		}
+	}
+	input := rig.input("<>&\\😀\u2028\u2029" + suffix)
+	input["unknown_additive"] = map[string]any{"kept": true}
+	requireNoticeAnswer(t, rig.send("notice-daemon", "", input), 201, "")
+}
+
+func TestANoticeRouteRecoversOneCommentAfterALostAnswer(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeReceiverRig(t)
+	ctx := context.Background()
+	if _, err := rig.database.Pool.Exec(ctx, `create function lose_notice_answer() returns trigger language plpgsql as $$ begin raise exception 'the test loses the answer'; end $$;
+		create trigger lose_notice_answer before update on request_keys for each row when (new.idempotency_key='lost-notice' and new.status is not null) execute function lose_notice_answer()`); err != nil {
+		t.Fatal(err)
+	}
+	input := rig.input("one complete notice\n\n<!-- legion-outbox:7 -->")
+	first := rig.send("notice-daemon", "lost-notice", input)
+	requireNoticeAnswer(t, first, 201, "")
+	id := decodeBody[model.Comment](t, first).ID
+	if _, err := rig.database.Pool.Exec(ctx, `drop trigger lose_notice_answer on request_keys; update request_keys set leased_at=now()-interval '1 hour' where idempotency_key='lost-notice'`); err != nil {
+		t.Fatal(err)
+	}
+	again := rig.send("notice-daemon", "lost-notice", input)
+	requireNoticeAnswer(t, again, 201, "")
+	if got := decodeBody[model.Comment](t, again).ID; got != id {
+		t.Fatalf("recovered comment = %s, want %s", got, id)
+	}
+	if countRows(t, rig.database, "select count(*) from comments where issue_key=$1", rig.issue) != 1 {
+		t.Fatal("recovery duplicated the comment")
+	}
+	if countRows(t, rig.database, "select count(*) from events where issue_key=$1 and type='comment.created'", rig.issue) != 1 {
+		t.Fatal("recovery duplicated its event")
+	}
+	original := rig.served.escapeNoticeParties
+	for index, render := range []func(string) string{
+		func(body string) string { return body },
+		func(body string) string {
+			return body + "\n\n:::ask{urgency=\"med\"}\nWhich transport?\n\n- A: first\n- B: second\n:::"
+		},
+	} {
+		key := fmt.Sprintf("render-fault-%d", index)
+		before := rig.fingerprint()
+		rig.served.escapeNoticeParties = render
+		input := rig.input("Ask [@O'Connor](dispatch://person/o'connor@example.co.uk)now.\n\n<!-- legion-outbox:8 -->")
+		failed := rig.send("notice-daemon", key, input)
+		requireNoticeAnswer(t, failed, 500, "NOTICE_RENDER_FAILED")
+		if before != rig.fingerprint() {
+			t.Fatal("render failure wrote comment content, events or recipients")
+		}
+		if countRows(t, rig.database, "select count(*) from request_keys where idempotency_key=$1", key) != 0 {
+			t.Fatal("render500 did not release its request key")
+		}
+		rig.served.escapeNoticeParties = original
+		recovered := rig.send("notice-daemon", key, input)
+		requireNoticeAnswer(t, recovered, 201, "")
+		if recovered.Header().Get("Idempotency-Replayed") != "" {
+			t.Fatal("render500 was cached")
+		}
+	}
+}

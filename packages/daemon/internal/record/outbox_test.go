@@ -1542,6 +1542,37 @@ func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
 	}
 }
 
+func TestAPostEscapesThePartiesInTheSharedBodyTable(t *testing.T) {
+	t.Parallel()
+	table, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "cases", "body-parties.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Name    string `json:"name"`
+		Body    string `json:"body"`
+		Escaped string `json:"escaped"`
+	}
+	if err := json.Unmarshal(table, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("the body-party fixture is empty")
+	}
+	const suffix = "\n\n<!-- legion-outbox:7 -->"
+	for _, row := range rows {
+		t.Run(row.Name, func(t *testing.T) {
+			post := MessagePost{Body: row.Body}
+			if got, want := post.Posted(7), row.Escaped+suffix; got != want {
+				t.Errorf("Posted = %q, want %q", got, want)
+			}
+			if got, want := post.RawPost(7), row.Body+suffix; got != want {
+				t.Errorf("RawPost = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestAPostEscapesThePartiesThatDispatchsTableReads(t *testing.T) {
 	t.Parallel()
 	table, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "dispatch-text-references.json"))

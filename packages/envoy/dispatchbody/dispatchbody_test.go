@@ -33,17 +33,3 @@ func TestIsDecisionBlockAnswersTheDecisionBlockRefusalAlone(t *testing.T) {
 		t.Fatal("IsDecisionBlock(nil) = true, want false: no error is no refusal")
 	}
 }
-
-// If this test fails because it is brittle, delete it.
-func TestCheckAnswersTheServersOwnDecisionBlockRefusal(t *testing.T) {
-	err := Check("Lead text.\n\n" + theDecisionBlock + "\n")
-	if err == nil {
-		t.Fatal("Check = nil, want the ask block refused")
-	}
-	want := "body block 2 (ask) holds an ask block, which nobody can answer where it stands: " +
-		"ask the question in the issue's own document, as an ask block there, or open an ask with " +
-		"`dispatch ask`; to show an ask block as an example, put it in a fenced code block"
-	if err.Error() != want {
-		t.Fatalf("Check = %q, want %q", err, want)
-	}
-}

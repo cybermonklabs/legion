@@ -391,11 +391,13 @@ func (h *harness) requestUnsettled(method, target string, body any, header http.
 	case string:
 		reader = bytes.NewBufferString(body)
 	default:
-		encoded, err := json.Marshal(body)
-		if err != nil {
+		var encoded bytes.Buffer
+		encoder := json.NewEncoder(&encoded)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(body); err != nil {
 			h.t.Fatalf("encode the request body: %v", err)
 		}
-		reader = bytes.NewReader(encoded)
+		reader = &encoded
 	}
 	req := httptest.NewRequest(method, target, reader)
 	for name, values := range header {

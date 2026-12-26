@@ -548,25 +548,6 @@ func (s *server) replayedWriteRecipients(ctx context.Context, stored *model.Writ
 	return recipients
 }
 
-func topLevelMember(body []byte, name string) (start, end int, found bool) {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
-		return 0, 0, false
-	}
-	var value json.RawMessage
-	for decoder.More() {
-		key, err := decoder.Token()
-		if err != nil || decoder.Decode(&value) != nil {
-			return 0, 0, false
-		}
-		if key == name {
-			offset := int(decoder.InputOffset())
-			return offset - len(value), offset, true
-		}
-	}
-	return 0, 0, false
-}
-
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	kind := ""
 	switch fresh.(type) {

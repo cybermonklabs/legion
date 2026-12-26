@@ -48,6 +48,28 @@ func (e *DecisionBlock) Error() string {
 
 func Check(field, body string) error {
 	blocks, doc := split(body)
+	if err := checkMeasuredBlocks(field, blocks); err != nil {
+		return err
+	}
+	if doc == nil && len(blocks) == 0 {
+		return nil
+	}
+	return checkDecisionBlocks(field, body, doc)
+}
+
+// CheckMeasured checks source bounds on measured and decision semantics on submitted.
+func CheckMeasured(field, measured, submitted string) error {
+	blocks, doc := split(measured)
+	if err := checkMeasuredBlocks(field, blocks); err != nil {
+		return err
+	}
+	if measured == submitted {
+		return checkDecisionBlocks(field, submitted, doc)
+	}
+	return CheckDecisionBlocks(field, submitted)
+}
+
+func checkMeasuredBlocks(field string, blocks []Block) error {
 	if len(blocks) > contracts.DispatchItemBlocks {
 		return &CountExceeded{Field: field, Blocks: len(blocks), Limit: contracts.DispatchItemBlocks}
 	}
@@ -62,9 +84,22 @@ func Check(field, body string) error {
 			}
 		}
 	}
-	if doc == nil && len(blocks) == 0 {
+	return nil
+}
+
+// CheckDecisionBlocks checks decision semantics without imposing source bounds.
+func CheckDecisionBlocks(field, body string) error {
+	if strings.TrimSpace(body) == "" {
 		return nil
 	}
+	doc, err := pmdoc.Parse(body)
+	if err != nil {
+		doc = nil
+	}
+	return checkDecisionBlocks(field, body, doc)
+}
+
+func checkDecisionBlocks(field, body string, doc *pmdoc.Node) error {
 	if card, holds := decisionCard(body, doc); holds {
 		return &DecisionBlock{Field: field, Position: card.Position, Type: card.Type}
 	}

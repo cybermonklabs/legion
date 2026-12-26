@@ -1,0 +1,6 @@
+kind: Fixed
+body: |
+  The phase-stall host checks identify each owed and open-ask read by its model-turn gap. Empty timer reads cannot substitute for a missing turn-end read, and repeated nonempty owed answers fail the harness without changing the production reminder.
+time: 2026-12-26T08:16:06Z
+custom:
+  Issue: pr14343

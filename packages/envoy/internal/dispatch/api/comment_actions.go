@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -61,6 +63,10 @@ func (s *server) lockedCommentForCorrection(
 		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
+	return s.commentForCorrection(w, r, comment, actor, verb)
+}
+
+func (s *server) commentForCorrection(w http.ResponseWriter, r *http.Request, comment model.Comment, actor model.Actor, verb string) (model.Comment, bool) {
 	if !comment.Author.SameAs(actor) {
 		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
 		return model.Comment{}, false
@@ -191,30 +197,61 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input editCommentInput
-	if err := decodeJSON(r, &input); err != nil {
+	limit := commentEditReadLimit(r, jsonBodyLimit)
+	raw, err := readBounded(r, limit)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	if _, err := readJSONBody(r, &input, limit.Bytes, limit.TooLarge); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	logUndeclaredMembers(r, &input, raw)
 	actor, ok := s.correctionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input, nil)
+	s.editCommentAs(w, r, actor, input, nil, raw)
 }
 
-func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
+func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch, raw []byte) {
+	wireBody := input.Body
 	input.Body = pmdoc.LineFeeds(input.Body)
+	var bound error
+	if int64(len(raw)) > maxJSONRequestBytes {
+		bound = errJSONTooLarge
+	}
 	if strings.TrimSpace(input.Body) == "" {
-		writeError(w, r, apicode.InvalidComment, "comment body is required")
+		if bound != nil {
+			s.writeHandlerError(w, r, bound)
+		} else {
+			writeError(w, r, apicode.InvalidComment, "comment body is required")
+		}
 		return
 	}
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	ordinary := itemblocks.Check("body", input.Body)
+	if bound == nil {
+		if refusal := blockBoundError(ordinary); refusal != nil {
+			bound = refusal
+		}
+	}
+	needsAllowance := bound != nil
+	if needsAllowance {
+		var units *itemblocks.CapExceeded
+		var count *itemblocks.CountExceeded
+		sizeOnly := int64(len(raw)) > maxJSONRequestBytes || errors.As(ordinary, &units) || errors.As(ordinary, &count)
+		if _, _, daemon := s.noticeDaemonCredential(r); !sizeOnly || !daemon {
+			s.writeHandlerError(w, r, bound)
+			return
+		}
 	}
 	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
-	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
+	if !needsAllowance {
+		readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
+	}
+	if !needsAllowance && input.Blocks != nil && input.BaseRevision == nil && match == nil {
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
 	}
@@ -226,9 +263,37 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
-	if !ok {
-		return
+	var comment model.Comment
+	if needsAllowance {
+		comment, err = s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !s.permitsNoticeEdit(r, actor, comment) {
+			s.writeHandlerError(w, r, bound)
+			return
+		}
+		if err := checkNoticeEdit(raw, wireBody, input.Body); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if input.Blocks != nil && input.BaseRevision == nil && match == nil {
+			writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
+			return
+		}
+		if _, ok := s.commentForCorrection(w, r, comment, actor, "edit"); !ok {
+			return
+		}
+	} else {
+		var ok bool
+		comment, ok = s.lockedCommentForCorrection(w, r, tx, actor, "edit")
+		if !ok {
+			return
+		}
+	}
+	if needsAllowance {
+		readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
 	}
 	if match != nil {
 		present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
