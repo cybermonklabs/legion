@@ -70,6 +70,23 @@ for (const newPage of [false, true]) {
     ).toHaveAttribute("aria-expanded", "true");
     await expect(childRow.getByRole("link", { name: new RegExp(grandchild.title) })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("children-expanded.png") });
+
+    const documentRoot = page.locator("html");
+    await documentRoot.evaluate((element) =>
+      element.setAttribute("data-outline-move", "same-document")
+    );
+    await patchIssue(grandchild.key, { parent: parent.key });
+    await expect(childRow.getByRole("link", { name: new RegExp(grandchild.title) })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: new RegExp(grandchild.title) })).toHaveCount(1);
+    await expect(documentRoot).toHaveAttribute("data-outline-move", "same-document");
+    expect(
+      traffic.requests
+        .filter(
+          ({ method, path }) =>
+            method === "GET" && /^\/api\/v[12]\/issues\?(?:.*&)?project=/.test(path)
+        )
+        .map(({ path }) => path)
+    ).toEqual([]);
   });
 
   test(`Children pages twenty results and keeps the next branch closed on the ${newPage ? "new" : "current"} page @phone`, async ({
