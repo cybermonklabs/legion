@@ -42,10 +42,14 @@ func (w *TaskWorkflow) testingInputsMatchPlan(a *TaskAttempt) bool {
 	if task == nil || task.TaskKey() != a.TaskKey || !task.Testing() {
 		return false
 	}
+	return w.localInputsMatchPlan(a, *task)
+}
+
+func (w *TaskWorkflow) localInputsMatchPlan(a *TaskAttempt, task PlanTask) bool {
 	selected := make(map[string]bool, len(a.Inputs))
-	if !w.visitLocalTaskInputs(*task, func(input *PlanTask, attests bool) bool {
+	if !w.visitLocalTaskInputs(task, func(input *PlanTask, attests bool) bool {
 		key := input.TaskKey()
-		if input.ChildIssue == "" && !w.completedWithoutCommitSatisfies(*task, *input, w.Slot(key), attests) {
+		if input.ChildIssue == "" && !w.completedWithoutCommitSatisfies(task, *input, w.Slot(key), attests) {
 			selected[key] = selected[key] || attests
 		}
 		return true
