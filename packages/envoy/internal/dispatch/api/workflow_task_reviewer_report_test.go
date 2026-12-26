@@ -59,8 +59,8 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 				return report.Facts{Summary: "Review complete", Verdict: tc.verdict, Commit: head,
 					Body: fmt.Sprintf(`{"head":%q,"note":"Reviewed the joined work."}`, head)}
 			}
-			wantStatus(t, "refuse the reviewer report for a different head",
-				f.submit(t, attempt, binding, reviewer, factsAt(lifecycleNextHead)), http.StatusConflict)
+			assertRankRouteRefusal(t, f.submit(t, attempt, binding, reviewer, factsAt(lifecycleNextHead)),
+				http.StatusBadRequest, "RUN_REPORT_INPUT")
 			facts := factsAt(taskWorkflowHead)
 			withoutCommit := facts
 			withoutCommit.Commit = ""
