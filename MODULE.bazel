@@ -377,6 +377,13 @@ quality_npm_cache(name = "quality_npm_cache")
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
 
 deb_package(
+    name = "dispatch_script_shells",
+    executables = {"bash": "usr/bin/bash"},
+    lock = "//bazel/deb:dispatch-script-shells.lock.json",
+    static_executables = ["usr/bin/busybox"],
+)
+
+deb_package(
     name = "bubblewrap",
     executables = {"bwrap": "usr/bin/bwrap"},
     lock = "//bazel/deb:bubblewrap.lock.json",

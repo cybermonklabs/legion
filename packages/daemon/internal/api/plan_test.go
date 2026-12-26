@@ -1140,6 +1140,7 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 }
 
 func TestRegisterPlanRequiresPreparationBeforeADependentReviewer(t *testing.T) {
+	t.Parallel()
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
 	const child = "LEGION-209"
@@ -1217,6 +1218,7 @@ func TestRegisterPlanNamesTheTasksItsVersionAdds(t *testing.T) {
 }
 
 func TestRegisterPlanCanAddAndRetextAnImplementerWithoutAReader(t *testing.T) {
+	t.Parallel()
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
 	a := taskBlock("a", "implementer reviewer")
