@@ -1,11 +1,8 @@
 import { createContext, type ReactNode, useContext, useMemo, useRef } from "react";
 
 export interface ReplyFocusKeeper {
-  /** Whether this tab already took the focus to that reply, which also keeps the record. */
   readonly onReply: (replyId: string) => boolean;
-  /** Keep the record while a composer for that reply is mounted. */
   readonly keepReply: (replyId: string | undefined) => void;
-  /** Drop the record unless another composer for the same reply takes it over at once. */
   readonly leaveReply: (replyId: string) => void;
 }
 

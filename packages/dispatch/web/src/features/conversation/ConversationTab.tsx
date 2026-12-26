@@ -345,12 +345,13 @@ export const ConversationTab = memo(function ConversationTab({
     }),
     [turnList]
   );
-  const nearCards = useNearCards(turnList, {
+  const watchedList = visible ? turnList : null;
+  const nearCards = useNearCards(watchedList, {
     attribute: "data-turn",
     root: null,
     skip: DEFERRED_TURN,
   });
-  const deferredTurns = useDeferredTurns(turnList, "data-turn");
+  const deferredTurns = useDeferredTurns(watchedList, "data-turn");
   const follow = useFollowLatest({
     enabled: visible,
     latestItemSeq,
