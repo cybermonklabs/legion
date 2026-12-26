@@ -1,3 +1,5 @@
+revoke execute on function public.agentsession_check_registered_tool_start() from public;
+
 do $$
 begin
     create role agentsession_fencer nologin;
