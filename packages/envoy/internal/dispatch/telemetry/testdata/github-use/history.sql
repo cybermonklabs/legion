@@ -1,8 +1,12 @@
 CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic;
 
-INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories) VALUES
-    ('PUBLIC', 'public', 1, 1, []),
-    ('PRIV', 'private', 1, 1, []);
+CREATE VIEW events.github_use_fixture_clock AS
+SELECT toDateTime('2026-11-09 12:00:00', 'UTC') AS starts,
+    toDateTime64(starts + INTERVAL 45 DAY, 9, 'UTC') AS instant;
+
+INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories, written_at)
+SELECT project_key, visibility, 1, 1, [], toDateTime64((SELECT starts FROM events.github_use_fixture_clock), 3, 'UTC')
+FROM values('project_key String, visibility String', ('PUBLIC', 'public'), ('PRIV', 'private'));
 
 SELECT throwIf(count() != 2
         OR countIf(project_key = 'PUBLIC' AND visibility = 'public') != 1
@@ -11,12 +15,8 @@ SELECT throwIf(count() != 2
 FROM events.project_visibility FINAL
 WHERE project_key IN ('PUBLIC', 'PRIV') AND event_id = 1 AND is_snapshot = 1 AND empty(repositories);
 
-CREATE VIEW control.github_use_fixture_clock AS
-SELECT toDateTime('2026-11-10 12:00:00', 'UTC') AS starts,
-    toDateTime64(starts + INTERVAL 45 DAY, 9, 'UTC') AS instant;
-
 CREATE VIEW control.github_use_history_rows AS
-WITH assumeNotNull((SELECT starts FROM control.github_use_fixture_clock)) AS t0,
+WITH assumeNotNull((SELECT starts FROM events.github_use_fixture_clock)) AS t0,
     1440 AS day_minutes, 8 AS streams,
     22 * day_minutes + 30 AS restart_minute, 20 * day_minutes AS leave_minute
 SELECT
@@ -46,7 +46,7 @@ SELECT
                 if(scope_kind = 'none', 'user', scope_kind), scope_id, 'caller', 'caller0', read_at - INTERVAL 20 SECOND, read_at + INTERVAL 40 SECOND, 'own_backoff', 'x')],
         []) AS holds_set,
     if(cityHash64(s, m) % 7001 = 1, ['leaving'], []) AS malformed,
-    program AS source, '' AS payload, '' AS subject, project AS project_key, now64(3) AS written_at
+    program AS source, '' AS payload, '' AS subject, project AS project_key, toDateTime64(read_at, 3, 'UTC') AS written_at
 FROM (
     SELECT s, m,
         multiIf(s % 10 < 2, 'dispatch', s % 10 < 9, 'legion-daemon', 'broker') AS program,

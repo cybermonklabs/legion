@@ -3,7 +3,7 @@ import {
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
-} from "@legion/contracts";
+} from "@legion/contracts/going";
 
 import { clockWords } from "../../lib/clock-words";
 import { ANSWER_WITHDRAWN_WORDS, MODEL_UNREACHABLE_WORDS, NO_MODEL_WORDS } from "./answer-status";
