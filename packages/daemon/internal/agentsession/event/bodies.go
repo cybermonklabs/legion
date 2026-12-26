@@ -456,7 +456,7 @@ type DocRevision struct {
 // DocNotes is the working-memory document.
 const DocNotes = "notes"
 
-// Summary is a session's end as recorded facts.
+// Summary reports what a stretch of work cost and changed.
 type Summary struct {
 	Model        string   `json:"model"`
 	Tokens       int64    `json:"tokens"`

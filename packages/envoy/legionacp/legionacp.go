@@ -284,10 +284,23 @@ type EvidenceWait struct {
 	Lost        bool   `json:"lost"`
 }
 
+// OpenCall is a call the session still holds, with the executor that owes its evidence; a call
+// the harness has not placed names no executor.
+type OpenCall struct {
+	CallID     string `json:"callId"`
+	ExecutorID string `json:"executorId,omitempty"`
+}
+
+// WaitingFor is what a pending stop still waits for: the open calls by executor, the executors
+// that owe process evidence, the children whose own stops are unfinished, the sessions of the
+// stopping tree the harness set aside after repeated faults, and the calls that ran in a PID
+// namespace of their own before the upgrade whose obligation their executor has not served.
 type WaitingFor struct {
-	OpenCalls        []string       `json:"openCalls"`
+	OpenCalls        []OpenCall     `json:"openCalls"`
 	AwaitingEvidence []EvidenceWait `json:"awaitingEvidence"`
 	Children         []string       `json:"children"`
+	Quarantined      []string       `json:"quarantined"`
+	LegacyNamespaces []string       `json:"legacyNamespaces"`
 }
 
 // StateResult answers MethodState from the session's head row.
