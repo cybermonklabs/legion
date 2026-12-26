@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"github.com/google/uuid"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ func TestCIGapWatchUsesStoredOldestBeforeAdvancing(t *testing.T) {
 		lastAppliedPublishedAt: now.Add(-time.Hour), consumerCreated: 7, behindSince: now.Add(-2 * time.Hour)}
 	reading := ciStreamReading{epoch: 1, lastSeq: 10, consumerCreated: 7, now: now,
 		maxAge: time.Hour, oldest: now.Add(-time.Minute), oldestFound: true}
-	got := findCIGaps(stored, reading, now)
+	got := findCIGaps(stored, reading, ciDeliveryFrontier{}, now)
 	if len(got.gaps) != 1 || !got.gaps[0].from.Equal(stored.behindSince) || !got.gaps[0].to.Equal(now.Add(-time.Hour)) {
 		t.Fatalf("gaps = %+v, want one from stored oldest to the expiry boundary", got.gaps)
 	}
@@ -30,12 +31,12 @@ func TestCIGapWatchKeepsOldestWhenPendingMessagesAreMissing(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, consumerCreated: 7, behindSince: now.Add(-time.Minute)}
 	reading := ciStreamReading{epoch: 1, lastSeq: 10, consumerCreated: 7, now: now, maxAge: time.Hour}
-	got := findCIGaps(stored, reading, now)
+	got := findCIGaps(stored, reading, ciDeliveryFrontier{}, now)
 	if len(got.gaps) != 0 || !got.position.behindSince.Equal(stored.behindSince) {
 		t.Fatalf("finding = %+v, want no gap and the stored oldest time", got)
 	}
 	reading.quiet = true
-	got = findCIGaps(stored, reading, now)
+	got = findCIGaps(stored, reading, ciDeliveryFrontier{}, now)
 	if !got.position.behindSince.Equal(now) {
 		t.Fatalf("quiet behind_since = %s, want %s", got.position.behindSince, now)
 	}
@@ -48,12 +49,12 @@ func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {
 		maxAge: time.Hour, oldest: now.Add(-time.Hour + 2*time.Second), oldestFound: true}
 	young := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10, consumerCreated: 7,
 		lastAppliedPublishedAt: now.Add(-time.Hour), behindSince: now.Add(-time.Hour + 2*time.Second)}
-	if got := findCIGaps(young, reading, now); len(got.gaps) != 0 {
+	if got := findCIGaps(young, reading, ciDeliveryFrontier{}, now); len(got.gaps) != 0 {
 		t.Fatalf("a message 2 s short of MaxAge records gaps %+v, want none", got.gaps)
 	}
 	old := young
 	old.behindSince = now.Add(-time.Hour - time.Second)
-	got := findCIGaps(old, reading, now)
+	got := findCIGaps(old, reading, ciDeliveryFrontier{}, now)
 	if len(got.gaps) != 1 || got.gaps[0].from.After(got.gaps[0].to) {
 		t.Fatalf("a message 1 s past MaxAge records gaps %+v, want one whose from is not after its to", got.gaps)
 	}
@@ -104,7 +105,7 @@ func TestAMessageThatExpiresBetweenTheClockAndTheOldestReadRecordsAGap(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := findCIGaps(stored, reading, time.Time{})
+			got := findCIGaps(stored, reading, ciDeliveryFrontier{}, time.Time{})
 			if len(got.gaps) != row.wantGaps {
 				t.Fatalf("gaps %+v (the time rule judged t at %s); want %d", got.gaps, reading.now, row.wantGaps)
 			}
@@ -128,7 +129,7 @@ func TestAQuietCheckStampsBehindSinceWithTheClockReadBeforeTheDurable(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := findCIGaps(stored, reading, time.Time{})
+	got := findCIGaps(stored, reading, ciDeliveryFrontier{}, time.Time{})
 	if len(got.gaps) != 0 || !got.position.behindSince.Equal(at) {
 		t.Fatalf("gaps %+v, behind_since %s; want none and the first clock read %s", got.gaps, got.position.behindSince, at)
 	}
@@ -139,7 +140,7 @@ func TestCIGapWatchRecordsConsumerRecreation(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedPublishedAt: now.Add(-time.Minute), consumerCreated: 7, behindSince: now.Add(-5 * time.Minute)}
 	reading := ciStreamReading{epoch: 1, lastSeq: 20, consumerCreated: 8, now: now, maxAge: time.Hour}
-	got := findCIGaps(stored, reading, now)
+	got := findCIGaps(stored, reading, ciDeliveryFrontier{}, now)
 	if len(got.gaps) != 1 || got.gaps[0].firstSeq != 11 || got.gaps[0].count != 1 || got.position.consumerCreated != 8 {
 		t.Fatalf("finding = %+v, want one unknown-size gap from sequence 11 and the new consumer creation time", got)
 	}
@@ -155,7 +156,7 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGapUnit(t *testing.T) {
 		consumerCreated: 7, behindSince: now.Add(-time.Minute)}
 	reading := ciStreamReading{epoch: 1, firstSeq: 100, lastSeq: 101, consumerCreated: 7,
 		now: now, maxAge: time.Hour, oldestFound: true, oldest: now.Add(-time.Second)}
-	got := findCIGaps(stored, reading, now)
+	got := findCIGaps(stored, reading, ciDeliveryFrontier{}, now)
 	if len(got.gaps) != 0 || got.position.fetchedSeq != stored.fetchedSeq {
 		t.Fatalf("finding = %+v, want no gap and unchanged fetch position", got)
 	}
@@ -171,7 +172,7 @@ func TestCIGapEpisodesCloseOnlyAtQuietChecks(t *testing.T) {
 		reading.now, reading.quiet = at, quiet
 		_, fresh, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
 			return reading, nil
-		}, at)
+		}, ciDeliveryFrontier{}, uuid.Nil, nil, at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +231,7 @@ func TestAGapRowWrittenOutsideTheIntakeCountsAtTheNextCheck(t *testing.T) {
 		reading.now = at
 		_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
 			return reading, nil
-		}, at)
+		}, ciDeliveryFrontier{}, uuid.Nil, nil, at)
 		if err != nil {
 			t.Fatal(err)
 		}

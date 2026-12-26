@@ -259,12 +259,20 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 		info, err := r.js.StreamInfo(cievidence.CopiesStream)
 		return err == nil && info.State.FirstSeq > lastCopy && bus.StreamEpoch(info.Created) == epoch
 	})
+	config.MaxAge, config.Duplicates = 72*time.Hour, time.Minute
+	if _, err := r.js.UpdateStream(&config); err != nil {
+		t.Fatal(err)
+	}
+	// The copy lane proves the loss from its own durable: the copy after the outage is delivered
+	// with the stream sequences of the expired copies passed over.
+	_, _, after := copies("after-the-outage", prior+2)
 	if got := r.paths(); len(got) != 0 {
 		t.Fatalf("stopped intake spent a read: %v", got)
 	}
 	stop = start()
 	defer stop()
 	awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, lastReceipt)
+	awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, after)
 	runRepair := func() {
 		r.clock.set(time.Now().UTC())
 		r.step.Run(t.Context(), time.Now().Add(5*time.Second))
@@ -295,6 +303,124 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	if got := r.paths(); !slices.Equal(got, []string{runRead(missed)}) {
 		t.Fatalf("two retained receipts for the same lost object made reads %v, want one %s", got, runRead(missed))
 	}
+}
+
+func TestTheRepairReadsACopyTheDurableProvedLostWhileTheStreamKeepsItsPrefix(t *testing.T) {
+	t.Parallel()
+	r := newRepairRigWithOptions(t, ciRigOptions{maxAge: 72 * time.Hour})
+	// Not the declared streams: this test takes one copy out of the middle, which the declared
+	// ENVOY_CI_COPIES refuses (DenyDelete), and no age limit can take an interior copy alone.
+	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
+	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
+	r.publisher.RawStream = cievidence.CopiesStream
+	sha := repairSHA(122)
+	r.openHead(122, sha)
+	const kept, missed, after = 72000, 72001, 72002
+	at := time.Now().UTC().Truncate(time.Second)
+	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{r.url}, bus.WithName(name)) }
+	start := func() func() {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		stop, err := StartDedicatedCIIntake(ctx, connect, r.pool, storetest.RawLeases(t, r.pool), nil, CIWindow{})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		shutdown := func() { cancel(); stop() }
+		t.Cleanup(shutdown)
+		return shutdown
+	}
+	copies := func(eventID string, objectID int64) (contracts.Envelope, uint64) {
+		t.Helper()
+		seed := runSeed{id: objectID, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: at}
+		body := seed.delivery("completed")
+		input := contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: eventID, EventID: eventID, TraceID: eventID}
+		if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+			t.Fatal(err)
+		}
+		item, ok := contracts.GithubCICopy(input, []byte(body))
+		if !ok {
+			t.Fatal("reserve a copy: the signed event fixture did not yield one")
+		}
+		item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := r.js.Publish(item.Topic, data)
+		if err != nil || ack.Stream != cievidence.CopiesStream {
+			t.Fatalf("publish %s: %+v, %v", item.Topic, ack, err)
+		}
+		receipt, err := contracts.GitHubCIReceiptForCopy(input, ack.Sequence, bus.StreamEpoch(copyStreamCreated(t, r)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return contracts.GitHubCIReceiptForDispatch(item, receipt), ack.Sequence
+	}
+	awaitFloor := func(stream, durable string, seq uint64) {
+		t.Helper()
+		if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+			info, err := r.js.ConsumerInfo(stream, durable)
+			return err == nil && info.AckFloor.Stream >= seq
+		}) {
+			info, err := r.js.ConsumerInfo(stream, durable)
+			t.Fatalf("%s.%s did not acknowledge %d: %+v, %v\n%s", stream, durable, seq, info, err, r.logs.String())
+		}
+	}
+	stop := start()
+	_, floor := copies("kept-before-the-loss", kept)
+	awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
+	stop()
+	receipt, lost := copies("lost-while-the-prefix-stays", missed)
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptAck, err := r.js.Publish(receipt.Topic, data)
+	if err != nil || receiptAck.Stream != cievidence.ReceiptsStream {
+		t.Fatalf("publish the receipt: %+v, %v", receiptAck, err)
+	}
+	// The copy leaves the stream in the middle, so the stream still reports a first sequence
+	// below it: only the durable can prove the copy is gone.
+	if err := r.js.DeleteMsg(cievidence.CopiesStream, lost); err != nil {
+		t.Fatalf("remove copy %d from the middle of the stream: %v", lost, err)
+	}
+	seed := runSeed{id: missed, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: at}
+	r.set(runRead(missed), http.StatusOK, seed.json())
+	_, latest := copies("after-the-loss", after)
+	stop = start()
+	defer stop()
+	awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, latest)
+	awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptAck.Sequence)
+	info, err := r.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil || info.State.FirstSeq > lost {
+		t.Fatalf("the copy stream reports first sequence %d (%v), want it still at or below the lost copy %d",
+			info.State.FirstSeq, err, lost)
+	}
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+		r.clock.set(time.Now().UTC())
+		r.step.Run(t.Context(), time.Now().Add(5*time.Second))
+		return len(r.paths()) > 0
+	}) {
+		var ranges, proved int
+		err := r.pool.QueryRow(t.Context(), `select count(*), count(*) filter (where durable_proved) from ci_loss_recovery`).Scan(&ranges, &proved)
+		t.Fatalf("the repair read nothing while the stream kept its prefix: %d loss ranges, %d proved by the durable (%v)\n%s\n%s",
+			ranges, proved, err, r.logs.String(), r.stepLogs.String())
+	}
+	if got := r.paths(); !slices.Equal(got, []string{runRead(missed)}) {
+		t.Fatalf("the repair read %v, want one %s", got, runRead(missed))
+	}
+}
+
+func copyStreamCreated(t *testing.T, r *repairRig) time.Time {
+	t.Helper()
+	info, err := r.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Created
 }
 
 func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {

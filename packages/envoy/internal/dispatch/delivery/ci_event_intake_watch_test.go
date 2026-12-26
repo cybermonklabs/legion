@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"github.com/google/uuid"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -329,7 +330,7 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 		}
 		return reading, nil
 	}
-	finding, _, err := watchCIPosition(t.Context(), pool, durable, read, time.Now())
+	finding, _, err := watchCIPosition(t.Context(), pool, durable, read, ciDeliveryFrontier{}, uuid.Nil, nil, time.Now())
 	if err != nil {
 		t.Fatalf("watch: %v", err)
 	}

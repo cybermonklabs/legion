@@ -24,6 +24,9 @@ type NotificationStreamState struct {
 	Epoch               int64
 	Now                 time.Time
 	MaxAge              time.Duration
+	// Subjects are the stream's declared subjects. A consumer whose filters are not all of them
+	// passes over stored messages, so a jump in its stream sequences proves nothing.
+	Subjects []string
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
@@ -62,7 +65,8 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		Created time.Time `json:"created"`
 		Now     time.Time `json:"ts"`
 		Config  struct {
-			MaxAge time.Duration `json:"max_age"`
+			MaxAge   time.Duration `json:"max_age"`
+			Subjects []string      `json:"subjects"`
 		} `json:"config"`
 		State struct {
 			FirstSeq  uint64    `json:"first_seq"`
@@ -82,6 +86,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
+		Subjects: response.Config.Subjects,
 	}, nil
 }
 
