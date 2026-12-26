@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Issue-tree continuation readers now accept compact `SourceArtifact` and `BranchDigest` cursor
+  members within the existing 4,096-byte token bound, restoring the issue-scoped document order key
+  inside the request transaction and checking the complete requested branch without minting the
+  compact form yet.
+  Root issue-tree document selection also treats a null document `role` as no special role so
+  ordinary documents remain visible as root children without changing special-role classification.
+time: 2026-12-26T19:40:00Z
+custom:
+  Issue: INFRA-7366

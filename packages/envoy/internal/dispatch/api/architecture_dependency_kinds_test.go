@@ -501,13 +501,24 @@ func jsonTypeName(value any) string {
 }
 
 func alwaysWrittenFields(value any) []string {
-	structure := reflect.TypeOf(value)
+	return alwaysWrittenFieldsOf(reflect.TypeOf(value))
+}
+
+func alwaysWrittenFieldsOf(structure reflect.Type) []string {
 	var names []string
 	for index := range structure.NumField() {
-		tag := structure.Field(index).Tag.Get("json")
+		field := structure.Field(index)
+		tag := field.Tag.Get("json")
 		name, _, _ := strings.Cut(tag, ",")
 		if name == "-" || openAPIOmitsEmpty(tag) {
 			continue
+		}
+		if name == "" && field.Anonymous && field.Type.Kind() == reflect.Struct {
+			names = append(names, alwaysWrittenFieldsOf(field.Type)...)
+			continue
+		}
+		if name == "" {
+			name = field.Name
 		}
 		names = append(names, name)
 	}
