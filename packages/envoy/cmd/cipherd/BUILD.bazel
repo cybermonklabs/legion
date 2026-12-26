@@ -104,8 +104,9 @@ go_binary(
 # keep
 go_binary(
     name = "cipherd_test_time_unit",
+    testonly = True,
     embed = [":cipherd_lib"],
-    gotags = ["cipher_test_time_unit"],
+    x_defs = {"main.testTimeUnitFlag": "enabled"},
 )
 
 # keep

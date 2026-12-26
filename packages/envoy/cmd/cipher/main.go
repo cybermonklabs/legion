@@ -656,7 +656,10 @@ func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 
 const renewTestSecondVar = "AGENT_SECRETS_RENEW_TEST_SECOND"
 
-var renewTestSecondAllowed = false
+// Only the test binary sets this linker input. Host Go builds use renew_test_unit.go.
+var renewTestSecondFlag string
+
+var renewTestSecondAllowed = renewTestSecondFlag == "enabled"
 
 func renewModel(signIn bool) (leasetime.Model, error) {
 	raw := os.Getenv(renewTestSecondVar)
