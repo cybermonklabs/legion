@@ -317,16 +317,17 @@ export function AskBody({
   const ownWording = original?.body ?? draft;
   const questionSlot = inBlock ? blockQuestionSlot : null;
   const drafting = rewriting.running || rewriting.revealing;
+  const growing = rewriting.running;
   const questionBox = useGrowingBox(
-    drafting,
+    growing,
     questionSlot === null ? null : rewriting.blockText,
     ownWording !== undefined,
     () => setPlaceReady(true)
   );
   useLayoutEffect(() => {
-    if (drafting) setPlaceReady(false);
-  }, [drafting]);
-  const optionsBox = useGrowingBox(drafting, null, drafting);
+    if (growing) setPlaceReady(false);
+  }, [growing]);
+  const optionsBox = useGrowingBox(growing, null, drafting);
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),
