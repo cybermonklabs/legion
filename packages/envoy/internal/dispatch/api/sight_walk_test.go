@@ -416,6 +416,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
 	walked, hooks, blind, reportReads := 0, 0, 0, 0
 	unheld := map[string]bool{}
+	workflowReads := 0
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
 		for _, field := range leakedFields(response.Body.String(), markers, call) {
@@ -544,6 +545,16 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				reportReads++
 			}
 		}
+		if name == "GET /api/v2/issues/{key}/workflow" {
+			call := sightCall{target: f.path(route, f.hidden, false), sent: []string{f.hidden.issue}}
+			response := f.serve(route, call, sightControl)
+			requireTaken(t, "read HIDDEN's workflow as its approved reader", response, http.StatusOK)
+			if f.runReport.receipt.Run == "" || !strings.Contains(response.Body.String(), f.runReport.receipt.Run) ||
+				!strings.Contains(response.Body.String(), sightReportTask) {
+				t.Fatalf("the mounted workflow omitted HIDDEN's seeded task or attempt: %s", response.Body)
+			}
+			workflowReads++
+		}
 		_, exempt := sightBlindExempt[name]
 		if !seen && !exempt && slices.Contains([]sightClass{sightPath, sightFiltered, sightOpenOnly}, route.Sight) {
 			blind++
@@ -566,6 +577,9 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	}
 	if walked == 0 || walked+hooks != mounted {
 		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)
+	}
+	if workflowReads != 1 {
+		t.Fatalf("witnessed %d mounted workflow reads, want one", workflowReads)
 	}
 	if reportReads != 3 {
 		t.Errorf("witnessed %d run report GET rows, want the launch, standing report and exact receipt", reportReads)

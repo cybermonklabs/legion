@@ -580,6 +580,22 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "thread.follower_removed";
       readonly payload: ThreadFollowerEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.wait.declared";
+      readonly payload: {
+        readonly wait_id: string;
+        readonly ask_id: string;
+        readonly ask_revision: number;
+      };
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.wait.acknowledged";
+      readonly payload: {
+        readonly wait_id: string;
+        readonly answer_event_id: number;
+        readonly disposition: "received" | "superseded";
+      };
     });
 
 export type EventType = DispatchEvent["type"];

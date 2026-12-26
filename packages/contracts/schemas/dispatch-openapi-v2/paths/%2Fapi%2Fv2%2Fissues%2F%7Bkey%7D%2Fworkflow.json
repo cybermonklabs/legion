@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read one issue's selected plan, current custody, attempts, launches, report evidence, applicable check states, recorded delivery and open failure rounds in one database snapshot. A task's ready field describes a new take. Its launch_ready field tells the holder whether the current attempt still meets the input requirements for confirmation at the returned readiness revision.",
+    "description": "Read one issue's selected plan, current custody, attempts, launches, report evidence, applicable check states, recorded delivery, open failure rounds, approval basis and exact asks and waits in one database snapshot. A task's ready field describes a new take. Its launch_ready field tells the holder whether the current attempt still meets the input requirements for confirmation at the returned readiness revision. The authenticated person or proven session sees only the notices it can receive.",
     "operationId": "getApiV2IssuesByKeyWorkflow",
     "parameters": [
       {

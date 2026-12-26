@@ -546,6 +546,8 @@ var DispatchEventTypes = []string{
 	"user_state.updated",
 	"user_thread_state.updated",
 	"workflow.task.changed",
+	"workflow.wait.acknowledged",
+	"workflow.wait.declared",
 }
 
 // DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword

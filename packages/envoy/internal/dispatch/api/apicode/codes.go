@@ -1031,10 +1031,11 @@ var (
 	// reservation serves.
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
 
-	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
-	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
-	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
-	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	RunReportInput      = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
+	RunReportForbidden  = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	RunReportMissing    = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
+	RunReportConflict   = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	WorkflowWaitMissing = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
 
 	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)

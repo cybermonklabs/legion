@@ -145,6 +145,32 @@ func TestAPlanWriteThatFillsItsAttestersAppendsItsEvent(t *testing.T) {
 	ownedByNoIssue(t, issue, planEventsOf(t, database, issue))
 }
 
+func TestWorkflowSnapshotAnswersForHiddenIssueAsForMissing(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	issue := rig.issue(t, privateTestProject, "Private workflow snapshot", nil)
+	plan := writePlanSightControl(t, rig, privateTestProject, issue, "v2", []map[string]any{{"id": "private-snapshot-work", "role": "implementer"}})
+	rig.makePrivate(t)
+	path := "/api/v2/issues/" + issue + "/workflow"
+	for _, control := range []*httptest.ResponseRecorder{
+		rig.asPerson(t, http.MethodGet, path, nil),
+		rig.send(t, namingToken, http.MethodGet, path, nil),
+	} {
+		requireTaken(t, "read the private issue's workflow with access", control, http.StatusOK)
+		for _, value := range []string{issue, plan, "private-snapshot-work"} {
+			if !strings.Contains(control.Body.String(), value) {
+				t.Fatalf("the authorized workflow omits %q: %s", value, control.Body)
+			}
+		}
+	}
+	hidden := rig.send(t, scopedToken, http.MethodGet, path, nil)
+	missing := rig.send(t, scopedToken, http.MethodGet, "/api/v2/issues/"+privateTestProject+"-1999999999/workflow", nil)
+	if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+		!sightSameHeaders(hidden.Header(), sightCall{}, missing.Header(), sightCall{}) {
+		t.Fatalf("private workflow %d %v %s, missing workflow %d %v %s; want the same 404", hidden.Code, hidden.Header(), hidden.Body, missing.Code, missing.Header(), missing.Body)
+	}
+}
+
 func writePlanSightControl(t *testing.T, rig *privateProjectRig, project, issue, version string, tasks []map[string]any) string {
 	t.Helper()
 	id := uuid.NewString()

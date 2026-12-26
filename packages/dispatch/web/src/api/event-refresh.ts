@@ -1016,6 +1016,8 @@ export const QUESTION_MAP_RULES: Record<
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
   "workflow.task.changed": "none",
+  "workflow.wait.acknowledged": "none",
+  "workflow.wait.declared": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
