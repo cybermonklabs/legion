@@ -1,6 +1,6 @@
 """Digest pins for the public Dispatch CI input bundle."""
 
-DISPATCH_CI_ARCHIVE_ROOT = "https://github.com/cybermonklabs/legion/releases/download/dispatch-ci-inputs-3f670058875b23225304324b64a540573f77a738/"
+DISPATCH_CI_ARCHIVE_ROOT = "https://github.com/cybermonklabs/legion/releases/download/dispatch-ci-inputs-3400c1efc933b089ba2666396cc27afbb74bb952/"
 DISPATCH_CI_ARCHIVE_FLOOR = "0fde2dcff6e4eb08a172d6fe7309151dabe011b1"
 
 DISPATCH_CI_ARCHIVES = {
@@ -53,11 +53,11 @@ DISPATCH_CI_ARCHIVES = {
         },
     ),
     "dispatch_previous_release_source": struct(
-        commit = "854c264ee3aa8477c7c4077acd9e76796c06094d",
+        commit = "5d31354332e46caf706d01c6787d93132781d175",
         variant = "without-pi-shared",
         sha256 = {
-            "linux-amd64": "2e415dfc724f22b9588e4df9e3a05aa685310fcb04d928b13860db7d88856bff",
-            "linux-arm64": "d2f5580b849a98d902f88e5cdd5bfa93a55311856cb10d3855c07314913d738a",
+            "linux-amd64": "b0b23c3d2a0a0f2cce83da89a88cd3c894aec0dae1748c4eeaabcb4001121eb5",
+            "linux-arm64": "95f988286d5590025584e945ea23faa6763e85bc6a8a8b1bdc98a61410ae5f34",
         },
     ),
     "dispatch_rank_first_release_source": struct(
