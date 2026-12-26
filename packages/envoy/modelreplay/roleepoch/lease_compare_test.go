@@ -219,7 +219,7 @@ func (w *lrWorld) compareMailbox(m mailbox) error {
 			data[int64(c.Sequence)] = stored
 			continue
 		}
-		stored.kind = "marker"
+		stored.kind, stored.pub = "marker", w.digests[c.Digest]
 		for _, h := range c.Headers {
 			if h.Name == native.HeaderGapKind && h.Value == native.GapKindLost {
 				stored.kind = "loss"

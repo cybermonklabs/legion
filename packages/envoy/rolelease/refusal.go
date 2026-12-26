@@ -170,8 +170,8 @@ type RefusalStep string
 
 // The steps of a pending refusal after its install, in order: store the dead-letter record, move
 // the position past the copy, store the sender notice with the reason recipient_refused, clear
-// the slot. Hold sends no notice while the pass's start read failed or showed the send's wake
-// pending. None is a slot that holds no refusal.
+// the slot. Hold waits for a later pass: the pass's start read showed the send's wake pending, or
+// it failed and no notice is stored. None is a slot that holds no refusal.
 const (
 	RefusalStoreDeadLetter RefusalStep = "store_dead_letter"
 	RefusalMovePosition    RefusalStep = "move_position"
@@ -191,10 +191,12 @@ func NextRefusalStep(state ProjectState, p RefusalProgress) RefusalStep {
 		return RefusalStoreDeadLetter
 	case state.Handled < state.Pending.Refusal.movesTo():
 		return RefusalMovePosition
-	case p.Start.Read && p.Start.Settled, p.Notice != nil:
+	case p.Start.Read && p.Start.Settled:
 		return RefusalClear
-	case !p.Start.Read || p.Start.WakePending:
+	case p.Start.WakePending || !p.Start.Read && p.Notice == nil:
 		return RefusalHold
+	case p.Notice != nil:
+		return RefusalClear
 	}
 	return RefusalPublishNotice
 }
@@ -261,10 +263,11 @@ func MoveRefusedPosition(read LeaseRead, project string, refusal PendingRefusal,
 	return r.write(WriteRefusalMove, r.with(next))
 }
 
-// ClearRefusal is step 4's slot clear: the compare-and-set that clears project's pending refusal,
-// only while the slot still holds it, after its position move, and after its sender notice is
-// stored under NoticeMsgID, or with no notice for a record already settled.
-func ClearRefusal(read LeaseRead, project string, refusal PendingRefusal, p RefusalProgress) (*Batch, error) {
+// ClearRefusal is step 4's slot clear: it clears project's pending refusal, only while the slot
+// still holds it, after its position move, and after its sender notice is stored under
+// NoticeMsgID, or with no notice for a record already settled. It settles the refused send's stored
+// record in the same atomic batch and waits for its wake, as ClearPendingNotice does.
+func ClearRefusal(read LeaseRead, project string, refusal PendingRefusal, p RefusalProgress, decided DecidedRecord) (*Batch, error) {
 	r, state, pending, err := refusalCase(read, project, refusal)
 	if err != nil || !pending {
 		return nil, err
@@ -275,8 +278,5 @@ func ClearRefusal(read LeaseRead, project string, refusal PendingRefusal, p Refu
 	case !(p.Start.Read && p.Start.Settled) && (p.Notice == nil || p.Notice.MsgID != NoticeMsgID(refusal.PublicationID, refusal.Nonce)):
 		return nil, fmt.Errorf("%w: the notice %s is not stored", ErrRecordState, NoticeMsgID(refusal.PublicationID, refusal.Nonce))
 	}
-	state.Pending = nil
-	next := r.Lease.Active.clone()
-	next.Projects[project] = state
-	return r.write(WriteRefusalClear, r.with(next))
+	return r.clearSlot(WriteRefusalClear, project, decided)
 }

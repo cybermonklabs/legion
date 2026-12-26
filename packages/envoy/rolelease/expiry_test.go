@@ -1061,6 +1061,17 @@ func s2ClearSlot(read rolelease.LeaseRead, project string) (*rolelease.Batch, er
 	return leaseBatch(read, rolelease.WritePendingSlot, lease)
 }
 
+func s2ClearAlone(impl s2Impl) s2Impl {
+	return impl.with(func(i *s2Impl) {
+		i.clearNotice = func(read rolelease.LeaseRead, project string, _ rolelease.PendingNotice, _ rolelease.NoticeProgress, _ rolelease.DecidedRecord) (*rolelease.Batch, error) {
+			return s2ClearSlot(read, project)
+		}
+		i.clearRefusal = func(read rolelease.LeaseRead, project string, _ rolelease.PendingRefusal, _ rolelease.RefusalProgress, _ rolelease.DecidedRecord) (*rolelease.Batch, error) {
+			return s2ClearSlot(read, project)
+		}
+	})
+}
+
 func s2ReplaceNonceAtStart(w *s2World, ctx context.Context, project string) error {
 	p := w.state(project).Pending
 	if p == nil || p.Notice == nil {
@@ -1071,6 +1082,148 @@ func s2ReplaceNonceAtStart(w *s2World, ctx context.Context, project string) erro
 		return err
 	}
 	return w.apply(ctx, batch)
+}
+
+func s2Decided(ctx context.Context, w *s2World, refused bool, stop string) (s2Msg, error) {
+	m, err := w.send(ctx, recProject, stop)
+	if err != nil {
+		return m, err
+	}
+	if refused {
+		d, err := w.refuse(ctx, w.req(m), false)
+		return m, s2Installed(w, d, err, m)
+	}
+	synctest.Sleep(rolelease.ExpiryWindow)
+	w.budget = 1
+	if _, err := w.expire(ctx, recProject); !errors.Is(err, errS3Crash) {
+		return m, fmt.Errorf("the pass ended with %v, want a crash after the decision", err)
+	}
+	w.budget = -1
+	return m, nil
+}
+
+func s2ClearedAndSettled(w *s2World, m s2Msg) error {
+	return errors.Join(
+		s2Notice(w, m, ""),
+		s2Expect(w.state(recProject).Pending == nil && w.recordState(m) == rolelease.SendSettled, "the slot holds %+v and the record is %s, want the slot cleared and the record settled", w.state(recProject).Pending, w.recordState(m)),
+	)
+}
+
+func s2EachDecision(impl s2Impl, stop string, check func(ctx context.Context, w *s2World, m s2Msg) error) error {
+	var errs []error
+	for _, refused := range []bool{false, true} {
+		if err := s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+			m, err := s2Decided(ctx, w, refused, stop)
+			if err != nil {
+				return err
+			}
+			return check(ctx, w, m)
+		}); err != nil {
+			errs = append(errs, fmt.Errorf("refused %t: %w", refused, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func s2ClearSettles(ctx context.Context, w *s2World, m s2Msg) error {
+	w.impl.settle = func(*s2World, string, rolelease.Entry, rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
+		return rolelease.SendRecord{}, rolelease.Batch{}, errS3Crash
+	}
+	_, err := w.drain(ctx, recProject)
+	return errors.Join(err, s2ClearedAndSettled(w, m))
+}
+
+func s2ClearAnswerLost(ctx context.Context, w *s2World, m s2Msg) error {
+	w.applyHook = func(b *rolelease.Batch) *rolelease.Batch {
+		if len(b.Ops) == 2 {
+			w.leases.LoseNextAnswer()
+		}
+		return b
+	}
+	if _, err := w.drain(ctx, recProject); !errors.Is(err, rolelease.ErrAnswerLost) {
+		return fmt.Errorf("the pass answers %v, want the clear's lost answer", err)
+	}
+	w.applyHook = nil
+	landed := len(w.journal.Landed())
+	_, err := w.drain(ctx, recProject)
+	return errors.Join(err, s2ClearedAndSettled(w, m),
+		s2Expect(len(w.journal.Landed()) == landed, "the resumed pass wrote %d times after a clear that landed", len(w.journal.Landed())-landed))
+}
+
+func s2ClearRaced(ctx context.Context, w *s2World, m s2Msg) error {
+	raced := false
+	w.applyHook = func(b *rolelease.Batch) *rolelease.Batch {
+		if len(b.Ops) == 2 && !raced {
+			raced = true
+			_, read, _ := w.record(m.key)
+			w.leases.Put(m.key, read.Value)
+		}
+		return b
+	}
+	if _, err := w.drain(ctx, recProject); err != nil {
+		return err
+	}
+	if slot := w.state(recProject).Pending; !raced || slot == nil || w.recordState(m) != rolelease.SendStored {
+		return fmt.Errorf("after another write to the record the slot holds %+v and the record is %s, want both as they were", slot, w.recordState(m))
+	}
+	_, err := w.drain(ctx, recProject)
+	return errors.Join(err, s2ClearedAndSettled(w, m))
+}
+
+func s2ClearWaitsForWake(ctx context.Context, w *s2World, m s2Msg) error {
+	p, err := w.noticePublish(*w.state(recProject).Pending)
+	if err != nil {
+		return err
+	}
+	if _, err := w.notes.Publish(ctx, p); err != nil {
+		return err
+	}
+	if _, err := w.drain(ctx, recProject); err != nil {
+		return err
+	}
+	if slot := w.state(recProject).Pending; slot == nil || w.recordState(m) != rolelease.SendStored {
+		return fmt.Errorf("with the wake pending the slot holds %+v and the record is %s, want both kept", slot, w.recordState(m))
+	}
+	if err := w.wake(ctx, m.key); err != nil {
+		return err
+	}
+	_, err = w.drain(ctx, recProject)
+	return errors.Join(err, s2ClearedAndSettled(w, m))
+}
+
+func s2ClearNeedsItsRecord(ctx context.Context, w *s2World, m s2Msg) error {
+	other, err := w.send(ctx, recProject, "")
+	if err != nil {
+		return err
+	}
+	moved := w.decided(m.pub)
+	record, err := rolelease.DecodeAdmissionRecord(moved.Key, moved.Read.Value)
+	if err != nil {
+		return err
+	}
+	at := *record.Send.Copy
+	at.Sequence++
+	record.Send.Copy = &at
+	if moved.Read.Value, err = rolelease.EncodeAdmissionRecord(moved.Key, record); err != nil {
+		return err
+	}
+	real := w.impl
+	for _, wrong := range []rolelease.DecidedRecord{w.decided(other.pub), moved} {
+		w.impl = real.with(func(i *s2Impl) {
+			i.clearNotice = func(read rolelease.LeaseRead, project string, n rolelease.PendingNotice, p rolelease.NoticeProgress, _ rolelease.DecidedRecord) (*rolelease.Batch, error) {
+				return real.clearNotice(read, project, n, p, wrong)
+			}
+			i.clearRefusal = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, _ rolelease.DecidedRecord) (*rolelease.Batch, error) {
+				return real.clearRefusal(read, project, r, p, wrong)
+			}
+		})
+		if _, err := w.drain(ctx, recProject); !errors.Is(err, rolelease.ErrInvalidRequest) || w.state(recProject).Pending == nil {
+			return fmt.Errorf("the clear with the record at %s answers %v and leaves the slot %+v, want a refusal", wrong.Key, err, w.state(recProject).Pending)
+		}
+	}
+	w.impl = real
+	_, err = w.drain(ctx, recProject)
+	return errors.Join(err, s2ClearedAndSettled(w, m), s2Expect(w.recordState(other) == rolelease.SendStored, "the other record is %s", w.recordState(other)))
 }
 
 func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
@@ -1107,6 +1260,11 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 				return s2Expired(w, m, 0, rolelease.ReadUnread)
 			})
 		}},
+		{"clear-settles-the-record", func(impl s2Impl) error { return s2EachDecision(impl, "", s2ClearSettles) }},
+		{"clear-answer-lost", func(impl s2Impl) error { return s2EachDecision(impl, "", s2ClearAnswerLost) }},
+		{"clear-raced-by-the-record", func(impl s2Impl) error { return s2EachDecision(impl, "", s2ClearRaced) }},
+		{"clear-needs-its-record", func(impl s2Impl) error { return s2EachDecision(impl, "", s2ClearNeedsItsRecord) }},
+		{"clear-waits-for-the-wake", func(impl s2Impl) error { return s2EachDecision(impl, "wake", s2ClearWaitsForWake) }},
 		{"complete-id-replay", func(impl s2Impl) error {
 			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
 				m, err := w.send(ctx, recProject, "")
@@ -1259,7 +1417,7 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 			}
 			return rolelease.NextNoticeStep(slot, p)
 		}
-		i.clearNotice = func(read rolelease.LeaseRead, project string, _ rolelease.PendingNotice, _ rolelease.NoticeProgress) (*rolelease.Batch, error) {
+		i.clearNotice = func(read rolelease.LeaseRead, project string, _ rolelease.PendingNotice, _ rolelease.NoticeProgress, _ rolelease.DecidedRecord) (*rolelease.Batch, error) {
 			return s2ClearSlot(read, project)
 		}
 	})
@@ -1298,6 +1456,14 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 		}
 	})
 	newNonce := s2Real().with(func(i *s2Impl) { i.passStart = s2ReplaceNonceAtStart })
+	clearBeforeWake := s2ClearAlone(s2Real()).with(func(i *s2Impl) {
+		i.noticeStep = func(slot *rolelease.PendingSlot, p rolelease.NoticeProgress) rolelease.NoticeStep {
+			if p.Notice != nil && p.Marker != nil {
+				return rolelease.NoticeClear
+			}
+			return rolelease.NextNoticeStep(slot, p)
+		}
+	})
 	clearAtFullStore := s2Real().with(func(i *s2Impl) {
 		i.noticeStep = func(slot *rolelease.PendingSlot, p rolelease.NoticeProgress) rolelease.NoticeStep {
 			if slot != nil && slot.Notice != nil && p.Marker != nil {
@@ -1305,12 +1471,17 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 			}
 			return rolelease.NextNoticeStep(slot, p)
 		}
-		i.clearNotice = func(read rolelease.LeaseRead, project string, _ rolelease.PendingNotice, _ rolelease.NoticeProgress) (*rolelease.Batch, error) {
+		i.clearNotice = func(read rolelease.LeaseRead, project string, _ rolelease.PendingNotice, _ rolelease.NoticeProgress, _ rolelease.DecidedRecord) (*rolelease.Batch, error) {
 			return s2ClearSlot(read, project)
 		}
 	})
 	recRunRows(t, s2Real(), rows, append([]recFault[s2Impl]{
 		{"remove pending before marker and notice evidence", "crash-after-decision", clearEarly},
+		{"clear the slot in a write of its own", "clear-settles-the-record", s2ClearAlone(s2Real())},
+		{"clear the slot in a write of its own", "clear-answer-lost", s2ClearAlone(s2Real())},
+		{"clear the slot whatever the record's revision", "clear-raced-by-the-record", s2ClearAlone(s2Real())},
+		{"clear the slot whichever record it is given", "clear-needs-its-record", s2ClearAlone(s2Real())},
+		{"clear the slot on a stored notice before the wake lands", "clear-waits-for-the-wake", clearBeforeWake},
 		{"record the expiry decision only as the moved position", "crash-after-decision", positionOnly},
 		{"replace the complete id with only the publication id", "complete-id-replay", bareID},
 		{"change an original body key", "retained-original-identity", changedBody},

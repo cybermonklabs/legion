@@ -181,7 +181,8 @@ func (m *Mailbox) Copies(ctx context.Context, subject string, after uint64, limi
 	return copies, nil
 }
 
-// Publish stores publish, or answers why it stored nothing.
+// Publish stores publish, or answers why it stored nothing. A stored gap marker carries no
+// publication id: a reader of the stream decodes one from a role copy's wrapper alone.
 func (m *Mailbox) Publish(ctx context.Context, publish rolelease.Publish) (rolelease.Published, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -212,8 +213,11 @@ func (m *Mailbox) Publish(ctx context.Context, publish rolelease.Publish) (rolel
 		PublicationID: publish.PublicationID, Headers: slices.Clone(publish.Headers), Body: slices.Clone(publish.Body),
 	}
 	for _, h := range publish.Headers {
-		if h.Name == native.HeaderPublicationDigest {
+		switch h.Name {
+		case native.HeaderPublicationDigest:
 			c.Digest, _ = native.ParsePublicationDigest(h.Value)
+		case native.HeaderMarker:
+			c.PublicationID = ""
 		}
 	}
 	if m.maxBytes > 0 && m.storedLocked()+CopyBytes(c) > m.maxBytes {

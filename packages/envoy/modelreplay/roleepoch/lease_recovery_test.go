@@ -389,11 +389,15 @@ func (w *lrWorld) drain(project string) error {
 				return err
 			}
 		case rolelease.NoticeClear:
-			batch, err := rolelease.ClearPendingNotice(w.read(), project, *slot.Notice, progress)
+			decided, err := w.decided(slot.Notice.PublicationID)
 			if err != nil {
 				return err
 			}
-			return w.apply(batch)
+			batch, err := rolelease.ClearPendingNotice(w.read(), project, *slot.Notice, progress, decided)
+			if err != nil {
+				return err
+			}
+			return w.clear(batch, slot.Notice.PublicationID)
 		default:
 			return fmt.Errorf("the drain of %s holds at its notice", project)
 		}

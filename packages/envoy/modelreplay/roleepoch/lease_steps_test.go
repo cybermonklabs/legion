@@ -521,11 +521,15 @@ func (w *lrWorld) clearSlotStep(o outcome) (string, error) {
 		if step := rolelease.NextNoticeStep(slot, progress); step != rolelease.NoticeClear {
 			return string(step), nil
 		}
-		batch, err := rolelease.ClearPendingNotice(w.read(), project, *slot.Notice, progress)
+		decided, err := w.decided(slot.Notice.PublicationID)
 		if err != nil {
 			return "", err
 		}
-		return string(slot.Notice.Reason), w.apply(batch)
+		batch, err := rolelease.ClearPendingNotice(w.read(), project, *slot.Notice, progress, decided)
+		if err != nil {
+			return "", err
+		}
+		return string(slot.Notice.Reason), w.clear(batch, slot.Notice.PublicationID)
 	default:
 		progress, err := w.refusalProgress(project, *slot)
 		if err != nil {
@@ -534,11 +538,15 @@ func (w *lrWorld) clearSlotStep(o outcome) (string, error) {
 		if step := rolelease.NextRefusalStep(state, progress); step != rolelease.RefusalClear {
 			return string(step), nil
 		}
-		batch, err := rolelease.ClearRefusal(w.read(), project, *slot.Refusal, progress)
+		decided, err := w.decided(slot.Refusal.PublicationID)
 		if err != nil {
 			return "", err
 		}
-		return "refused", w.apply(batch)
+		batch, err := rolelease.ClearRefusal(w.read(), project, *slot.Refusal, progress, decided)
+		if err != nil {
+			return "", err
+		}
+		return "refused", w.clear(batch, slot.Refusal.PublicationID)
 	}
 }
 
