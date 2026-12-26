@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The settings-table check recognizes benchmark and process-test support libraries
+  while still rejecting production imports of them and direct environment reads.
+time: 2026-12-26T02:16:00Z
+custom:
+    Issue: INFRA-9601
