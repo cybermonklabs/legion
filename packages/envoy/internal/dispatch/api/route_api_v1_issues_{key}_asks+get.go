@@ -15,7 +15,7 @@ var _ = declareRoute(routeDecl{
 		" state accepts open, answered or all. all is the default and includes resolved asks. last_reply is " +
 		"the newest comment on the ask, or null if it has no replies. Dispatch batches thread and answer " +
 		"reads across the returned rows. Without thread=1, the unpaged list omits thread. A nonempty thread " +
-		"value other than 1 returns 400 INVALID_ASK_THREAD. An empty thread value is the same as no value." + conversationThreadOrderDescription,
+		"value other than 1 returns 400 INVALID_ASK_THREAD. An empty thread value is the same as no value.",
 	Handler:   (*server).listIssueAsks,
 	Successor: successorIs(http.MethodGet, "/issues/{key}/asks"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the asks that existed then, each at its newest state event at or before the cut, with its newest reply at the cut. ?thread=1 gives each thread as it stood at the cut. " + asOfThreadPageAtACut},

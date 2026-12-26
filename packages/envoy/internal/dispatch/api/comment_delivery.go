@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -779,7 +779,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
-		body := lineending.ToLF(*input.Body)
+		body := pmdoc.LineFeeds(*input.Body)
 		input.Body = &body
 		if strings.TrimSpace(*input.Body) == "" {
 			writeError(w, r, apicode.MentionInput, "comment body is required")

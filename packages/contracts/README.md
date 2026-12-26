@@ -37,8 +37,8 @@ Change the source and regenerate; never edit these by hand.
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
-  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go` and
-  `role_chain_generated.go` and `roles_generated.go` (the words and bounds of
+  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
+  `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
   `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
@@ -140,7 +140,7 @@ Sender routing names `session_id` and the concrete notification `subject` on whi
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
 A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
-Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, role lease reads, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
 The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.
@@ -271,6 +271,18 @@ When `every_repository` is true, the array is empty and every repository is affe
 This ownerless event wakes no agent, changes no document and grants no access.
 A page built before the type existed reads it as an unknown event and offers a reload.
 `GitHubRepositoryInvalidatedPayloadSchema` accepts additional fields for rolling releases.
+
+### Pull request bodies
+
+A `pull_request` payload carries the body's first 2,048 characters as `body`, with `body_truncated: "true"` where the body is longer.
+A cut body comes with `body_inputs`, a JSON object the listener read from the whole body: `version`, the version of the parser that read it (1), then `keys`, the issue keys it names, `cites`, the GitHub issue URLs it cites, and `trailers`, its `Dispatch:` lines, each a list in body order and each present, empty or not.
+Dispatch attributes the pull request from these as from the whole body, and reads inputs of another version as none.
+Two envelopes of a cut body carry no `body_inputs`, and Dispatch reads each from GitHub as it did before the field, through its reconcile:
+- the listener sends none where the object would pass 49,152 characters (48K, the cap of a carried body), which no body Dispatch has measured comes near; this read is permanent;
+- a listener of an earlier release sends none; this read lasts only while the listener and Dispatch images of different releases run side by side during a rollout, and ends once both carry the field.
+An envelope whose `body_inputs` is within the cap is read from them alone, with no read of GitHub.
+A session's card does not show `body_inputs`.
+`head_repo_deleted: "true"` says GitHub named the head repository null, as it does for a deleted fork; the payload then carries no `head_repo`.
 
 ### CI check settlement
 

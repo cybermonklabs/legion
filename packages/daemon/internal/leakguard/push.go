@@ -126,7 +126,6 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		if err := g.shared(ctx, what, child{
 			argv:  []string{"bash", check.path, req.Remote, req.URL},
 			dir:   req.Dir,
-			env:   check.env(),
 			stdin: strings.NewReader(lines.String()),
 		}); err != nil {
 			return err

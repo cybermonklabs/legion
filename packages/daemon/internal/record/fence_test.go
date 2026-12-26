@@ -110,7 +110,7 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"pull_request: a row moved from A to B", &trees, []string{settledHead(1),
 			`update pull_request_settled_heads set number = 2 where number = 1`}, false},
 		{"pull_request: a row deleted from B", &trees, []string{`delete from pull_requests where number = 2`}, false},
-		{"exclusive: a row", &trees, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, false},
+		{"exclusive: a row", &trees, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, false},
 		{"project release under a tree scope", &trees, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, false},
 		{"project release without a fence", nil, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, true},
 		{"open: a row", &trees, []string{`insert into processed_events (source, event_id) values ('github', 'e-1')`}, true},
@@ -120,7 +120,7 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"none: a row of A", &none, []string{`insert into issue_holds (issue, held_at) values ('A-1', now())`}, false},
 		{"none: a state_admission row", &none, []string{outboxRow("state_admission", "A-1")}, true},
 		{"nothing taken: a row of B", nil, []string{`update issues set title = 'b.' where key = 'B-1'`}, true},
-		{"nothing taken: an exclusive row", nil, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, true},
+		{"nothing taken: an exclusive row", nil, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, true},
 	} {
 		if verdict := fenceVerdict(writeUnder(ctx, st, write.scope, "", write.writes...), write.passes); verdict != "" {
 			t.Errorf("%s: %s", write.name, verdict)
@@ -182,8 +182,9 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 		}
 	}
 	if err := writeUnder(ctx, st, &scope, "",
-		`update core_obligation_tables set now = 1 where core = 'workflow' and project = 'TEST'`); err != nil {
-		t.Fatalf("write the project row in another tree: %v", err)
+		`update core_obligation_tables set now = 1 where core = 'workflow' and project = 'TEST'`,
+		`insert into core_outage_origins values ('workflow', 'TEST', 1, 'B-1')`); err != nil {
+		t.Fatalf("write the project row and an outage origin in another tree: %v", err)
 	}
 }
 
@@ -342,11 +343,10 @@ var openTables = map[string]string{
 	"admission_rank":              "admission's rank decision, one row a project, which each write keeps by its version (M6)",
 	"schema_version":              "the migrator's record of the migrations it applied",
 	"consumer_positions":          "each consumer's stream position, one row a consumer",
-	"wake_ack_floors":             "the separate project wake durable's contiguous floor for each stream incarnation",
-	"wake_trust":                  "the write-once wake activation boundary for the project, independent of any issue tree",
 	"leader":                      "one writer epoch per project, serialized by the project writer's epoch lock",
 	"intake_consumers":            "logical consumer names and their provisioning revisions",
 	"core_obligation_tables":      "the composed workflow's project row, locked before loading or carrying obligations",
+	"core_outage_origins":         "the originating issue of a project outage, serialized by the project obligation row's lock",
 	"kept_pull_request_facts":     "intake stores a fact under the pull request identity lock before its issue may be known",
 	"agent_conversations":         "the answer loop's per-session conversation records",
 	"answer_questions":            "the answer loop's independently claimed question deliveries",
@@ -354,6 +354,7 @@ var openTables = map[string]string{
 	"answer_spend":                "the answer loop's project-wide daily model spend",
 	"legacy_agent_waits_migrated": "the migration's rollback record, not read or written by facts",
 	"phase_completed_at_backfill": "the migration's rollback record, not read or written by facts",
+	"claims_queued_from_retired":  "the migration's rollback record, not read or written by facts",
 }
 
 func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {

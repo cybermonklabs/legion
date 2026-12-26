@@ -12,12 +12,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -552,7 +552,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
-		input.Suggestion.ReplaceWith = lineending.ToLF(input.Suggestion.ReplaceWith)
+		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -849,7 +849,24 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	var keep func(context.Context, pgx.Tx) error
+	if mutation := goingMutation(r.Context()); mutation != nil {
+		if comment.Suggestion == nil || comment.Anchor == nil || comment.IssueKey == nil ||
+			mutation.document == nil || mutation.item != comment.Anchor.ArtifactID || mutation.documentIssue != *comment.IssueKey {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		keep = func(ctx context.Context, tx pgx.Tx) error {
+			mutation.answerBody = goingValue(struct {
+				ID string `json:"id"`
+			}{comment.ID})
+			return mutation.keep(ctx, tx, &goingplan.Effect{
+				Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
+				Comment: comment.ID, Fields: []string{"suggestion"},
+			}, http.StatusCreated)
+		}
+	}
+	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -871,7 +888,7 @@ type issueComment struct {
 func (s *server) queueIssueComment(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	body = lineending.ToLF(body)
+	body = pmdoc.LineFeeds(body)
 	if strings.TrimSpace(body) == "" {
 		return nil, "", fmt.Errorf("the comment that %s leaves on %s has no body", author.ID, key)
 	}

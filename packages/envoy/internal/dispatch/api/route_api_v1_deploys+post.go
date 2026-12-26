@@ -56,9 +56,9 @@ var _ = declareRoute(routeDecl{
 		"recording issue and check owner of each unretracted stored live result in that repository for this " +
 		"program or no named program. The payload is {repo, program, commit, deployed_at, source}. It does " +
 		"not give a check verdict.",
-	Handler:    (*server).createDeploy,
-	Successor:  successorIs(http.MethodPost, "/deploys"),
-	WriteClass: scopeDeployment,
+	Handler:      (*server).createDeploy,
+	Successor:    successorIs(http.MethodPost, "/deploys"),
+	WriteClass:   scopeDeployment,
 	DeploysScope: true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: deployResponse{}, Request: deployInput{},

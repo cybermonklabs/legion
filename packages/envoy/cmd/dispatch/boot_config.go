@@ -115,6 +115,7 @@ type bootConfig struct {
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration
 	OIDCDiscoveryRetry            time.Duration
+	OIDCGiveUp                    clock.Deadline
 	ListenerRosterUncached        bool
 	EmbedderOff                   bool
 	CreateStaged                  bool
@@ -169,13 +170,13 @@ type bootConfig struct {
 	SearchFillOff             bool
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
+	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	Embedder                  embedderConfig
 	Decision                  decisionConfig
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
 	PodView                   podview.Config
-	SessionMoveLegacy         api.SessionMoveLegacy
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

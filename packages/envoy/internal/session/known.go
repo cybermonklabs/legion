@@ -56,11 +56,10 @@ type KnownSession struct {
 	// record such a listener rewrote reads as one whose principal nobody knows - not as one that
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
-	PrincipalRecorded bool                     `json:"principal_recorded,omitempty"`
-	Scope             *KnownScope              `json:"scope,omitempty"`
-	KeyThumbprint     string                   `json:"key_thumbprint,omitempty"`
-	ProofHash         string                   `json:"proof_hash,omitempty"`
-	PendingMove       *pendingRegistrationMove `json:"pending_registration_move,omitempty"`
+	PrincipalRecorded bool        `json:"principal_recorded,omitempty"`
+	Scope             *KnownScope `json:"scope,omitempty"`
+	KeyThumbprint     string      `json:"key_thumbprint,omitempty"`
+	ProofHash         string      `json:"proof_hash,omitempty"`
 }
 
 type KnownScope struct {
@@ -133,7 +132,6 @@ func (k KnownSession) scopeProjects() []string {
 func (k *KnownSession) keepRegistration(registration KnownSession) {
 	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
 	k.KeyThumbprint, k.ProofHash = registration.KeyThumbprint, registration.ProofHash
-	k.PendingMove = registration.PendingMove
 }
 
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
@@ -519,6 +517,15 @@ func (s *KnownSessions) watch() *kvwatch.Watcher {
 func (s *KnownSessions) Opened() bool {
 	watcher := s.watch()
 	return watcher != nil && watcher.Servable() == nil
+}
+
+// ReadErr is the store's watcher's report of its reads that have not completed, as
+// kvwatch.Watcher.ReadErr counts them, or nil before the store opens its bucket.
+func (s *KnownSessions) ReadErr() error {
+	if watcher := s.watch(); watcher != nil {
+		return watcher.ReadErr()
+	}
+	return nil
 }
 
 func (s *KnownSessions) Unreadable() bool {

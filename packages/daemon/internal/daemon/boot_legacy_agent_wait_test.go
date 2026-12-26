@@ -22,21 +22,6 @@ import (
 
 const legacyAgentWaitsMigration = 20261218200127
 
-const obligationTimersRemoved = `update core_obligation_tables t set state = jsonb_set(t.state, '{Table,Entries}', (
-	select coalesce(jsonb_agg(e - 'WorkPoint' - 'AlertPoint' - 'OutagePoint' - 'Deadline' - 'WorkDue' - 'OwnerTold' - 'Alerted' - 'Outage' order by n), '[]'::jsonb)
-	from jsonb_array_elements(t.state->'Table'->'Entries') with ordinality as x(e, n)))
-	where t.core = 'workflow' and jsonb_typeof(t.state->'Table'->'Entries') = 'array';
-delete from outbox where kind = 'core_point' and payload->>'point' in ('work', 'alert', 'outage')`
-
-func applyLegacyAgentWaits(t *testing.T, pool *store.Pool) error {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
-		return err
-	}
-	_, err := pool.Exec(t.Context(), obligationTimersRemoved)
-	return err
-}
-
 func TestALegacyWaitForAnAgentStartsItsStepOnceTheAgentIsFreeAfterTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -138,7 +123,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 		t.Fatalf("y's row waits for %q with mark %d before the migration, want its agent with mark 0: the case is not seeded", stepWait, mark)
 	}
 
-	if err := applyLegacyAgentWaits(t, pool); err != nil {
+	if _, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stepWait, mark := wait()
@@ -156,8 +141,8 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 		workflowcore.Name, key, key+"/y/1/tester/agent-wait", mark).Scan(&opened, &points, &minted); err != nil {
 		t.Fatalf("read what the migration opened: %v", err)
 	}
-	if opened != 1 || points != 0 || minted < mark {
-		t.Fatalf("the migration opened %d start obligations of y's wait at episode %d with %d points, minted %d; want one, no point, minted at or above it",
+	if opened != 1 || points != 3 || minted < mark {
+		t.Fatalf("the migration opened %d start obligations of y's wait at episode %d with %d points, minted %d; want one, its three points, minted at or above it",
 			opened, mark, points, minted)
 	}
 
@@ -243,7 +228,7 @@ func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 	records := record.NewStore()
 	const key = "LEGION-209"
 	seedLegacyRetroWait(t, pool, records, key)
-	if err := applyLegacyAgentWaits(t, pool); err != nil {
+	if _, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	wait := func() (string, int64) {

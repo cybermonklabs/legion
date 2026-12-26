@@ -92,3 +92,34 @@ func TestConcurrentIssuesKeepDistinctOriginalStartIdentities(t *testing.T) {
 		}
 	}
 }
+
+func TestConcurrentIssuesShareOneProjectOutageAcrossRestart(t *testing.T) {
+	t.Parallel()
+	r, _ := twoConcurrentIssues(t)
+	if n := r.count(`select count(*) from core_obligation_tables where core = 'workflow' and project = 'LEGION'`); n != 1 {
+		t.Fatalf("project obligation tables = %d, want 1", n)
+	}
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION'
+		and payload->'obligation'->>'kind' = 'step' and payload->'obligation'->>'episode' = '1'`); n != 6 {
+		t.Fatalf("points of both independent episode-1 obligations = %d, want 6", n)
+	}
+	if n := r.count(`select count(distinct payload->'obligation'->>'subject') from outbox where kind = 'core_point' and project = 'LEGION'`); n != 2 {
+		t.Fatalf("obligation subjects = %d, want one per issue", n)
+	}
+
+	r.clock.Advance(2010 * time.Second)
+	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 6 {
+		t.Fatalf("after restart, Sweep = %d, %v; want six project points", n, err)
+	}
+	var rows, items int
+	if err := r.pool.QueryRow(t.Context(), `select count(*), count(distinct payload->>'item') from outbox
+		where kind = 'core_outage' and payload->>'project' = $1`, "LEGION").Scan(&rows, &items); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 || items != 1 {
+		t.Fatalf("outage joins = %d across %d items; want two joins into one project outage", rows, items)
+	}
+	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 0 {
+		t.Fatalf("second sweep = %d, %v; want no duplicate points", n, err)
+	}
+}

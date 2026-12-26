@@ -215,12 +215,12 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	admin := telemetry.NewClient(clickHouse, Admin)
 	if options.prebuilt && started.ID == "" && (options.KeepStore || !prebuiltLeased.Swap(true)) {
 		prebuiltLeased.Store(true)
-		testwait.Until(t, "the prebuilt store's events database to take statements", func() (error, bool) {
-			retry, err := ProbePrebuiltStore(ctx, admin)
+		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
+			ready, err := PrebuiltStoreReady(ctx, admin)
 			if err != nil {
 				t.Fatalf("wait for the prebuilt store's events database: %v", err)
 			}
-			return retry, retry == nil
+			return fmt.Sprint(ready), ready
 		})
 	} else if err := ResetStore(ctx, admin, servers); err != nil {
 		t.Fatal(err)
@@ -237,24 +237,19 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 var prebuiltLeased atomic.Bool
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
-	retry, err := ProbePrebuiltStore(ctx, admin)
-	return retry == nil && err == nil, err
-}
-
-func ProbePrebuiltStore(ctx context.Context, admin *telemetry.Client) (retry, err error) {
 	for _, statement := range []string{
 		"SYSTEM SYNC DATABASE REPLICA events",
 		"CREATE TABLE IF NOT EXISTS events.legion_schema_versions (version UInt64) ENGINE = ReplicatedReplacingMergeTree ORDER BY version",
 	} {
 		err := admin.Exec(ctx, statement)
 		if telemetry.IsCode(err, 159) || telemetry.IsCode(err, 529) {
-			return err, nil
+			return false, nil
 		}
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 	}
-	return nil, nil
+	return true, nil
 }
 
 func ResetStore(ctx context.Context, admin *telemetry.Client, servers []helper.Server) error {

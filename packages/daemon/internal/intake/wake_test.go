@@ -111,10 +111,9 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
 		},
 		{
-			name:    "the listener's liveness report",
+			name:    "the listener's liveness report, which only an earlier release reads",
 			source:  "envoy",
 			payload: `{"kind":"listener_ready","at":` + strconv.FormatInt(millis, 10) + `}`,
-			want:    ListenerWake{Kind: ListenerWakeReady, At: at, Report: "wake-1"},
 		},
 		{name: "a role message naming no role", source: "envoy", payload: `{"kind":"role_message","at":` + strconv.FormatInt(millis, 10) + `}`},
 		{name: "an agent message naming no session", source: "envoy", payload: `{"kind":"agent_message","at":` + strconv.FormatInt(millis, 10) + `}`},
@@ -155,27 +154,6 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 	}
 }
 
-func TestProjectWakeDecodesLikeItsSharedCopy(t *testing.T) {
-	t.Parallel()
-	const payload = `{"kind":"role_message","role":"legion-capture-capture-208-implementer","at":1793610000000}`
-	data := envelopeJSON(t, "wake-1", "envoy", payload)
-	for _, subject := range []string{
-		"notifications.legion.capture.wake",
-		"private.CAPTURE.notifications.legion.capture.wake",
-	} {
-		t.Run(subject, func(t *testing.T) {
-			got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := ListenerWake{Kind: ListenerWakeRole, Role: "legion-capture-capture-208-implementer", At: time.UnixMilli(1793610000000).UTC(), Report: "wake-1"}
-			if got.Source != "envoy" || got.EventID != "wake-1" || !reflect.DeepEqual(got.Fact, want) {
-				t.Fatalf("project wake = %+v, want fact %+v with the original Envoy event identity", got, want)
-			}
-		})
-	}
-}
-
 func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 	t.Parallel()
 	if legionWakeSubject != "notifications.legion.wake" {
@@ -196,7 +174,7 @@ func TestAListenerReportDatedInTheFutureIsReadAsNow(t *testing.T) {
 	const year9999 = 253370764800000
 	before := time.Now().UTC()
 	decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", capturedRepositories, nil,
-		envelopeJSON(t, "wake-forged", "envoy", `{"kind":"listener_ready","at":`+strconv.FormatInt(year9999, 10)+`}`), nil)
+		envelopeJSON(t, "wake-forged", "envoy", `{"kind":"agent_message","session":"session-1","at":`+strconv.FormatInt(year9999, 10)+`}`), nil)
 	if err != nil {
 		t.Fatalf("decode the forged report: %v", err)
 	}

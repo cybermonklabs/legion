@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -449,7 +448,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	if state == "resolved" && decided {
 		current = "resolved"
 	}
-	if unchanged(current, commentStateSetter(comment)) {
+	if goingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
 		shaped := newShapedComment(comment, wantsDisplayTrees(r))
 		if state == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
@@ -476,10 +475,11 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
+func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
+	writeReader(hash, who)
 	if basis.sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
 	}
@@ -487,7 +487,8 @@ func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentLi
 }
 
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -504,7 +505,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, trees)
+	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.pageQuery, trees)
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -512,7 +513,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	listed, err := s.commentPageV2(r.Context(), everyReader, owner, artifact, query.pageQuery)
+	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, artifact, query.pageQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -528,67 +529,16 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	s.writeListAnswer(w, kept, encoded, basis.keeps())
 }
 
-func commentPageQuery(ids string) string {
-	return `
-	select ` + inboxsql.CommentColumns + `,
-	       (select count(*) from (` + ids + `) counted)
-	from (values (true)) as one (present)
-	left join lateral (
-		select ` + inboxsql.CommentThreadColumns + `
-		from comments c
-		where c.id = any(array(` + ids + ` limit $1 offset $2))
-	) listed on true
-	order by listed.created_at, listed.id`
-}
-
-var (
-	issueCommentPageQuery    = commentPageQuery(`select id from comments where issue_key = $3 order by created_at, id`)
-	anchorCommentPageQuery   = commentPageQuery(`select comment_id from comment_anchor_artifacts where issue_key = $3 and artifact_id = $4 order by created_at, comment_id`)
-	documentCommentPageQuery = commentPageQuery(`select id from comments where artifact_id = $3 order by created_at, id`)
-)
-
-func (s *server) commentPageV2(ctx context.Context, who model.Actor, owner owner, artifactFilter string, query pageQuery) (page[model.Comment], error) {
-	var statement string
-	arguments := []any{query.Limit, query.Offset}
-	switch {
-	case owner.IssueKey != nil && artifactFilter == "":
-		statement, arguments = issueCommentPageQuery, append(arguments, *owner.IssueKey)
-	case owner.IssueKey != nil:
-		statement, arguments = anchorCommentPageQuery, append(arguments, *owner.IssueKey, artifactFilter)
-	case owner.ArtifactID != nil:
-		statement, arguments = documentCommentPageQuery, append(arguments, *owner.ArtifactID)
-	default:
-		return page[model.Comment]{}, ownerInvalid()
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, arguments...)
+func (s *server) commentPageV2(ctx context.Context, who, scopeFor model.Actor, owner owner, artifactFilter string, query pageQuery) (page[model.Comment], error) {
+	comments, err := readOwnerComments(ctx, s.deps.Store.Pool, owner, artifactFilter)
 	if err != nil {
-		return page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
-	}
-	defer rows.Close()
-	var total int
-	comments := make([]model.Comment, 0, query.Limit)
-	for rows.Next() {
-		if rows.RawValues()[0] == nil {
-			skipped := make([]any, len(rows.FieldDescriptions()))
-			skipped[len(skipped)-1] = &total
-			if err := rows.Scan(skipped...); err != nil {
-				return page[model.Comment]{}, fmt.Errorf("scan an empty page of comments: %w", err)
-			}
-			continue
-		}
-		comment, err := scanComment(rows, &total)
-		if err != nil {
-			return page[model.Comment]{}, fmt.Errorf("scan a page of comments: %w", err)
-		}
-		comments = append(comments, comment)
-	}
-	if err := rows.Err(); err != nil {
-		return page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
-	}
-	if comments, err = s.hydrateCommentSideTables(ctx, s.deps.Store.Pool, who, comments); err != nil {
 		return page[model.Comment]{}, err
 	}
-	return newPage(comments, total, query), nil
+	listed := pageOf(comments, query)
+	if listed.Items, err = s.hydrateCommentReads(ctx, s.deps.Store.Pool, who, scopeFor, listed.Items); err != nil {
+		return page[model.Comment]{}, err
+	}
+	return listed, nil
 }
 
 func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {

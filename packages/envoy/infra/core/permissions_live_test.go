@@ -456,22 +456,33 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy fu
 
 func requireRetryingNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
+<<<<<<< 7bdb6ef38e7cab2d2d3260aeb0a58446201ee863
 	const refusal = `"level":"ERROR","msg":"durable consumer refused by the NATS grant; retrying"`
 	var status int
 	var body string
 	testwait.Until(t, "the listener to retry its refused create without answering healthy on /healthz", func() (string, bool) {
 		output := process.Output.String()
+=======
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
+>>>>>>> 56d62717df62b443dc82b74be30a71b27d7069ff
 		select {
 		case <-process.Exited:
 			t.Fatalf("the listener exited instead of retrying its refused create:\n%s", output)
 		default:
 		}
+<<<<<<< 7bdb6ef38e7cab2d2d3260aeb0a58446201ee863
 		probe, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		var err error
 		status, body, err = healthz(probe, port)
 		cancel()
 		if err != nil {
 			return output, false
+=======
+		status, body, err := healthz(ctx, port)
+		if err == nil && listenerHealthy(status, body) {
+			t.Fatalf("the listener answered \"healthy\": %s", body)
+>>>>>>> 56d62717df62b443dc82b74be30a71b27d7069ff
 		}
 		require.False(t, listenerHealthy(status, body), "the listener answered healthy: %s\n%s", body, output)
 		return output, strings.Count(output, refusal) >= 2

@@ -35,7 +35,6 @@ var (
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}
 	AgentTokenMissing        = Condition{"agent token missing"}
-	SessionGroupMissing      = Condition{"session group missing"}
 	NearCopyCheckMissing     = Condition{"near-copy check missing"}
 	GoingRequestMissing      = Condition{"going request missing"}
 	BlockMissing             = Condition{"block missing"}
@@ -59,9 +58,6 @@ var (
 	// a member of POST /api/v2/projects/{key}/architecture-syncs's repos) that the project has no
 	// source from, before the route acts or while it runs.
 	ArchitectureSourceMissing = Condition{"architecture source missing"}
-	// DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no
-	// run of the deployment's deploy repository Dispatch holds.
-	DeployRunMissing = Condition{"deploy run missing"}
 	// SearchRecordMissing is the {id} of a search record (POST
 	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
 	// search's record is not stored yet, which a hit opened before that store ends meets.
@@ -81,9 +77,6 @@ var (
 
 // The conditions of a path value written in no form the object it names takes.
 var (
-	// RunIDMalformed is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that is no
-	// positive integer, the form of a GitHub run id.
-	RunIDMalformed = Condition{"run id malformed"}
 	// SessionIDMalformed is a {session_id} that is no session id: empty, or holding /, ?, #,
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
@@ -603,9 +596,12 @@ var (
 
 // The conditions of a check result's record and retraction, and of a step's and a plan's write.
 var (
-	ResultInputInvalid     = Condition{"result input invalid"}
-	ResultCountsContradict = Condition{"result counts contradict its verdict"}
-	ResultOfCICheck        = Condition{"result of a check CI proves"}
+	ResultInputInvalid               = Condition{"result input invalid"}
+	ResultCountsContradict           = Condition{"result counts contradict its verdict"}
+	ResultOfCICheck                  = Condition{"result of a check CI proves"}
+	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
+	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
+	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
 	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
@@ -684,7 +680,11 @@ var (
 	// GoingRunMissing names a run that is missing or not the caller's.
 	GoingRunMissing = Condition{"going run missing"}
 	// GoingPlanMissing names an owned run that has not proposed a plan.
-	GoingPlanMissing = Condition{"going plan missing"}
+	GoingPlanMissing         = Condition{"going plan missing"}
+	GoingPlanReviewMalformed = Condition{"going plan review malformed"}
+	GoingPlanReviewChanged   = Condition{"going plan or authority changed"}
+	GoingPlanSignInRequired  = Condition{"going review or reversal without the person's current sign-in"}
+	GoingReversalBeforeEnd   = Condition{"going reversal before the run ends"}
 	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
 	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
 	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
@@ -706,19 +706,9 @@ var (
 	SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"}
 )
 
-// The conditions of what a session group, a project, an architecture source and a priority write
+// The conditions of what a project, an architecture source and a priority write
 // refuses.
 var (
-	// SessionGroupInvalid is a session group's name or sessions the write refuses, or an edit
-	// that would leave it empty.
-	SessionGroupInvalid = Condition{"session group invalid"}
-	// SessionAlreadyGrouped is a session another group holds.
-	SessionAlreadyGrouped = Condition{"session already grouped"}
-	// SessionGroupNameHeld is a session group's name another group has.
-	SessionGroupNameHeld = Condition{"session group name held"}
-	// SessionGroupNameTitled is a session group's name that is the title of a session outside
-	// the group.
-	SessionGroupNameTitled = Condition{"session group name is a session title"}
 	// ProjectInputInvalid is a project's key, name, default assignee, gated steps or default
 	// repository the write refuses, or a patch that names none of them.
 	ProjectInputInvalid = Condition{"project input invalid"}
@@ -832,10 +822,6 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
-	// AgentRosterNotStored is a page of GET /api/v2/agents whose request accepted a listener
-	// answer the database has not stored: the page is read from the rows the roster's store
-	// keeps, which are older, and is refused rather than answered from an older roster.
-	AgentRosterNotStored = Condition{"agent roster not stored"}
 	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
 	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
 	// FileStoreDown is a file the file store did not take or did not return.
@@ -922,11 +908,6 @@ var (
 	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
 	// date, YYYY-MM-DD.
 	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
-	// ProjectTelemetryQueryInvalid is a project's telemetry read whose query names no window it
-	// reads: GET /api/v2/projects/{key}/delivery's from or to that is no RFC3339 time, a from not
-	// before its to, or a window wider than 84 days, and GET /api/v2/projects/{key}/pipeline's at
-	// that is no RFC3339 time.
-	ProjectTelemetryQueryInvalid = Condition{"project telemetry query invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -963,11 +944,7 @@ var (
 	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
 	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
 	// SessionMoveStale is a report or retry superseded by a more recent assignment.
-	SessionMoveStale                      = Condition{"the current assignment supersedes the report, reservation, or retry"}
-	SessionMoveLegacyWatchRequired        = Condition{"the caller is not the configured legacy move watch"}
-	SessionMoveLegacyRegistryUnavailable  = Condition{"Dispatch cannot confirm the stopped Envoy registration for a legacy move"}
-	SessionMoveLegacyRegistrationConflict = Condition{"the stopped registration is neither keyless and untagged nor keyed to the configured legacy account"}
-	SessionMoveLegacyBoxReserved          = Condition{"the session has a live box reservation"}
+	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
@@ -1006,9 +983,6 @@ var (
 	// BrokerUnconfigured is a request to a route that relays to the secrets broker, on a Dispatch
 	// configured with none (DISPATCH_AGENT_SECRETS_URL unset).
 	BrokerUnconfigured = Condition{"secrets broker unconfigured"}
-	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
-	// on a Dispatch that holds none (no delivery_settings row).
-	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
 	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
 	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
 	MergeBotUnconfigured = Condition{"merge bot unconfigured"}

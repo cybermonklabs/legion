@@ -226,6 +226,7 @@ type launch struct {
 	roles            []claim.Role
 	agentRoles       map[claim.Agent]claim.Role
 	workspace        string
+	taskBranches     []string
 	secrets          map[string]string
 	prompt           string
 	promptArms       string
@@ -464,6 +465,10 @@ func sessionIDFault(id string) string {
 }
 
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
+
+func (l launch) resumesOMP() bool {
+	return !l.runsClaude() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
+}
 
 func (l launch) slot() claim.Agent {
 	slot, _ := l.spec.Claim.Slot()
@@ -1153,11 +1158,15 @@ func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
 			{Name: workspace.GitCacheCAFileVariable, Value: ProvisionDir + "/" + gitCacheCASecretKey},
 		}
 	}
+	var tasks []corev1.EnvVar
+	if len(l.taskBranches) > 0 {
+		tasks = []corev1.EnvVar{{Name: workspace.TaskBranchesEnv, Value: strings.Join(l.taskBranches, "\n")}}
+	}
 	return slices.Concat([]corev1.EnvVar{
 		{Name: "PATH", Value: imagePath},
 		{Name: "TMPDIR", Value: initTempDir},
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
-	}, cache, xdgEnvironment(), r.gitOriginEnvironment())
+	}, cache, tasks, xdgEnvironment(), r.gitOriginEnvironment())
 }
 
 func (r *Runtime) ProvisionBound() time.Duration {
@@ -1240,7 +1249,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
-	if !l.runsClaude() && (spec.ResumeSessionFile != "" || spec.ResumeSession != "" || l.omp.session != "") {
+	if l.resumesOMP() {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env

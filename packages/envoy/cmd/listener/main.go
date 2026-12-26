@@ -51,6 +51,7 @@ type listenerDeps struct {
 	legionAgents                 *legionAgentRegistry
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
+	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
@@ -101,15 +102,17 @@ type kvCache interface {
 	NeedsRead() bool
 	Disconnected()
 	Ping() error
+	ReadErr() error
 	StopWatch()
 	EndWatch(context.Context)
 }
 
 type listenerCache struct {
-	name    string
-	cache   kvCache
-	buckets []string
-	missing *missingBuckets
+	name               string
+	cache              kvCache
+	buckets            []string
+	missing            *missingBuckets
+	readsReportedApart bool
 }
 
 func (c listenerCache) bucketMissing() bool {
@@ -123,7 +126,7 @@ func (c listenerCache) readsAnyOf(buckets []string) bool {
 func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
 	caches := []listenerCache{
 		{name: "interest", cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
-		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing},
+		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing, readsReportedApart: true},
 		{name: "session", cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
 	}
 	if ciStore != nil {
@@ -457,6 +460,221 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 	return roleLaneErr
 }
 
+<<<<<<< 7bdb6ef38e7cab2d2d3260aeb0a58446201ee863
+=======
+func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.SessionCache {
+	watchError := ""
+	if err := sessions.WatchErr(); err != nil {
+		watchError = err.Error()
+	}
+	_, goneHorizon := sessions.Windows()
+	return &listenerwire.SessionCache{
+		SessionCacheReady:  sessions.CacheReady(),
+		SessionCacheSize:   sessions.CacheSize(),
+		SessionWatchError:  watchError,
+		SessionMaxAge:      sessions.TTL().String(),
+		SessionGoneHorizon: goneHorizon.String(),
+	}
+}
+
+type healthAnswer struct {
+	code int
+	body listenerwire.Health
+}
+
+func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if d := deps.Load(); d != nil {
+			writeHealth(w, listenerHealth(r.Context(), d, missing), issuers)
+			return
+		}
+		if names := missing.required(); len(names) > 0 {
+			writeHealth(w, waitingForBuckets(names), issuers)
+			return
+		}
+		if starting != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), healthzBudget)
+			defer cancel()
+			if body := startingSelectionHealth(ctx, starting.Load()); body != nil {
+				writeHealth(w, healthAnswer{http.StatusServiceUnavailable, *body}, issuers)
+				return
+			}
+		}
+		writeHealth(w, healthAnswer{http.StatusOK, listenerwire.Health{Status: listenerwire.HealthStarting}}, issuers)
+	}
+}
+
+func sessionSelectionHealth(ctx context.Context, d *listenerDeps) error {
+	if d.consumers == nil || d.consumers.consumers == nil {
+		return nil
+	}
+	return d.consumers.consumers.SelectionHealth(ctx)
+}
+
+func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets) healthAnswer {
+	unhealthy := func(body listenerwire.Health) healthAnswer {
+		body.Status = listenerwire.HealthUnhealthy
+		return healthAnswer{http.StatusServiceUnavailable, body}
+	}
+	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, storeRequestWaitOr(healthzBudget))
+	defer cancel()
+	if err := busAnswers(ctx, d); err != nil {
+		return unhealthy(listenerwire.Health{Error: "nats unavailable"})
+	}
+	if !d.client.SubOK() {
+		return unhealthy(listenerwire.Health{Error: "subscription inactive"})
+	}
+	if roleLaneInactive(d.roleLane) {
+		return unhealthy(listenerwire.Health{Error: errRoleLaneInactive.Error()})
+	}
+	held := missing.list()
+	for _, c := range d.caches {
+		if c.readsAnyOf(held) {
+			continue
+		}
+		if err := c.cache.WatchErr(); err != nil {
+			if len(c.buckets) > 0 {
+				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
+					held = append(held, gone...)
+					continue
+				}
+			}
+			return dependencyHealth(c.name+" KV watcher", err, true)
+		}
+	}
+	for _, c := range d.caches {
+		if c.readsAnyOf(held) {
+			continue
+		}
+		if answered, err := healthzPing(ctx, d.client.Connection(), c.cache); err != nil {
+			if answered && errors.Is(err, nats.ErrStreamNotFound) && len(c.buckets) > 0 {
+				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
+					held = append(held, gone...)
+					continue
+				}
+			}
+			return dependencyHealth(c.name+" KV", err, !answered || c.cache.WatchErr() != nil ||
+				errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, bus.ErrRequestLostWithConnection))
+		}
+	}
+	consumerInfo, err := durableInfo(ctx, d.client, d.consumer)
+	if err != nil {
+		return dependencyHealthWith("durable consumer", err, ctx.Err() != nil || errors.Is(err, nats.ErrConsumerNotFound) ||
+			errors.Is(err, bus.ErrRequestLostWithConnection), listenerwire.Health{
+			ConsumerNames: "UNKNOWN",
+			ConsumerNamesUnknown: fmt.Sprintf("the durable consumer's read failed, so the %s naming mode this process runs is unconfirmed on the server: %v",
+				d.client.ConsumerNames(), err),
+		})
+	}
+	if durableUnbound(consumerInfo, d.client) {
+		return dependencyHealth("durable consumer", errDurableUnbound, true)
+	}
+	if len(held) > 0 {
+		slices.Sort(held)
+		return missingBucketHealth(held)
+	}
+	if stall, hookErr := d.client.HookStall(); stall >= bus.RepairGrace {
+		dependency, stalled, extra := hookStallHealth(stall, hookErr)
+		return dependencyHealthWith(dependency, stalled, false, extra)
+	}
+	response := listenerwire.Health{
+		Status:        listenerwire.HealthHealthy,
+		ConsumerNames: string(d.client.ConsumerNames()),
+		SessionCache:  sessionHealthFields(d.sessions),
+		DurableLag:    &listenerwire.DurableLag{NumAckPending: consumerInfo.NumAckPending, NumPending: consumerInfo.NumPending},
+	}
+	if d.ciStore == nil {
+		response.CICache = "not_applicable"
+	}
+	for _, c := range d.caches {
+		if c.readsReportedApart {
+			continue
+		}
+		if err := c.cache.ReadErr(); err != nil {
+			carryReport(&response, c.name+" KV read", err)
+		}
+	}
+	if err := d.known.ReadErr(); err != nil {
+		carryReport(&response, "known session KV read", err)
+	}
+	viewErr := d.registry.RoleViewErr()
+	repair := d.registry.RoleClaimRepair()
+	response.RoleClaimRepair = roleClaimRepairHealthOf(repair)
+	if viewErr != nil {
+		carryReport(&response, "role claim view", viewErr)
+	} else if err := repair.Err(); err != nil {
+		carryReport(&response, "role claim repair", err)
+	} else if err := sessionSelectionHealth(ctx, d); err != nil {
+		carryReport(&response, "session consumer selection bucket "+consumernames.SessionBucket, err)
+	}
+	return healthAnswer{http.StatusOK, response}
+}
+
+func roleClaimRepairHealthOf(report store.RoleClaimRepairReport) *listenerwire.RoleClaimRepair {
+	health := &listenerwire.RoleClaimRepair{
+		BoundSeconds: store.RoleClaimRepairBound.Seconds(),
+		PutBack:      report.PutBack,
+		TookOut:      report.TookOut,
+	}
+	if report.Completed > 0 {
+		completedAt := report.CompletedAt.UTC().Format(time.RFC3339Nano)
+		age := report.Age.Round(time.Millisecond).Seconds()
+		health.CompletedAt, health.AgeSeconds = &completedAt, &age
+	}
+	return health
+}
+
+const healthzBudget = 3 * time.Second
+
+func busAnswers(ctx context.Context, d *listenerDeps) error {
+	conn := d.client.Connection()
+	_, _, err := bus.Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, conn.FlushWithContext(ctx) })
+	return err
+}
+
+func healthzPing(ctx context.Context, conn *nats.Conn, cache kvCache) (answered bool, err error) {
+	_, answered, err = bus.Bounded(ctx, conn, func() (struct{}, error) { return struct{}{}, cache.Ping() })
+	return answered, err
+}
+
+func dependencyHealth(dependency string, err error, terminal bool) healthAnswer {
+	return dependencyHealthWith(dependency, err, terminal, listenerwire.Health{})
+}
+
+func dependencyHealthWith(dependency string, err error, terminal bool, extra listenerwire.Health) healthAnswer {
+	statusCode := http.StatusOK
+	status := listenerwire.HealthDegraded
+	if terminal {
+		statusCode = http.StatusServiceUnavailable
+		status = listenerwire.HealthUnhealthy
+	}
+	extra.Status, extra.Error = status, dependencyUnavailable(dependency, err)
+	return healthAnswer{statusCode, extra}
+}
+
+func carryReport(response *listenerwire.Health, dependency string, err error) {
+	reported := dependencyUnavailable(dependency, err)
+	if response.Error != "" {
+		reported = response.Error + "; " + reported
+	}
+	response.Status = listenerwire.HealthDegraded
+	response.Error = reported
+}
+
+func writeHealth(w http.ResponseWriter, answer healthAnswer, issuers func(*listenerwire.Health)) {
+	if issuers != nil {
+		issuers(&answer.body)
+	}
+	w.WriteHeader(answer.code)
+	_ = json.NewEncoder(w).Encode(answer.body)
+}
+
+func dependencyUnavailable(dependency string, err error) string {
+	return dependency + " unavailable: " + err.Error()
+}
+
+>>>>>>> 56d62717df62b443dc82b74be30a71b27d7069ff
 type webhookRoute struct {
 	path    string
 	handler func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver, func(context.Context, string) (bool, error), ...webhook.GitHubOption) http.Handler
@@ -595,12 +813,14 @@ var (
 	sessionScanIdleBuild    string
 	sessionRereadDelayBuild string
 	listStaleBoundBuild     string
+	interestScanIdleBuild   string
 )
 
 var (
 	listenerSessionScanIdle    = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
 	listenerSessionRereadDelay = listenerBuildDuration("sessionRereadDelayBuild", sessionRereadDelayBuild, 0)
 	listenerListStaleBound     = listenerBuildDuration("listStaleBoundBuild", listStaleBoundBuild, 0)
+	listenerInterestScanIdle   = listenerBuildDuration("interestScanIdleBuild", interestScanIdleBuild, 0)
 )
 
 const ciSummaryTick = time.Second
@@ -707,6 +927,11 @@ func main() {
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
+	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
 	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
@@ -1015,6 +1240,7 @@ func main() {
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
 
+<<<<<<< 7bdb6ef38e7cab2d2d3260aeb0a58446201ee863
 	registryOptions := []store.OpenOption{store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects),
 		store.WithRequestWait(storeRequestWait()),
 		store.WithReaperCounters(checkCounters.reaper()),
@@ -1029,6 +1255,11 @@ func main() {
 		return openExisting(awaitBuckets, func() (*store.Registry, error) {
 			return store.Open(starting, conn, registryOptions...)
 		})
+=======
+	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
+		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle))
+>>>>>>> 56d62717df62b443dc82b74be30a71b27d7069ff
 	})
 	mergeStateSubs.set(registry)
 
@@ -1150,11 +1381,9 @@ func main() {
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
 	wakesCtx, stopWakeReports := context.WithCancel(context.Background())
-	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(wakesCtx, client)
-		wakes.store = wakeStorage
 	}
 
 	var handoff *legionHandoff
@@ -1195,7 +1424,6 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
-		wakeStore:               wakeStorage,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		consumerHold:           consumerCopyHold,
@@ -1370,6 +1598,7 @@ func main() {
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
+		legionKeyPolicy:              legionKeys,
 	}
 	loops := &holderLoops{
 		deps:                         ready,

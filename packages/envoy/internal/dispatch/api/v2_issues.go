@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -719,7 +718,8 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
-	read := askV2Read{order: "a.created_at, a.id"}
+	who := s.requestReader(r)
+	read := askV2Read{order: "a.created_at, a.id", scopeFor: &who}
 	read.where("a.issue_key = " + read.argument(key))
 	read.where(askStateCondition("open", false))
 	if inDocument != "" {
@@ -729,7 +729,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, s.requestReader(r), rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, false, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -1005,14 +1005,14 @@ func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.recordCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.dryRunCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
@@ -1239,7 +1239,7 @@ func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingI
 	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
 	held.Rating, held.RatingReason = nil, nil
 	if stored.Rating != nil {
-		reason := lineending.ToLF(stored.Rating.Reason)
+		reason := pmdoc.LineFeeds(stored.Rating.Reason)
 		held.Rating, held.RatingReason = &stored.Rating.Rating, &reason
 	}
 	return held

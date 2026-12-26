@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -100,7 +99,7 @@ func readerCopy(body string) (string, bool) {
 	if firstLoneCarriageReturn(body) < 0 {
 		return body, marked
 	}
-	return lineending.ToLF(body), true
+	return pmdoc.LineFeeds(body), true
 }
 
 func firstLoneCarriageReturn(body string) int {

@@ -17,8 +17,8 @@ func TestRunnerStoresEachEventsSourceTime(t *testing.T) {
 	r, report := planned(t)
 	id, at := opened(r, report)
 	owed := core.EffectID(id.Episode)
-	source := at + turnSpan
-	applied := source + runnerStep
+	source := at + limits.Turn
+	applied := source + limits.Runner
 	r.clock.Set(wall(applied))
 	key := workflowcore.DeliveredKey(owed)
 	result, err := r.runner().Apply(t.Context(), issueKey, key, workflowcore.Event(issueKey, workflow.NewDelivered(source, owed)))

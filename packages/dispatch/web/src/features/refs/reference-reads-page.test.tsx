@@ -1,7 +1,7 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import { memo, type ReactNode, StrictMode } from "react";
+import { type ReactNode, StrictMode } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -39,7 +39,6 @@ import {
   ReadTogether,
   useHoldReadsTogether,
   usePageReadsPending,
-  useReadsTogether,
 } from "./reference-reads-together";
 import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
@@ -302,32 +301,6 @@ test("a route change closes the old loader without opening the next document ear
   }
 });
 
-test("a change of tab on one issue keeps that issue's reads together, so a margin card is not drawn again", () => {
-  let draws = 0;
-  const Card = memo(function Card(): ReactNode {
-    useReadsTogether();
-    draws += 1;
-    return null;
-  });
-  const tree = (page: string) => (
-    <PageReadTogether page={page}>
-      <MarginReadTogether gathered>
-        <Card />
-      </MarginReadTogether>
-    </PageReadTogether>
-  );
-  const view = render(tree("/issues/CORE-1"));
-  try {
-    view.rerender(tree("/issues/CORE-1/conversation"));
-    view.rerender(tree("/issues/CORE-1/spec"));
-    expect(draws).toBe(1);
-    view.rerender(tree("/issues/CORE-2/conversation"));
-    expect(draws).toBe(2);
-  } finally {
-    view.unmount();
-  }
-});
-
 test("an event's refetch of cached data goes through a reader's hold without releasing its wave", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["comment", "cached"], {
@@ -543,7 +516,7 @@ const Q2_BODIES = {
 test("a question map whose read failed is read again on a window focus through the page's reads and links its #id", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const mapKey = ["references", "questions", "comment", "c-1"];
   const reads = refuseFirstRead(COMMENT_MAP_READ, Q2_BODIES);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions");
@@ -836,7 +809,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
 });
 
 function renderWhileMapIsOut(client: QueryClient) {
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const bodies: { readonly [read: string]: unknown } = {
     ...Q2_BODIES,
     [HELD_ISSUE_SUMMARY_READ]: bareIssueSummary("CORE-3", "The work, renamed"),

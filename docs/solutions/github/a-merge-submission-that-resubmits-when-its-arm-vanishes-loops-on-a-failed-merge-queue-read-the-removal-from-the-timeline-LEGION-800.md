@@ -31,7 +31,7 @@ related_issues:
   `merge_commit_blocked`. `RemovedFromMergeQueueEvent` has no `afterCommit` field, and the merge
   queue's branch is gone with its entry (`checkSuite.branch` reads null).
 - **A timeline actor is a bot's login without `[bot]`; GraphQL's `viewer` is the same login with it**
-  (the same App login with and without `[bot]`). Compare them with the suffix stripped. The actor
+  (`sjawhar-agent` beside `sjawhar-agent[bot]`). Compare them with the suffix stripped. The actor
   alone still does not make a removal the daemon's: GitHub names the App that enabled auto-merge as
   the actor of its own disables (a `merge_commit_blocked` disable on the deployment repository names
   `sjawhar-agent`, the viewer), so the daemon's own disarm is the viewer *and* the reason a disarm

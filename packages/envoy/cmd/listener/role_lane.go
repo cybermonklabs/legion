@@ -60,7 +60,7 @@ func envelopeHolderEpoch(epoch uint64) *int64 {
 
 func (f roleForward) msgID(subject string) string {
 	if bus.KeyNamesTheMessage(f.item) {
-		return bus.ForwardMsgID(bus.MsgIDKey(f.forwarded()).String(), subject)
+		return bus.KeyedMsgID(f.forwarded(), subject)
 	}
 	return bus.ForwardMsgID(f.item.EventID, subject)
 }

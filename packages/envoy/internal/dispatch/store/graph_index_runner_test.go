@@ -7,8 +7,6 @@ import (
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
@@ -33,10 +31,7 @@ type appliedSession struct {
 
 func readAppliedSessions(store *Store) *[]appliedSession {
 	sessions := &[]appliedSession{}
-	store.afterMigrationStatement = func(ctx context.Context, m pgmigrate.Migration, conn *pgx.Conn) error {
-		if !m.NonTransactional {
-			return nil
-		}
+	store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
 		session := appliedSession{status: conn.PgConn().TxStatus()}
 		if err := conn.QueryRow(ctx, `
 			select pg_backend_pid(), txid_current_if_assigned()::text,
