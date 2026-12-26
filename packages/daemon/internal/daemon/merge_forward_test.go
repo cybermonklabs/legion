@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -339,4 +340,97 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 			t.Fatalf("the row logged %v, want one line naming the issue's move out of merging", lines)
 		}
 	})
+}
+
+func TestLinkedMergeForwardNamesItsOwnCheckoutWithoutMovingTheTaskPull(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const head = "linked-head"
+	const branch = "topic/prerequisite"
+	for _, tc := range []struct {
+		name, repo string
+		unlink     bool
+		retarget   bool
+	}{
+		{name: "same repository, different branch", repo: "acme/widgets"},
+		{name: "different repository", repo: "acme/gadgets"},
+		{name: "link removed before delivery", repo: "acme/widgets", unlink: true},
+		{name: "linked base changed before delivery", repo: "acme/gadgets", retarget: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			publisher := &holderPublisher{}
+			runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Implementing, "in_progress", record.PullRequestOpen, nil)
+			launchedClaim(t, sup, key, key, claim.RoleImplementer)
+			ctx := t.Context()
+			asked := &record.MergeForward{Head: head, Base: "main", Phase: phase.Implementing, Role: claim.RoleImplementer,
+				Own: true, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
+			var before *record.PullRequest
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				before, err = runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
+				if err != nil {
+					return err
+				}
+				if err := runner.records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{
+					Issue: key, Repo: tc.repo, Number: 87,
+				}}); err != nil {
+					return err
+				}
+				base := "main"
+				if tc.retarget {
+					base = "release"
+				}
+				return runner.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: tc.repo, Number: 87,
+					Branch: branch, Base: base, HeadSHA: head, State: record.PullRequestOpen, MergeForward: asked})
+			}); err != nil || before == nil {
+				t.Fatalf("seed linked target and read own pull request: %+v, %v", before, err)
+			}
+			ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: head, Base: "main",
+				Phase: phase.Implementing, Repo: tc.repo, PullRequest: 87, Why: record.ConflictCheckNotGreen, Checks: []string{"ci"}}
+			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, key, ask, time.Now().Add(-time.Minute)))
+			if tc.unlink {
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return runner.records.ReplacePullRequestLinks(ctx, tx, key, nil)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drainAt(t, runner, 0, "the linked conflict notice")
+			_, delivered := publisher.snapshot()
+			if tc.unlink || tc.retarget {
+				if len(delivered) != 0 || outboxRows(t, pool) != 0 {
+					t.Errorf("the stale notice delivered %+v and left %d rows", delivered, outboxRows(t, pool))
+				}
+			} else {
+				if len(delivered) != 1 {
+					t.Fatalf("the current linked notice delivered %+v, want one", delivered)
+				}
+				msg := delivered[0].message
+				for _, want := range []string{tc.repo + "#87", "use a checkout of " + tc.repo + ` on branch "` + branch + `" at head ` + head,
+					`Merge main from that repository into "` + branch + `"`, `push only "` + branch + `" to ` + tc.repo,
+					"no matching checkout", "Write no handoff"} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("linked message omits %q: %s", want, msg)
+					}
+				}
+				for _, wrong := range []string{"$LEGION_WORKSPACE", "push the issue branch", "legion/" + key} {
+					if strings.Contains(msg, wrong) {
+						t.Errorf("linked message targets the implementing task's checkout via %q: %s", wrong, msg)
+					}
+				}
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				own, err := runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
+				if err == nil && !reflect.DeepEqual(own, before) {
+					t.Errorf("the task's own pull request changed from %+v to %+v", before, own)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if issue := readIssue(t, pool, key); issue.Phase != phase.Implementing {
+				t.Errorf("the issue moved to %s", issue.Phase)
+			}
+		})
+	}
 }

@@ -761,6 +761,13 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key stri
 		if err != nil {
 			return nil, nil, "", err
 		}
+		if !pr.Linked && !stored.HoldsBranch(*issue, pr.Repo, pr.Branch) {
+			return issue, pr, "the issue no longer links or owns the pull request", nil
+		}
+		if pr.Linked && (msg.Step == record.MergeForwardAsk || msg.Step == record.MergeForwardHold) &&
+			(pr.Branch == "" || pr.Base != msg.Base || pr.HeadSHA != msg.Head) {
+			return issue, pr, "the linked pull request no longer has the requested head and base on a known branch", nil
+		}
 		s, err := pullRequestScopeIn(*issue, stored, *pr)
 		if err != nil {
 			return nil, nil, "", err

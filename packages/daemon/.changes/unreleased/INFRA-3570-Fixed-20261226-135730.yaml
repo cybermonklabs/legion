@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Conflict recovery for a linked pull request names its own repository and branch.
+  Queued instructions stop when the issue loses the link or the linked head or base changes.
+time: 2026-12-26T13:57:30Z
+custom:
+    Issue: INFRA-3570

@@ -174,6 +174,28 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 
 func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews bool) string {
 	pull := fmt.Sprintf("pull request %s#%d", pr.Repo, p.PullRequest)
+	if pr.Linked && pr.Task == "" {
+		switch p.Step {
+		case MergeForwardAsk:
+			return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
+				" The issue stays in %s. %s"+
+				" If you can update this linked branch, use a checkout of %s on branch %q at head %s."+
+				" Coordinate with the checkout's owner and preserve its local edits."+
+				" Merge %s from that repository into %q and push only %q to %s under its repository rules."+
+				" If there is no matching checkout, tell the architect which repository and branch need the update."+
+				" Write no handoff and make no completion for this forward merge.",
+				issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks),
+				pr.Repo, pr.Branch, p.Head, p.Base, pr.Branch, pr.Branch, pr.Repo)
+		case MergeForwardHold:
+			return fmt.Sprintf("%s: %s at head %s conflicts with %s. %s The update is on branch %q in %s."+
+				" The issue stays in %s. Wait for the daemon to report the new head before completing on this pull request.",
+				issue, pull, p.Head, p.Base, mergeForwardReason(p.Why, p.Base, p.Checks), pr.Branch, pr.Repo, p.Phase)
+		case MergeForwardLanded:
+			return fmt.Sprintf("%s: %s on branch %q was updated from %s to %s. The issue stays in %s."+
+				" Review the update on the linked pull request or in a matching checkout.",
+				issue, pull, pr.Branch, p.Head, p.Landed, p.Phase)
+		}
+	}
 	switch p.Step {
 	case MergeForwardAsk:
 		own := ""
