@@ -31,7 +31,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 		{name: "base_other_layout_used", via: viaMain, baseOutcome: "failed", lands: true},
 		{name: "base_predecessor_used", via: viaPredecessor, baseOutcome: "failed", lands: true},
 		{name: "unlinked_ended_staging_not_used", baseOutcome: "failed"},
-		{name: "base_sources_disagree_not_used", via: viaPredecessor, baseOutcome: "failed", disagree: true},
+		{name: "build_base_sources_disagree_not_used", via: viaPredecessor, baseOutcome: "failed", disagree: true},
 		{name: "base_pass_disagrees_with_predecessor_failure", via: viaPredecessor, baseOutcome: "failed", mainPassed: true},
 		{name: "base_options_differ_not_used", via: viaMain, baseOutcome: "failed", otherOption: true},
 		{name: "base_run_not_accepted_not_used", via: viaMain, baseOutcome: "none"},
