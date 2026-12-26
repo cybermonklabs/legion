@@ -130,25 +130,10 @@ func socketRoom(r *http.Request) string {
 	return path.Base(r.URL.Path)
 }
 
-// request's context names, else the person its sign-in cookie names (resolveSocketCaller). A
-// caller that does not resolve is refused 401, except a person whose lapsed confirmation the
-// sign-in issuer could not renew (identity.ErrSignInUnavailable), who is still signed in and is
-// refused 503 SIGNIN_UNAVAILABLE as every other route refuses them (identity.WriteError). A
-// socket's admission resolves the caller and reads the document's issue once each, here, and hands
-// both to ygo's authorization of the same request (authorize) on the connection's state; a warm
-// room's schema verdict is the one its commit note recorded (residentVerdict), so admitting a
-// socket to a warm room walks no rooms and renders nothing, and a cold one renders its document
-// once (admitDocument).
-// An earlier page's socket (webcaps.DocumentSocketIsEarlierPage) is refused 409 before its upgrade
-// for a document deleted at least once, marked or restored, before the document's issue is read
-// (refuseEarlierPage), so it is answered 409 and not the 404 a marked document answers. A socket is
-// held to the document's count of deletes once the document is found live, before it takes any
-// place (admitDeleteFence): a page with the capability that sends a count (the query's
-// delete_count) below the document's, or none at a count above 0, is closed with
-// documentDeletedCloseCode, and a malformed count is refused 400; a resident room instance that is
-// behind the document's count, or that holds an update the store never will, is closed, and the
-// socket with it, so that it connects again to a room loaded from the store. The socket's token
-// step reads the count again (authorizeSchemaVersion).
+// ServeHTTP admits a document socket for its resolved caller and the newest recorded issue
+// state. Admission holds the room's record before reading the issue and rereads after a failed
+// room hands that record over, so a wake handled during admission cannot be forgotten.
+// The document's schema and delete-count fences also apply before the socket joins its room.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	caller, checkWrite, signIn := s.resolveSocketCaller(r)
 	if s.hostname != "" {
@@ -186,11 +171,27 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	defer s.retireSettlementRoom(room)
+	connection := &connectionState{caller: caller, admission: admission, held: s.holdForAdmission(room)}
+	defer func() {
+		s.releaseAdmission(room, connection.held)
+		for _, held := range connection.previousHolds {
+			s.releaseAdmission(room, held)
+		}
+	}()
 	issue, err := s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
 		documentNotFound(w)
 		return
 	}
+	connection.issue = issue
+	if s.beforeSocketIssueRecord != nil {
+		s.beforeSocketIssueRecord(room)
+	}
+	held := connection.held
+	held.mu.Lock()
+	held.recordIssueLocked(issue)
+	s.unlockState(room, held)
 	deletes, refused := s.admitDeleteFence(w, r, query, room, earlier, earlierDeletes)
 	if refused {
 		return
@@ -212,8 +213,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	defer s.retireSettlementRoom(room)
-	connection := &connectionState{caller: caller, issue: issue, admission: admission}
 	admission.earlierPage, admission.deletes = earlier, deletes
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
@@ -225,8 +224,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.releaseConnection()
 		}
 	}()
-	held := s.holdForAdmission(room, issue)
-	defer s.releaseAdmission(room, held)
 	if s.afterSocketIssueRead != nil {
 		s.afterSocketIssueRead(room)
 	}
@@ -419,19 +416,36 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	query := r.URL.Query()
 	key := schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	page := schemaPageOf(query)
-	state := s.lockState(room)
-	if state.failed != nil {
+	var state *roomState
+	for {
+		state = s.lockState(room)
+		if state.failed != nil {
+			s.unlockState(room, state)
+			return websocket.ConnectionConfig{}, false
+		}
+		if state == connection.held {
+			break
+		}
+		state.admitting++
+		connection.previousHolds = append(connection.previousHolds, connection.held)
+		connection.held = state
 		s.unlockState(room, state)
-		return websocket.ConnectionConfig{}, false
+		connection.issue, err = s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
+		if err != nil {
+			return websocket.ConnectionConfig{}, false
+		}
+		if s.beforeSocketIssueRecord != nil {
+			s.beforeSocketIssueRecord(room)
+		}
 	}
 	state.recordIssueLocked(connection.issue)
-	open := connection.issue.open && !state.closed
+	open := !state.closed
 	admission := connection.admission
 	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.documentSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
-	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, writable)
+	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, writable, open, admission.cancel)
 	s.unlockState(room, state)
 	s.schemaAdmissions.decide(admission, key, page, writable)
 	if s.liveInstance(room).deliveryFailure() != nil {

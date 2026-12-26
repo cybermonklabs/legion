@@ -1,0 +1,5 @@
+kind: Fixed
+body: Repeated issue close and reopen notifications leave document rooms open when their connections already hold the current admission. The first notification and listener reconnect still end connections admitted under the other issue state, including sockets registered before joining. Admission retains newer issue reads across delayed notifications, failed-room handover and a refused append's close. A refused append still closes its original room without closing its replacement or losing settlement credit.
+time: 2026-12-26T00:00:00Z
+custom:
+    Issue: INFRA-7332

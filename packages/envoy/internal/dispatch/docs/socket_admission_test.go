@@ -115,7 +115,7 @@ func (s *Service) addAdmittedConnection(room string, id uint64, actor model.Acto
 	if _, registered := state.connected[id]; !registered && !s.reserveConnection() {
 		panic(fmt.Sprintf("register connection %d on room %s: the connection cap (%d) is reached", id, room, s.connectionCap))
 	}
-	s.registerConnectionLocked(state, id, actor, writable)
+	s.registerConnectionLocked(state, id, actor, writable, !state.closed, nil)
 }
 
 func refuseSpelling(t *testing.T, serverURL, spelling, canonical, what string) {
