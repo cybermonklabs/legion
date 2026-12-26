@@ -224,20 +224,20 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, root ast.Node, fil
 			return true
 		}
 		if call, ok := node.(*ast.CallExpr); ok {
-			if arg, ok := watchedCall(info, call); ok && arg.index < len(call.Args) {
-				expr := call.Args[arg.index]
+			if arg, ok := watchedCall(info, call); ok && arg.Index < len(call.Args) {
+				expr := call.Args[arg.Index]
 				var consumed ast.Expr
-				switch arg.kind {
-				case batchArg:
+				switch arg.Kind {
+				case BatchArgument:
 					visit(call.Pos(), &sqlDetails{})
-				case identifierArg:
+				case IdentifierArgument:
 					if table, ok := identifierName(info, expr); ok {
 						consumed = expr
 						visit(call.Pos(), &sqlDetails{firstTable: table, writes: []string{table}})
 					} else {
 						visit(call.Pos(), &sqlDetails{unreadable: "CopyFrom needs a constant pgx.Identifier"})
 					}
-				case statementArg:
+				case StatementArgument:
 					if text, ok := constantText(info, expr); ok {
 						consumed = expr
 						visit(call.Pos(), parse(text))
