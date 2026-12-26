@@ -44,6 +44,24 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "privateAliasQuery", function: "privateAliasOwner", statement: "privateAliasQuery"}, // want `^headsreads: the read privateAliasQuery registers privateAliasQuery, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "PrivateDerivedCanonical", function: "PrivateDerivedCanonical", statement: "privateDerivedCanonicalQuery"},
 	{read: "privateDerivedQuery", function: "privateDerivedOwner", statement: "privateDerivedQuery"},
+	{read: "pairedVarDerivedQuery", function: "PairedVarDerived", statement: "pairedVarDerivedQuery"},
+	{read: "pairedVarOtherDerivedQuery", function: "PairedVarOtherDerived", statement: "pairedVarOtherDerivedQuery"},
+	{read: "pairedConstPrivateQuery", function: "pairedConstPrivateOwner", statement: "pairedConstPrivateQuery"},
+	{read: "PairedConstCanonical", function: "PairedConstCanonical", statement: "pairedConstCanonicalQuery"},
+	{read: "pairedConstDerivedQuery", function: "PairedConstDerived", statement: "pairedConstDerivedQuery"},
+	{read: "pairedConstOtherDerivedQuery", function: "PairedConstOtherDerived", statement: "pairedConstOtherDerivedQuery"},
+	{read: "InheritedCanonical", function: "InheritedCanonical", statement: "inheritedCanonicalQuery"},
+	{read: "inheritedDerivedQuery", function: "InheritedDerived", statement: "inheritedDerivedQuery"},
+	{read: "UnpairedCanonical", function: "UnpairedCanonical", statement: "unpairedCanonicalQuery"},
+	{read: "MixedFieldCanonical", function: "MixedFieldCanonical", statement: "mixedFieldCanonicalQuery"},
+	{read: "mixedFieldDerivedQuery", function: "mixedFieldOwner", statement: "mixedFieldDerivedQuery"},
+	{read: "ReverseMixedFieldCanonical", function: "ReverseMixedFieldCanonical", statement: "reverseMixedFieldCanonicalQuery"},
+	{read: "reverseMixedFieldDerivedQuery", function: "reverseMixedFieldOwner", statement: "reverseMixedFieldDerivedQuery"},
+	{read: "UnderlyingFieldCanonical", function: "UnderlyingFieldCanonical", statement: "underlyingFieldCanonicalQuery"},
+	{read: "underlyingFieldDerivedQuery", function: "UnderlyingFieldOwner", statement: "underlyingFieldDerivedQuery"},
+	{read: "ReverseUnderlyingFieldCanonical", function: "ReverseUnderlyingFieldCanonical", statement: "reverseUnderlyingFieldCanonicalQuery"},
+	{read: "reverseUnderlyingFieldDerivedQuery", function: "ReverseUnderlyingFieldOwner", statement: "reverseUnderlyingFieldDerivedQuery"},
+	{read: "privatePlainCanonicalQuery", function: "privatePlainCanonicalOwner", statement: "privatePlainCanonicalQuery"},
 	{read: "NoSuchRead", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery"}, // want `^headsreads: resultsHeadsReads names the read NoSuchRead, which the package does not declare$`
 	{read: "landingQuery", function: "NoSuchFunction", statement: "landingQuery"},                     // want `^headsreads: the read landingQuery names its function NoSuchFunction, which is no function of the package$`
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "noStatement"},                        // want `^headsreads: the read HeadStoredAt names its statement "noStatement", which is no constant or variable of the package$`
