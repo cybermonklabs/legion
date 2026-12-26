@@ -299,12 +299,20 @@ exports_files(
     [
         "dispatch-read.sh",
         "host-tools.sh",
-        "pack-plugin.sh",
         "step-models-check.ts",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
+    ],
+)
+
+exports_files(
+    ["pack-plugin.sh"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 

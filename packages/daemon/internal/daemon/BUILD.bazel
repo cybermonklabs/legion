@@ -434,6 +434,18 @@ go_srcs(
 )
 
 # keep
+filegroup(
+    name = "rig_entrypoints",
+    testonly = True,
+    srcs = [
+        "rig_daemon_live_test.go",
+        "rig_daemon_test.go",
+        "rig_launch_test.go",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# keep
 exports_files(
     [
         "issue_reconcile.go",

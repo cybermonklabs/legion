@@ -324,15 +324,40 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
+_CONTROLLER_PACKS = {
+    "SKILL_SCENARIOS_PROFILE_PI_ENVOY_PACK": "//packages/pi-envoy:profile_pack",
+    "SKILL_SCENARIOS_PROFILE_PI_LEGION_PACK": ":profile_pack",
+}
+
+bun_output(
+    name = "profile_pack",
+    testonly = True,
+    srcs = _PACK_DATA + ["//scripts/e2e/lib:pack-plugin.sh"],
+    command = [
+        "bash",
+        "scripts/e2e/lib/pack-plugin.sh",
+        "pi-legion",
+    ],
+    tools = ["//bazel/tools:jq"],
+)
+
 bun_test(
     name = "bun_test_controller_p0",
     size = "small",
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
+    data = _RIG_DATA + _RIG_BINARIES.values() + _CONTROLLER_PACKS.values() + [
+        "//packages/daemon/internal/api:rig_entrypoints",
+        "//packages/daemon/internal/daemon:rig_entrypoints",
+        "//packages/daemon/internal/prompts:markdown",
+        "//packages/daemon/internal/workflow:rig_entrypoints",
+    ],
     deadline = 60,
-    env = _RIG_ENV,
+    env = _RIG_ENV | {
+        "BUN_RUNNER_RUNFILE_ONLY_" + key: "$(rlocationpath %s)" % label
+        for key, label in _CONTROLLER_PACKS.items()
+    },
     git_index = "objects",
     overlay = API_GENERATED,
     script = None,

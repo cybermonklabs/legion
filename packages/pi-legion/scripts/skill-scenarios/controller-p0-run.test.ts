@@ -75,6 +75,23 @@ const prebuilt = Object.fromEntries(
   })
 );
 
+function profilePacks(): Record<string, string> {
+  const runfiles = process.env.TEST_SRCDIR;
+  if (!runfiles) return {};
+  return Object.fromEntries(
+    ["PI_ENVOY", "PI_LEGION"].map((plugin) => {
+      const key = `SKILL_SCENARIOS_PROFILE_${plugin}_PACK`;
+      const relative = process.env[`BUN_RUNNER_RUNFILE_ONLY_${key}`];
+      if (!relative) throw new Error(`Bazel did not declare the ${plugin} profile pack`);
+      const directory = path.join(runfiles, relative);
+      const packs = readdirSync(directory).filter((file) => file.endsWith(".tgz"));
+      const [pack] = packs;
+      if (!pack || packs.length !== 1) throw new Error(`${directory} must contain one plugin pack`);
+      return [key, path.join(directory, pack)];
+    })
+  );
+}
+
 function treeKey(): string {
   const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
     cwd: root,
@@ -309,9 +326,12 @@ test.skipIf(skip)(
     }
     const work = path.join(workRoot, "kept-tick");
     try {
-      runShell(work, [rig, "profile", "tick", root]);
+      runShell(work, [rig, "profile", "tick", root], { env: profilePacks() });
       const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
-        env: { SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS },
+        env: {
+          SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS,
+          ...(process.env.TEST_SRCDIR ? { SKILL_SCENARIOS_LABEL_TEXTS_COMPILE_ONLY: "1" } : {}),
+        },
       });
       const name = "controller-p0-claude-tick-1";
       const run = path.join(work, "maps", "runs", name);

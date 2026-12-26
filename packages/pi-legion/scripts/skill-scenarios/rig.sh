@@ -479,6 +479,8 @@
 #   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds for the current checkout when its
 #                                 prebuilt is missing or its tree changed; historical checkouts
 #                                 still build their own code
+#   SKILL_SCENARIOS_LABEL_TEXTS_COMPILE_ONLY  1 omits the no-request label tests when Go CI
+#                                 already runs them. The batch still uses the label's live answers.
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
@@ -895,6 +897,7 @@ cmd_profile() {
   local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>]"
   [ $# -ge 2 ] || fail "$usage"
   local label=$1 checkout=$2 P co profile=skills envoy_json=''
+  local package archive archive_arg=()
   shift 2
   while [ $# -gt 0 ]; do
     case $1 in
@@ -938,10 +941,18 @@ cmd_profile() {
   digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
-    fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
-    fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
+  : >"$P/install.log"
+  for package in pi-envoy pi-legion; do
+    case "$package" in
+    pi-envoy) archive=${SKILL_SCENARIOS_PROFILE_PI_ENVOY_PACK:-} ;;
+    pi-legion) archive=${SKILL_SCENARIOS_PROFILE_PI_LEGION_PACK:-} ;;
+    esac
+    archive_arg=()
+    [ -z "$archive" ] || archive_arg=(--tarball "$archive")
+    PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" \
+      --profile "$profile" --home "$P/home" --dest "$P/$package" "${archive_arg[@]}" >>"$P/install.log" 2>&1 ||
+      fail "install-plugin-profile.sh --package $package failed; see $P/install.log"
+  done
   if [ -n "$envoy_json" ]; then
     local agent=$P/home/.omp/profiles/$profile/agent
     mkdir -p "$agent"
@@ -3218,7 +3229,12 @@ run_forward() {
 }
 
 build_label_texts() {
-  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then label_texts build --compile; else label_texts build; fi
+  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ] ||
+    [ "${SKILL_SCENARIOS_LABEL_TEXTS_COMPILE_ONLY:-}" = 1 ]; then
+    label_texts build --compile
+  else
+    label_texts build
+  fi
 }
 
 cmd_forward_cell() {

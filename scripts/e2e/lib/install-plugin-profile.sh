@@ -4,7 +4,7 @@ set -euo pipefail
 me=install-plugin-profile
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir>" >&2
+  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--tarball <file>]" >&2
   exit 2
 }
 
@@ -18,6 +18,7 @@ have_home=
 have_dest=
 omp_spec=
 omp_path=
+tarball=
 while [ $# -gt 0 ]; do
   case "$1" in
   --package)
@@ -48,6 +49,11 @@ while [ $# -gt 0 ]; do
   --omp-path)
     [ $# -ge 2 ] && [ -n "$2" ] || refuse "--omp-path needs a value: the absolute path of the Oh My Pi binary to run"
     omp_path=$2
+    shift 2
+    ;;
+  --tarball)
+    [ $# -ge 2 ] && [ -f "$2" ] || refuse "--tarball needs an existing file"
+    tarball=$(realpath -e -- "$2")
     shift 2
     ;;
   *) refuse "unknown argument: $1" ;;
@@ -106,16 +112,21 @@ else
   run_omp() { (cd "$dest" && HOME=$home MISE_DATA_DIR=$mise_data OMP_PROFILE=$profile mise x "$pin" -- "$omp" "$@"); }
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
+if [ -z "$tarball" ]; then
+  work=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
+fi
 packed=$(tar xzOf "$tarball" package/package.json)
 name=$(jq -r .name <<<"$packed")
 version=$(jq -r .version <<<"$packed")
+if ! jq -e --arg name "$name" --arg version "$version" \
+  '.name == $name and .version == $version' "$root/packages/$package/package.json" >/dev/null; then
+  refuse "the tarball does not match the selected package's name and version"
+fi
 
 mkdir -p "$dest"
 tar xzf "$tarball" -C "$dest" --strip-components=1

@@ -197,6 +197,14 @@ go_srcs(
     deps = [":api_test"],
 )
 
+# keep
+filegroup(
+    name = "rig_entrypoints",
+    testonly = True,
+    srcs = ["rig_plan_test.go"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 _CLI_CONTRACT_IDS = [
     src.split("_")[1]
     for src in glob(
