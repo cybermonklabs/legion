@@ -4,8 +4,8 @@
 // since only there does the fence's check run before the commit. A function Allowed names may
 // write outside such a transaction, each for a reason that its write is no change a raise must
 // order.
-// A relevant pool method handed where its invocation cannot be followed is refused:
-// its transaction context and writes must be known before this rule can accept the transfer.
+// Relevant database methods selected as values are unsupported throughout the analyzed server's
+// included non-test module source, independent of route reachability and direct-effect exceptions.
 package fencewrite
 
 import (
@@ -20,12 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// Analyzer reports, in each root pass whose closure holds package api, every write a Legion
-// daemon's write route reaches outside the transactions the fence's step runs in, and every census
-// entry the rule no longer sees as it says.
+// Analyzer reports unsupported database method values in the non-test module source of each root
+// whose closure holds api, each direct write a daemon route reaches outside its fenced transaction,
+// and every census entry the rule no longer sees as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "fencewrite",
-	Doc:      "reports each bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, each such statement sent through an interface that may hold a pool, and each transaction of the shared pool begun on a context that is not the request's, that a write route a Legion daemon's credential reaches the fence's wrapper on runs in the non-test files of the program, so outside the transactions the fence's step runs in; and a stale entry of fencewrite's censuses",
+	Doc:      "reports unsupported database method values in the analyzed server's included non-test Envoy-module source; each bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, each such statement sent through an interface that may hold a pool, and each transaction of the shared pool begun on a context that is not the request's, that a write route a Legion daemon's credential reaches the fence's wrapper on runs in the non-test files of the program, so outside the transactions the fence's step runs in; and a stale entry of fencewrite's censuses",
 	Requires: []*analysis.Analyzer{program.Analyzer},
 	Run:      run,
 }
@@ -119,6 +119,16 @@ func run(pass *analysis.Pass) (any, error) {
 	api := p.Package(routes.APIPackage)
 	if api == nil {
 		return nil, nil
+	}
+	for _, pkg := range p.Packages {
+		seen := map[program.Selector]bool{}
+		for _, selection := range pkg.DatabaseSelections {
+			if seen[selection] {
+				continue
+			}
+			seen[selection] = true
+			program.Report(pass, pkg.Site(selection.At), "an unsupported database method value: %s; call the method directly so its SQL and context can be checked", selection.Name)
+		}
 	}
 	program.ReportUnread(pass, result.Routes, "whether a Legion daemon's write reaches the route or what it runs", unreadFields...)
 	g := keyedwrite.NewGuard(p, slices.Concat(Stops, keyedwrite.PoolStops), Allowed, true)

@@ -77,11 +77,6 @@ type contextFieldOf struct {
 func (b *builder) indexFlows() {
 	info := b.pass.TypesInfo
 	for _, n := range b.nodes {
-		if n.object != nil {
-			if receiver := n.object.Signature().Recv(); receiver != nil && functionReceiver(receiver.Type()) {
-				b.params[receiver.Origin()] = paramOf{node: n, index: -1}
-			}
-		}
 		if n.params == nil {
 			continue
 		}
@@ -229,7 +224,6 @@ func (b *builder) readFlows(n *node) {
 		}
 		return true
 	})
-	b.collectSources(n)
 	for _, c := range n.calls {
 		if context, ok := b.beginsOnSharedPool(c.expr); ok {
 			n.begins = append(n.begins, beginOf{at: c.expr.Pos(), origins: b.contextOrigins(n, context, map[*types.Var]bool{})})
@@ -238,8 +232,7 @@ func (b *builder) readFlows(n *node) {
 }
 
 func (n *node) flows() bool {
-	return len(n.returnSources) > 0 || len(n.transfers) > 0 || len(n.fills) > 0 || len(n.returnParams) > 0 || len(n.contextResults) > 0 || len(n.begins) > 0 || len(n.contextFields) > 0 ||
-		slices.ContainsFunc(n.returns, func(t target) bool { return t.database != nil })
+	return len(n.fills) > 0 || len(n.returnParams) > 0 || len(n.contextResults) > 0 || len(n.begins) > 0 || len(n.contextFields) > 0
 }
 
 func (b *builder) returnedParam(n *node, result ast.Expr) (int, bool) {
@@ -310,8 +303,9 @@ func exactNamedPath(t types.Type) string {
 }
 
 func namedPath(t types.Type) string {
+	t = types.Unalias(t)
 	if pointer, ok := t.(*types.Pointer); ok {
-		t = pointer.Elem()
+		t = types.Unalias(pointer.Elem())
 	}
 	named, ok := t.(*types.Named)
 	if !ok {
@@ -330,7 +324,7 @@ func (b *builder) readCallContexts() {
 				continue
 			}
 			for at, argument := range c.args {
-				if b.contextArgument(c, at, argument) {
+				if isContext(b.pass.TypesInfo.TypeOf(argument)) {
 					c.contexts = append(c.contexts, contextArg{index: at, origins: b.contextOrigins(n, argument, map[*types.Var]bool{})})
 				}
 			}
@@ -599,7 +593,6 @@ func (b *builder) recordFlows(n *node, fn *Function) {
 	for _, written := range n.contextFields {
 		fn.ContextFields = append(fn.ContextFields, ContextField{Var: b.str(b.varKey(written.field)), Origins: b.recordOrigins(written.origins)})
 	}
-	b.recordSources(n, fn)
 }
 
 func (b *builder) recordCallFlows(c *call, record *Call) {
@@ -617,7 +610,7 @@ func (b *builder) recordCallFlows(c *call, record *Call) {
 }
 
 func isContext(t types.Type) bool {
-	return t != nil && types.TypeString(t, nil) == "context.Context"
+	return t != nil && exactNamedPath(t) == "context.Context"
 }
 
 func isFunction(t types.Type) bool {

@@ -76,23 +76,22 @@ func (s *Summary) String() string {
 }
 
 type Package struct {
-	Path            string
-	Name            string
-	Files           []string
-	Refs            []Ref
-	Strings         []string
-	Imports         []Import
-	Declared        int
-	Clause          Pos
-	CopyLock        string
-	CopyLockAt      Pos
-	Bodies          []string
-	Functions       []Function
-	Types           []Type
-	Interfaces      []Interface
-	Stores          []Store
-	DatabaseMethods []DatabaseMethod
-	SourceSets      [][]Value
+	Path               string
+	Name               string
+	Files              []string
+	Refs               []Ref
+	Strings            []string
+	Imports            []Import
+	Declared           int
+	Clause             Pos
+	CopyLock           string
+	CopyLockAt         Pos
+	Bodies             []string
+	Functions          []Function
+	Types              []Type
+	Interfaces         []Interface
+	Stores             []Store
+	DatabaseSelections []Selector
 }
 
 type Pos struct {
@@ -133,53 +132,34 @@ type Function struct {
 	RuntimeWrites  []RuntimeWrite
 	StoreWrites    []Selector
 	DecisionChecks []Pos
-	ReturnSources  []ReturnedValue
-	Transfers      []Transfer
 }
 
-// Value names a callable, a variable or parameter holding one, an indexed call result, or
-// SourceSets[Set-1], the callables of a composite literal or append result.
-// DatabaseMethods[Database-1] retains invocation effects even without a function body.
 type Value struct {
-	Func       int
-	Interface  int
-	Method     int
-	Database   int
-	Var        int
-	Param      ParamRef
-	Result     *CallResult
-	Set        int
-	Unfollowed bool
+	Func      int
+	Interface int
+	Method    int
 }
 
-// Call's arguments exclude the explicit receiver of a direct method expression.
-// Saved method expressions retain their actual invocation arguments, including the receiver.
+// Call's arguments count the callee's parameters, excluding a direct method expression's receiver.
 type Call struct {
-	At         Pos
-	Names      Value
-	Var        int
-	Expr       string
-	Passed     []Value
-	PassedAt   []int
-	Handed     []int
-	HandedAt   []int
-	Field      int
-	Flags      Flags
-	After      []int
-	Args       []Arg
-	Arity      int
-	Inside     []int
-	Holds      []Held
-	Through    ParamRef
-	Returning  []ArgCall
-	Contexts   []ContextArg
-	ReadOnly   bool
-	Receiver   *Receiver
-	Source     Value
-	Operands   []SourceArgument
-	Conversion bool
-	Builtin    bool
-	Bound      Value
+	At        Pos
+	Names     Value
+	Var       int
+	Expr      string
+	Passed    []Value
+	PassedAt  []int
+	Handed    []int
+	HandedAt  []int
+	Field     int
+	Flags     Flags
+	After     []int
+	Args      []Arg
+	Arity     int
+	Inside    []int
+	Holds     []Held
+	Through   ParamRef
+	Returning []ArgCall
+	Contexts  []ContextArg
 }
 
 type Held struct {
@@ -191,8 +171,7 @@ type ArgCall struct {
 	Arg, Call int
 }
 
-// ParamRef is the parameter Index, counted from 0, of the package's function Functions[Func-1];
-// Index -1 is its receiver, where that is a function.
+// ParamRef is the parameter Index, counted from 0, of the package's function Functions[Func-1].
 type ParamRef struct {
 	Func, Index int
 }
@@ -205,49 +184,6 @@ type Fill struct {
 // CallRef is the call Call of Functions[Func-1].Calls.
 type CallRef struct {
 	Func, Call int
-}
-
-// CallResult selects one result of a call.
-type CallResult struct {
-	CallRef
-	Index int
-}
-
-// ReturnedValue preserves the result position of a returned callable source.
-type ReturnedValue struct {
-	Index int
-	Value Value
-}
-
-// Transfer names a source handed to storage or code whose invocation is not followed.
-type Transfer struct {
-	At           Pos
-	Value        Value
-	IfUnfollowed bool
-}
-
-// SourceArgument preserves the callable source and position of one invocation argument.
-type SourceArgument struct {
-	Index int
-	At    Pos
-	Value Value
-}
-
-// Receiver is a direct method expression's explicit receiver, before Call's normalized arguments.
-type Receiver struct {
-	Param  int
-	Inside bool
-}
-
-// DatabaseMethod retains the receiver classification and invocation layout of a method value.
-// Captured names an unassigned parameter captured as an interface method's bound receiver.
-type DatabaseMethod struct {
-	Name      string
-	Pool      string
-	Interface string
-	Begin     bool
-	Unbound   bool
-	Captured  ParamRef
 }
 
 // ContextArg is an argument of a call of type context.Context, by its index as Call counts it, and
@@ -411,15 +347,11 @@ type Interface struct {
 	Methods []Method
 }
 
-// Store holds direct function values, function-returning Calls, and source operands copied into
-// a variable or field; a write of a field is also a source of the variable written through, so a
-// value handed on carries its fields' callables. Sources propagates database callables without
-// widening other call graphs.
+// Store holds function values and calls whose function result is stored in a variable or field.
 type Store struct {
-	Var     int
-	Values  []Value
-	Calls   []CallRef
-	Sources []Value
+	Var    int
+	Values []Value
+	Calls  []CallRef
 }
 
 func run(pass *analysis.Pass) (any, error) {

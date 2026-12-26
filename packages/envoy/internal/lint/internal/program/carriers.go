@@ -150,6 +150,16 @@ func (b *builder) markCarriers() {
 			continue
 		}
 		n.carries = map[int]bool{}
+		for _, pool := range n.function.Pools {
+			if pool.SQL != nil && pool.SQL.Param >= 0 {
+				n.carries[pool.SQL.Param] = true
+			}
+		}
+		for _, statement := range n.function.Interfaces {
+			if statement.SQL.Param >= 0 {
+				n.carries[statement.SQL.Param] = true
+			}
+		}
 	}
 	for changed := true; changed; {
 		changed = false
@@ -171,7 +181,7 @@ func (b *builder) markCarriers() {
 }
 
 func (b *builder) carriesArgument(c *call, at int) bool {
-	if c.dynamic || c.variable != nil || b.moduleInterface(c.names) {
+	if c.variable != nil || b.moduleInterface(c.names) {
 		return true
 	}
 	return slices.Contains(b.carried(c.names), at) || slices.ContainsFunc(c.passed, func(t target) bool { return slices.Contains(b.carried(t), at) })
@@ -186,9 +196,6 @@ func (b *builder) carried(t target) []int {
 		}
 	case t.fn != nil && t.fn.Pkg() != nil:
 		carried = b.carriers[Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}]
-	}
-	if t.database != nil && slices.Contains(statementMethods, t.database.method.Name) && !slices.Contains(carried, 1) {
-		carried = append(slices.Clone(carried), 1)
 	}
 	return carried
 }

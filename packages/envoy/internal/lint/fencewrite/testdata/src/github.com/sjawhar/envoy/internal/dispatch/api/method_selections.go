@@ -1,0 +1,154 @@
+package api
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type selectionExec func(context.Context, string, ...any) error
+type selectionCallback struct{ exec selectionExec }
+type selectionRunner struct{}
+
+func (selectionRunner) run(ctx context.Context, exec selectionExec) {
+	_ = exec(ctx, "update selection_expression set written = true")
+}
+
+type selectionAdapter selectionExec
+
+func (f selectionAdapter) run(ctx context.Context, ignored string) error {
+	return f(ctx, "update selection_wrapper set written = true")
+}
+
+type selectionRun interface {
+	Run(context.Context, string) error
+}
+
+type selectionInterfaceExec selectionExec
+
+func (f selectionInterfaceExec) Run(ctx context.Context, ignored string) error {
+	return f(ctx, "update selection_interface set written = true")
+}
+
+func useSelectionRunner(ctx context.Context, runner selectionRun) {
+	_ = runner.Run(ctx, "select 1")
+}
+
+type selectionContext = context.Context
+
+type selectionBeginner interface {
+	Begin(selectionContext) (pgx.Tx, error)
+}
+
+type selectionHolder struct {
+	exec func(*store.Pool, context.Context, string, ...any) error
+}
+
+var selectionPackageHolder = selectionHolder{(*store.Pool).Exec}
+var selectionUnusedPackage = selectionHolder{(*store.Pool).Exec}
+var selectionPackageAlias = selectionPackageHolder
+
+func selectionCallbacks(ctx context.Context, callbacks ...selectionExec) {
+	_ = callbacks[1](ctx, "update selection_variadic set written = true")
+}
+
+func (s *server) selectionDirect(ctx context.Context, first, second string) {
+	_ = s.pool.Exec(ctx, first)
+	_ = s.pool.Exec(ctx, second)
+}
+
+func (s *server) selectionReturn() selectionExec {
+	return s.pool.Exec
+}
+
+func selectionOrdinary(ctx context.Context, statement string, args ...any) error { return nil }
+
+func (s *server) postMethodSelections(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	s.selectionDirect(ctx, "update selection_direct set written = true", "select 1")
+	selectionCallbacks(ctx, selectionOrdinary, s.pool.Exec)
+	run := selectionRunner.run
+	run(selectionRunner{}, ctx, s.pool.Exec)
+	wrapped := selectionAdapter(s.pool.Exec).run
+	_ = wrapped(ctx, "select 1")
+	var runner selectionRun = selectionInterfaceExec(s.pool.Exec)
+	_ = runner.Run(ctx, "select 1")
+	useSelectionRunner(ctx, selectionInterfaceExec(s.pool.Exec))
+	var beginner selectionBeginner = s.pool
+	commit(beginner.Begin(context.Background()))
+	var savepoint nestedSavepoint
+	open := framePool.Begin
+	commit(open(savepoint, context.Background()))
+	var tx pgx.Tx
+	poolInstance := selectionCallback{exec: s.pool.Exec}
+	_ = poolInstance
+	txInstance := selectionCallback{exec: tx.Exec}
+	_ = txInstance.exec(ctx, "update selection_tx set written = true")
+	_ = selectionPackageHolder.exec(s.pool, ctx, "update selection_package set written = true")
+	_ = selectionPackageAlias
+	savedBegin := s.pool.Begin
+	commit(savedBegin(ctx))
+	_ = s.selectionReturn()
+	_ = s.pool.Query
+	_ = s.pool.QueryRow
+	_ = s.pool.CopyFrom
+	_ = s.pool.SendBatch
+	_ = s.pool.BeginTx
+	_ = (s.pool.Exec)(ctx, "select 1")
+	_ = ((*store.Pool).Exec)(s.pool, ctx, "select 1")
+	commit((s.pool.Begin)(ctx))
+	commit(((*store.Pool).Begin)(s.pool, ctx))
+	commit(framePool.Begin(savepoint, context.Background()))
+	_ = tx.Exec
+	_ = savepoint.Begin
+	_ = selectionOrdinary
+	ordinary := s.selectionDirect
+	ordinary(ctx, "select 1", "select 1")
+	derived, cancel := context.WithCancel(ctx)
+	defer cancel()
+	commit(s.pool.Begin(derived))
+	_ = pgx.BeginFunc(ctx, s.pool, func(pgx.Tx) error { return nil })
+	_ = ((*store.Pool).Exec)(s.pool, ctx, "update selection_direct_expression set written = true")
+	commit(beginner.Begin(ctx))
+	_, _, _, _, _ = selectionAssigned, SelectionInstalled, SelectionComputed, selectionFactory, selectionNamedFactory
+}
+
+func (s *server) selectionUnreached() {
+	_ = s.pool.Exec
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/method-selections", Handler: s.postMethodSelections, Scope: scopeProject, Versions: onlyV2}
+})
+
+var selectionAssigned, SelectionInstalled func(*store.Pool, context.Context, string, ...any) error
+
+func installSelection() {
+	exec := (*store.Pool).Exec
+	selectionAssigned = exec
+}
+
+var selectionFactory = makeSelectionFactory()
+var selectionUnreadFactory = makeUnreadSelectionFactory()
+var selectionNamedFactory = makeNamedSelectionFactory
+
+func makeSelectionFactory() selectionHolder {
+	return selectionFactoryLeaf()
+}
+
+func selectionFactoryLeaf() selectionHolder {
+	_ = (*store.Pool).Exec(nil, context.Background(), "update selection_startup set created = true")
+	return selectionHolder{(*store.Pool).Exec}
+}
+
+func makeUnreadSelectionFactory() selectionHolder {
+	return selectionHolder{(*store.Pool).Exec}
+}
+
+func makeNamedSelectionFactory() selectionHolder {
+	return selectionHolder{(*store.Pool).Exec}
+}
+
+var SelectionComputed any

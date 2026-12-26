@@ -19,11 +19,9 @@ type Program struct {
 	byRef           map[Ref]*Func
 	byName          map[string][]*Func
 	nodes           map[*Package][]*Func
-	stored          map[string][]callable
+	stored          map[string][]*Func
 	types           []*concrete
 	implementations map[string][]*Func
-	database        map[*Package][]*resolvedDatabaseMethod
-	params          map[funcParam][]callable
 }
 
 type Func struct {
@@ -35,20 +33,17 @@ type Func struct {
 }
 
 type CallSite struct {
-	Func           *Func
-	Call           *Call
-	Callee         Ref
-	Name           string
-	Named          []*Func
-	Stored         []*Func
-	Passed         []*Func
-	Handed         []*Func
-	Arguments      []Argument
-	Field          string
-	Into           []string
-	namedValues    []callable
-	storedValues   []callable
-	argumentValues []callableArgument
+	Func      *Func
+	Call      *Call
+	Callee    Ref
+	Name      string
+	Named     []*Func
+	Stored    []*Func
+	Passed    []*Func
+	Handed    []*Func
+	Arguments []Argument
+	Field     string
+	Into      []string
 }
 
 type Argument struct {
@@ -56,41 +51,12 @@ type Argument struct {
 	Funcs []*Func
 }
 
-type callable struct {
-	fn       *Func
-	database *resolvedDatabaseMethod
-}
-
-type callableArgument struct {
-	index  int
-	values []callable
-}
-
-func functions(values []callable) []*Func {
-	var found []*Func
-	for _, value := range values {
-		if value.fn != nil {
-			found = appendNew(found, value.fn)
-		}
-	}
-	return found
-}
-
-func appendCallables(values []callable, more ...callable) []callable {
-	for _, value := range more {
-		if !slices.Contains(values, value) {
-			values = append(values, value)
-		}
-	}
-	return values
-}
-
-func (c *CallSite) argument(index int, values []callable) {
-	at, found := slices.BinarySearchFunc(c.argumentValues, index, func(argument callableArgument, index int) int { return argument.index - index })
+func (c *CallSite) argument(index int, funcs []*Func) {
+	at, found := slices.BinarySearchFunc(c.Arguments, index, func(argument Argument, index int) int { return argument.Index - index })
 	if !found {
-		c.argumentValues = slices.Insert(c.argumentValues, at, callableArgument{index: index})
+		c.Arguments = slices.Insert(c.Arguments, at, Argument{Index: index})
 	}
-	c.argumentValues[at].values = appendCallables(c.argumentValues[at].values, values...)
+	c.Arguments[at].Funcs = appendNew(c.Arguments[at].Funcs, funcs...)
 }
 
 func (c *CallSite) Site() report.Site { return c.Func.Package.Site(c.Call.At) }
@@ -146,22 +112,13 @@ type concreteMethod struct {
 }
 
 func newProgram(packages []*Package) *Program {
-	own := make([]*Package, len(packages))
-	for index, pkg := range packages {
-		copy := *pkg
-		copy.Strings = slices.Clip(copy.Strings)
-		own[index] = &copy
-	}
-	packages = own
 	p := &Program{
 		Packages:        packages,
 		byRef:           map[Ref]*Func{},
 		byName:          map[string][]*Func{},
 		nodes:           map[*Package][]*Func{},
-		stored:          map[string][]callable{},
+		stored:          map[string][]*Func{},
 		implementations: map[string][]*Func{},
-		database:        map[*Package][]*resolvedDatabaseMethod{},
-		params:          map[funcParam][]callable{},
 	}
 	for _, pkg := range packages {
 		nodes := make([]*Func, len(pkg.Functions))
@@ -192,17 +149,10 @@ func newProgram(packages []*Package) *Program {
 		}
 	}
 	for _, pkg := range packages {
-		values := make([]*resolvedDatabaseMethod, len(pkg.DatabaseMethods))
-		for index := range pkg.DatabaseMethods {
-			values[index] = &resolvedDatabaseMethod{pkg: pkg, method: &pkg.DatabaseMethods[index]}
-		}
-		p.database[pkg] = values
-	}
-	for _, pkg := range packages {
 		for _, store := range pkg.Stores {
 			key := pkg.Strings[store.Var]
 			for _, value := range store.Values {
-				p.stored[key] = appendCallables(p.stored[key], p.resolveValues(pkg, value)...)
+				p.stored[key] = appendNew(p.stored[key], p.resolve(pkg, value)...)
 			}
 		}
 	}
@@ -213,8 +163,7 @@ func newProgram(packages []*Package) *Program {
 			c := &fn.Function.Calls[index]
 			site := &CallSite{Func: fn, Call: c}
 			site.Callee, site.Name = p.callee(pkg, c.Names)
-			site.namedValues = p.resolveValues(pkg, c.Names)
-			site.Named = functions(site.namedValues)
+			site.Named = p.resolve(pkg, c.Names)
 			for _, passed := range c.Passed {
 				site.Passed = appendNew(site.Passed, p.resolve(pkg, passed)...)
 			}
@@ -225,25 +174,18 @@ func newProgram(packages []*Package) *Program {
 		}
 	}
 	p.link()
-	stores, targets := 0, len(p.Functions)
+	stores := 0
 	for _, pkg := range packages {
 		stores += len(pkg.Stores)
-		targets += len(pkg.DatabaseMethods)
 	}
 	for passes := 0; p.storeResults(); passes++ {
-		if passes > (stores+1)*(targets+1) {
-			panic(fmt.Sprintf("program: callable stores still grow after %d passes", passes))
+		if passes > stores*len(p.Functions) {
+			panic(fmt.Sprintf("program: the stored sets still grow after %d passes, more than %d stores of %d functions can", passes, stores, len(p.Functions)))
 		}
 		p.link()
 	}
 	p.fill()
-	for {
-		p.link()
-		if !p.propagateSources() {
-			break
-		}
-	}
-	p.applyDatabaseMethods()
+	p.link()
 	return p
 }
 
@@ -253,30 +195,16 @@ func (p *Program) link() {
 		for _, site := range fn.Calls {
 			c := site.Call
 			site.Stored, site.Handed, site.Arguments = nil, nil, nil
-			site.storedValues, site.argumentValues = nil, nil
 			if c.Var > 0 {
-				site.storedValues = slices.Clip(p.stored[pkg.Strings[c.Var-1]])
-				site.Stored = functions(site.storedValues)
-			}
-			if c.Source != (Value{}) {
-				site.storedValues = appendCallables(site.storedValues, p.resolveValues(pkg, c.Source)...)
-				site.Stored = functions(site.storedValues)
+				site.Stored = p.stored[pkg.Strings[c.Var-1]]
 			}
 			for at, passed := range c.Passed {
-				site.argument(c.PassedAt[at], p.resolveValues(pkg, passed))
+				site.argument(c.PassedAt[at], p.resolve(pkg, passed))
 			}
 			for at, handed := range c.Handed {
 				stored := p.stored[pkg.Strings[handed-1]]
-				site.Handed = appendNew(site.Handed, functions(stored)...)
+				site.Handed = appendNew(site.Handed, stored...)
 				site.argument(c.HandedAt[at], stored)
-			}
-			for _, operand := range c.Operands {
-				site.argument(operand.Index, databaseValues(p.resolveValues(pkg, operand.Value)))
-			}
-			for _, argument := range site.argumentValues {
-				if funcs := functions(argument.values); len(funcs) > 0 {
-					site.Arguments = append(site.Arguments, Argument{Index: argument.index, Funcs: funcs})
-				}
 			}
 		}
 	}
@@ -290,11 +218,7 @@ func (p *Program) storeResults() bool {
 			for _, ref := range store.Calls {
 				if site := p.site(pkg, ref); site != nil {
 					held := len(p.stored[key])
-					for _, value := range p.returnedFrom(site, 3, true) {
-						if value.database == nil {
-							p.stored[key] = appendCallables(p.stored[key], value)
-						}
-					}
+					p.stored[key] = appendNew(p.stored[key], p.Returned(site)...)
 					grew = grew || len(p.stored[key]) > held
 					if !slices.Contains(site.Into, key) {
 						site.Into = append(site.Into, key)
@@ -321,7 +245,7 @@ func (p *Program) fill() {
 	for _, fn := range p.Functions {
 		for _, fill := range fn.Function.Fills {
 			key := fn.Package.Strings[fill.Var]
-			p.stored[key] = appendCallables(p.stored[key], p.handedTo(fn, fill.Param, callers, map[funcParam]bool{})...)
+			p.stored[key] = appendNew(p.stored[key], p.handedTo(fn, fill.Param, callers, map[funcParam]bool{})...)
 		}
 	}
 }
@@ -331,20 +255,20 @@ type funcParam struct {
 	index int
 }
 
-func (p *Program) handedTo(fn *Func, index int, callers map[*Func][]*CallSite, seen map[funcParam]bool) []callable {
+func (p *Program) handedTo(fn *Func, index int, callers map[*Func][]*CallSite, seen map[funcParam]bool) []*Func {
 	at := funcParam{fn: fn, index: index}
 	if seen[at] {
 		return nil
 	}
 	seen[at] = true
-	var handed []callable
+	var handed []*Func
 	for _, site := range callers[fn] {
-		handed = appendCallables(handed, p.argumentFrom(site, index, 3, true)...)
+		handed = appendNew(handed, p.Argument(site, index)...)
 		caller := site.Func
 		for _, use := range caller.Function.Uses {
 			for _, hand := range use.Hands {
 				if hand.Arg == index && hand.Call < len(caller.Calls) && caller.Calls[hand.Call] == site {
-					handed = appendCallables(handed, p.handedTo(caller, use.Param, callers, seen)...)
+					handed = appendNew(handed, p.handedTo(caller, use.Param, callers, seen)...)
 				}
 			}
 		}
@@ -367,56 +291,55 @@ func (p *Program) site(pkg *Package, ref CallRef) *CallSite {
 // as a value, what the call hands a parameter such a return gives (Argument), and what a call a
 // return gives returns in turn, three calls deep.
 func (p *Program) Returned(site *CallSite) []*Func {
-	return functions(p.returnedFrom(site, 3, true))
+	return p.returnedFrom(site, 3, true)
 }
 
 // ReturnedOwn is Returned without what the call hands a parameter: what the bodies it runs give of
 // their own. A variable holds every function written into it on any path, so a reader that takes
 // each function handed through a variable apart reads this, not what a parameter brings back.
 func (p *Program) ReturnedOwn(site *CallSite) []*Func {
-	return functions(p.returnedFrom(site, 3, false))
+	return p.returnedFrom(site, 3, false)
 }
 
-func (p *Program) returnedFrom(site *CallSite, depth int, params bool) []callable {
-	var returned []callable
+func (p *Program) returnedFrom(site *CallSite, depth int, params bool) []*Func {
+	var returned []*Func
 	for body := range site.Runs() {
 		for _, value := range body.Function.Returns {
-			returned = appendCallables(returned, p.resolveValues(body.Package, value)...)
+			returned = appendNew(returned, p.resolve(body.Package, value)...)
 		}
 		if depth == 0 {
 			continue
 		}
 		if params {
 			for _, param := range body.Function.ReturnParams {
-				returned = appendCallables(returned, p.argumentFrom(site, param, depth-1, params)...)
+				returned = appendNew(returned, p.argumentFrom(site, param, depth-1, params)...)
 			}
 		}
 		for _, index := range body.Function.ReturnCalls {
 			if index < len(body.Calls) {
-				returned = appendCallables(returned, p.returnedFrom(body.Calls[index], depth-1, params)...)
+				returned = appendNew(returned, p.returnedFrom(body.Calls[index], depth-1, params)...)
 			}
 		}
 	}
-	returned = appendCallables(returned, p.returnedSources(site, -1, nil)...)
 	return returned
 }
 
 // Argument is each function the call hands its argument at index: written in place or named,
 // held in a variable or field, or returned by a call the argument is.
 func (p *Program) Argument(site *CallSite, index int) []*Func {
-	return functions(p.argumentFrom(site, index, 3, true))
+	return p.argumentFrom(site, index, 3, true)
 }
 
-func (p *Program) argumentFrom(site *CallSite, index, depth int, params bool) []callable {
-	var handed []callable
-	for _, argument := range site.argumentValues {
-		if argument.index == index {
-			handed = appendCallables(handed, argument.values...)
+func (p *Program) argumentFrom(site *CallSite, index, depth int, params bool) []*Func {
+	var handed []*Func
+	for _, argument := range site.Arguments {
+		if argument.Index == index {
+			handed = appendNew(handed, argument.Funcs...)
 		}
 	}
 	for _, returning := range site.Call.Returning {
 		if returning.Arg == index && returning.Call < len(site.Func.Calls) {
-			handed = appendCallables(handed, p.returnedFrom(site.Func.Calls[returning.Call], depth, params)...)
+			handed = appendNew(handed, p.returnedFrom(site.Func.Calls[returning.Call], depth, params)...)
 		}
 	}
 	return handed
@@ -534,7 +457,7 @@ func (p *Program) Fields(typ string) (funcs []*Func, calls []*CallSite) {
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		funcs = appendNew(funcs, functions(p.stored[key])...)
+		funcs = appendNew(funcs, p.stored[key]...)
 	}
 	for _, pkg := range p.Packages {
 		for _, store := range pkg.Stores {
@@ -586,30 +509,15 @@ func sortPackages(packages []*Package) {
 }
 
 func (p *Program) resolve(pkg *Package, value Value) []*Func {
-	return functions(p.resolveValues(pkg, value))
-}
-
-func (p *Program) resolveValues(pkg *Package, value Value) []callable {
-	return p.resolveValuesSeen(pkg, value, nil)
-}
-
-func (p *Program) resolveValuesSeen(pkg *Package, value Value, seen map[sourceVisit]bool) []callable {
-	var values []callable
-	if value.Database > 0 && value.Database <= len(p.database[pkg]) {
-		values = append(values, callable{database: p.database[pkg][value.Database-1]})
-	}
 	switch {
 	case value.Func != 0:
 		if fn := p.function(pkg, value.Func); fn != nil {
-			values = append(values, callable{fn: fn})
+			return []*Func{fn}
 		}
 	case value.Interface > 0 && value.Interface <= len(pkg.Interfaces):
-		for _, fn := range p.implementing(pkg, pkg.Interfaces[value.Interface-1], value.Method) {
-			values = append(values, callable{fn: fn})
-		}
+		return p.implementing(pkg, pkg.Interfaces[value.Interface-1], value.Method)
 	}
-	values = appendCallables(values, p.resolveSource(pkg, value, seen)...)
-	return values
+	return nil
 }
 
 func (p *Program) function(pkg *Package, index int) *Func {

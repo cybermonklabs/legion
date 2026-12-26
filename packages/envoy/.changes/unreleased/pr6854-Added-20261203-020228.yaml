@@ -63,10 +63,14 @@ body: |-
   write and each shared-pool transaction begun on a context that is not the request's on the path
   of a write route a Legion daemon reaches the fence on (its handler, keyed callbacks, the layers
   inside the fence and the work it leaves running), including promoted and aliased pool methods
-  and exact transaction signatures behind database interfaces. Saved method values and method
-  expressions retain their receiver and invocation arguments for the same checks. A known
-  relevant method transferred where its invocation cannot be followed is reported, rather than
-  losing its effect.
+  and exact transaction signatures behind database interfaces. Direct calls, including
+  parenthesized selectors and immediate method expressions, retain SQL and request-context
+  checks. Selecting a pool-capable database method as a value anywhere in the analyzed server's
+  non-test module source is unsupported and reported by `fencewrite` at that selection, including
+  saved reads, transaction openers, initializers and unreachable declarations. Methods on statically
+  known transactions and savepoints, ordinary module callbacks and context derivation remain
+  supported.
+  Every SQL-carrier parameter is checked, so a later SELECT cannot hide an earlier direct write.
   Unresolvable interface-valued route callbacks are reported as unreadable; `fencewriter` reports
   a write of `legion_fences` outside `legion.RaiseFence`'s file.
   A test of package api holds each write route the daemon's

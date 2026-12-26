@@ -4,295 +4,102 @@ import (
 	"go/ast"
 	"go/types"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-type databaseTarget struct {
-	method   DatabaseMethod
-	receiver ast.Expr
+// PoolStatementReceivers are the types whose statement methods run SQL outside any transaction of
+// the shared pool: the shared pool's own bare statements, and every pool or connection handed out
+// beside it.
+var PoolStatementReceivers = []string{
+	SharedPool,
+	"github.com/jackc/pgx/v5/pgxpool.Pool",
+	"github.com/jackc/pgx/v5/pgxpool.Conn",
+	"github.com/jackc/pgx/v5.Conn",
 }
 
-func (b *builder) databaseTarget(selector *ast.SelectorExpr) *databaseTarget {
-	if held, ok := b.databaseTargets[selector]; ok {
-		return held
-	}
-	b.databaseTargets[selector] = nil
+type databaseMethod struct {
+	name      string
+	pool      string
+	statement bool
+	begin     bool
+}
+
+func (b *builder) databaseMethod(selector *ast.SelectorExpr) (databaseMethod, bool) {
 	selection, ok := b.pass.TypesInfo.Selections[selector]
 	if !ok || selection.Kind() == types.FieldVal {
-		return nil
+		return databaseMethod{}, false
 	}
 	method, ok := selection.Obj().(*types.Func)
 	if !ok || !slices.Contains(poolStatementMethods, method.Name()) {
-		return nil
+		return databaseMethod{}, false
 	}
 	parameters := method.Signature().Params()
 	if parameters.Len() == 0 || !isContext(parameters.At(0).Type()) {
-		return nil
+		return databaseMethod{}, false
 	}
-	database := DatabaseMethod{Name: method.Name(), Unbound: selection.Kind() == types.MethodExpr}
-	database.Begin = poolBegin(selection.Recv(), method.Name())
-	receiver := method.Signature().Recv().Type()
-	if !types.IsInterface(receiver) {
-		database.Pool = namedPath(receiver)
+	found := databaseMethod{
+		statement: slices.Contains(statementMethods, method.Name()),
+		begin:     poolBegin(selection.Recv(), method.Name()),
 	}
-	if mayHoldPool(selection.Recv()) && slices.Contains(statementMethods, method.Name()) && parameters.Len() > 1 &&
-		types.Identical(parameters.At(1).Type(), types.Typ[types.String]) {
-		database.Interface = types.TypeString(selection.Recv(), nil) + "." + method.Name()
+	if receiver := method.Signature().Recv().Type(); !types.IsInterface(receiver) {
+		found.pool = namedPath(receiver)
+		found.name = found.pool + "." + method.Name()
+		return found, slices.Contains(PoolStatementReceivers, found.pool)
 	}
-	if !database.Begin && database.Pool == "" && database.Interface == "" {
-		return nil
-	}
-	target := &databaseTarget{method: database}
-	if !database.Unbound {
-		target.receiver = selector.X
-	}
-	b.databaseTargets[selector] = target
-	return target
+	found.name = types.TypeString(selection.Recv(), nil) + "." + method.Name()
+	found.statement = found.statement && mayHoldPool(selection.Recv()) &&
+		parameters.Len() > 1 && types.Identical(parameters.At(1).Type(), types.Typ[types.String])
+	return found, found.statement || found.begin
 }
 
-func (b *builder) databaseValue(target *databaseTarget) int {
-	if index, held := b.databaseIDs[target]; held {
-		return index + 1
-	}
-	method := target.method
-	if target.receiver != nil {
-		if ident, ok := ast.Unparen(target.receiver).(*ast.Ident); ok {
-			if variable, ok := b.pass.TypesInfo.Uses[ident].(*types.Var); ok {
-				if parameter, ok := b.params[variable.Origin()]; ok && parameter.node.object != nil && parameter.node.recorded && !parameter.node.assigned[parameter.index] {
-					method.Captured = ParamRef{Func: parameter.node.index + 1, Index: parameter.index}
-				}
-			}
-		}
-	}
-	index := len(b.pkg.DatabaseMethods)
-	b.databaseIDs[target] = index
-	b.pkg.DatabaseMethods = append(b.pkg.DatabaseMethods, method)
-	return index + 1
-}
-
-func (b *builder) expressionReceiver(c *call) *Receiver {
-	selector, ok := withoutInstance(c.expr.Fun).(*ast.SelectorExpr)
-	if !ok || c.names.database == nil || len(c.expr.Args) == 0 {
-		return nil
-	}
-	selection, ok := b.pass.TypesInfo.Selections[selector]
-	if !ok || selection.Kind() != types.MethodExpr {
-		return nil
-	}
-	receiver := &Receiver{Param: -1}
-	argument := c.expr.Args[0]
-	if typ := b.staticType(argument); typ != nil {
-		receiver.Inside = runsInside(typ)
-	}
-	if index, ok := b.parameter(c.node, argument); ok && !c.node.assigned[index] {
-		receiver.Param = index
-	}
-	return receiver
-}
-
-func (b *builder) contextArgument(c *call, index int, argument ast.Expr) bool {
-	if isContext(b.pass.TypesInfo.TypeOf(argument)) {
-		return true
-	}
-	if !c.dynamic && c.variable == nil && c.names.database == nil {
-		return false
-	}
-	typ := b.pass.TypesInfo.TypeOf(c.expr.Fun)
-	if typ == nil {
-		return false
-	}
-	signature, ok := typ.Underlying().(*types.Signature)
+func (b *builder) readDatabaseCall(n *node, c *ast.CallExpr) {
+	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !ok {
-		return false
+		return
 	}
-	if selector, ok := withoutInstance(c.expr.Fun).(*ast.SelectorExpr); ok {
-		if selection, ok := b.pass.TypesInfo.Selections[selector]; ok && selection.Kind() == types.MethodExpr {
-			index++
-		}
+	method, ok := b.databaseMethod(selector)
+	if !ok {
+		return
 	}
-	return index < signature.Params().Len() && isContext(signature.Params().At(index).Type())
-}
-
-type resolvedDatabaseMethod struct {
-	pkg    *Package
-	method *DatabaseMethod
-}
-
-func (p *Program) applyDatabaseMethods() {
-	for _, fn := range p.Functions {
-		var copy *Function
-		writable := func() *Function {
-			if copy == nil {
-				value := *fn.Function
-				value.Pools = slices.Clone(value.Pools)
-				value.Interfaces = slices.Clone(value.Interfaces)
-				value.Begins = slices.Clone(value.Begins)
-				copy = &value
-				fn.Function = copy
-			}
-			return copy
+	receiver, args := selector.X, b.arguments(c)
+	if b.pass.TypesInfo.Selections[selector].Kind() == types.MethodExpr {
+		if len(c.Args) == 0 {
+			return
 		}
-		for _, site := range fn.Calls {
-			values := appendCallables(nil, site.namedValues...)
-			values = appendCallables(values, site.storedValues...)
-			if through := site.Call.Through; through.Func > 0 {
-				if owner := p.At(fn.Package, through.Func); owner != nil {
-					values = appendCallables(values, p.params[funcParam{owner, through.Index}]...)
-				}
-			}
-			var seen []DatabaseMethod
-			var begun []int
-			for _, value := range values {
-				if value.database == nil {
-					continue
-				}
-				database := value.database
-				method := *database.method
-				if database.pkg != fn.Package {
-					method.Captured = ParamRef{}
-				}
-				if slices.Contains(seen, method) {
-					continue
-				}
-				seen = append(seen, method)
-				call := site.Call
-				offset := 0
-				if method.Unbound && call.Receiver == nil {
-					offset = 1
-				}
-				if method.Begin && !slices.Contains(begun, offset) {
-					var origins []Origin
-					for _, context := range call.Contexts {
-						if context.Index == offset {
-							origins = context.Origins
-							break
-						}
-					}
-					if len(origins) == 0 {
-						origins = []Origin{{Kind: FromNothing, At: call.At, What: "a database method's context the summary does not retain"}}
-					}
-					writable().Begins = append(writable().Begins, Begin{At: call.At, Origins: origins})
-					begun = append(begun, offset)
-				}
-				if method.Pool != "" {
-					pool := Pool{At: call.At, Receiver: method.Pool, Method: method.Name, ReadOnly: call.ReadOnly}
-					if slices.Contains(statementMethods, method.Name) {
-						sql := invocationSQL(call, offset+1)
-						pool.SQL = &sql
-					}
-					writable().Pools = append(writable().Pools, pool)
-				}
-				if method.Interface != "" {
-					receiver := -1
-					if method.Unbound {
-						if call.Receiver != nil {
-							if call.Receiver.Inside {
-								continue
-							}
-							receiver = call.Receiver.Param
-						} else {
-							if slices.Contains(call.Inside, 0) {
-								continue
-							}
-							for _, held := range call.Holds {
-								if held.Arg == 0 {
-									receiver = held.Param
-									break
-								}
-							}
-						}
-					} else if method.Captured.Func > 0 && database.pkg == fn.Package && p.At(database.pkg, method.Captured.Func) == fn {
-						receiver = method.Captured.Index
-					}
-					statement := InterfaceStatement{At: call.At, Method: p.methodString(fn.Package, method.Interface), Receiver: receiver, SQL: invocationSQL(call, offset+1)}
-					writable().Interfaces = append(writable().Interfaces, statement)
-				}
-			}
+		receiver = c.Args[0]
+	}
+	if method.pool == "" && runsInside(b.pass.TypesInfo.TypeOf(receiver)) {
+		return
+	}
+	if method.begin && len(args) > 0 {
+		n.begins = append(n.begins, beginOf{at: c.Pos(), origins: b.contextOrigins(n, args[0], map[*types.Var]bool{})})
+	}
+	if method.pool != "" {
+		pool := Pool{At: b.pos(c.Pos()), Receiver: method.pool, Method: selector.Sel.Name}
+		if method.statement && len(args) > 1 {
+			pool.SQL = b.sql(n, args[1])
 		}
-		for _, transfer := range fn.Function.Transfers {
-			if transfer.IfUnfollowed && !p.sourceUnfollowed(fn.Package, transfer.Value, nil) {
-				continue
-			}
-			p.applyTransfer(fn, transfer.At, p.resolveValues(fn.Package, transfer.Value), writable)
+		if !method.statement {
+			pool.ReadOnly = readOnly(c)
 		}
-		for _, site := range fn.Calls {
-			if site.Call.Conversion || site.Call.Builtin {
-				continue
-			}
-			if site.Call.Bound != (Value{}) && (p.sourceUnfollowed(fn.Package, site.Call.Bound, nil) || !p.argumentFollowed(site, -1, p.resolveValues(fn.Package, site.Call.Bound))) {
-				p.applyTransfer(fn, site.Call.At, p.resolveValues(fn.Package, site.Call.Bound), writable)
-			}
-			for _, operand := range site.Call.Operands {
-				values := p.resolveValues(fn.Package, operand.Value)
-				if p.sourceUnfollowed(fn.Package, operand.Value, nil) || !p.argumentFollowed(site, operand.Index, values) {
-					p.applyTransfer(fn, operand.At, values, writable)
-				}
-			}
+		n.function.Pools = append(n.function.Pools, pool)
+		return
+	}
+	if method.statement && len(args) > 1 {
+		statement := InterfaceStatement{At: b.pos(c.Pos()), Receiver: -1, SQL: *b.sql(n, args[1])}
+		if index, ok := b.parameter(n, receiver); ok && !n.assigned[index] {
+			statement.Receiver = index
 		}
+		n.function.Interfaces = append(n.function.Interfaces, statement)
+		n.interfaceMethods = append(n.interfaceMethods, method.name)
 	}
 }
 
-func invocationSQL(call *Call, index int) SQL {
-	for _, argument := range call.Args {
-		if argument.Index == index {
-			return SQL{Param: argument.Param, Text: argument.Text, Known: argument.Known}
-		}
+func (b *builder) sql(n *node, expression ast.Expr) *SQL {
+	if index, ok := b.parameter(n, expression); ok && !n.assigned[index] {
+		return &SQL{Param: index}
 	}
-	return SQL{Param: -1}
-}
-
-func (p *Program) methodString(pkg *Package, value string) int {
-	if index := slices.Index(pkg.Strings, value); index >= 0 {
-		return index
-	}
-	index := len(pkg.Strings)
-	pkg.Strings = append(pkg.Strings, value)
-	return index
-}
-
-func (p *Program) applyTransfer(fn *Func, at Pos, values []callable, writable func() *Function) {
-	var seen []DatabaseMethod
-	begun := false
-	for _, value := range values {
-		if value.database == nil {
-			continue
-		}
-		method := *value.database.method
-		method.Captured = ParamRef{}
-		if slices.Contains(seen, method) {
-			continue
-		}
-		seen = append(seen, method)
-		if method.Begin && !begun {
-			origin := Origin{Kind: FromNothing, At: at, What: "a database method handed where the summary cannot follow its invocation"}
-			writable().Begins = append(writable().Begins, Begin{At: at, Origins: []Origin{origin}})
-			begun = true
-		}
-		if method.Pool != "" {
-			pool := Pool{At: at, Receiver: method.Pool, Method: method.Name}
-			if slices.Contains(statementMethods, method.Name) {
-				pool.SQL = &SQL{Param: -1}
-			}
-			writable().Pools = append(writable().Pools, pool)
-		}
-		if method.Interface != "" {
-			statement := InterfaceStatement{At: at, Method: p.methodString(fn.Package, method.Interface), Receiver: -1, SQL: SQL{Param: -1}}
-			writable().Interfaces = append(writable().Interfaces, statement)
-		}
-	}
-}
-
-func (p *Program) argumentFollowed(site *CallSite, index int, values []callable) bool {
-	callees := p.databaseCallees(site)
-	if len(callees) == 0 {
-		return false
-	}
-	for _, callee := range callees {
-		propagated := p.params[funcParam{callee, index}]
-		for _, value := range values {
-			if value.database != nil && !slices.Contains(propagated, value) {
-				return false
-			}
-		}
-	}
-	return true
+	text, known := b.fold.Text(expression)
+	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
 }

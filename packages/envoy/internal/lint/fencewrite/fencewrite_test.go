@@ -30,6 +30,10 @@ func unread(line string) bool {
 	return strings.Contains(line, "the route reader cannot read")
 }
 
+func selecting(line string) bool {
+	return strings.Contains(line, "api/method_selections.go:") || strings.Contains(line, "startup/startup.go:")
+}
+
 func at(file string, line int, function, what string) string {
 	return fmt.Sprintf("cmd/tool: internal/dispatch/%s:%d: fencewrite: a route a Legion daemon's write reaches runs, in %s, %s", file, line, function, what)
 }
@@ -70,7 +74,9 @@ func at(file string, line int, function, what string) string {
 // implementation's field.
 func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 	t.Parallel()
-	got := reported(t, analysistest.TestData(), func(line string) bool { return !census(line) && !contextual(line) && !unread(line) })
+	got := reported(t, analysistest.TestData(), func(line string) bool {
+		return !census(line) && !contextual(line) && !unread(line) && !selecting(line)
+	})
 	want := []string{
 		at("api/settings.go", 8, "api.server.putDefaultAssignee", "a bare write: update projects set default_assignee = $1"),
 		at("api/handlers.go", 17, "api.server.postComment", "a bare write: insert into comments (id) values ($1)"),
@@ -102,58 +108,6 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/coordination.go", 16, "api.server.postCoordination", "a bare write: insert into going_requests (id) values ('business-write')"),
 		at("duty/hold.go", 29, "duty.Hold.Lapse", "a bare write: update duty_holds set expired = true"),
 		at("duty/hold.go", 33, "duty.Hold.SetToken", "a bare write: update duty_holds set token = 'changed'"),
-		at("api/saved_methods.go", 87, "api.server.postSavedMethods", "a bare write: update saved_methods set cross_package = true"),
-		at("api/saved_methods.go", 90, "api.server.postSavedMethods", "a bare write: update saved_methods set interface_bound = true"),
-		at("api/saved_methods.go", 93, "api.server.postSavedMethods", "a bare write: update saved_methods set interface_expression = true"),
-		at("api/saved_methods.go", 98, "api.server.postSavedMethods", "a transaction on github.com/jackc/pgx/v5/pgxpool.Pool, which the commit step never joins"),
-		at("api/saved_methods.go", 107, "api.server.savedStatements", "a bare write: update saved_methods set bound_exec = true"),
-		at("api/saved_methods.go", 108, "api.server.savedStatements", "a bare write: update saved_methods set bound_query = true"),
-		at("api/saved_methods.go", 109, "api.server.savedStatements", "a bare write: update saved_methods set bound_row = true"),
-		at("api/saved_methods.go", 110, "api.server.savedStatements", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.CopyFrom, which writes outside a transaction"),
-		at("api/saved_methods.go", 111, "api.server.savedStatements", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatch, which writes outside a transaction"),
-		at("api/saved_methods.go", 120, "api.server.savedStatements", "a bare write: update saved_methods set expressed_exec = true"),
-		at("api/saved_methods.go", 121, "api.server.savedStatements", "a bare write: update saved_methods set expressed_query = true"),
-		at("api/saved_methods.go", 122, "api.server.savedStatements", "a bare write: update saved_methods set expressed_row = true"),
-		at("api/saved_methods.go", 123, "api.server.savedStatements", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.CopyFrom, which writes outside a transaction"),
-		at("api/saved_methods.go", 124, "api.server.savedStatements", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatch, which writes outside a transaction"),
-		at("api/saved_methods.go", 130, "api.server.savedStatements", "a bare write: update saved_methods set aliased_exec = true"),
-		at("api/saved_methods.go", 140, "api.server.savedStatements", "a bare write: update saved_methods set possible_exec = true"),
-		at("api/saved_methods.go", 142, "api.server.savedStatements", "a bare write: update saved_methods set direct_exec = true"),
-		at("api/saved_methods.go", 144, "api.server.savedStatements", "a bare write: update saved_methods set direct_query = true"),
-		at("api/saved_methods.go", 146, "api.server.savedStatements", "a bare write: update saved_methods set direct_row = true"),
-		at("api/saved_values.go", 18, "api.server.postSavedValues", "a bare write: update saved_values set returned = true"),
-		at("api/saved_values.go", 28, "api.server.postSavedValues", "a bare write: update saved_values set field = true"),
-		at("api/saved_values.go", 32, "api.server.postSavedValues", "a bare write: update saved_values set parameter = true"),
-		at("api/saved_flows.go", 33, "api.server.postSavedFlows", "a bare write: update saved_flows set copied_parameter = true"),
-		at("api/saved_flows.go", 39, "api.server.postSavedFlows", "a bare write: update saved_flows set returned_local = true"),
-		at("api/saved_flows.go", 43, "api.server.postSavedFlows", "a bare write: update saved_flows set immediate = true"),
-		at("api/saved_flows.go", 51, "api.server.postSavedFlows", "a bare write: update saved_flows set tuple_result = true"),
-		at("api/saved_flows.go", 61, "api.server.postSavedFlows", "a bare write: update saved_flows set converted = true"),
-		at("api/saved_flows.go", 69, "api.server.postSavedFlows", "a bare write: update saved_flows set asserted = true"),
-		at("api/saved_flows.go", 73, "api.server.postSavedFlows", "a bare write: update saved_flows set copied_return = true"),
-		at("api/saved_flows.go", 75, "api.server.postSavedFlows", "a bare write: update saved_flows set carried = true"),
-		at("api/saved_flows.go", 135, "api.server.runSavedMethods", "a bare write: update saved_flows set stale_callers = true"),
-		at("api/saved_escapes.go", 24, "api.server.postSavedEscapes", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read"),
-		at("api/saved_escapes.go", 30, "api.server.postSavedEscapes", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.CopyFrom, which writes outside a transaction"),
-		at("api/saved_escapes.go", 33, "api.server.postSavedEscapes", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatch, which writes outside a transaction"),
-		at("api/saved_escapes.go", 40, "api.server.postSavedEscapes", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read"),
-		at("api/saved_escapes.go", 50, "api.server.postSavedEscapes", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.CopyFrom, which writes outside a transaction"),
-		at("api/saved_escapes.go", 52, "api.server.postSavedEscapes", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatch, which writes outside a transaction"),
-		at("api/saved_escapes.go", 56, "api.server.postSavedEscapes", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read"),
-		at("api/saved_escapes.go", 61, "api.server.postSavedEscapes", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read"),
-		at("api/saved_escapes.go", 63, "api.server.postSavedEscapes", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read"),
-		at("api/saved_escapes.go", 64, "api.server.postSavedEscapes", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.CopyFrom, which writes outside a transaction"),
-		at("api/saved_escapes.go", 65, "api.server.postSavedEscapes", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatch, which writes outside a transaction"),
-		at("api/saved_escapes.go", 74, "api.savedForwardEscape", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read"),
-		at("api/saved_edge_cases.go", 78, "api.server.postSavedEdgeCases", "a bare write: update saved_edge_cases set package_direct = true"),
-		at("api/saved_edge_cases.go", 81, "api.server.postSavedEdgeCases", "a bare write: update saved_edge_cases set package_saved = true"),
-		at("api/saved_edge_cases.go", 92, "api.server.postSavedEdgeCases", "a bare write: update saved_edge_cases set pointer_call = true"),
-		at("api/saved_edge_cases.go", 103, "api.server.postSavedEdgeCases", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read"),
-		at("api/saved_edge_cases.go", 104, "api.server.postSavedEdgeCases", "github.com/sjawhar/envoy/internal/dispatch/store.Pool.CopyFrom, which writes outside a transaction"),
-		at("api/saved_edge_cases.go", 118, "api.server.postSavedEdgeCases", "a bare write: update saved_edge_cases set receiver_method = true"),
-		at("api/saved_edge_cases.go", 120, "api.server.postSavedEdgeCases", "a bare write: update saved_edge_cases set receiver_conversion = true"),
-		at("api/saved_boundary.go", 33, "api.rangeSavedBoundary", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read"),
-		at("api/saved_boundary.go", 58, "api.server.postSavedAppendBoundary", "a bare write: update saved_append_boundary set retained = true"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
@@ -189,7 +143,9 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 // derives from.
 func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	t.Parallel()
-	got := reported(t, analysistest.TestData(), contextual)
+	got := reported(t, analysistest.TestData(), func(line string) bool {
+		return contextual(line) && !selecting(line)
+	})
 	tx := func(file string, line int, function, root string) string {
 		return at(file, line, function, "a transaction of the shared pool on a context that is not the request's ("+root+"), so it holds no fence step")
 	}
@@ -237,42 +193,6 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("api/begin_forms.go", 57, "api.server.postBeginForms", background("api/begin_forms.go", 57)),
 		tx("api/begin_forms.go", 58, "api.server.postBeginForms", background("api/begin_forms.go", 58)),
 		tx("api/begin_forms.go", 59, "api.server.postBeginForms", background("api/begin_forms.go", 59)),
-		tx("api/saved_methods.go", 25, "api.server.postSavedMethods", background("api/saved_methods.go", 25)),
-		tx("api/saved_methods.go", 27, "api.server.postSavedMethods", background("api/saved_methods.go", 27)),
-		tx("api/saved_methods.go", 31, "api.server.postSavedMethods", background("api/saved_methods.go", 31)),
-		tx("api/saved_methods.go", 33, "api.server.postSavedMethods", background("api/saved_methods.go", 33)),
-		tx("api/saved_methods.go", 37, "api.server.postSavedMethods", background("api/saved_methods.go", 37)),
-		tx("api/saved_methods.go", 42, "api.server.postSavedMethods", background("api/saved_methods.go", 42)),
-		tx("api/saved_methods.go", 44, "api.server.postSavedMethods", background("api/saved_methods.go", 44)),
-		tx("api/saved_methods.go", 49, "api.server.postSavedMethods", background("api/saved_methods.go", 49)),
-		tx("api/saved_methods.go", 51, "api.server.postSavedMethods", background("api/saved_methods.go", 51)),
-		tx("api/saved_methods.go", 58, "api.server.postSavedMethods", background("api/saved_methods.go", 58)),
-		tx("api/saved_methods.go", 60, "api.server.postSavedMethods", background("api/saved_methods.go", 60)),
-		tx("api/saved_methods.go", 62, "api.server.postSavedMethods", background("api/saved_methods.go", 62)),
-		tx("api/saved_methods.go", 64, "api.server.postSavedMethods", background("api/saved_methods.go", 64)),
-		tx("api/saved_methods.go", 75, "api.server.postSavedMethods", background("api/saved_methods.go", 75)),
-		tx("docs/saved_methods.go", 13, "docs.Service.SavedMethods", "the parameter ctx, which api.server.postSavedMethods's call at internal/dispatch/api/saved_methods.go:87, which hands it "+background("api/saved_methods.go", 87)),
-		tx("docs/saved_methods.go", 16, "docs.Service.SavedMethods", "the parameter ctx, which api.server.postSavedMethods's call at internal/dispatch/api/saved_methods.go:87, which hands it "+background("api/saved_methods.go", 87)),
-		tx("api/saved_values.go", 15, "api.server.postSavedValues", background("api/saved_values.go", 15)),
-		tx("api/saved_values.go", 23, "api.server.postSavedValues", background("api/saved_values.go", 23)),
-		tx("api/saved_values.go", 36, "api.savedParameterBegin", "the parameter ctx, which api.server.postSavedValues's call at internal/dispatch/api/saved_values.go:30, which hands it "+background("api/saved_values.go", 30)),
-		tx("api/saved_flows.go", 36, "api.server.postSavedFlows", background("api/saved_flows.go", 36)),
-		tx("api/saved_flows.go", 41, "api.server.postSavedFlows", background("api/saved_flows.go", 41)),
-		tx("api/saved_flows.go", 46, "api.server.postSavedFlows", background("api/saved_flows.go", 46)),
-		tx("api/saved_flows.go", 54, "api.server.postSavedFlows", background("api/saved_flows.go", 54)),
-		tx("api/saved_flows.go", 58, "api.server.postSavedFlows", background("api/saved_flows.go", 58)),
-		tx("api/saved_flows.go", 65, "api.server.postSavedFlows", background("api/saved_flows.go", 65)),
-		tx("api/saved_flows.go", 71, "api.server.postSavedFlows", background("api/saved_flows.go", 71)),
-		tx("api/saved_flows.go", 83, "api.copiedParameterBegin", "the parameter ctx, which api.server.postSavedFlows's call at internal/dispatch/api/saved_flows.go:31, which hands it "+background("api/saved_flows.go", 31)),
-		tx("api/saved_flows.go", 133, "api.server.runSavedMethods", "the parameter ctx, which api.server.postSavedFlows's call at internal/dispatch/api/saved_flows.go:78, which hands it "+background("api/saved_flows.go", 78)),
-		tx("api/saved_escapes.go", 35, "api.server.postSavedEscapes", "a database method handed where the summary cannot follow its invocation at internal/dispatch/api/saved_escapes.go:35"),
-		tx("api/saved_escapes.go", 43, "api.server.postSavedEscapes", "a database method handed where the summary cannot follow its invocation at internal/dispatch/api/saved_escapes.go:43"),
-		tx("api/saved_escapes.go", 59, "api.server.postSavedEscapes", "a database method handed where the summary cannot follow its invocation at internal/dispatch/api/saved_escapes.go:59"),
-		tx("api/saved_escapes.go", 62, "api.server.postSavedEscapes", "a database method handed where the summary cannot follow its invocation at internal/dispatch/api/saved_escapes.go:62"),
-		tx("api/saved_edge_cases.go", 43, "api.savedBeginMethod.call", "the parameter ctx, which api.server.postSavedEdgeCases's call at internal/dispatch/api/saved_edge_cases.go:112, which hands it "+background("api/saved_edge_cases.go", 112)),
-		tx("api/saved_edge_cases.go", 76, "api.server.postSavedEdgeCases", background("api/saved_edge_cases.go", 76)),
-		tx("api/saved_edge_cases.go", 88, "api.server.postSavedEdgeCases", background("api/saved_edge_cases.go", 88)),
-		tx("api/saved_edge_cases.go", 101, "api.server.postSavedEdgeCases", "a database method handed where the summary cannot follow its invocation at internal/dispatch/api/saved_edge_cases.go:101"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
@@ -307,6 +227,48 @@ func TestEachKeyedCallbackTheRouteReaderCannotReadIsReported(t *testing.T) {
 		{"Reread", 55},
 	} {
 		want = append(want, fmt.Sprintf("cmd/tool: internal/dispatch/api/interface_callbacks.go:%d: fencewrite: the route reader cannot read the %s of a route of package api", callback.line, callback.field))
+	}
+	slices.Sort(want)
+	linttest.Expect(t, got, want...)
+}
+
+func TestRelevantDatabaseSelectionsAreRefused(t *testing.T) {
+	t.Parallel()
+	got := reported(t, analysistest.TestData(), selecting)
+	const method = "github.com/sjawhar/envoy/internal/dispatch/store.Pool."
+	selected := func(file string, line int, name string) string {
+		return fmt.Sprintf("cmd/tool: internal/dispatch/%s:%d: fencewrite: an unsupported database method value: %s", file, line, name)
+	}
+	selection := func(line int, name string) string {
+		return selected("api/method_selections.go", line, name)
+	}
+	want := []string{
+		selection(49, method+"Exec"),
+		selection(50, method+"Exec"),
+		selection(63, method+"Exec"),
+		selection(71, method+"Exec"),
+		selection(73, method+"Exec"),
+		selection(74, method+"Exec"),
+		selection(76, method+"Exec"),
+		selection(78, method+"Exec"),
+		selection(82, "github.com/sjawhar/envoy/internal/dispatch/api.framePool.Begin"),
+		selection(85, method+"Exec"),
+		selection(91, method+"Begin"),
+		selection(94, method+"Query"),
+		selection(95, method+"QueryRow"),
+		selection(96, method+"CopyFrom"),
+		selection(97, method+"SendBatch"),
+		selection(98, method+"BeginTx"),
+		selection(119, method+"Exec"),
+		selection(129, method+"Exec"),
+		selection(143, method+"Exec"),
+		selection(147, method+"Exec"),
+		selection(151, method+"Exec"),
+		selected("startup/startup.go", 10, method+"Exec"),
+		selected("startup/startup.go", 18, method+"Exec"),
+		at("api/method_selections.go", 70, "api.server.postMethodSelections", "a bare write: update selection_direct set written = true"),
+		at("api/method_selections.go", 113, "api.server.postMethodSelections", "a bare write: update selection_direct_expression set written = true"),
+		at("api/method_selections.go", 80, "api.server.postMethodSelections", "a transaction of the shared pool on a context that is not the request's (context.Background(), which takes no context at internal/dispatch/api/method_selections.go:80)"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)

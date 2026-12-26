@@ -25,8 +25,6 @@
 // where its function takes it as a parameter it never assigns, and a statement that calls a SQL
 // function of WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route
 // may make, each with its reason.
-// A pool method handed where its invocation cannot be followed is reported at that transfer:
-// neither its SQL nor whether it opens a transaction can be assumed safe.
 //
 // A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
 // an interface that has no Commit, such as api's queryer) is judged the same way on each keyed
@@ -87,12 +85,7 @@ const SharedPool = program.SharedPool
 // PoolStatementReceivers are the types whose statement methods run SQL outside any transaction of
 // the shared pool, so outside the commit step: the shared pool's own bare statements, and every
 // pool or connection handed out beside it, whose transactions the step never joins either.
-var PoolStatementReceivers = []string{
-	SharedPool,
-	"github.com/jackc/pgx/v5/pgxpool.Pool",
-	"github.com/jackc/pgx/v5/pgxpool.Conn",
-	"github.com/jackc/pgx/v5.Conn",
-}
+var PoolStatementReceivers = program.PoolStatementReceivers
 
 // Function is a function of the module: the file, relative to packages/envoy, whose package
 // declares it, and its name there, "F" or "Recv.M".
@@ -362,7 +355,7 @@ type Guard struct {
 	followDetached bool
 	reached        map[*program.Func]bool
 	stopped        map[*program.Func]bool
-	carriers       map[*program.Func]int
+	carriers       map[*program.Func][]int
 	pool           map[*program.Func]int
 	judgments      map[*program.Func][]int
 	sites          map[*program.Func][]site
@@ -379,7 +372,7 @@ func NewGuard(p *program.Program, stops, allowed []Exception, followDetached boo
 		followDetached: followDetached,
 		reached:        map[*program.Func]bool{},
 		stopped:        map[*program.Func]bool{},
-		carriers:       map[*program.Func]int{},
+		carriers:       map[*program.Func][]int{},
 		pool:           map[*program.Func]int{},
 		judgments:      map[*program.Func][]int{},
 	}
@@ -489,7 +482,9 @@ func (g *Guard) report(pass *analysis.Pass, functions []*program.Func, refusal s
 				}
 				g.pool[fn]++
 				if statement.SQL.Param >= 0 {
-					g.carriers[fn] = statement.SQL.Param
+					if !slices.Contains(g.carriers[fn], statement.SQL.Param) {
+						g.carriers[fn] = append(g.carriers[fn], statement.SQL.Param)
+					}
 					continue
 				}
 				judge(fn, statement.At, statement.SQL.Text, statement.SQL.Known, what)
@@ -499,14 +494,14 @@ func (g *Guard) report(pass *analysis.Pass, functions []*program.Func, refusal s
 	for _, fn := range functions {
 		for _, call := range fn.Calls {
 			for callee := range copylockorder.Callees(call) {
-				index, carries := g.carriers[callee]
-				switch {
-				case !carries:
-				case call.Call.Flags&program.ReadArgs == 0:
-					refuse(fn, call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", callee.Name, index)
-				case index < call.Call.Arity:
-					argument := argumentOf(call, index)
-					judge(fn, call.Call.At, argument.Text, argument.Known, "statement for "+callee.Name)
+				for _, index := range g.carriers[callee] {
+					switch {
+					case call.Call.Flags&program.ReadArgs == 0:
+						refuse(fn, call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", callee.Name, index)
+					case index < call.Call.Arity:
+						argument := argumentOf(call, index)
+						judge(fn, call.Call.At, argument.Text, argument.Known, "statement for "+callee.Name)
+					}
 				}
 			}
 		}

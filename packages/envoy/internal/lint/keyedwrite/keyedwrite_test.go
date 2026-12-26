@@ -42,6 +42,7 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			at(75, "api.server.postComment, a bare write: update conns set used = true"),
 			at(76, "api.server.postComment, a bare write: update dials set used = true"),
 			at(99, "api.server.reset, a bare write: truncate notes"),
+			fmt.Sprintf("%s: internal/dispatch/api/method_selections.go:15: keyedwrite: a keyed route's handler reaches, in api.server.postSelection, a bare write: update selection_guard set written = true", root),
 		)
 	}
 	slices.Sort(want)
