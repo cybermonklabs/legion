@@ -210,3 +210,13 @@ go_control_test(
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
 )
+
+# keep
+exports_files(
+    [
+        "testdata/pgdump/column-order-a.sql",
+        "testdata/pgdump/column-order-common.sql",
+        "testdata/pgdump/column-order-z.sql",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__"],
+)
