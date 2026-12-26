@@ -47,26 +47,49 @@ type supersedeCopies struct {
 
 func newSupersedeCopies(t *testing.T) *supersedeCopies {
 	t.Helper()
+	doneLabel := supersedeStage(t, "label_total", "")
+	doneSetup := supersedeStage(t, "setup", "")
+	defer doneSetup(errSupersedeTraceInterrupted)
 	admin := adminDatabaseURL(t)
+	stopObserver := supersedeTraceObserve(admin)
+	t.Cleanup(func() {
+		defer doneLabel(errSupersedeTraceInterrupted)
+		stopObserver()
+		doneLabel()
+	})
 	config, err := pgxpool.ParseConfig(admin.String())
 	if err != nil {
 		t.Fatal("the supersede database admin connection settings are invalid")
 	}
 	config.MaxConns = 4
+	config.ConnConfig.Tracer = supersedeAdminTracer{}
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	if err != nil {
 		t.Fatalf("open the supersede database admin pool: %v", err)
 	}
 	copies := &supersedeCopies{admin: admin, pool: pool, names: map[string]*testing.T{}}
 	t.Cleanup(func() {
+		doneCleanup := supersedeStage(t, "parent_cleanup", "")
+		defer doneCleanup(errSupersedeTraceInterrupted)
 		copies.drop(t, nil)
+		doneClose := supersedeStage(t, "parent_pool_close", "")
+		defer doneClose(errSupersedeTraceInterrupted)
 		testwait.Returns(t, "every connection of the supersede admin pool to come back, so the pool closes", pool.Close)
+		doneClose()
+		doneCleanup()
 	})
+	doneSetup()
 	return copies
 }
 
-func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, entries map[string]supersedecases.Entry, copies *supersedeCopies) error {
+func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, entries map[string]supersedecases.Entry, copies *supersedeCopies) (result error) {
 	t.Helper()
+	doneCase := supersedeStage(t, "case_total", "")
+	t.Cleanup(func() { doneCase() })
+	doneCompare := supersedeStage(t, "compare_total", "")
+	defer supersedeTraceReturned(doneCompare, &result)
+	doneSetup := supersedeStage(t, "compare_setup", "")
+	defer supersedeTraceReturned(doneSetup, &result)
 	t.Cleanup(func() { copies.drop(t, t) })
 	set, err := pgmigrate.LoadBuilt(files, "migrations")
 	if err != nil {
@@ -115,8 +138,12 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 	}
 	if len(pairs) == 0 {
 		t.Log("supersede: newest baseline covers every superseding migration; no uncovered pair")
+		doneSetup()
+		doneCompare()
 		return nil
 	}
+	donePrefix := supersedeStage(t, "exact_prefix_selection", "")
+	defer supersedeTraceReturned(donePrefix, &result)
 	slices.SortFunc(pairs, func(a, b supersedePairCase) int { return a.old.Version - b.old.Version })
 	lowest := pairs[0].old.Version
 	prefixVersions := map[int]bool{}
@@ -124,19 +151,29 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 		prefixVersions[m.Version] = m.Version < lowest || covered[m.Version] || m.Baseline != nil
 	}
 	prefix := migrationSubset(t, files, func(v int) bool { return prefixVersions[v] })
+	donePrefix()
+	doneSetup()
+	doneSeed := supersedeStage(t, "seed_wait", "")
+	defer supersedeTraceReturned(doneSeed, &result)
 	seeded := supersedeSeededDatabase(t, ctx, prefix)
+	doneSeed()
 	mixes := supersedeMixes(pairs)
 	mixes = append(mixes, slices.Clone(mixes[0]))
 
 	databases := make([]supersedeDatabase, len(mixes))
 	runErrors := make([]error, len(mixes))
 	sem := make(chan struct{}, 4)
+	doneHistories := supersedeStage(t, "histories_wall", fmt.Sprintf("n=%d", len(mixes)))
+	defer supersedeTraceReturned(doneHistories, &result)
 	var wg sync.WaitGroup
 	for i, skipped := range mixes {
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			doneCreate := supersedeStage(t, "history_create", fmt.Sprintf("%s repeated=%t", supersedeHistoryName(pairs, skipped), i == len(mixes)-1))
+			defer doneCreate(errSupersedeTraceInterrupted)
 			store, err := openSupersedeStore(t, ctx, copies, seeded)
+			doneCreate(err)
 			if err != nil {
 				runErrors[i] = fmt.Errorf("supersede %s: %w", supersedeHistoryName(pairs, skipped), err)
 				return
@@ -162,15 +199,21 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 			return err
 		}
 	}
+	doneHistories()
 
 	allowed := make([]supersedecases.Entry, len(pairs))
 	for i, pair := range pairs {
 		allowed[i] = pair.entry
 	}
+	doneSchema := supersedeStage(t, "schema_facts", "")
+	defer supersedeTraceReturned(doneSchema, &result)
 	schema, err := readSupersedeSchemaFacts(ctx, databases[0].store.Pool)
 	if err != nil {
 		return err
 	}
+	doneSchema()
+	doneVarying := supersedeStage(t, "varying_cols", "")
+	defer supersedeTraceReturned(doneVarying, &result)
 	varying, err := supersedeVaryingColumns(ctx, schema, databases[0].store.Pool, databases[len(databases)-1].store.Pool)
 	if err != nil {
 		return err
@@ -179,9 +222,15 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 	if err := addSequenceVarying(ctx, databases[0].store.Pool, sequences, allowed); err != nil {
 		return err
 	}
+	doneVarying()
+	doneWrites := supersedeStage(t, "end_writes", "")
+	defer supersedeTraceReturned(doneWrites, &result)
 	if err := supersedeEndWrites(t, ctx, databases, varying); err != nil {
 		return err
 	}
+	doneWrites()
+	doneNorm := supersedeStage(t, "normalize", "")
+	defer supersedeTraceReturned(doneNorm, &result)
 	for _, database := range databases {
 		pooled, err := database.store.Pool.Acquire(ctx)
 		if err != nil {
@@ -201,6 +250,9 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 			return fmt.Errorf("%s normalization: %w", database.history, err)
 		}
 	}
+	doneNorm()
+	doneSnaps := supersedeStage(t, "final_snapshots", fmt.Sprintf("n=%d", len(databases)))
+	defer supersedeTraceReturned(doneSnaps, &result)
 	if schema, err = readSupersedeSchemaFacts(ctx, databases[0].store.Pool); err != nil {
 		return err
 	}
@@ -223,14 +275,22 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 	for i, database := range databases {
 		requireEveryTable(t, ctx, database.store.Pool, snapshots[i].tables)
 	}
+	doneSnaps()
+	doneValues := supersedeStage(t, "compare_values", "")
+	defer supersedeTraceReturned(doneValues, &result)
 	if err := supersedeCompareValues(ctx, set, databases, snapshots, sequences); err != nil {
 		return err
 	}
+	doneValues()
+	doneDifference := supersedeStage(t, "database_differences", "")
+	defer supersedeTraceReturned(doneDifference, &result)
 	for i, database := range databases[1:] {
 		if err := supersedeDatabaseDifference(databases[0], snapshots[0], database, snapshots[i+1]); err != nil {
 			return err
 		}
 	}
+	doneDifference()
+	doneCompare()
 	return nil
 }
 
@@ -244,11 +304,14 @@ var supersedeSeedTemplates sync.Map
 
 func supersedeSeededDatabase(t *testing.T, ctx context.Context, prefix fs.FS) string {
 	t.Helper()
+	doneSeed := supersedeStage(t, "seed_ready", "")
+	defer doneSeed(errSupersedeTraceInterrupted)
 	admin := adminDatabaseURL(t)
 	key := testDatabaseURL(t) + "\x00" + migrationSetDigest(t, prefix)
 	candidate := &supersedeSeedTemplate{built: make(chan struct{})}
 	found, loaded := supersedeSeedTemplates.LoadOrStore(key, candidate)
 	template := found.(*supersedeSeedTemplate)
+	supersedeTraceWrite(map[string]any{"k": "seed_selection", "case": supersedeTraceCase(t), "owner": t.Name(), "cached": loaded})
 	if !loaded {
 		template.err = fmt.Errorf("the test building the supersede seed ended before publishing it")
 		func() {
@@ -266,48 +329,80 @@ func supersedeSeededDatabase(t *testing.T, ctx context.Context, prefix fs.FS) st
 		t.Fatalf("build the exact-prefix supersede seed: %v", template.err)
 	}
 	t.Logf("supersede: seed template %s matches %s", template.name, migrationSetDigest(t, prefix))
+	supersedeTraceWrite(map[string]any{"k": "seed_ready", "case": supersedeTraceCase(t), "owner": t.Name(), "database": template.name})
+	doneSeed()
 	return template.name
 }
 
-func buildSupersedeSeed(t *testing.T, ctx context.Context, admin url.URL, prefix fs.FS) (string, error) {
+func buildSupersedeSeed(t *testing.T, ctx context.Context, admin url.URL, prefix fs.FS) (_ string, result error) {
 	t.Helper()
 	name := "dispatch_template_" + randomDatabaseSuffix(t)
+	doneSeedBuild := supersedeDatabaseStage(t, "seed_build", name)
+	defer supersedeTraceReturned(doneSeedBuild, &result)
+	doneConnect := supersedeDatabaseStage(t, "seed_connect", name)
+	defer supersedeTraceReturned(doneConnect, &result)
 	conn, err := pgx.Connect(ctx, admin.String())
 	if err != nil {
 		return "", fmt.Errorf("connect to make the supersede seed: %w", err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
+	doneConnect()
+	doneSeedCreate := supersedeDatabaseStage(t, "seed_create_db", name)
+	defer supersedeTraceReturned(doneSeedCreate, &result)
 	if _, err := conn.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy"); err != nil {
 		return "", fmt.Errorf("create the supersede seed: %w", err)
 	}
+	doneSeedCreate()
 	migratedTemplates.mu.Lock()
 	migratedTemplates.made = append(migratedTemplates.made, name)
 	migratedTemplates.mu.Unlock()
+	doneJit := supersedeDatabaseStage(t, "seed_without_jit", name)
+	defer supersedeTraceReturned(doneJit, &result)
 	if _, err := conn.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" set jit = off"); err != nil {
 		return "", fmt.Errorf("disable JIT on the supersede seed: %w", err)
 	}
+	doneJit()
+	doneOpen := supersedeDatabaseStage(t, "seed_open_store", name)
+	defer supersedeTraceReturned(doneOpen, &result)
 	store, err := Open(ctx, databaseOn(admin, name))
 	if err != nil {
 		return "", fmt.Errorf("open the supersede seed: %w", err)
 	}
 	defer func() { store.Pool.Close() }()
 	withTestDeadline(t, store)
+	doneOpen()
+	doneSeedMigrate := supersedeDatabaseStage(t, "seed_migrate", name)
+	defer supersedeTraceReturned(doneSeedMigrate, &result)
 	if err := store.migrate(ctx, prefix); err != nil {
 		return "", fmt.Errorf("migrate the supersede seed through its exact prefix: %w", err)
 	}
+	doneSeedMigrate()
+	doneAcquire := supersedeDatabaseStage(t, "seed_acquire", name)
+	defer supersedeTraceReturned(doneAcquire, &result)
 	seedConn, err := store.Pool.Acquire(ctx)
 	if err != nil {
 		return "", fmt.Errorf("acquire the supersede seed connection: %w", err)
 	}
+	doneAcquire()
+	doneSeedRows := supersedeDatabaseStage(t, "seed_rows", name)
+	defer supersedeTraceReturned(doneSeedRows, &result)
 	seeded := seedEveryTable(t.Logf)(ctx, seedConn.Conn())
 	seedConn.Release()
 	if seeded != nil {
 		return "", fmt.Errorf("seed every table of the supersede prefix: %w", seeded)
 	}
+	doneSeedRows()
+	doneClose := supersedeDatabaseStage(t, "seed_pool_close", name)
+	defer supersedeTraceReturned(doneClose, &result)
 	store.Pool.Close()
+	doneClose()
+	doneReady := supersedeDatabaseStage(t, "seed_allow_connections_false", name)
+	defer supersedeTraceReturned(doneReady, &result)
 	if _, err := conn.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" with allow_connections false"); err != nil {
 		return "", fmt.Errorf("close the supersede seed to new connections: %w", err)
 	}
+	doneReady()
+	doneSeedBuild()
 	return name, nil
 }
 
@@ -430,11 +525,19 @@ func supersedeHistoryName(pairs []supersedePairCase, skipped []bool) string {
 	return fmt.Sprintf("applied=%v skipped=%v", appliedNames, skippedNames)
 }
 
-func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCopies, database *supersedeDatabase, set []pgmigrate.Migration, pairs []supersedePairCase, skipped []bool, repeated bool) (string, error) {
+func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCopies, database *supersedeDatabase, set []pgmigrate.Migration, pairs []supersedePairCase, skipped []bool, repeated bool) (_ string, result error) {
 	t.Helper()
 	store := database.store
 	history := supersedeHistoryName(pairs, skipped)
+	doneHistory := supersedeStage(t, "history", fmt.Sprintf("%s repeated=%t", history, repeated))
+	defer supersedeTraceReturned(doneHistory, &result)
+	totals := newSupersedeTotals(t, fmt.Sprintf("%s repeated=%t", history, repeated))
+	defer func() {
+		supersedeTraceWrite(map[string]any{"k": "history_totals", "case": supersedeTraceCase(t), "owner": t.Name(), "history": history, "repeated": repeated, "us": totals.us, "calls": totals.calls})
+	}()
+	donePrepare := totals.add("history_prepare", "")
 	recorded, err := store.prepareVersionTable(ctx, set)
+	donePrepare(err)
 	if err != nil {
 		return history, err
 	}
@@ -454,27 +557,38 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 	}
 	slices.SortFunc(steps, func(a, b pgmigrate.Migration) int { return a.Version - b.Version })
 	beforeL, afterL := map[int]supersedeCatalog{}, map[int]supersedeCatalog{}
+	doneReplay := supersedeStage(t, "history_replay", fmt.Sprintf("%s repeated=%t", history, repeated))
+	defer supersedeTraceReturned(doneReplay, &result)
 	for _, m := range steps {
 		li := slices.IndexFunc(pairs, func(pair supersedePairCase) bool { return pair.old.Version == m.Version })
 		ni := slices.IndexFunc(pairs, func(pair supersedePairCase) bool { return pair.next.Version == m.Version })
 		if li >= 0 && !repeated {
+			doneCatalog := totals.add("pre_L_catalog", m.Name)
 			if beforeL[m.Version], err = readSupersedeCatalog(ctx, store.Pool); err != nil {
+				doneCatalog(err)
 				return history, err
 			}
+			doneCatalog()
 		}
 		var preN *Store
 		var preCatalog supersedeCatalog
 		if ni >= 0 {
 			pair := pairs[ni]
 			if !skipped[ni] && !repeated {
+				doneCatalog := totals.add("pre_N_catalog", m.Name)
 				if preCatalog, err = readSupersedeCatalog(ctx, store.Pool); err != nil {
+					doneCatalog(err)
 					return history, err
 				}
+				doneCatalog()
 			}
 			if !skipped[ni] && pair.entry.OldRows != "" {
+				doneRows := totals.add("old_rows", m.Name)
 				if err := supersedeEntryWrite(ctx, database, pair.next.Name, pair.entry.OldRows); err != nil {
+					doneRows(err)
 					return history, fmt.Errorf("%s old-form rows before %s: %w", pair.old.Name, m.Name, err)
 				}
+				doneRows()
 			}
 			if !repeated && (m.DownName != "" || !skipped[ni] && len(pair.entry.Exceptions) != 0) {
 				preN, err = supersedeCopy(t, ctx, copies, store)
@@ -487,34 +601,44 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 		if li < 0 && ni < 0 && m.Supersedes == nil {
 			apply = applyForTemplate
 		}
+		doneApply := totals.add("apply", m.Name)
 		if err := apply(store, ctx, set, m); err != nil {
+			doneApply(err)
 			if preN != nil {
 				supersedeDiscard(t, preN)
 			}
 			return history, fmt.Errorf("apply %s: %w", m.Name, err)
 		}
+		doneApply()
 		label := m.Name
 		for _, pair := range pairs {
 			if m.Version == pair.old.Version {
 				label = pair.next.Name
 			}
 		}
+		doneEvent := totals.add("event", m.Name)
 		event, err := supersedeMigrationEvent(ctx, store.Pool, m.Version, label)
+		doneEvent(err)
 		if err != nil {
 			return history, err
 		}
 		database.events = append(database.events, event)
 		if li >= 0 && !repeated {
+			doneCatalog := totals.add("post_L_catalog", m.Name)
 			if afterL[m.Version], err = readSupersedeCatalog(ctx, store.Pool); err != nil {
+				doneCatalog(err)
 				return history, err
 			}
+			doneCatalog()
 		}
 		if ni < 0 {
 			continue
 		}
 		pair := pairs[ni]
 		if !skipped[ni] && !repeated {
+			doneCatalog := totals.add("post_N_catalog", m.Name)
 			post, err := readSupersedeCatalog(ctx, store.Pool)
+			doneCatalog(err)
 			if err != nil {
 				if preN != nil {
 					supersedeDiscard(t, preN)
@@ -529,7 +653,9 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 				return history, err
 			}
 			if len(pair.entry.Exceptions) != 0 {
+				doneState := totals.add("post_N_state", m.Name)
 				postState, err := readSupersedeState(ctx, store)
+				doneState(err)
 				if err != nil {
 					supersedeDiscard(t, preN)
 					return history, err
@@ -548,39 +674,53 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 						return history, err
 					}
 				}
+				doneProbe := totals.add("compatibility_probes", m.Name)
 				probeErr := supersedeProbe(ctx, probeBefore, pair, "pre-N")
 				if probeErr == nil {
 					probeErr = supersedeProbe(ctx, postN, pair, "post-N")
 				}
+				doneProbe(probeErr)
 				supersedeDiscard(t, probeBefore)
 				supersedeDiscard(t, postN)
 				if probeErr != nil {
 					supersedeDiscard(t, preN)
 					return history, probeErr
 				}
+				doneRequire := totals.add("post_probe_state", m.Name)
 				if err := requireSupersedeState(ctx, store, postState, pair, "original after compatibility probes"); err != nil {
+					doneRequire(err)
 					supersedeDiscard(t, preN)
 					return history, err
 				}
+				doneRequire()
 			}
 		}
 		if !repeated && m.DownName != "" {
+			doneRollback := totals.add("history_rollback", m.Name)
 			if err := supersedeRollback(t, ctx, preN, set, pair); err != nil {
+				doneRollback(err)
 				supersedeDiscard(t, preN)
 				return history, err
 			}
+			doneRollback()
 			t.Logf("supersede: %s %s restores pre-N schema and N reapplies on disposable copy; %s", pair.old.Name, m.DownName, history)
 		}
 		if preN != nil {
 			supersedeDiscard(t, preN)
 		}
 		if skipped[ni] && pair.entry.NewRows != "" {
+			doneRows := totals.add("new_rows", m.Name)
 			if err := supersedeEntryWrite(ctx, database, pair.next.Name, pair.entry.NewRows); err != nil {
+				doneRows(err)
 				return history, fmt.Errorf("%s new-form rows after %s: %w", pair.old.Name, m.Name, err)
 			}
+			doneRows()
 		}
 	}
+	doneReplay()
+	doneRecorded := totals.add("history_recorded_rows", "")
 	rows, err := pgmigrate.ReadRecorded(ctx, store.Pool, versionTable)
+	doneRecorded(err)
 	if err != nil {
 		return history, err
 	}
@@ -607,36 +747,61 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 	}
 	history = supersedeHistoryName(pairs, actual)
 	t.Logf("supersede: actual version rows %s", history)
+	doneHistory()
 	return history, nil
 }
 
 func (copies *supersedeCopies) drop(t *testing.T, owner *testing.T) {
+	cleanup := "case_local"
+	if owner == nil {
+		cleanup = "parent_fallback"
+	}
+	doneDrops := supersedeStage(t, cleanup+"_drop", "")
+	defer doneDrops(errSupersedeTraceInterrupted)
+	owners := map[string]string{}
 	copies.mu.Lock()
 	var names []string
 	for name, madeBy := range copies.names {
 		if owner == nil || madeBy == owner {
 			names = append(names, name)
+			owners[name] = madeBy.Name()
 		}
 	}
 	copies.mu.Unlock()
+	giveUp, giveUpBounded := testwait.GiveUpAt(t)
+	supersedeTraceWrite(map[string]any{"k": "drop_queue", "case": supersedeTraceCase(t), "owner": t.Name(), "cleanup": cleanup, "queued": len(names), "give_up_at": giveUp, "give_up_bounded": giveUpBounded})
 	if len(names) == 0 {
+		doneDrops()
 		return
 	}
 	ctx, cancel := testdb.DropContext(t)
 	defer cancel()
+	deadline, bounded := ctx.Deadline()
+	supersedeTraceWrite(map[string]any{"k": "drop_context", "case": supersedeTraceCase(t), "owner": t.Name(), "cleanup": cleanup, "queued": len(names), "give_up_at": giveUp, "give_up_bounded": giveUpBounded, "drop_deadline": deadline, "drop_bounded": bounded})
+	dropErrors := make([]error, len(names))
 	workers := min(4, len(names))
 	var dropping sync.WaitGroup
 	for i := range workers {
 		dropping.Go(func() {
 			for j := i; j < len(names); j += workers {
 				name := names[j]
+				ctx := context.WithValue(ctx, supersedeTraceIdentityKey{}, supersedeTraceIdentity{worker: i, database: name, owner: owners[name], cleanup: cleanup})
+				doneAttempt := supersedeTraceSpan("begin", "stage", map[string]any{"case": supersedeTraceCase(t), "stage": "drop_attempt", "worker": i, "database": name, "owner": owners[name], "cleanup_owner": t.Name(), "cleanup": cleanup, "drop_deadline": deadline, "drop_bounded": bounded}, t)
+				doneAcquire := supersedeTraceSpan("begin", "stage", map[string]any{"case": supersedeTraceCase(t), "stage": "drop_acquire", "worker": i, "database": name, "owner": owners[name], "cleanup_owner": t.Name(), "cleanup": cleanup, "drop_deadline": deadline, "drop_bounded": bounded}, t)
 				pooled, err := copies.pool.Acquire(ctx)
+				doneAcquire(err)
 				if err != nil {
+					dropErrors[j] = err
+					doneAttempt(err)
 					t.Errorf("acquire an admin connection to drop the supersede databases: %v", err)
 					return
 				}
+				doneDrop := supersedeTraceSpan("begin", "stage", map[string]any{"case": supersedeTraceCase(t), "stage": "drop_database", "worker": i, "database": name, "owner": owners[name], "cleanup_owner": t.Name(), "cleanup": cleanup, "drop_deadline": deadline, "drop_bounded": bounded}, t)
 				err = testdb.Drop(ctx, pooled.Conn(), name)
+				doneDrop(err)
 				pooled.Release()
+				dropErrors[j] = err
+				doneAttempt(err)
 				if err != nil {
 					t.Errorf("drop the supersede database %s: %v", name, err)
 					continue
@@ -648,9 +813,15 @@ func (copies *supersedeCopies) drop(t *testing.T, owner *testing.T) {
 		})
 	}
 	dropping.Wait()
+	for _, err := range dropErrors {
+		if err != nil {
+			doneDrops(err)
+		}
+	}
+	doneDrops()
 }
 
-func openSupersedeStore(t *testing.T, ctx context.Context, copies *supersedeCopies, template string) (*Store, error) {
+func openSupersedeStore(t *testing.T, ctx context.Context, copies *supersedeCopies, template string) (_ *Store, result error) {
 	t.Helper()
 	name, err := testdb.NewDatabaseName("dispatch_test")
 	if err != nil {
@@ -658,22 +829,35 @@ func openSupersedeStore(t *testing.T, ctx context.Context, copies *supersedeCopi
 	}
 	statement := "create database " + pgx.Identifier{name}.Sanitize() +
 		" template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
+	doneCopy := supersedeTraceSpan("begin", "stage", map[string]any{"case": supersedeTraceCase(t), "stage": "copy_db", "database": name, "template": template}, t)
+	defer supersedeTraceReturned(doneCopy, &result)
 	if _, err := copies.pool.Exec(ctx, statement); err != nil {
 		return nil, fmt.Errorf("copy the supersede database %s to %s: %w", template, name, err)
 	}
+	doneCopy()
 	copies.mu.Lock()
 	copies.names[name] = t
 	copies.mu.Unlock()
+	supersedeTraceWrite(map[string]any{"k": "drop_registered", "case": supersedeTraceCase(t), "owner": t.Name(), "database": name, "template": template})
+	doneJit := supersedeDatabaseStage(t, "without_jit", name)
+	defer supersedeTraceReturned(doneJit, &result)
 	if _, err := copies.pool.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		return nil, fmt.Errorf("disable JIT on the supersede database %s: %w", name, err)
 	}
+	doneJit()
+	doneOpen := supersedeDatabaseStage(t, "open_store", name)
+	defer supersedeTraceReturned(doneOpen, &result)
 	store, err := Open(ctx, testdb.DatabaseURL(copies.admin, name))
 	if err != nil {
 		return nil, fmt.Errorf("open the copy of %s: %w", template, err)
 	}
+	doneOpen()
 	t.Cleanup(func() {
 		if store.Pool != nil {
+			doneClose := supersedeDatabaseStage(t, "cleanup_pool_close", name)
+			defer doneClose(errSupersedeTraceInterrupted)
 			testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
+			doneClose()
 		}
 	})
 	return withTestDeadline(t, store), nil
@@ -683,13 +867,18 @@ func supersedeCopy(t *testing.T, ctx context.Context, copies *supersedeCopies, s
 	t.Helper()
 	dsn := store.Pool.Config().ConnString()
 	dbName := store.Pool.Config().ConnConfig.Database
+	doneClose := supersedeDatabaseStage(t, "source_pool_close", dbName)
+	defer doneClose(errSupersedeTraceInterrupted)
 	store.Pool.Close()
+	doneClose()
 	store.Pool = nil
 	clone, err := openSupersedeStore(t, ctx, copies, dbName)
 	if err != nil {
 		return nil, err
 	}
+	doneReopen := supersedeDatabaseStage(t, "source_reopen", dbName)
 	reopened, err := Open(ctx, dsn)
+	doneReopen(err)
 	if err != nil {
 		supersedeDiscard(t, clone)
 		return nil, fmt.Errorf("reopen %s after cloning: %w", dbName, err)
@@ -704,41 +893,72 @@ func supersedeDiscard(t *testing.T, store *Store) {
 		return
 	}
 	name := store.Pool.Config().ConnConfig.Database
+	doneClose := supersedeDatabaseStage(t, "discard_pool_close", name)
+	defer doneClose(errSupersedeTraceInterrupted)
 	testwait.Returns(t, "every connection of the disposable supersede database "+name+" to come back, so the pool closes", store.Pool.Close)
+	doneClose()
 	store.Pool = nil
 }
 
-func supersedeRollback(t *testing.T, ctx context.Context, copy *Store, set []pgmigrate.Migration, pair supersedePairCase) error {
+func supersedeRollback(t *testing.T, ctx context.Context, copy *Store, set []pgmigrate.Migration, pair supersedePairCase) (result error) {
 	t.Helper()
+	doneRollback := supersedeStage(t, "rollback", pair.next.Name)
+	defer supersedeTraceReturned(doneRollback, &result)
+	database := copy.Pool.Config().ConnConfig.Database
+	doneBefore := supersedeDatabaseStage(t, "rollback_before_schema_dump", database)
+	defer supersedeTraceReturned(doneBefore, &result)
 	before, err := dbcompare.SchemaDump(ctx, copy.Pool.Config().ConnString())
 	if err != nil {
 		return err
 	}
+	doneBefore()
+	doneApply := supersedeDatabaseStage(t, "rollback_apply", database)
+	defer supersedeTraceReturned(doneApply, &result)
 	if err := copy.applyMigration(ctx, set, pair.next); err != nil {
 		return fmt.Errorf("rollback trial apply %s: %w", pair.next.Name, err)
 	}
+	doneApply()
+	doneAcquire := supersedeDatabaseStage(t, "rollback_acquire", database)
+	defer supersedeTraceReturned(doneAcquire, &result)
 	pooled, err := copy.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
+	doneAcquire()
+	doneDown := supersedeDatabaseStage(t, "rollback_down", database)
+	defer supersedeTraceReturned(doneDown, &result)
 	err = applyStatements(ctx, pooled.Conn(), pgmigrate.Statements(pair.next.Down))
 	pooled.Release()
 	if err != nil {
 		return fmt.Errorf("rollback %s of %s after %s: %w", pair.next.DownName, pair.next.Name, pair.old.Name, err)
 	}
+	doneDown()
+	doneAfter := supersedeDatabaseStage(t, "rollback_after_schema_dump", database)
+	defer supersedeTraceReturned(doneAfter, &result)
 	after, err := dbcompare.SchemaDump(ctx, copy.Pool.Config().ConnString())
 	if err != nil {
 		return err
 	}
+	doneAfter()
+	doneDifference := supersedeDatabaseStage(t, "rollback_schema_difference", database)
+	defer supersedeTraceReturned(doneDifference, &result)
 	if diff := dbcompare.SchemaDiff(before, after); diff != "" {
 		return fmt.Errorf("rollback %s does not restore schema before %s: %s", pair.next.DownName, pair.next.Name, diff)
 	}
+	doneDifference()
+	doneForget := supersedeDatabaseStage(t, "rollback_forget_version", database)
+	defer supersedeTraceReturned(doneForget, &result)
 	if _, err := copy.Pool.Exec(ctx, "delete from schema_migrations where version = $1", pair.next.Version); err != nil {
 		return err
 	}
+	doneForget()
+	doneReapply := supersedeDatabaseStage(t, "rollback_reapply", database)
+	defer supersedeTraceReturned(doneReapply, &result)
 	if err := copy.applyMigration(ctx, set, pair.next); err != nil {
 		return fmt.Errorf("rollback reapply %s: %w", pair.next.Name, err)
 	}
+	doneReapply()
+	doneRollback()
 	return nil
 }
 
@@ -904,8 +1124,12 @@ type supersedeFinalSnapshot struct {
 	columns   map[string][]string
 }
 
-func readSupersedeFinalSnapshot(ctx context.Context, schema supersedeSchemaFacts, database supersedeDatabase, sequenceColumns runVaryingColumns, allowed []supersedecases.Entry) (supersedeFinalSnapshot, error) {
+func readSupersedeFinalSnapshot(ctx context.Context, schema supersedeSchemaFacts, database supersedeDatabase, sequenceColumns runVaryingColumns, allowed []supersedecases.Entry) (_ supersedeFinalSnapshot, result error) {
+	doneSnapshot := supersedeValueStage("snapshot", []supersedeDatabase{database})
+	defer supersedeTraceReturned(doneSnapshot, &result)
+	doneDump := supersedeValueStage("snapshot_schema_dump", []supersedeDatabase{database})
 	dump, err := dbcompare.SchemaDump(ctx, database.store.Pool.Config().ConnString())
+	doneDump(err)
 	if err != nil {
 		return supersedeFinalSnapshot{}, err
 	}
@@ -913,7 +1137,9 @@ func readSupersedeFinalSnapshot(ctx context.Context, schema supersedeSchemaFacts
 	if err != nil {
 		return supersedeFinalSnapshot{}, err
 	}
+	doneRows := supersedeValueStage("snapshot_row_digests", []supersedeDatabase{database})
 	rows, err := supersedeRowDigests(ctx, database.store.Pool, schema, sequenceColumns, allowed)
+	doneRows(err)
 	if err != nil {
 		return supersedeFinalSnapshot{}, err
 	}
@@ -938,6 +1164,7 @@ func readSupersedeFinalSnapshot(ctx context.Context, schema supersedeSchemaFacts
 	for _, table := range schema.tables {
 		compared[table] = supersedeComparedRows(table, schema.columns[table], sequenceColumns[table], losses[table])
 	}
+	doneSnapshot()
 	return supersedeFinalSnapshot{schema: dump, rows: rows, tables: schema.tables, sequences: sequences, compared: compared, columns: schema.columns}, nil
 }
 
