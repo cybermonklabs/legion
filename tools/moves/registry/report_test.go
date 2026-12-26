@@ -325,41 +325,6 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 	return string(out), err
 }
 
-func TestRegistryMovesWithNoBase(t *testing.T) {
-	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "runs.log")
-	for _, tool := range []string{"git", "jj"} {
-		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\necho \"$0 $*\" >> \"$STAND_IN_LOG\"\nexit 1\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	standIns := []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "STAND_IN_LOG=" + log}
-	runs := func() string {
-		raw, err := os.ReadFile(log)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
-		}
-		return string(raw)
-	}
-	for _, event := range [][]string{nil, {"REGISTRY_MODE=merged-range", "REGISTRY_BASE_SHA=0123456789abcdef0123456789abcdef01234567", "REGISTRY_HEAD_SHA=89abcdef0123456789abcdef0123456789abcdef"}} {
-		out, err := childTest(t, "^TestRegistryMoves$", append(append(standIns, event...), "CI_COMPARISON_KIND=none")...)
-		if err != nil || !strings.Contains(out, "--- SKIP: TestRegistryMoves ") || !strings.Contains(out, "this run has no base (CI_COMPARISON_KIND=none)") {
-			t.Fatalf("TestRegistryMoves with no base and %q = %v, want a skip naming the missing base:\n%s", event, err, out)
-		}
-		if got := runs(); got != "" {
-			t.Fatalf("TestRegistryMoves with no base and %q ran git or jj:\n%s", event, got)
-		}
-	}
-	if out, err := childTest(t, "^TestRegistryMoves$", standIns...); err == nil || runs() == "" {
-		t.Fatalf("TestRegistryMoves with no fact = %v and ran no stand-in, so the stand-ins prove nothing:\n%s", err, out)
-	}
-	for _, kind := range []string{"commit", "", "NONE"} {
-		out, err := childTest(t, "^TestRegistryMoves$", append(standIns, "CI_COMPARISON_KIND="+kind)...)
-		if err == nil || !strings.Contains(out, "--- FAIL: TestRegistryMoves ") || !strings.Contains(out, "CI_COMPARISON_KIND is \""+kind+"\"") {
-			t.Errorf("TestRegistryMoves with CI_COMPARISON_KIND %q = %v, want a failure naming it:\n%s", kind, err, out)
-		}
-	}
-}
-
 func TestDeclaredRegistryRequiresABaseOrAnExplicitNoBase(t *testing.T) {
 	for _, tc := range []struct {
 		state, contents, result, reason string

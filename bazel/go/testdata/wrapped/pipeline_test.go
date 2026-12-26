@@ -62,8 +62,10 @@ func TestNoTools(t *testing.T) {
 
 func TestNoDeadline(t *testing.T) {
 	TestNoTools(t)
-	if os.Getenv("LEGION_DEADLINE_END") != "" {
-		t.Fatal("the test inherited its base's outer deadline")
+	for _, variable := range []string{"LEGION_DEADLINE_END", "LEGION_DEADLINE_BUDGET"} {
+		if got := os.Getenv(variable); got != "" {
+			t.Errorf("the test inherited its base's outer deadline: %s=%q", variable, got)
+		}
 	}
 }
 
@@ -111,6 +113,9 @@ func TestFullDeadline(t *testing.T) {
 	end, err := strconv.ParseInt(os.Getenv("LEGION_DEADLINE_END"), 10, 64)
 	if err != nil {
 		t.Fatalf("LEGION_DEADLINE_END: %v", err)
+	}
+	if got := os.Getenv("LEGION_DEADLINE_BUDGET"); got != "45" {
+		t.Errorf("LEGION_DEADLINE_BUDGET = %q, want 45, the whole budget of the part's 50 s deadline", got)
 	}
 	now := time.Now().Unix()
 	left := end - now - 1
