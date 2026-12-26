@@ -112,9 +112,12 @@ var (
 	BroadcastNotFound = both("BROADCAST_NOT_FOUND", http.StatusNotFound)
 	// BrokerTokenKeyMismatch refuses a DPoP proof signed by a key other than the one bound to the token.
 	BrokerTokenKeyMismatch = both("BROKER_TOKEN_KEY_MISMATCH", http.StatusUnauthorized)
-	// BrokerTokenNotASession refuses an access token the secrets broker did not associate with a session.
+	// BrokerTokenNotASession refuses a token that does not meet this service's session-credential
+	// rules. It also refuses a person-pod token whose Sandbox or person differs from the session's
+	// current Sandbox assignment, when that assignment is recorded.
 	BrokerTokenNotASession = both("BROKER_TOKEN_NOT_A_SESSION", http.StatusUnauthorized)
-	// BrokerTokenNotActive means the secrets broker does not hold the access token as live.
+	// BrokerTokenNotActive means the broker reports the token as inactive, or its live answer has
+	// zero validity because the token is too close to expiry or the answer names no expiry.
 	BrokerTokenNotActive = both("BROKER_TOKEN_NOT_ACTIVE", http.StatusUnauthorized)
 	// BrokerTokenProofInvalid refuses a missing or invalid DPoP proof.
 	BrokerTokenProofInvalid = both("BROKER_TOKEN_PROOF_INVALID", http.StatusUnauthorized)
@@ -369,7 +372,8 @@ var (
 	// that conversation's session. The check marks the request just inside the prefix layer and
 	// runs the route as before; each read of the marked ask or issue by its id or key answers it
 	// as one no row has, so every refusal made before that read is the missing one's, and the
-	// Idempotency-Key layer records and replays the missing one's 404. A short ask id is held to
+	// Idempotency-Key layer records and replays the missing target's response, including 204 on the
+	// no-op unsnooze and thread-read routes. A short ask id is held to
 	// the same rule: one only such asks carry answers NotFound as a short id no ask has, and one
 	// it shares with an ask the caller sees names that ask alone, never ID_AMBIGUOUS (refs'
 	// andReads). A body that names the ask answers alike: an ask or a thread item of PATCH
@@ -492,8 +496,8 @@ var (
 	PriorityNotFound = both("PRIORITY_NOT_FOUND", http.StatusNotFound)
 	ProjectExists    = both("PROJECT_EXISTS", http.StatusConflict)
 	ProjectNotFound  = both("PROJECT_NOT_FOUND", http.StatusNotFound)
-	// ProjectScope refuses a write the caller's credential does not cover: an object of another
-	// project, or one the scope check could not resolve to the caller's own.
+	// ProjectScope refuses a write to a project the caller's credential does not cover, or to a
+	// target the scope check could not resolve to a project.
 	ProjectScope = both("PROJECT_SCOPE", http.StatusForbidden)
 	// ProjectScopeDeployment refuses a project-scoped caller a write that belongs to the
 	// deployment rather than to any one project.
@@ -665,8 +669,8 @@ var (
 	VisibilityWiderThanParent = both("VISIBILITY_WIDER_THAN_PARENT", http.StatusBadRequest)
 )
 
-// The codes the contracts package names for its clients, whose names are those constants, so a
-// client's code and the server's cannot drift apart.
+// These codes use the contracts package's client-facing constants, except PersonPodToken,
+// whose name Dispatch defines locally.
 var (
 	KeyReused    = both(contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity)
 	KeyInFlight  = both(contracts.IdempotencyKeyInFlight, http.StatusConflict)
@@ -709,8 +713,9 @@ var (
 	// handoff waits for nothing (recordHandoff), as legion-envoy-v37.0.0's does, so no route of it
 	// declares the refusal, and the code stays defined for the release that waits again. The keyed
 	// layer stores it under the request's Idempotency-Key on every route, as it stores the other 5xx
-	// only of a run that keeps its failure (storedAnswer), so a repeat under that key is answered it
-	// again and never writes the handoff after a later settle.
+	// only of a run that keeps its failure (storedAnswer). While the key is retained, a repeat
+	// receives that refusal again and does not write the handoff after a later settle; reusing an
+	// expired key starts a new attempt.
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.

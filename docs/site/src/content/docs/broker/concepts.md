@@ -180,17 +180,18 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 
 ### Read-only trades
 
-A trade of any subject but a registered session's may also ask for the OAuth scope `read`
-(`scope=read`), but for four the broker refuses: a job entry's, `invalid_request`, since a job's
-token is minted whole, with no OAuth scope; a result entry's run's, `invalid_scope`, whether it
-asks for a token or for its proxy placeholder, since that run is granted `results` alone; one of a
-Dispatch sign-in's token, `invalid_request`, since that token is minted whole with the scopes its
-person approved; and a trade for the [approve capability](#the-airlock)'s proxy placeholder,
-`invalid_request`, since a trade narrowed to reading approves nothing.
+A trade of any subject but a registered session's may also ask for the OAuth scope `read` (`scope=read`), except in these cases:
+
+- A job entry's trade is refused with `invalid_request`, since a job's token is minted whole, with no OAuth scope.
+- A result entry's run's trade is refused with `invalid_scope`, whether it asks for a token or for its proxy placeholder, since that run is granted `results` alone.
+- A deploy entry's run's trade is refused with `invalid_scope`, since that run is granted `deploys` alone.
+- A trade of the configured actor-pilot account is refused with `invalid_scope`, since it exchanges only for its configured session access token.
+- A trade of a Dispatch sign-in's token is refused with `invalid_request`, since that token is minted whole with the scopes its person approved.
+- A trade for the [approve capability](#the-airlock)'s proxy placeholder is refused with `invalid_request`, since a trade narrowed to reading approves nothing.
+
 Registered-session delegation accepts no `scope` field.
-Read-only trades include a pod's token under any other entry, an account entry that names no person
-among them, whose read token names its account as the service, a workflow run's token, a
-machine's Google identity, a person's sign-in and a machine login. The token keeps the session, the person or the service, and
+The remaining eligible read-only trades include a pod's token under any other entry, an account entry that names no person among them, whose read token names its account as the service, a workflow run's token, a machine's Google identity, a person's sign-in and a machine login.
+The token keeps the session, the person or the service, and
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
 holds `read`, and `person` beside it when it acts for a person, never `approve` and never

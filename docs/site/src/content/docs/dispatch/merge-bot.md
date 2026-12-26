@@ -74,8 +74,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   session the broker serves as `dispatch-writer`, and takes each write's grant from a profile of
   App 5341240: a staging build or push takes `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
   `GITHUB_DISPATCH_CHECKS`, and a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`. A staging
-  build or push, or a merge, whose unit has a member that changes a file under `.github/workflows/`
-  takes the `_WORKFLOWS` profile of the same write, read from the members' changed files. So does
+  build or push whose members include one that changes a file under `.github/workflows/`, and a
+  merge whose unit has such a member, takes the `_WORKFLOWS` profile of the same write, read from
+  those members' changed files. So does
   one whose member's list GitHub cut short or answered for another head: no read decides those. A
   read of a change list that fails holds the write until a later step reads it. A ref delete takes
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each GitHub call
@@ -599,11 +600,13 @@ layer leaves, the layers above it wait for it in the next group, and the layers 
 more.
 
 A layer cannot stay in a staging without the layer below it. When a staging ends with
-departures, each layer above a departed member leaves too, as `layer_below_left` with the number
-of the layer directly below it as its test (`#<number>`), and its issue is told. A member that
+departures, each layer above a departed member also leaves, keeping its own departure reason if
+it already has one. Each additional departure is `layer_below_left`, with the number of the layer
+directly below it as its test (`#<number>`), and its linked issue is told. A member that
 leaves a landing in flight, with a `not_ready` departure, takes no layer above it with it: the
 landing stops and the staging is discarded. A `layer_below_left` departure keeps no head out of a
-later group: the layer goes in again once the layer below it does.
+later group. The layer may rejoin when the layer below it is included and it meets the group's
+other readiness and size conditions.
 
 An unknown ending holds the exact ordered member numbers and heads while `main` still matches
 its base. After the **third unknown ending** of those heads on any bases, the hold requires a
@@ -1067,14 +1070,15 @@ retains the collected evidence, including an unsuccessful check.
   check must then fail. It refuses the production repository by name or by GitHub's id, any `--repo`
   that GitHub answers under another name, and any write that GitHub redirects. Never use this check
   as a read-only production query.
-- `writer` checks that every commit that landed on `main` on a UTC day (by the time of the update
-  of `main` that brought it, as main's activity log records it, not by its committer date or its
-  pull request's `merged_at`) is the squash commit of a layer of a journal row the bot
-  counts as its merge, merged by `legion-implementer[bot]` at the tested head on the commit main
-  held at the row's write, with the bot's `merge-bot` success standing there; that no `merge-bot`
-  run GitHub lets through stands at the day's end on a head the bot was not merging; and checks the
-  bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
-  day, which GitHub's `main` must hold.
+- `writer` checks that each commit on the fetched first-parent history of `main` that landed on a
+  UTC day (by the time of the update of `main` that brought it, as main's activity log records it,
+  not by its committer date or its pull request's `merged_at`) is the squash commit of a layer of a
+  journal row the bot counts as its merge, merged by `legion-implementer[bot]` at the tested head
+  on the commit main held at the row's write, with the bot's `merge-bot` success standing there.
+  For current open pull-request heads and heads in that day's journal, it also checks that no
+  `merge-bot` run GitHub lets through stands at the day's end on a head the bot was not merging.
+  It checks the bypass list as `required-set` does. It reads `main` with git at `--main-ref`,
+  fetched after the day. GitHub's current `main` must contain that ref's tip.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within

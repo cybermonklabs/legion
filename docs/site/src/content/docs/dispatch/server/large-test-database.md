@@ -15,8 +15,9 @@ go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scal
 
 The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`.
 
-It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
-a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
+It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`.
+`VACUUM` marks eligible heap pages all-visible, and the `ANALYZE` step collects planner statistics.
+`ANALYZE` alone does not set those visibility-map bits; without them, an index-only scan must visit heap pages and can cost more.
 
 The seed dates its rows relative to the fixed `baseTime` and `seedSpan` in [`ids.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch-seed/ids.go), not the time of the run.
 A measurement therefore reads the start of the answers window from the database and binds it as `since`, and never binds `now()` less 72 hours.
@@ -25,7 +26,9 @@ The seed prints the subjects a measurement binds (`reportSubjects`), such as the
 
 Measurements are taken with durability on and memory pinned, and every number is recorded beside those settings:
 `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, and a `shared_buffers`, `maintenance_work_mem` and `effective_cache_size` the run names.
-On a cluster with `synchronous_commit` off, the seed's closing `vacuum (analyze)` can leave pages unmarked that it would otherwise mark all-visible: a vacuum marks a page only once every row on it carries its committed hint, and a row committed asynchronously gets that hint only after its commit is flushed.
+On a cluster with `synchronous_commit` off, the seed's closing `vacuum (analyze)` can leave a permanent table's pages unmarked while a row's commit WAL is unflushed and the page's log sequence number (LSN) is below the commit's LSN.
+In that case, PostgreSQL cannot yet set the row's committed hint.
+`VACUUM` requires committed hints and visibility to all transactions before marking a page all-visible.
 A small `shared_buffers` decides a share-of-plan reading on its own.
 A full run at `--scale 1` takes about an hour and twenty minutes and leaves a database of about 14 GB.
 
@@ -34,7 +37,6 @@ The seed writes `artifact_versions`, the block index and the reference rows, and
 Two things follow, and a measurement has to work around both:
 `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown and no token for a seeded document, however large its latest version is;
 and the first upload over one (`POST /api/v1/issues/{key}/artifacts` under its name, with no precondition) gives its blocks new ids and so rewrites each of its mention rows, which no version of a production document does.
-Every statement this tool exists to measure reads the rows and is unaffected.
 A write-route measurement therefore creates its own document through the API on the seeded database and writes over that;
 the triggers a version insert fires, which is what such a measurement is about, do not depend on who wrote the document's earlier versions.
 

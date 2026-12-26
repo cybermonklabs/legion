@@ -1290,7 +1290,9 @@ credential refused for good end the write at once.
 Once an attempt of a write may have landed, the write presents as that attempt's identity alone.
 Dispatch keys
 a write per login (`requestKeyLogin`): the person or the service, not the session, except that a
-delegated token's writes are keyed by its two sessions and a results token's by its CI run. So a repeat
+delegated token's writes are keyed by its two sessions and a results token's by its CI run.
+A legacy shared agent token uses the common login `agent-token`.
+So a repeat
 as another person or as the machine is a new key there and could run the write twice.
 The client's
 pin is stricter than that key on purpose: an identity is the session and the broker variables the

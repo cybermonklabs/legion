@@ -54,11 +54,14 @@ title: Identity
   A deployment that runs Dispatch under IAP must leave out of that list every OAuth client whose tokens a box holds.
   Neither Dispatch nor `envoy-infra` checks the list.
 
-- Under `iap`, IAP signs a fresh assertion for every request, so each request is decided on its own:
-  Dispatch keeps no session cookie, refresh token or hourly confirmation for it, and a person IAP or the domain stops admitting is refused from their next request.
+- Under `iap`, Dispatch verifies the supplied assertion and applies the domain sign-in's rule on each HTTP request using IAP identity.
+  Dispatch keeps no session cookie, refresh token or hourly confirmation for this identity.
+  IAP, rather than Dispatch, determines when changes to IAP admission take effect.
   A request with no assertion, one that fails a check, or one whose person the domain sign-in's rule refuses is `401 NO_IDENTITY`;
   a refused assertion logs `msg="dispatch: IAP assertion refused" reason=<class>` and nothing else, since the error of an assertion nobody signed quotes its own unverified `iss` or `aud`, which its sender chose; a refused person logs `msg="dispatch: IAP person refused" email=<email> hd=<hd> reason=<reason>`, read from an assertion IAP signed; both at WARN.
-  An unsafe request that carries an assertion is held to the origin of the address its `Host` names as one with a session cookie is (`enforceCookieOrigin`, `403 ORIGIN_REFUSED`), since a browser sends IAP's cookie with another site's request and IAP adds an assertion to it.
+  For an unsafe request carrying an assertion, with no `Authorization` credential and outside the CSP-report exemption, Dispatch applies the session-cookie origin guard (`enforceCookieOrigin`).
+  The guard refuses former addresses.
+  Otherwise, the request must carry the resolved public origin in `Origin`, or no `Origin` with `Sec-Fetch-Site: same-origin`; a refusal is `403 ORIGIN_REFUSED`.
   Dispatch runs no sign-in of its own, so `/auth/start` answers `503 SIGNIN_UNCONFIGURED`, and `POST /auth/logout` signs nobody out of IAP: the next request carries IAP's next assertion.
 
 To dev sign-in (`DISPATCH_DEV_SIGNIN`), a request that reaches the process looking local (`ssh -L`, `socat`, a proxy that rewrites `Host` and adds nothing) is indistinguishable from one that is.

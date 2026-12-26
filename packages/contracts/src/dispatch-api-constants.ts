@@ -464,8 +464,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * its model keeps its 5xx answer, so a repeat receives that answer or the definition it committed,
  * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
  * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
- * states. A repeat under that key receives the refusal again and never writes the handoff after a
- * later settle.
+ * states. While that key is retained, a repeat receives the refusal again and does not write the
+ * handoff after a later settle. Reusing an expired key starts a new attempt.
  * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
@@ -534,10 +534,11 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  * /api/v2/issues/{key}/handoffs` with phase `test`) answers, in a release whose `test` handoff
  * waits for its issue's check states, when the check states its issue's results changed are not
  * all published within its wait (30 s): nothing is recorded. It is a verdict, not an outage:
- * Dispatch stores it under the request's `IDEMPOTENCY_KEY_HEADER`, so a repeat under that key is
- * answered it again (with `IDEMPOTENCY_REPLAYED_HEADER`) and never writes the handoff once the
- * states settle later. The caller writes the handoff again under a new key. Generated into Go as
- * `contracts.CheckStatesUnsettled`, which the server's keyed layer stores.
+ * Dispatch stores it under the request's `IDEMPOTENCY_KEY_HEADER`. While the key is retained, a
+ * repeat receives that refusal again (with `IDEMPOTENCY_REPLAYED_HEADER`) and does not write the
+ * handoff after a later settle. The caller uses a new key to retry during that window; reusing an
+ * expired key starts a new attempt. Generated into Go as `contracts.CheckStatesUnsettled`, which
+ * the server's keyed layer stores.
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 

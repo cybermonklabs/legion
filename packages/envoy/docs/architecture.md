@@ -1492,10 +1492,11 @@ forward. It publishes a withdrawal mark to the role's kept lane under the `Nats-
 takeover pass's or the session relay's copy of that frame takes, and the stream's own duplicate
 window (72 hours, longer than any takeover record's life) decides which landed first; a mark the
 stream answers as a duplicate is read back at the sequence it names. When the mark landed first,
-no copy of the frame can store. The send then resolves the role's holder again and forwards the
-frame past the withdrawal to it (`pastWithdrawn`), in a window of its own, and answers as that
-window's send ends, by the rules above: `200` once that forward is stored, and the `504` when the
-window ends with no forward that may have stored it. A second late store and withdrawal in the
+no copy of the frame can store.
+The send resolves the role's holder again in a fresh window.
+If it finds a live holder, it forwards the frame past the withdrawal (`pastWithdrawn`) and answers by the send rules above: `200` once that forward is stored, and `504` when the window ends with no forward that may have stored it.
+If the role is unclaimed, or its holder has lapsed on a `connected_only` publish, the send takes the ordinary no-holder path: a handoff result, `202` if kept, or a refusal.
+A second late store and withdrawal in the
 same send is the `503` `maybe_stored`. When a copy landed first, the mark comes back a duplicate, the copy is
 already on the kept lane, and the send is answered `200`. When the forward cannot be read back,
 the claim cannot be read, or no mark can be published at all, the send is answered `503` with
@@ -1531,15 +1532,15 @@ continues with the next copy.
 
 A retry under the same key is the same request, which Envoy can answer as it answered the first send. So when a frame's
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame
-as a duplicate is answered `200` while no session receives the message. The sender had the copy's
-dead letter, which tells it to send the message again as a new message with a new key, when its
-publish named a sender session (`judgeKeptRoleCopy`), whatever the copy's age: a stale copy, one
-kept with no keep time asked that no walk claimed until more than `roleKeepStaleAfter` after its
-keep window ended, gets it too, and its drop line and count name it stale. A copy of a publish that named no sender session ends
-with the drop line (`listener dropped a kept role message older than the keep window`) and no
-notice to anyone: the retry's `200` is the only answer that sender gets. Dispatch's own copies end
-with an expiry notice to Dispatch in place of a dead letter. A
-holder can be handed one message more than once under one event id, which its host shows once: a
+as a duplicate is answered `200` while no session receives the message.
+When the publish named a sender session, the listener attempts the copy's dead letter (`judgeKeptRoleCopy`).
+The letter tells the sender to send the message again as a new message with a new key.
+The same attempt applies to a stale copy, one kept with no keep time asked that no walk claimed until more than `roleKeepStaleAfter` after its keep window ended; its drop line and count name it stale.
+An invalid sender or dead-letter envelope, or a permanent publish refusal, ends the copy without storing a dead letter (`endKeptCopyWithDeadLetter`, `endKeptCopyWithPublish`).
+The listener logs the refusal at ERROR and counts it with `result="refused"` on `envoy_role_dead_letters_total`.
+A copy of a publish that named no sender session ends with the drop line (`listener dropped a kept role message older than the keep window`) and no notice to anyone: the retry's `200` is the only answer that sender gets.
+Dispatch's own copies end with an expiry notice to Dispatch in place of a dead letter.
+A holder can be handed one message more than once under one event id, which its host shows once: a
 holder whose own consumer still holds a frame whose takeover copy stands, and a holder of a
 forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later duplicate of it is
 judged late and its takeover copy stands too. Nothing is deleted: the forward stays on the
@@ -1621,14 +1622,19 @@ A receipt tells a sender that a session of the role took its message: that the h
 Neither the stream's acknowledgement of a forward nor the session consumer's ack floor is one: the first says the frame is on the holder's subject, and the relay acknowledges frames the session never receives - a frame it copies to the role's kept lane because the role's claim names another session or none (`takeOverFrame`), one NATS refused as too large to relay, which goes to the session as a notice in its place and is settled by the session's answer to that notice (`publishTooLargeNotice`, `noticeReply`), and one an edge's relay socket withholds from its session, which it answers done with the header `Envoy-Relay-Withheld: true` (`relayHeaderWithheld`).
 None of them sends a receipt, but a done for the whole frame of a too-large message, which a probe can send, still does (`settleOwedReceipt`).
 The answer stays the word `done`, which a relay of an earlier release acknowledges as before; a relay socket of an earlier release sets no header, so during a roll a frame such a socket withholds still sends its receipt, until the roll ends.
-Only a sender that asked for receipts gets one: a Legion daemon's role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`), that does not send `keep: false` (`sendToRole` owes a `keep: false` publish no receipt).
+Only a sender that asked for receipts gets one: a Legion daemon's role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`).
+`sendToRole` computes no receipt for the forward of a `keep: false` publish, but that frame still carries the `Envoy-Keep-Receipts` mark below, so a walk's forward of a takeover's copy of it owes one.
 The Legion daemon's notice publisher (`notify.HTTPPublisher`) names no source session, so its publishes ask for no receipts, and no code under `packages/daemon` reads one.
 The publish route marks the keep and the frames of a publish that asks for receipts with `Envoy-Keep-Receipts`, and every later forward of the message, from a kept lane or of a takeover's copy, carries the mark.
-Each forward of such a message that Envoy tells its sender the end of
-(`bus.KeptCopySession`) - the publish route's own and the walk's - carries the receipt it owes in
+A forward of such a message that Envoy tells its sender the end of
+(`bus.KeptCopySession`) - the publish route's own, save for a `keep: false` publish, or the walk's -
+carries the receipt it owes in
 its headers (`owedReceipt`: `Envoy-Receipt-Id`, `-Key` and `-Role`): the id
 `envoy.receipt.<role>.<the forward's Nats-Msg-Id>`, which names the message and the holder, the
-key the sender gave the message, and the role. The relay that sends the frame to the holder's
+key the sender gave the message, and the role. A forward past a withdrawn frame is the exception:
+it takes a new `Nats-Msg-Id` and derives no new receipt, so it carries the stored frame's receipt
+headers, id included, or none where that frame had none (`answeredLateForward`,
+`forwardPastLateFrame`). The relay that sends the frame to the holder's
 session sends the receipt when the session answers it done, before it acknowledges the frame
 (`settleOwedReceipt`), however long after the store that is: a stored envelope from source `envoy`
 on the daemon's report subject, `notifications.legion.<project>.reports`
@@ -1692,12 +1698,14 @@ the existing HTTP shutdown budget before draining the role lane or the main clie
 work has finished reports success even when its shutdown context has also ended. If handovers are
 still running at the deadline, the listener warns and continues its bounded shutdown.
 
-Each copy is kept for the default keep window (`roleKeepWindow`) from the time the stream stored
-it, or for the keep time its sender asked (`keep_for`, below: Dispatch's, or a Legion daemon's).
+Each copy is kept for the default keep window (`roleKeepWindow`), or for the keep time its sender
+asked (`keep_for`, below: Dispatch's, or a Legion daemon's), counted from when its message was
+first kept (`Envoy-Keep-Since`) or, for a copy that carries no such time, from when the stream
+stored it (`keptCopyStart`).
 No walk forwards a copy whose
 keep ended: the first walk that reads it drops it, whether or not any session holds the role, and
 counts it on `envoy_role_kept_expired_total`. When the listener kept that copy and its publish
-named a sender session, the walk sends that session a dead letter. The publish route keeps no copy
+named a sender session, the walk attempts a dead letter to that session. The publish route keeps no copy
 for a publish that names none, except a role publish under the source `dispatch` that names a
 Dispatch post or asks for a keep time (above), unless `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`,
 and nor does the send route for a send Dispatch marks with its role when no session holds the role
@@ -1708,9 +1716,9 @@ onto the role lane, one the compatibility setting kept, or one kept for a live h
 not take it, ends telling no one. At the end of its hour, on a delivery-mode refusal, or at a terminal key
 conflict, the walk logs an ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
 Only the hour-end drop also increments `envoy_role_kept_expired_total`. The ERROR names
-`forward_unconfirmed` if a forward may have reached the holder. The walk also sends a copy's sender session a
-dead letter for a copy inside its hour whose live holder does not take the copy's delivery mode,
-and `envoy_role_dead_letters_total` counts both. The dead letter is a stored envelope from source
+`forward_unconfirmed` if a forward may have reached the holder.
+The walk also attempts a dead letter to a copy's sender session for a copy inside its hour whose live holder does not take the copy's delivery mode, and `envoy_role_dead_letters_total` counts both.
+The dead letter is a stored envelope from source
 `envoy` on the sender's agent subject, or, for a copy whose sender asked for receipts (a Legion
 daemon's role publish under its own session, `daemonSendsAsItself`), on that daemon's project's
 report subject with `source_dedupe_key` set to the sender's key (`daemonReports`). It names the
@@ -1719,21 +1727,23 @@ and the key the sender gave the message (`keptCopyKey`: a takeover copy's names 
 message it copied), and tells the sender to send the message again as a new message with a new
 key, since Envoy can answer a send under the same key as it answered the first one, and no
 session may then get the message. The summary
-of a copy from source `dispatch` is the head of a Dispatch comment's or message's body, which its
-author can edit or delete before the copy's hour ends, so that copy's dead letter quotes none of
-it: it names the post by its id and its `dispatch://` reference, read from the Dispatch event the
-copy's payload holds, or by the copy's event id alone where that event names no post
-(`keptCopyNamed`). The stream
-holds one dead letter for each copy, however many walks send it. A dead letter the bus refuses
-before it sends anything, because the deployed stream does not capture the letter's subject,
+of a copy from source `dispatch` can hold text from a Dispatch comment or message, which its
+author can edit or delete later, so the dead letter of a copy from that source quotes none of its
+summary: it names the post by its id and its `dispatch://` reference, read from the Dispatch event
+the copy's payload holds, or by the copy's event id alone where that event names no post
+(`keptCopyNamed`).
+A successful dead-letter publish acknowledges storage, not delivery to the sender.
+Repeated walks use the same `Nats-Msg-Id` for that copy, so the stream suppresses duplicate publishes within its duplicate window (`keptRoleDeadLetter`).
+An invalid sender or dead-letter envelope, or a permanent publish refusal, ends the copy without storing a dead letter; the listener logs the refusal at ERROR and counts it with `result="refused"` on `envoy_role_dead_letters_total`.
+A dead letter the bus refuses before it sends anything, because the deployed stream does not capture the letter's subject,
 as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`,
 from `bus.Client.PublishStoredAs`), is a publish that failed for a reason that can pass: the walk ends
 as a failed one with the copy's claim left, so the copy is not released, and the walk that takes
 the claim over once it is past `bus.KeptRoleClaimWindow` sends the dead letter again
 (`endKeptCopyWithPublish`). A copy kept with no keep time asked, whose keep window, counted from
 the copy's own store time, ended more than `roleKeepStaleAfter` before the walk, and that no walk
-has claimed, is dropped as stale, and a copy that names a sender session still gets its dead letter;
-the drop line and the count name it stale. A copy kept for a time its sender asked is never marked
+has claimed, is dropped as stale; the walk still attempts its dead letter when it names a sender session.
+The drop line and the count name it stale. A copy kept for a time its sender asked is never marked
 stale (`judgeKeptRoleCopy`). A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, and inside its
 hour when the role's live holder does not take its delivery mode, the walk tells Dispatch with an
 expiry notice instead (below). Nor does a copy of a role publish that names a Dispatch post and
@@ -1754,7 +1764,9 @@ the send route's for a send Dispatch marks with its role, whose role moved befor
 session that holds it live, that names a `source_session`, or that asks for a keep time
 (`keep_for`), whose target may then also be a holder that is not live. A
 sender that keeps a queue of its own and redelivers from it asks not to be kept (`keep: false` in
-the publish body) and gets the 404. The Legion daemon's notice queue does for every notice but a
+the publish body) and, with no live holder, gets the 404 unless a Legion hand-off takes the message
+(`handOffForRequest`), which `handoff: false` turns off. The Legion daemon's notice publisher sends
+`handoff: false` on every publish, and its notice queue sends `keep: false` for every notice but a
 kept role message, which it publishes with `keep: true` (`publishKeptToRole`).
 The opt-out is the route's alone: an envelope published straight onto a role lane carries no `keep` field.
 The lane keeps such a message when no live session holds its role or the role's claim cannot be read (`keepRoleLaneMessage`), unless the keep fails, the listener is an edge listener, or no claim can be keyed by the role (`keepForNextHolder`).
@@ -1764,9 +1776,9 @@ Dispatch's role-routed events do not cross the lane: the outbox keeps its own co
 Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) and a Legion daemon's own broker token
 (`daemonCaller`) may ask for a keep time of their own: `keep_for`, a Go duration of a whole number
 of minutes from 1 minute to 3 hours for Dispatch and to 1 hour, Envoy's keep, for a daemon
-(`bus.ParseKeepFor`, `bus.KeptRoleWindowMax`, `roleKeepWindow`), on a role publish and on a send
-marked with a role (`listenerwire.PublishRequest.KeepFor`, `listenerwire.SendRequest.KeepFor`,
-`parseKeepFor`). The daemon's notice publisher (`notify.HTTPPublisher`) sends no `keep_for` and
+(`bus.ParseKeepFor`, `bus.KeptRoleWindowMax`, `roleKeepWindow`), on a role publish and, for
+Dispatch alone, on a send marked with a role (`listenerwire.PublishRequest.KeepFor`,
+`listenerwire.SendRequest.KeepFor`, `parseKeepFor`). The daemon's notice publisher (`notify.HTTPPublisher`) sends no `keep_for` and
 names no source session: it holds each notice in its own outbox row, which retries. A keep
 time makes no publish Dispatch's own: only
 a request whose identity token proves Dispatch's principal carries source `dispatch` with it

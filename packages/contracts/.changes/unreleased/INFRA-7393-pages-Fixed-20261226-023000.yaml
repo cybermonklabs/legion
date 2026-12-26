@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `CHECK_STATES_UNSETTLED` and `IDEMPOTENCY_KEY_HEADER` comments, and the generated Go comment
+  on `contracts.CheckStatesUnsettled`, now bound replay of a stored `503 CHECK_STATES_UNSETTLED`
+  refusal to the request key's retention window (`IDEMPOTENCY_KEY_TTL_MS`) and state that reusing an
+  expired key starts a new attempt.
+time: 2026-12-26T02:30:00Z
+custom:
+  Issue: INFRA-7393

@@ -75,7 +75,10 @@ What the two processes share, and what each keeps to itself:
   its state travels in the browser's [signed `dispatch_oauth_state` cookie](/legion/dispatch/server/identity/), not in a process, given the same `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` on every process.
 
 - A build's row in `server_build_announcements` is the record a reader holds a build to, since a bus message can expire: a build whose row lists no `emits`, one of an earlier release or a later build without the events such as a revert, publishes neither event, and one whose row lists no `emits_fields` adds no field, so a reader that copies step and plan records reads from the table which announced builds publish the events, and with which fields, and opens and closes each window at the build's `announced_at`.
-  No step or plan record names the build that wrote it, and a build is announced only once every process serves it: a roll to a build without the events writes without them before its announcement, and such a roll stopped before every process serves it is never announced, so the writes its processes made have no event and no row shows them.
+  No step or plan record names the build that wrote it.
+  A build is announced only when every process the registry counts as live at that read reports it (`processes.Live`, `startup.servedByEvery`).
+  A process whose heartbeat ages out can still be serving.
+  During a roll, a build without the events can write before its announcement, or have no announcement if the registry never reaches agreement on it.
 
 - If NATS confirms `ENVOY_NOTIFICATIONS` is missing, Dispatch logs the stream's name and exits `1` before binding a port.
   Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
@@ -134,7 +137,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Request bodies.**
   A new member is additive and ignorable.
-  A route that decodes its body with `decodeJSON` (`api/server.go`), and the JSON upload, which decodes its own (`jsonArtifactUpload`), take the members they declare, ignore every other one and log the ignored top-level names at debug with the route.
+  For a body that passes body-wide validation, a route that decodes it with `decodeJSON` (`api/server.go`), and the JSON upload, which decodes its own (`jsonArtifactUpload`), take the members they declare, ignore the others and log undeclared top-level names at debug with the route.
+  Body-wide validation also checks undeclared data: a U+0000 in an extra member's name or string value rejects the request.
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless one of the exceptions below applies:
   build N would otherwise ignore it and do the request without it.
   A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.

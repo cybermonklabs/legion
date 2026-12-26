@@ -173,7 +173,7 @@ Dispatch serves a list of addresses.
 `DISPATCH_SERVER_URL` is the first one, the canonical address.
 `DISPATCH_SERVED_ORIGINS` lists the others, comma-separated, such as `https://a.example.test,https://b.example.test`.
 Each entry is an `http` or `https` address with no path, written as a browser writes it: a lowercase scheme and host, and no default port.
-Dispatch trims one trailing slash from an entry and compares the rest, as written, with the `Origin` that a browser sends, so it refuses to start on any other spelling.
+Dispatch trims surrounding whitespace and one trailing slash from each entry, then requires the remaining origin to use the browser's canonical spelling and compares it exactly with the browser's `Origin` header.
 
 Dispatch picks the address a request came to by the request's `Host` alone.
 It compares the host name without regard to case or a trailing dot, and the port as a number, where the scheme's default port (443 for `https`, 80 for `http`) is equal to no port.
@@ -209,7 +209,7 @@ At a former address, at any port:
 So a former address passes no cookie check, no sign-in and no proof check.
 
 No two addresses of Dispatch share a host name: the canonical address, the served addresses and the former addresses, compared by name at any port.
-Dispatch refuses to start on two addresses with one host name, on an entry spelt otherwise (one trailing slash aside), on either list with neither `DISPATCH_SERVER_URL` nor `dispatch.serverUrl` in `envoy.json`, and on either list with `DISPATCH_DEV_SIGNIN=1`.
+Dispatch refuses to start on two addresses with one host name, on an entry spelt otherwise (surrounding whitespace and one trailing slash aside), on either list with neither `DISPATCH_SERVER_URL` nor `dispatch.serverUrl` in `envoy.json`, and on either list with `DISPATCH_DEV_SIGNIN=1`.
 It also refuses a former address on the host name of a `DISPATCH_PROOF_ORIGINS` entry.
 The web app reads the list from `GET /auth/whoami`, which names the canonical address, each served address and each former address, in that order.
 The `dispatch` command reads the same list from `GET /api/v1/whoami`, so a link at any of them is the same reference.
@@ -730,15 +730,13 @@ publish also logs at ERROR, naming the subject: `dispatch outbox: publish event`
 `dispatch outbox: publish fallback copy` for a mention's fallback copy, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
-`envoy_dispatch_outbox_role_forwards_held_total` counts each role forward the outbox held rather
-than sent, of a role-routed event or of an expired copy, labelled `holder_state` with the state
-its holder was in: `unresponsive` for a holder that stopped answering, `undated` for one nothing
-dates, `unresolved` for a claim or session read that did not answer. An event's hold is a wait and
-not a failure - nothing was sent, the holder keeps its claim, and the event is retried until the
-session answers - so it is counted here rather than with the failures above. An event whose every
-failure is such a hold logs its back-off at INFO (`dispatch outbox: event waits for its role's
-holder`), and one that met any other failure at ERROR (`dispatch outbox: publish event`). An
-expired copy held in these states logs at INFO (`dispatch outbox: an expired copy waits for its
+`envoy_dispatch_outbox_role_forwards_held_total` counts each role forward the outbox held rather than sent, of a role-routed event or of an expired copy, labelled `holder_state` with the holder state or resolution condition that held the forward.
+Examples are `unresponsive` for a holder that stopped answering, `undated` for one nothing dates, and `unresolved` for a claim or session read that did not answer.
+A `controller.feed` event also waits here while no live session holds the controller role.
+An event's hold is a wait and not a failure: nothing was sent, no claim is cleared, and the event is retried.
+It is counted here rather than with the failures above.
+An event whose every failure is such a hold logs its back-off at INFO (`dispatch outbox: event waits for its role's holder`), and one that met any other failure at ERROR (`dispatch outbox: publish event`).
+An expired copy held in these states logs at INFO (`dispatch outbox: an expired copy waits for its
 role's holder`); a mention's fallback copy held in them counts with the failures above, as
 `holder`. An event that reaches the dead-letter threshold logs at ERROR however it was held.
 The outbox keeps no copy for a holder that is `unresponsive` or `undated`: a copy kept then would wait its hour, and its end would spend one of the event's three keeps on a session that may still be alive.
@@ -1086,7 +1084,8 @@ socket carries a message while the page is quiet: Dispatch writes a heartbeat to
 seconds, which ygo sends back to it. A page connected read-only gets an empty presence reply
 instead: a closed issue's document, and also a page on an open issue whose document schema the
 running servers do not admit, such as a tab left open across an upgrade that changed the schema.
-A proxy whose idle timeout is longer than about 20 seconds therefore never closes either one.
+With timely browser timers and network delivery, these messages keep otherwise idle connections active through a proxy whose idle timeout is comfortably above 20 seconds.
+Timer delays or network stalls can still cause an idle timeout.
 
 `DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDR ranges, each written as its network, such as `10.129.0.0/23`.
 It is empty by default, so Dispatch trusts no proxy, and a range of length 0, such as `0.0.0.0/0`, refuses the start.
@@ -1532,8 +1531,10 @@ Dispatch records each migration it applies: the name and sha256 of the file the 
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256
 of the text it counts as applied: the earliest text the file is or names whose statements are the
 file's. That is the file itself where it was never edited, and usually the version's first text
-where it was. Before applying anything, the migration runner compares each recorded
-migration with the file of the same version in the release it runs. A migration recorded before
+where it was.
+Before applying anything, the migration runner compares each recorded migration for which the release holds a file with that file of the same version.
+It leaves recorded versions with no file in that release alone.
+A migration recorded before
 this check, with no name, takes the identity the release records of the file and is never
 refused, so the first start of the release that brings the check refuses nothing. When the
 database records another file under a version, or a text of it the release's file does not name,
@@ -1541,10 +1542,10 @@ as a database that ran another branch's edit does, the start fails before it app
 migration, and the log names the version, what the database records and what the release's file
 is. Dispatch judges every recorded migration again before each one it applies, so a start that
 finds such a row only then, because another server recorded it meanwhile, stops before that
-migration and keeps the ones it applied. A database that ran another branch's or an earlier
-commit's migration, or an edit of one, such as a test or preview database, is reset: drop it,
-create it empty, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
-or a start with the step off. This includes a fresh preview or development database that a newer
+migration and keeps the ones it applied.
+If a test, preview or development database is refused because a recorded identity or applied text is not accepted by the release's migration file, reset it: drop it, create it empty, and migrate it from the release's newest baseline, with `envoy-dispatch migrate` or a start with the step off.
+A database with matching or explicitly accepted migration identities and applied texts needs no reset.
+The reset instruction includes a fresh preview or development database that a newer
 build created, where that build recorded as applied a text the older build's file neither is nor
 names: the older build refuses it, and you reset it. A newer build records the earlier text for an
 edit that kept the statements, the only edit the pre-merge check takes, so only a file whose edit
@@ -1627,13 +1628,11 @@ server that takes over after another dies starts from what is left.
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
   closed after this run waits for the next start or `migrate` run.
 
-Above one replica, a new version rolls into the running one: a migration is written to leave the
-version before it able to read and write the database, so both can run against it while the roll
-lasts ([Running more than one copy](#running-more-than-one-copy)). A change that cannot be
-written that way is split across releases that can. At one replica, the default on
-`gcp:Dispatch`, the Deployment stops the old pod before the new one starts
-(`strategy: Recreate`). The stop-the-world migrations `0113`, `0117` and `20261111210103` break
-the rule, and each is crossed only with every server of the earlier version stopped.
+Above one replica, a new version normally rolls into the running one; `replaceUnderHold` instead selects `Recreate` on `gcp:Dispatch`.
+A migration must leave the version before it able to read and write the database, so both can run against it while the roll lasts ([Running more than one copy](#running-more-than-one-copy)).
+A change that cannot be written that way is split across releases that can.
+At one replica, the default on `gcp:Dispatch`, the Deployment stops the old pod before the new one starts (`strategy: Recreate`).
+The stop-the-world migrations `0113`, `0117` and `20261111210103` break the rule, and each is crossed only with every server of the earlier version stopped.
 
 Once a new version has migrated, an image rollback to the release before it still runs against the
 migrated database, if that release is at or above the rollback floor (below); do not start a build
@@ -1645,8 +1644,8 @@ protocol 0). Some releases depend on no older server running at all: the one tha
 issue's repository (migration `0113`) holds every issue to 32 links below its root in its API
 alone, and an issue an older server puts deeper fails to load where its repository walk reaches
 that cap with no repository named and links still above it, until you clear the parent of an
-ancestor that still loads. That release was deployed with the running server stopped first, and
-no server older than it has run against the database since.
+ancestor that still loads.
+Cross `0113` with every server of the earlier release stopped, and never start a build older than it on that database again.
 
 The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
 is one of those changes: deploy it with no server of the earlier version running. An earlier
@@ -1802,9 +1801,11 @@ the same list.
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep their v1
 answers, and each `/api/v1` answer carries a `Deprecation` header and a `Link` header
 (`rel="successor-version"`) naming the `/api/v2` route that answers for it, or `GET /api/v2`.
-The web app sets no `User-Agent` of its own: its requests carry its browser's. A dashboard page
-names its build in the `Dispatch-Web-Build` header of its reads, writes and uploads, and the access
-log writes that build as `web_build`; a page with no build names none.
+The web app sets no `User-Agent` of its own: its requests carry its browser's.
+When a dashboard page has a build, it names that build in the `Dispatch-Web-Build` header of its ordinary API reads, writes and uploads.
+The upload-receipt progress probe at `GET /api/v1/request-keys/{key}/received` does not send the header.
+A page with no build sends no build header.
+The access log records a supplied build as `web_build` and omits that field when none is supplied.
 
 `/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such
 as `2027-01-01T00:00:00Z`; `envoy-infra`'s `gcp:Dispatch` component sets it from its `apiV1End`

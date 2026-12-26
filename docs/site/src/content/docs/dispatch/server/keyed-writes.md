@@ -32,7 +32,9 @@ A `403 ISSUE_CREATE_SCOPE_REQUIRED` wrote nothing, and the grant it lacked can b
 `503 CHECK_STATES_UNSETTLED` is stored by the keyed layer (`storedAnswer` in `api/request_keys.go`), for a release whose `test` handoff waits for its issue's check states.
 This build's handoffs wait for no check states, so none answers that refusal (`recordHandoff` in `api/handoffs.go`, and `POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 In a release whose `test` handoff waits, a handoff whose wait ran out records nothing, and its refusal is Dispatch's verdict rather than an outage.
-So a repeat under the key, such as the one a client sends after its attempt fell silent, is answered that refusal again and never writes the handoff once the states settle later; the caller writes the handoff again under a new key.
+While the key is within its [retention window](/legion/dispatch/reference/limits/), a repeat of the same request, such as one the client sends after its attempt fell silent, receives that refusal again and does not write the handoff after the states settle.
+To retry the handoff during that window, the caller uses a new key.
+Reusing the key after expiry starts a new attempt.
 
 A document that is no longer a project's owns no receipt, so the maintenance pass's settle of an owed delivery attempt on it fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, and the attempt stays pending and out of every send batch until an operator restores its document or deletes its rows.
 

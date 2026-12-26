@@ -1216,9 +1216,9 @@ const NoRouteRollingReleaseMessage = ${JSON.stringify(NO_ROUTE_ROLLING_RELEASE_M
 // CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
 // handoff waits for its issue's check states, when the check states its issue's results changed
 // are not all published within its wait: nothing is recorded. The keyed layer stores it under the
-// request's Idempotency-Key, so a repeat under that key is answered it again and never writes the
-// handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
-// server's code and the clients' reading of it cannot drift apart.
+// request's Idempotency-Key. While the key is retained, a repeat receives the refusal again and
+// does not write the handoff after a later settle. Reusing an expired key starts a new attempt.
+// Generated from CHECK_STATES_UNSETTLED in packages/contracts.
 const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
 
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a

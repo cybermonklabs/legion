@@ -79,7 +79,7 @@ func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 	}
 	testwait.Until(t, "the previous keyword fill to pass the publication and process the next known event", func() (int64, bool) {
 		var cursor int64
-		if err := builds.database.Pool.QueryRow(t.Context(), `select event_id from search_text_versions_fill`).Scan(&cursor); err != nil {
+		if err := builds.database.Pool.QueryRow(t.Context(), `select coalesce((select event_id from search_text_versions_fill where id = 1), 0)`).Scan(&cursor); err != nil {
 			t.Fatal(err)
 		}
 		return cursor, cursor >= after

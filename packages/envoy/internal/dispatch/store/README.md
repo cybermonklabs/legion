@@ -63,7 +63,7 @@ Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no ru
 **A rollback run by hand is one transaction.**
 Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`.
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
-Without `--single-transaction`, `psql` commits each statement on its own, so a statement that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
+For a rollback file with no `BEGIN` and `COMMIT` of its own, omitting `--single-transaction` lets `psql` commit each statement on its own, so a statement that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
 With it, a failure rolls the whole file back.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
@@ -137,10 +137,13 @@ With the step off, a series of waits and retries can still outlast the app's sta
 The Deployment's progress deadline reports a failed rollout but does not itself cancel a build or drop.
 
 The same two-build rule applies to request bodies and routes, query values, socket frames, response members, stored documents, NATS stream and consumer settings and subjects, messages, and settings.
-**Messages:** envelope and payload members are additive, and every consumer ignores a member it does not know;
-a consumer ignores a Dispatch event type or a GitHub `kind` it does not know, and acks it, but the Legion daemon gives up a GitHub stream message of a type cipher does not publish;
-a member or a kind is removed only after no running build reads it.
-The decoders that make this true are the listener's (`cmd/listener/delivery.go`), the session plugins' (`packages/envoy-client/src/delivery.ts`, `renderInbound`), the Legion daemon's (`packages/daemon/internal/intake/decode.go`) and the delivery intakes' (`internal/dispatch/delivery/intake.go` and `jobs.go`).
+**Messages:** envelope and payload members are additive.
+Go struct decoders ignore unknown fields, while generic session rendering can retain and display payload members it does not recognize.
+The Legion daemon ignores and acknowledges ordinary Dispatch event types and GitHub `kind`s it does not handle; the delivery intakes do the same for GitHub kinds they do not handle.
+Session plugins can render unknown event types and kinds generically.
+The Legion daemon records a give-up and terminates delivery of a GitHub stream message whose type cipher does not publish.
+A member or a kind is removed only after no running build reads it.
+These consumer paths implement those behaviors: the listener's `listenerDeliveryHandler` and `decodeStoredEnvelope` (`cmd/listener/delivery.go` and `session_relay.go`), the session plugins' `renderInbound` (`packages/envoy-client/src/delivery.ts`), the Legion daemon's intake (`packages/daemon/internal/intake/decode.go`) and the delivery intakes (`internal/dispatch/delivery/intake.go` and `jobs.go`).
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) has the rule for each surface.
 

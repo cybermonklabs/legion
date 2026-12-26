@@ -27,8 +27,10 @@ A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PU
 The GitHub reads of a read-only token's results read (`GET /api/v1/issues/{key}/results`) spend the GitHub App installation's rate limit, the one the writers' reads, the delivery reconcile and, in legacy serving, the CI reconcile spend.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour.
-An issue with two uncovered result commits where the first learns the pull request heading the second (row 2 of `TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`) makes four: two pulls reads, one read of that pull request's commit messages, and the default-branch read.
-So a poll of it every 10 seconds spends 1,440 an hour.
+An issue with two uncovered result commits where the first learns the pull request heading the second (row 2 of `TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`) makes three installation requests when the default-branch metadata is uncached: two commit-to-pulls listings and one repository/default-branch read.
+The single issue key in the pull request's title decides attribution without reading commit messages.
+If each poll makes those three requests, polling every 10 seconds spends 1,080 installation requests an hour.
+Use the measured per-poll request count when caches or issue state change it.
 A read whose issue has 300 uncovered result commits of `before_merge` checks makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
 The undo is to end the poll, or to end the read-only token, by its kind:
 
@@ -69,7 +71,9 @@ An agent token is not a substitute, whatever scopes it holds; see the current-si
 ## Project scope
 
 Apart from three writes, of a document or an ask named by its id and of a comment's create on an issue, every write that the credential's list covers passes the project check, whatever its person reads.
-A document that such a write names by its issue's or its project's key is then answered by the document check with the `404` of a document, an issue or a project that does not exist, while a key nobody holds is refused by the project check.
+A project-scoped write to a document addressed through an issue or project key resolves that key's project first.
+If the key is absent or the credential does not cover the project, the project check returns the same scope refusal.
+Once the project check admits the request, later checks and the handler decide the missing-document answer.
 So a scoped caller can tell an object that it may write from an id nobody holds: a write to the one reaches its handler, and a write to the other is refused.
 It cannot tell an id nobody holds from an object of a private project that it does not name.
 Failing closed does not close that existence oracle and does not claim to.

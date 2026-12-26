@@ -1854,13 +1854,14 @@ document websocket, as the dashboard's editor does
 - Every 50th update of an editor inserts, in place of the word, a space and a marker
   `lge<n>x`, with n in 12 digits: 16 bytes, unique in the step, inserted as one string, so the
   update's bytes hold it whole.
-- The room answers every sync step 2 and update an editor sends with one SyncStatus frame, in
-  order. It answers an update 1 once its persistence has reported stored every commit the room
-  had made by then. It answers 0 to an update from a read-only connection, to an update the room
-  refuses, and to any update once a commit of the room was reported not stored. Bytes of an
-  update that park, waiting for an earlier update the room lacks, change no answer: the room
-  answers such an update on the commits it made. `acknowledged` and `refused` count these answers
-  for the updates scheduled in the window.
+- The room queues SyncStatus answers for decoded sync step 2 and update frames from each
+  editor in arrival order. A 1 waits for persistence to report every commit covered by the
+  answer stored. A sent answer is 0 for an update from a read-only connection, a refused
+  update, or an update with bytes that park, waiting for an earlier update the room lacks.
+  An answer for parked bytes waits until those bytes are stored, even when part of the update
+  integrated. A failed store or refused append can close the socket and drop queued answers
+  without sending a SyncStatus, so a close ends the pairing. `acknowledged` and `refused` count
+  these answers for the updates scheduled in the window.
 
 The two latencies:
 

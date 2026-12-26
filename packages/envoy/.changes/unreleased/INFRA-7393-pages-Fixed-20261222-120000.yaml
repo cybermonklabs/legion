@@ -13,7 +13,8 @@ body: |-
   overrides `envoy.natsUrls`, names the service token or Google identity token it connects with
   beside the nkey seed, and says which of those variables conflict. The HTTP API reference
   includes routes that require a person's current sign-in and states that agent tokens cannot
-  call them.
+  call them. Dispatch's `ENVOY_NATS_REPLICAS` setting is described as the webhook redelivery
+  bucket's replica count alone: the private-projects bucket's writer neither creates nor raises it.
 time: 2026-12-22T12:00:00Z
 custom:
     Issue: INFRA-7393
