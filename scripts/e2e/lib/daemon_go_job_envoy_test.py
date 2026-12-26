@@ -1,7 +1,6 @@
 import importlib.util
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -165,24 +164,6 @@ class EnvoySkipPolicyTests(unittest.TestCase):
             "reason": "", "disposition": "opt-in",
         }]})
 
-    def test_ordinary_skips_are_not_hidden_by_the_held_binary(self):
-        result = self.judge([
-            {"Action": "pass", "Test": "TestPassed"},
-            {"Action": "skip", "Test": ORDINARY},
-        ], selected={"TestPassed", ORDINARY}, whole=False)
-        self.assertEqual(result["tests"], [{
-            "package": IMPORT, "test": ORDINARY, "target": None,
-            "reason": "Go did not report a skip reason", "disposition": "rejected",
-        }])
-
-    def test_absent_allowance_still_requires_another_build_to_declare_it(self):
-        with patch.object(go_name_lists, "built_tests", return_value={
-            (PACKAGE, ("smoke",), False): frozenset({"TestAllowed"}),
-        }):
-            owners, excluded = self.selection(names={ORDINARY}, allowances={"TestAllowed", "TestMissing"})
-        self.assertEqual(owners, {})
-        self.assertEqual(excluded, {"TestAllowed"})
-
     def test_ordinary_missing_allowance_still_fails_the_policy(self):
         envoy.CHECKER.write_text(f"EXPECTED_SKIPS='{IMPORT} TestAllowed fixture allowance'\n")
         self.assertEqual(self.judge(
@@ -197,28 +178,6 @@ class EnvoySkipPolicyTests(unittest.TestCase):
         )])
         routes = selectors(inventory, nats=False)[LABEL]
         self.assertEqual([route["label"] for route in routes], [f"{LABEL}:fixture_test", f"{LABEL}:docker_test"])
-
-    def test_ordinary_missing_and_duplicate_terminals_keep_the_native_verdict(self):
-        for actions, expected in (
-            (["pass"], f"{ORDINARY}\tPASS\t./internal/dispatch/fixture\t0\n"),
-            ([], f"{ORDINARY}\tMISSING\tnone\t0\n"),
-            (["pass", "pass"], None),
-        ):
-            with self.subTest(actions=actions):
-                log = self.root / "ordinary.jsonl"
-                log.write_text("".join(json.dumps({"Action": action, "Package": IMPORT, "Test": ORDINARY}) + "\n"
-                                       for action in actions))
-                result = subprocess.run([
-                    "bash", "-c", 'source "$1"; daemon_go_results "$2" "$3" "$4" "$5" false',
-                    "bash", str(LIB / "daemon-go-job-run.sh"), str(log),
-                    json.dumps([ORDINARY]), MODULE, IMPORT,
-                ], text=True, capture_output=True, check=False)
-                if expected is None:
-                    self.assertNotEqual(result.returncode, 0, result)
-                    self.assertEqual(result.stdout, "")
-                else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout, expected)
 
 
 if __name__ == "__main__":

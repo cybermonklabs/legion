@@ -83,7 +83,7 @@ func (r *renewalRig) sweep() {
 	if err != nil {
 		r.t.Fatalf("enroll.New: %v", err)
 	}
-	if _, err := enrollments.EndLapsed(context.Background()); err != nil {
+	if _, err := enrollments.EndLapsed(r.ctx); err != nil {
 		r.t.Fatalf("the broker's sweep: %v", err)
 	}
 }
@@ -101,7 +101,7 @@ func (r *renewalRig) waitLeases(n float64) {
 func (r *renewalRig) enrollmentLive() bool {
 	r.t.Helper()
 	var live bool
-	if err := r.broker.Store.Pool.QueryRow(context.Background(),
+	if err := r.broker.Store.Pool.QueryRow(r.ctx,
 		`select revoked_at is null and enrollment_lease_live(lease_expires_at) from enrollments where id = $1`, r.enrollmentID).Scan(&live); err != nil {
 		r.t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func (r *renewalRig) leaseExpiry() time.Time {
 func (r *renewalRig) enrollmentLeaseExpiry(enrollmentID string) time.Time {
 	r.t.Helper()
 	var expires time.Time
-	if err := r.broker.Store.Pool.QueryRow(context.Background(),
+	if err := r.broker.Store.Pool.QueryRow(r.ctx,
 		`select lease_expires_at from enrollments where id = $1`, enrollmentID).Scan(&expires); err != nil {
 		r.t.Fatalf("read enrollment %s lease: %v", enrollmentID, err)
 	}
@@ -129,8 +129,11 @@ type requestRow struct {
 
 func (r *renewalRig) requests() []requestRow {
 	r.t.Helper()
-	rows, _ := r.broker.Store.Pool.Query(context.Background(),
+	rows, err := r.broker.Store.Pool.Query(r.ctx,
 		`select id::text, state, coalesce(record_id, ''), coalesce(decision_detail, '') from requests where enrollment_id = $1 order by created_at`, r.enrollmentID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (requestRow, error) {
 		var req requestRow
 		err := row.Scan(&req.ID, &req.State, &req.RecordID, &req.Detail)
@@ -144,7 +147,7 @@ func (r *renewalRig) requests() []requestRow {
 
 func (r *renewalRig) grantOf(requestID string) (grantID, revokedBy string, live bool) {
 	r.t.Helper()
-	err := r.broker.Store.Pool.QueryRow(context.Background(),
+	err := r.broker.Store.Pool.QueryRow(r.ctx,
 		`select id::text, coalesce(revoked_by, ''), revoked_at is null and (expires_at is null or expires_at > now()) from grants where request_id = $1`, requestID).
 		Scan(&grantID, &revokedBy, &live)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -174,7 +177,7 @@ func (r *renewalRig) grantNow() {
 
 func (r *renewalRig) endGrants() {
 	r.t.Helper()
-	if _, err := r.broker.Store.Pool.Exec(context.Background(),
+	if _, err := r.broker.Store.Pool.Exec(r.ctx,
 		`update grants set expires_at = now() where enrollment_id = $1 and expires_at > now()`, r.enrollmentID); err != nil {
 		r.t.Fatalf("end the grants of enrollment %s: %v", r.enrollmentID, err)
 	}
@@ -307,14 +310,19 @@ func (r *renewalRig) isRenewer(pid int) bool {
 }
 
 func (r *renewalRig) stopRenewers() {
+	r.t.Helper()
 	defer r.closeReapers()
-	r.waitFor("every renewer of the rig's sign-in to end", func() bool {
+	if !testwait.Holds(testwait.CleanupShare(), testwait.Poll, func() bool {
 		pids := r.renewerProcesses()
 		for _, pid := range pids {
 			_ = syscall.Kill(pid, syscall.SIGTERM)
+			_ = syscall.Kill(pid, syscall.SIGCONT)
+		}
+		for _, pid := range r.reaped.live() {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+			_ = syscall.Kill(pid, syscall.SIGCONT)
 		}
 		ended := len(pids) == 0
-		// A vanished process alone does not prove that its reaper reported the exit.
 		for _, reaper := range r.reapers {
 			select {
 			case <-reaper.reportsEnded:
@@ -323,7 +331,9 @@ func (r *renewalRig) stopRenewers() {
 			}
 		}
 		return ended
-	})
+	}) {
+		r.t.Errorf("the rig's renewers and their reaper reports did not end within %s of cleanup", testwait.CleanupShare())
+	}
 }
 
 func (r *renewalRig) waitFor(what string, condition func() bool) {
@@ -415,25 +425,27 @@ func (r *renewalRig) exited(pid int, start string) bool {
 	return len(tasks) == 1
 }
 
-func (r *renewalRig) killRenewerOncePending(requestID string, waiting int) int {
+func (r *renewalRig) killRenewerOncePending(requestID string, waiting, initialRenewer int) int {
 	r.t.Helper()
 	r.waitFor("the use command to record request "+requestID+" as pending", func() bool {
 		_, err := os.Stat(filepath.Join(r.renewalDir(), "pending", requestID))
 		return err == nil
 	})
-	var holder []int
-	r.waitFor("one renewer of the sign-in to hold its lock", func() bool { holder = r.renewerPIDs(); return len(holder) == 1 })
-	const why = "a renewer start the use command decided while no renewer held the lock leaves nothing the test can read until it forks its first stage: " +
-		"until then the start is the command's own record read, flock try, log open and fork, which leave the renewal directory as an earlier start left it; " +
-		"the command is a child process, which synctest.Wait does not reach. Every decision made once a renewer holds the lock finds it held and starts nothing, " +
-		"and that holder recorded its pid, which renewerPIDs read, only after it took the lock, so renewerWatch from now, which covers that work up to the fork, " +
-		"is past the fork of every start decided before; the first stage and the renewer it starts are then processes renewerProcesses reads until they end"
-	testwait.Span(r.t, renewerWatch, why)
 	release := r.holdChild(waiting)
-	r.waitFor(fmt.Sprintf("every renewer start of the held use command to end, leaving renewer %d alone", holder[0]), func() bool {
-		return slices.Equal(r.renewerProcesses(), holder)
+	r.waitFor(fmt.Sprintf("only the renewer %d established before the waiting command started", initialRenewer), func() bool {
+		return slices.Equal(r.renewerProcesses(), []int{initialRenewer})
 	})
 	killed, setup := r.killRenewer()
+	r.waitFor(fmt.Sprintf("the reaper's report that renewer %d was killed", killed), func() bool {
+		_, exited, code, failure := r.reaped.of(killed)
+		if failure != "" {
+			r.t.Fatalf("the rig's reaper %s", failure)
+		}
+		if exited && code != -1 {
+			r.t.Fatalf("renewer %d exited with code %d; want it killed by SIGKILL", killed, code)
+		}
+		return exited
+	})
 	release()
 	r.waitRenewed(setup)
 	return killed

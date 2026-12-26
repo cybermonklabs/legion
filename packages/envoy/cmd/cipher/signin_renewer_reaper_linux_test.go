@@ -11,8 +11,11 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const renewalReaperVar = "AGENT_SECRETS_RENEWAL_REAPER"
@@ -93,6 +96,7 @@ func (c *reapedChildren) record(line string) (started int) {
 	}
 	var pid, code int
 	if _, err := fmt.Sscanf(line, "started %d", &pid); err == nil {
+		c.stops[pid] = 0
 		return pid
 	} else if _, err := fmt.Sscanf(line, "stopped %d", &pid); err == nil {
 		c.stops[pid]++
@@ -111,32 +115,60 @@ func (c *reapedChildren) of(pid int) (stops int, exited bool, code int, failure 
 	return c.stops[pid], exited, code, c.failure
 }
 
+func (c *reapedChildren) live() []int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var pids []int
+	for pid := range c.stops {
+		if _, exited := c.exits[pid]; !exited {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
 type renewalReaper struct {
 	cmd          *exec.Cmd
 	control      io.Closer
+	exited       chan struct{}
 	reportsEnded chan struct{}
+	outputEnded  chan struct{}
+	reads        [3]*os.File
 }
 
 func (r *renewalRig) closeReapers() {
+	r.t.Helper()
+	end := time.Now().Add(testwait.CleanupShare())
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		for _, reaper := range r.reapers {
+			_ = reaper.control.Close()
+		}
+		for _, reaper := range r.reapers {
+			<-reaper.exited
+			<-reaper.reportsEnded
+			<-reaper.outputEnded
+		}
+	}()
+	if _, ended := testwait.Within(closed, testwait.CleanupShare()/2); ended {
+		return
+	}
 	for _, reaper := range r.reapers {
-		_ = reaper.control.Close()
-		_ = reaper.cmd.Wait()
-		<-reaper.reportsEnded
+		_ = reaper.cmd.Process.Kill()
+		for _, read := range reaper.reads {
+			_ = read.Close()
+		}
 	}
-}
-
-func renewalReaperCopyRefusal() error {
-	if os.Getenv(renewalReaperVar) != "" {
-		return fmt.Errorf("cannot start a renewal reaper from a process marked by %s", renewalReaperVar)
+	if _, ended := testwait.Within(closed, time.Until(end)); !ended {
+		r.t.Errorf("the rig's reapers and pipe readers did not end within %s of cleanup", testwait.CleanupShare())
+		return
 	}
-	return nil
+	r.t.Error("a rig reaper did not exit after its control pipe closed and had to be killed")
 }
 
 func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string) {
 	r.t.Helper()
-	if err := renewalReaperCopyRefusal(); err != nil {
-		r.t.Fatal(err)
-	}
 	command := r.machine.command(args...)
 	cmd := exec.Command(os.Args[0], append([]string{command.Path}, command.Args[1:]...)...)
 	cmd.Env = append(command.Env, renewalReaperVar+"=1")
@@ -170,7 +202,11 @@ func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	reaper := &renewalReaper{cmd: cmd, control: control, reportsEnded: make(chan struct{})}
+	reaper := &renewalReaper{
+		cmd: cmd, control: control, reads: reads,
+		exited: make(chan struct{}), reportsEnded: make(chan struct{}), outputEnded: make(chan struct{}),
+	}
+	go func() { defer close(reaper.exited); _ = cmd.Wait() }()
 	r.reapers = append(r.reapers, reaper)
 	owned = true
 	started := make(chan int, 1)
@@ -183,6 +219,9 @@ func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string)
 				started <- pid
 			}
 		}
+		if err := lines.Err(); err != nil {
+			r.reaped.record(fmt.Sprintf("failed to read reaper reports: %v", err))
+		}
 	}()
 	var output [2][]byte
 	var reading sync.WaitGroup
@@ -192,6 +231,7 @@ func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string)
 			output[i], _ = io.ReadAll(reads[i])
 		})
 	}
+	go func() { defer close(reaper.outputEnded); reading.Wait() }()
 	pid := 0
 	r.waitFor(fmt.Sprintf("the reaper's report that agent-secrets %v ended", args), func() bool {
 		if pid == 0 {
@@ -207,6 +247,6 @@ func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string)
 		code = exitCode
 		return pid != 0 && exited
 	})
-	reading.Wait()
+	testwait.Receive(r.t, fmt.Sprintf("agent-secrets %v stdout and stderr to close", args), reaper.outputEnded)
 	return code, string(output[0]), string(output[1])
 }

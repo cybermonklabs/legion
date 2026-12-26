@@ -394,9 +394,13 @@ def go_tests(saved=None, *, graph=None) -> dict:
     by_hand = {label for label, rule in rules.items()
                if rule.get("ruleClass") == "sh_binary"
                and "//bazel/go:by-hand.sh" in strings(attributes_of(rule), "srcs")}
-    held_by_hand = {absolute(item, label[2:].partition(":")[0])
-                    for label in by_hand for item in strings(attributes_of(rules[label]), "data")
-                    if rules.get(absolute(item, label[2:].partition(":")[0]), {}).get("ruleClass") == "go_test_binary"}
+    held_by_hand = {
+        inner
+        for label in by_hand
+        for item in strings(attributes_of(rules[label]), "data")
+        if (inner := absolute(item, label[2:].partition(":")[0])) in rules
+        and rules[inner].get("ruleClass") == "go_test_binary"
+    }
     telemetry_parts = 0
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
@@ -438,9 +442,13 @@ def go_tests(saved=None, *, graph=None) -> dict:
             continue
         if not held:
             continue
-        named = [at for at, word in enumerate(args)
-                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) in held]
-        in_env = (variable := LABEL_VARIABLE.fullmatch(wrapped)) and absolute(variable.group(1), package) in held
+        named = [(at, target)
+                 for at, word in enumerate(args)
+                 if (variable := LABEL_VARIABLE.fullmatch(word))
+                 and (target := absolute(variable.group(1), package)) in held]
+        variable = LABEL_VARIABLE.fullmatch(wrapped)
+        in_env = absolute(variable.group(1), package) if variable else None
+        in_env = in_env if in_env in held else None
         if len(named) + bool(in_env) != 1:
             how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
                    else "in more than one $(rootpath ...)" if len(named) > 1
@@ -449,15 +457,14 @@ def go_tests(saved=None, *, graph=None) -> dict:
                             "so what it passes the inner cannot be read: name the inner once, ahead of the "
                             "inner's arguments")
             continue
-        if in_env:
-
+        if in_env is not None:
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
-            inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
+            inner = inners[in_env]
             tests[label] = inner._replace(args=args, opt_in=opt_in)
             continue
-        at = named[0]
-        inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]
+        at, inner_label = named[0]
+        inner = inners[inner_label]
         before, passed = args[:at], args[at + 1:]
         tag = None
         if "--tagged" in before and before.index("--tagged") + 2 < len(before):
@@ -617,7 +624,8 @@ def main():
     declared, benchmarks = declared_by_package(needed)
     names_of = {}
 
-    for label, (package, args, *_) in sorted(rules.items()):
+    for label, test in sorted(rules.items()):
+        package, args = test.package, test.args
         bench = flag_value(args, "-test.bench")
         for top in top_levels(bench) if bench else ():
             for alternative, hit in named(top, benchmarks[package]):
@@ -666,7 +674,8 @@ def main():
             if in_ci:
                 model_names.setdefault(package, set()).update(hit)
 
-    for label, (package, args, *_) in sorted(rules.items()):
+    for label, test in sorted(rules.items()):
+        package, args = test.package, test.args
         pattern = flag_value(args, "-test.skip")
         if pattern is None:
             continue
@@ -733,13 +742,12 @@ def main():
                 skipped = set().union(*(hit for _, hit in named(skip, runs[part])))
                 for name in sorted(runs[part] - skipped):
                     problems.append(f"{label}: its -test.skip does not take {name}, which {part} runs by its -test.run "
-                                    "in the same build, so CI runs it in both: take it in the skip, or out of the "
-                                    "part's list")
+                                    "in the same build: take it in the skip, or out of the part's list")
         for first, second in itertools.combinations(parts, 2):
             if run_of(rules[first]) == run_of(rules[second]):
                 for name in sorted(runs[first] & runs[second]):
                     problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
-                                    "run it in the same build, so CI runs it twice: take it out of one of the lists")
+                                    "run it in the same build: take it out of one of the lists")
 
 
 if __name__ == "__main__":

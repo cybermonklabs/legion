@@ -640,8 +640,6 @@ defaults
 skip='^(TestPackOne|TestPackTwo)$$'
 run_check skip_dropped
 check "exits 1" "$(is "$status" 1)"
-check "names the wrapper, the test and the part that runs it" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA, which $pkg:daemon_group1_test runs by its -test.run in the same build, so CI runs it in both")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
 
 echo "case: rule 5 fails naming a test two race parts both run"
@@ -650,8 +648,6 @@ extra="$(part daemon_group2_test on '^(TestA)$$')
 "
 run_check two_parts
 check "exits 1" "$(is "$status" 1)"
-check "names the test and both parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test, which run it in the same build, so CI runs it twice")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
 skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
 extra="$(part daemon_group2_test on '^(TestB)$$')

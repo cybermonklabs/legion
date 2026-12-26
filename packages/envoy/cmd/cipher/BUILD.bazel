@@ -38,6 +38,8 @@ LOGIN = [
     "TestLoginWithApproveFollowsTheStateTable",
 ]
 
+_PENDING_SIGNIN_RENEWAL = "TestAPendingRequestWaitsAcrossTheSignInsLease"
+
 _POD_KEY_RETRY = "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter"
 
 _STAMPED_TAG = "legion-envoy-v9.9.9"
@@ -473,7 +475,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + [_POD_KEY_RETRY]),
+        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + [
+            _POD_KEY_RETRY,
+            _PENDING_SIGNIN_RENEWAL,
+        ]),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
@@ -733,6 +738,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_POD_KEY_RETRY]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipher_pending_signin_renewal_test",
+    size = "small",
+    timeout = "short",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored([_PENDING_SIGNIN_RENEWAL]),
     ],
     deadline = 60,
     shared = True,
