@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-const relayOutcomeBound = time.Second
+const relayOutcomeBound = time.Nanosecond
 
 type settleNotices struct {
 	mu      sync.Mutex
