@@ -872,6 +872,10 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 		}
 		tasks = append(tasks, definition)
 	}
+	allowed, err := w.taskLaunchAllowed(ctx, issue)
+	if err != nil || !allowed {
+		return err
+	}
 	_, err = plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), dispatch.TaskPlanWrite{
 		Generation: generation, Source: "default", Group: group, Tasks: tasks, ProductionCheckRole: new(w.productionCheckRole()),
 		PlanAttempt: attempt, ArchitectSession: selected.architectSession,

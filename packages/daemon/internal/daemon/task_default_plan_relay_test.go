@@ -5,11 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -93,6 +96,23 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 	default:
 	}
 	snapshot.People.Waits[0].Answered = &dispatch.WorkflowPeopleSource{EventID: 32, Sequence: 6}
+	actor := store.PauseActor{Kind: store.PauseByOperator}
+	if _, _, err := st.Pause(ctx, store.PauseRequest{
+		Project: "LEGION", By: actor, At: time.Now(), Reason: "hold new native selections while swapping binaries", StopRow: pause.StopRow,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := work.applyTaskSnapshot(ctx, snapshot, client, defaults); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-writes:
+		t.Fatalf("the paused daemon selected a new native plan: %+v", got)
+	default:
+	}
+	if _, err := st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: actor, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
 	if err := work.applyTaskSnapshot(ctx, snapshot, client, defaults); err != nil {
 		t.Fatal(err)
 	}
