@@ -578,7 +578,7 @@ func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
 	})
 }
 
-func TestTaskPlanRetakesMergeCheckWithNoReportedHead(t *testing.T) {
+func TestTaskPlanHoldsMergeWorkUntilTheReviewerReportsItsBoundHead(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
 	if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
@@ -590,11 +590,14 @@ func TestTaskPlanRetakesMergeCheckWithNoReportedHead(t *testing.T) {
 	review := f.take(t, "review", f.team)
 	reviewer := f.worker(t, "session-head-recovery-reviewer")
 	binding := f.confirmAt(t, review, reviewer, taskWorkflowHead)
-	f.reportFor(t, review, binding, reviewer, report.Facts{Summary: "Review passed without stating its head", Verdict: "pass", Body: "{}"})
+	wantStatus(t, "refuse a new review without its reviewed commit",
+		f.submit(t, review, binding, reviewer, report.Facts{Summary: "The review omitted its head", Verdict: "pass", Body: "{}"}),
+		http.StatusBadRequest)
 	after := f.workflow(t)
 	kept := taskAttemptIn(t, after, review)
-	if kept.Report == nil || kept.Report.Commit != "" || kept.PassStands || !taskSlotIn(t, after, "review").Ready {
-		t.Fatalf("review needs a new attempt after its receipt omitted the required head: %+v", kept)
+	slot := taskSlotIn(t, after, "review")
+	if kept.Report != nil || kept.PassStands || slot.Attempt != review || !slot.LaunchReady {
+		t.Fatalf("the refusal changed the still-bound review: attempt=%+v, slot=%+v", kept, slot)
 	}
 	if slots := generatedRoleSlots(after, "join", "review"); len(slots) != 0 {
 		t.Fatalf("merge work started while its required review was missing a head: %+v", slots)
@@ -603,11 +606,10 @@ func TestTaskPlanRetakesMergeCheckWithNoReportedHead(t *testing.T) {
 		t.Fatalf("missing review evidence returned the completed join: %+v", source)
 	}
 
-	replacement := f.take(t, "review", f.team)
-	f.reportReview(t, replacement, f.confirmAt(t, replacement, reviewer, taskWorkflowHead), reviewer, "pass")
+	f.reportReview(t, review, binding, reviewer, "pass")
 	after = f.workflow(t)
-	if result := taskAttemptIn(t, after, replacement); !result.PassStands || result.Previous != review {
-		t.Fatalf("the exact-head replacement did not stand in place of %s: %+v", review, result)
+	if result := taskAttemptIn(t, after, review); !result.PassStands || result.Report == nil || result.Report.Commit != taskWorkflowHead {
+		t.Fatalf("the same bound reviewer could not report the exact head: %+v", result)
 	}
 	if slots := generatedRoleSlots(after, "join", "review"); len(slots) != 2 || !slots[0].Ready || !slots[1].Ready {
 		t.Fatalf("the exact-head replacement review left merge work unavailable: %+v", slots)
@@ -621,6 +623,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
 		t.Fatal(err)
 	}
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 	join := f.take(t, "join", f.team)
 	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
 	review := f.take(t, "review", f.team)
