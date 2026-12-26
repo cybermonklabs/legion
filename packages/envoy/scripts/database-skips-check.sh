@@ -60,7 +60,11 @@ pinned_jq="$TEST_SRCDIR/_main/packages/envoy/scripts/pinned-jq"
 }
 export PATH="$pinned_jq:$PATH"
 events=$(mktemp)
-trap 'rm -f "$events"' EXIT
+trap 'rm -f "$events" "$events.selected"' EXIT
 "$test2json" -p "$import" <"$log" >"$events"
+if [[ -n ${LEGION_GO_SHARD_FILTER:-} ]]; then
+  jq -r --arg package "$import" 'select(.Package == $package and .Action == "run" and .Test != null) | .Test | split("/")[0]' "$events" >"$events.selected"
+  selection=(--selected "$events.selected")
+fi
 echo "database-skips-check: //packages/envoy/$package:${label##*:}"
 "$TEST_SRCDIR/_main/packages/envoy/scripts/database-skips.sh" --report "$events" "${selection[@]}" --package "$import"

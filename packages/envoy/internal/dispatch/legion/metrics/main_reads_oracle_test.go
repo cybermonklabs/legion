@@ -136,6 +136,7 @@ func beforeIssueSessionsFrom() storetest.From {
 			if err != nil {
 				return fmt.Errorf("open the database: %w", err)
 			}
+			storetest.WithBuildDeadline(database)
 			defer database.Pool.Close()
 			return database.MigrateThrough(ctx, before)
 		},
