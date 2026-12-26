@@ -4,4 +4,5 @@ body: |-
   their own outcomes and workflow identities. Run details survive persistence and
   replay separately from the existing check-ordering policy. Missing or unreadable
   details report unknown instead of all passed, and malformed supplied counts no
-  longer hide readable failures.
+  longer hide readable failures. Previously delivered failures remain in complete
+  run counts when a notice omits their repeated details.

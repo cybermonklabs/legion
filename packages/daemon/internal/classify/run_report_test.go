@@ -42,9 +42,9 @@ func restartedReport(t *testing.T, pr record.PullRequest) record.PullRequest {
 	if err := json.Unmarshal(encoded, &restarted); err != nil {
 		t.Fatal(err)
 	}
-	restarted.SettledHeads = storedSettled(t, settled)
+	restarted.SettledHeads = storedSettled(settled)
 	if restarted.Run != nil {
-		restarted.Run.Settled = storedSettled(t, runSettled)
+		restarted.Run.Settled = storedSettled(runSettled)
 	}
 	return restarted
 }

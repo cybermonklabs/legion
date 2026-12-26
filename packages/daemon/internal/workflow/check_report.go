@@ -151,14 +151,14 @@ func reportNews(report *record.CheckRunReport, omitSkipped bool) map[runNews]int
 	return news
 }
 
-func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, statusesUnread bool) (string, string) {
+func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, statusesUnread bool, told map[int64]bool) (string, string) {
 	runs := sortedReport(report)
 	lead, notListed, countsLead := ". Check runs: ", "; not listed: ", "; run counts: "
 	counts := reportCountText(countReport(runs), false)
 	statuses := keptStatuses(pr, pr.CheckedHead)
 	var keptStatusesText, listed []string
 	omitted := reportCounts{}
-	budget := wakeChecksBytes - len(lead) - len(notListed) - len(countsLead) - 2*len(counts)
+	budget := wakeChecksBytes - max(len(lead), len(listedNoChecks)) - len(notListed) - len(countsLead) - 2*len(counts)
 	budget -= len(listedStatusesEnd) + len(reportSkippedClause(report))
 	if len(statuses) > 0 {
 		budget -= len(listedStatusesLead) + len(fmt.Sprintf(listedLeftOut, len(statuses)))
@@ -174,6 +174,10 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 		return true
 	}
 	appendRun := func(run record.CheckRunDetail) {
+		if deliveredFailureRun(run, told) {
+			omitted[reportOutcomeOf(run)]++
+			return
+		}
 		entry := reportEntry(run)
 		if fits(entry) {
 			listed = append(listed, entry)
@@ -197,6 +201,9 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 		appendRun(run)
 	}
 	checks := lead + strings.Join(listed, ", ")
+	if len(listed) == 0 {
+		checks = listedNoChecks
+	}
 	if left := reportCountText(omitted, true); left != "" {
 		checks += notListed + left
 	}

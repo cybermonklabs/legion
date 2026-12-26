@@ -223,6 +223,51 @@ func TestSettlementContradictoryRunsSurviveUnreadableCountsReplayAndWake(t *test
 	mixedReportControl(t, "failure", "current")
 }
 
+func TestSettlementCountsPreviouslyReportedFailuresAcrossReplayAndWake(t *testing.T) {
+	t.Parallel()
+	for _, released := range []bool{false, true} {
+		t.Run(fmt.Sprintf("released=%t", released), func(t *testing.T) {
+			rig := reportRig(t, false)
+			rig.apply("failed check", intake.DispatchCheckState{Key: "LEGION-208", Repo: "sjawhar/legion", Head: "head1",
+				PullRequests: []int{42}, Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail", CICase: "failure",
+				FailedCIRunIDs: []int64{101}, Mark: record.EventMark{Seq: 1001, At: wakeAt}})
+			if messages := roleMessagesOf(t, rig.pool, "LEGION-208"); len(messages) != 1 || messages[0].Role != string(wakeToken(t, claim.RoleImplementer)) {
+				t.Fatalf("early failure notices = %+v, want the implementer told once", messages)
+			}
+			if released {
+				if _, err := rig.pool.Exec(t.Context(), `update claims set state = 'suspended', suspended_by = 'released' where token = $1`,
+					string(wakeToken(t, claim.RoleImplementer))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replayReportPayload(t, rig, reportPayload(1, reportPair("failure", "current"), nil))
+			var text string
+			if released {
+				oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
+				text = wakeStarts(t, rig.pool)[0].Task
+			} else {
+				noWake(t, rig, "a settlement while the worker is live")
+				for _, message := range roleMessagesOf(t, rig.pool, "LEGION-208") {
+					if message.Role == string(wakeToken(t, claim.RoleImplementer)) {
+						text = message.Body
+					}
+				}
+			}
+			if !strings.Contains(text, "1 passed") || !strings.Contains(text, "1 failed") ||
+				!strings.Contains(text, "not listed: 1 failed") ||
+				!strings.Contains(text, "run 102") || strings.Contains(text, "run 101") ||
+				strings.Contains(text, "passed every check") || strings.Contains(text, "all passed") {
+				t.Fatalf("settlement notice = %q, want the delivered failure counted as omitted and retained in the complete counts", text)
+			}
+			pr := probePullRequest(t, rig.pool)
+			if pr.Report == nil || len(pr.Report.Details) != 2 {
+				t.Fatalf("stored report = %+v, want both runs retained independently of recipient delivery", pr.Report)
+			}
+			assertPhase(t, rig.pool, phase.Implementing)
+		})
+	}
+}
+
 func TestSettlementCancelledRunSurvivesReplayAndWake(t *testing.T) {
 	t.Parallel()
 	mixedReportControl(t, "cancelled", "current")
@@ -339,6 +384,41 @@ func TestRunReportBoundKeepsBadOutcomesAndCountsOmittedRuns(t *testing.T) {
 		checks, statuses := ciListed(pr, true)
 		if len(checks)+len(statuses)+len(reportSkippedClause(pr.Report)) > wakeChecksBytes {
 			t.Fatalf("combined run and status listing has %d bytes, limit %d", len(checks)+len(statuses), wakeChecksBytes)
+		}
+	})
+	t.Run("no run entry fits beside commit statuses", func(t *testing.T) {
+		report := &record.CheckRunReport{Head: "head", Generation: 1, Snapshot: "head-1"}
+		for i, run := range []record.CheckRunDetail{
+			{Status: "completed", Conclusion: "failure", Group: "failed", Disposition: "current"},
+			{Status: "completed", Conclusion: "cancelled", Group: "cancelled", Disposition: "current"},
+			{Status: "completed", Conclusion: "success", Group: "passed", Disposition: "unresolved"},
+			{Status: "in_progress", Group: "running", Disposition: "current"},
+			{Status: "queued", Group: "queued", Disposition: "current"},
+			{Status: "completed", Conclusion: "neutral", Group: "skipped", Disposition: "current"},
+			{Status: "completed", Conclusion: "success", Group: "passed", Disposition: "current"},
+		} {
+			run.ID, run.Name = int64(i+1), strings.Repeat("x", 9000)
+			report.Details = append(report.Details, run)
+		}
+		pr := record.PullRequest{HeadSHA: "head", CheckedHead: "head", Generation: 1, Snapshot: "head-1", Report: report}
+		for i := range 33 {
+			width := 238
+			if i == 31 {
+				width = 71
+			} else if i == 32 {
+				width = 9000
+			}
+			pr.Statuses = append(pr.Statuses, record.CommitStatus{Context: fmt.Sprintf("%02d%s", i, strings.Repeat("x", width-2)),
+				State: record.CommitStatusFailure, Head: "head"})
+		}
+		checks, statuses := ciListed(pr, false)
+		if size := len(checks) + len(statuses) + len(reportSkippedClause(report)); size > wakeChecksBytes {
+			t.Fatalf("listing without a fitting run uses %d bytes, limit %d", size, wakeChecksBytes)
+		}
+		for _, outcome := range []string{"failed", "cancelled", "unresolved", "running", "queued", "skipped", "passed"} {
+			if !strings.Contains(checks, "1 "+outcome) {
+				t.Fatalf("oversized run's %s outcome vanished from %q", outcome, checks)
+			}
 		}
 	})
 }

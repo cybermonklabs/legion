@@ -333,6 +333,10 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
+	delivered, err := deliveredCheckFailures(ctx, tx, settled)
+	if err != nil {
+		return nil, err
+	}
 	var listed string
 	var woke, asked []claim.Token
 	for _, role := range roles {
@@ -367,6 +371,10 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 			detail := settlementDetail(fact) + listed
 			if role == claim.RoleArchitect {
 				detail = acceptanceSettled(fact, pr.Number, issue.Key) + listed
+			}
+			if remaining, omitted := withoutDeliveredCheckFailures(settled, delivered[string(worker)]); omitted {
+				checks, statuses := ciListedOmitting(remaining, fact.StatusesUnread, delivered[string(worker)])
+				detail = "CI settled at " + fact.HeadSHA + "; failures already reported are omitted" + checks + statuses
 			}
 			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail, "")
 			if err != nil {
@@ -568,8 +576,12 @@ func checksListed(pr record.PullRequest, statusesUnread bool) string {
 }
 
 func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses string) {
+	return ciListedOmitting(pr, statusesUnread, nil)
+}
+
+func ciListedOmitting(pr record.PullRequest, statusesUnread bool, told map[int64]bool) (checks, statuses string) {
 	if report := pr.CurrentReport(); report != nil {
-		return detailedCIListed(pr, report, statusesUnread)
+		return detailedCIListed(pr, report, statusesUnread, told)
 	}
 	view := settledViewOf(pr)
 	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))

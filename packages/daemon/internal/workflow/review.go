@@ -283,7 +283,7 @@ func (v settledView) changesOnlySkippedRuns(told settledView) bool {
 
 func headChecks(pr record.PullRequest) string {
 	if classify.Settled(pr) && pr.CurrentReport() != nil {
-		checks, statuses := detailedCIListed(pr, pr.CurrentReport(), false)
+		checks, statuses := detailedCIListed(pr, pr.CurrentReport(), false, nil)
 		return "GitHub reported on head " + pr.HeadSHA + checks + reportSkippedClause(pr.CurrentReport()) + statuses
 	}
 	runs := classify.HeadRuns(pr)
@@ -461,17 +461,29 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	checks, statuses := ciListed(*pr, statusesUnread)
-	skipped := skippedClause(now.shown)
-	if now.report != nil {
-		skipped = reportSkippedClause(now.report)
+	delivered, err := deliveredCheckFailures(ctx, tx, *pr)
+	if err != nil {
+		return err
 	}
-	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skipped + statuses + ciMessageEnd
+	bodyOf := func(pr record.PullRequest, told map[int64]bool) string {
+		checks, statuses := ciListedOmitting(pr, statusesUnread, told)
+		view := settledViewOf(pr)
+		skipped := skippedClause(view.shown)
+		if view.report != nil {
+			skipped = reportSkippedClause(view.report)
+		}
+		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skipped + statuses + ciMessageEnd
+	}
+	body := bodyOf(*pr, nil)
 	for _, to := range addressed {
 		if slices.Contains(woken, to.token) {
 			continue
 		}
-		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
+		message := body
+		if remaining, omitted := withoutDeliveredCheckFailures(*pr, delivered[string(to.token)]); omitted {
+			message = bodyOf(remaining, delivered[string(to.token)]) + " Failures already reported are omitted from this summary."
+		}
+		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: message}); err != nil {
 			return err
 		}
 	}
@@ -1071,6 +1083,8 @@ func (r round) stuckAs(other round) bool {
 		r.cause == other.cause && r.head == other.head
 }
 
+const headChecksUnrecorded = "GitHub's read of the head found no check of it running, and no check run of it is stored"
+
 func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome) string {
 	held := ""
 	switch outcome {
@@ -1080,8 +1094,12 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 	case classify.MergeWaitsToldReviewRequested:
 		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", *pr.ReviewsRequested)
 	}
+	checks := headChecks(pr)
+	if checks == "" {
+		checks = headChecksUnrecorded
+	}
 	return fmt.Sprintf("the reviewer's approval stands on head %s of pull request %s, and GitHub reports that head %s.%s %s",
-		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
+		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, checks)
 }
 
 func mergesInRound(pr record.PullRequest, own bool) bool {
