@@ -55,26 +55,38 @@ A valid fixture contains a root dotfile, nested asset, source map, compressed as
 Missing metadata and additional hidden metadata must return nonzero before creating a destination.
 The comparator controls include a same-length hidden-file byte mutation, missing compressed file, changed notice extraction, derived symlink, and extra hidden route metadata.
 Other controls refuse action argv/environment/input drift, malformed input pins, changed runner digest, changed local payload, changed reviewed Job, and bootstrap presence/bytes drift.
+Capture controls require an explicit sealed producer-install digest and refuse a changed install before reference comparison, publication or attribution while retaining all output.
 Resource controls cover each missing or changed setting, malformed profiles, runner requests/limits, proof process flags, rendered-Job resources/runtime/command drift and dry-run/run resource mismatches before the one-shot marker.
+Metadata controls reject missing or changed Job/pod kinds, misplaced or changed sizing provenance and Guaranteed CPU labels before that marker.
 BEP fixtures reject missing, duplicate, or failed summaries, preventing a filtered-out target from becoming a pass.
 The command stubs observe actual launcher and proof argv, preserve nonzero exits through collection/shutdown, and call no deployment or Bazel binary.
 
 No fixture run or parser check is claimed by the source-preparation handoff.
 Use `--check TEST_METHOD` repeatedly to select only the affected fixtures.
-The retention/capture preparation needs these cases, not another run of unrelated comparator and helper suites:
+The bounded capture correction reaches the methods below.
+The capture fixtures now carry an explicit install expectation; their successful matches concern synthetic fixture bytes only.
+Run only this affected selection, not the unrelated comparator and helper suites:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 "$P/local_checks.py" \
   --helper "$C_SOURCE/packages/dispatch/web-dist.bzl" \
+  --check test_launcher_rejects_bad_pins_before_calling_runner \
+  --check test_runner_stub_receives_bound_argv_and_its_exit_is_preserved \
+  --check test_run_refuses_a_changed_reviewed_job_before_calling_runner \
+  --check test_missing_malformed_or_changed_profile_refuses_launcher_and_proof_before_work \
   --check test_capture_builds_only_route_and_retains_hidden_manifest_maps_and_all_bytes \
   --check test_capture_analysis_failure_keeps_complete_output_and_raw_nonzero \
   --check test_capture_failed_build_keeps_available_output_and_failure_precedence \
   --check test_capture_missing_output_is_not_success \
   --check test_capture_refuses_command_input_or_reference_drift_before_attribution \
-  --check test_full_proof_failed_test_retains_output_without_reaching_later_gates \
+  --check test_capture_refuses_wrong_install_before_reference_match_or_attribution \
+  --check test_capture_requires_expected_install_pin_before_launcher_or_producer_work \
   --check test_capture_purpose_is_bound_to_the_rendered_command_and_proof_entrypoint \
   --check test_capture_reference_rejects_missing_duplicate_or_incomplete_inventory \
-  --check test_proof_passes_sealed_flags_to_processes_and_keeps_first_raw_exit \
+  --check test_rendered_job_refuses_resource_runtime_and_proof_binding_drift \
+  --check test_run_refuses_changed_or_missing_workload_metadata_before_one_shot_marker \
+  --check test_dry_run_records_authored_job_and_unparsed_manager_acknowledgement \
+  --check test_dry_run_and_run_compare_effective_resources_before_one_shot_marker \
   --check test_sealed_pack_reconstructs_candidate_without_harness_in_runner_ref
 ```
 
@@ -108,10 +120,18 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" invoke dry-run \
   --expect-secs "$EXPECT_SECS"
 ```
 
-The runner's dry run performs its existing server admission dry run and writes `$PACK/dry-run.job.json`.
-Review that rendered Job, its runner/input bindings and complete command, and its resource/cost annotations.
+The runner's dry run performs its existing server admission dry run, whose response is a textual acknowledgement, and copies its authored Job to `$PACK/dry-run.job.json`.
+That file is not the manager's admission response or an admitted Job object.
+The wrapper labels it `job_evidence: runner-authored` and retains the runner's complete stdout/stderr with hashes under `manager_admission`, labelled `unparsed runner output`.
+The ordinary route supplies no full admission object, so the record states `object_available: false`; server-mutated fields and actual admitted resources remain unobserved.
+Review the authored Job, its runner/input bindings and complete command, and its resource/cost annotations alongside the retained acknowledgement.
 The runner receives explicit CPU request 5 / limit 7, memory request and limit 96 GiB, 400 GiB ephemeral-storage request/limit and work disk, the unchanged 21,600-second deadline, one-shot, and `/work/out` artifacts.
 It uses `--cpu-request 5 --cpus 7 --mem-request 96Gi --mem 96Gi --work-disk 400Gi`, without `--request-limits`, which conflicts with the separate CPU request.
+The launcher also supplies `--kind dispatch-web-parity --size-source placeholder` for parity, or `--kind dispatch-web-output-capture --size-source placeholder` for capture.
+One purpose-to-kind mapping supplies both argv and metadata validation.
+Both Job and pod require that exact kind; only the pod carries `size.theorem.dev/source: placeholder`.
+Neither metadata scope may carry `size.theorem.dev/test` or a `theorem.dev/cpu-qos` label.
+These flags require the corrected runner through its normal distribution; the earlier deployed runner is not a usable substitute.
 The CPU profile is burstable rather than a Guaranteed timing allocation.
 The completed old-tree run's mean 3.30 cores and busiest one-minute 6.32 cores propose `ceil(1.25 * 3.30) = 5` requested and `ceil(6.32) = 7` limited cores.
 One same-kind native sample is fewer than the sizing procedure's default five runs, so memory stays at 96 GiB; absent ephemeral-use evidence leaves disk at 400 GiB.
@@ -133,7 +153,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" invoke run \
 ```
 
 The wrapper requires the prior successful dry-run record, unchanged input/runner/owner/project/duration/Job bytes, and forecast digest.
-After dry run and again before run, it checks that the client-rendered Job has exactly the sealed test-container requests/limits, no init containers or sidecars, the bounded work volume, native runtime, selected class, one-shot backoff and unchanged Job/pod deadlines.
+After dry run and again before run, it checks that the authored Job has the required purpose/sizing metadata, exactly the sealed test-container requests/limits, no init containers or sidecars, the bounded work volume, native runtime, selected class, one-shot backoff and unchanged Job/pod deadlines.
 It checks the rendered runner CPU setting, pinned input and complete proof command, including the profile hash.
 The dry-run record stores both sealed and rendered effective resources, including Bazel settings; run refuses absent or different records before writing its marker or calling the runner.
 The unchanged reviewed runner and generated argv determine the same resource settings when run re-renders the Job; this is not a read of a running pod's cgroup or a server-mutated Job.
@@ -153,10 +173,13 @@ Before preparing new input, inspect exact-source retained output and existing CI
 A recorded output digest is not a retained blob, and helper-fixture manifests are not production manifests.
 If exact production blobs exist, recover them instead of launching this diagnostic.
 
-Capture preparation requires the decoded failed producer's complete output inventory and the original artifact archive's SHA-256.
-The seal records every expected relative path, byte count and SHA-256, together with the inventory file's SHA-256 and candidate/tree identity.
+Capture preparation requires the decoded failed producer's complete output inventory, the original artifact archive's SHA-256 and the historical producer's install archive SHA-256.
+The seal records every expected relative path, byte count and SHA-256, together with the inventory file's SHA-256, candidate/tree identity and required `capture_reference.expected_install_sha256`.
+For the pinned producer below, supply `a663d31311d5e65c639bcb754f0433183c1d635ed764dbab546a88055b60de7b` as `--expected-install-sha256`, after the parent confirms it against the original packet's input manifests.
 Use the reviewed pinned candidate/tree and base/runner values, not a newer integrated tree.
-The parent must confirm that the inventory came from that failed packet; supplying a digest does not itself prove provenance.
+The parent must confirm that the inventory and install expectation came from that failed packet; supplying digests does not itself prove provenance.
+Capture packets without the required install field refuse at staging, invocation, materialization and proof entry rather than inheriting a default.
+Parity has no historical producer-install restriction and keeps its existing source/tool checks and gate order.
 
 After the parent commits the changed five harness files at a new `M`, use a fresh `PACK` and input object.
 The old packet seals different harness bytes and no capture purpose, so reusing its input pin or one-shot marker would bypass the seal.
@@ -172,12 +195,14 @@ C=c19379a3b42859fde53f88f23740b4105778dcc2
 T=72fc3936e5c2ecc23d97a0c3e833b6bf8922dc68
 B=b4eafeaaed5f29b6a2d45ed2f98567e8511fdff6
 R=$B
+EXPECTED_INSTALL_SHA256=a663d31311d5e65c639bcb754f0433183c1d635ed764dbab546a88055b60de7b
 PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" prepare --purpose capture \
   --source "$C_SOURCE" --measurement-repo "$M_SOURCE" --runner-repo "$R_SOURCE" \
   --candidate "$C" --tree "$T" --base "$B" --measurement "$M" --runner-ref "$R" \
   --base-kind pull-request --registry-mode head --expected-userns-exit 1 \
   --runner "$RUNNER" --runner-sha256 "$RUNNER_SHA256" --destination "$PACK" \
-  --capture-inventory "$CAPTURE_INVENTORY" --failed-artifact-sha256 "$FAILED_ARTIFACT_SHA256"
+  --capture-inventory "$CAPTURE_INVENTORY" --failed-artifact-sha256 "$FAILED_ARTIFACT_SHA256" \
+  --expected-install-sha256 "$EXPECTED_INSTALL_SHA256"
 PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" stage \
   --prepared "$PACK/prepared.json" --uri "$CAPTURE_INPUT_URI"
 PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" invoke dry-run \
@@ -202,7 +227,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" invoke run \
 The diagnostic first retains the whole output at `/work/out/retained-output/route`, including `.vite`, JavaScript, maps, compressed files, notices and other hidden paths.
 `retained-output/{produced-route,route}.manifest.jsonl` records paths, bytes and SHA-256 values before and after copying; the collector also compares every copied file's bytes.
 It writes `retained-output/capture.json` only after complete retention.
-It then applies the existing production action parser and source/install/tool validation before comparing the complete inventory with the sealed failed-run inventory.
+It then applies the existing production action parser and source/install/tool validation.
+After retaining the real action-input digests and publisher siblings, it requires the actual `install.tar` SHA-256 to equal the explicit sealed capture expectation before reference comparison, install publication or static attribution.
+Only then does it compare the complete inventory with the sealed failed-run inventory.
 Any missing, extra or changed file writes `reference-comparison.json` and stops attribution; rebuilt bytes are not relabelled as the original run.
 The retained blobs remain available if that comparison, validation or later analysis fails.
 

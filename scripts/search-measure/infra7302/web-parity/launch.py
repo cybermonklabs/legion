@@ -15,7 +15,7 @@ import sys
 import tarfile
 import time
 
-from proof import CommandFailure, Recorder, RESOURCE_PROFILE, dump, purpose, relative_path, resource_profile, resource_sha256, sha256
+from proof import CommandFailure, Recorder, RESOURCE_PROFILE, dump, expected_install_sha256, purpose, relative_path, resource_profile, resource_sha256, sha256
 
 HERE = Path(__file__).resolve().parent
 PREFIX = "scripts/search-measure/infra7302/web-parity"
@@ -90,7 +90,7 @@ def check_payload(payload, binding):
         raise ValueError("input bytes or read-back digest differ from the sealed binding")
 
 
-def capture_reference(path, artifact_sha256, candidate, tree):
+def capture_reference(path, artifact_sha256, install_sha256, candidate, tree):
     document = json.loads(path.read_text())
     if len(document) != 1 or document[0].get("kind") != 4 or not \
             document[0].get("path", "").endswith("/packages/dispatch/route_budget_web_dist"):
@@ -106,6 +106,7 @@ def capture_reference(path, artifact_sha256, candidate, tree):
             not any(name.endswith(".js") for name in names) or not any(name.endswith(".map") for name in names):
         raise ValueError("capture reference lacks unique manifest/JavaScript/map paths")
     return {"candidate": candidate, "tree": tree, "artifact_sha256": digest(artifact_sha256),
+            "expected_install_sha256": digest(install_sha256),
             "inventory_sha256": sha256(path), "files": sorted(files, key=lambda row: os.fsencode(row["path"]))}
 
 
@@ -125,10 +126,11 @@ def prepare(args):
         raise ValueError("candidate tree differs from the supplied tree")
     reference = None
     if args.purpose == "capture":
-        if not args.capture_inventory or not args.failed_artifact_sha256:
-            raise ValueError("capture preparation requires the retained output inventory and failed artifact SHA-256")
-        reference = capture_reference(args.capture_inventory, args.failed_artifact_sha256, candidate, tree)
-    elif args.capture_inventory or args.failed_artifact_sha256:
+        if not args.capture_inventory or not args.failed_artifact_sha256 or not args.expected_install_sha256:
+            raise ValueError("capture preparation requires retained inventory, failed artifact SHA-256 and expected producer install SHA-256")
+        reference = capture_reference(args.capture_inventory, args.failed_artifact_sha256,
+                                      args.expected_install_sha256, candidate, tree)
+    elif args.capture_inventory or args.failed_artifact_sha256 or args.expected_install_sha256:
         raise ValueError("capture reference inputs require --purpose capture")
     pins = {path: hashlib.sha256(git(source, "show", f"{candidate}:{path}")).hexdigest() for path in PINS}
     pins.update(bootstrap_pins(source, candidate, runner_repo, runner_ref))
@@ -204,6 +206,7 @@ def stage(args):
     prepared = json.loads(args.prepared.read_text())
     resource_profile(prepared)
     purpose(prepared)
+    expected_install_sha256(prepared)
     payload = Path(prepared["payload"])
     if payload.stat().st_size != prepared["bytes"] or sha256(payload) != prepared["sha256"]:
         raise ValueError("prepared input bytes changed")
@@ -231,6 +234,7 @@ def stage(args):
 
 def command_body(binding):
     selected = purpose(binding)
+    expected_install_sha256(binding)
     bootstrap = "/work/tmp/web-parity-bootstrap"
     command = ["python3", f"{bootstrap}/launch.py", "materialize", "--input", '"$RT_INPUTS/parity"',
                "--staged", bootstrap, "--root", "/work/tmp/web-parity", "--candidate", binding["candidate"],
@@ -243,6 +247,10 @@ def command_body(binding):
             f'&& (cd {bootstrap} && sha256sum --strict -c SHA256SUMS) '
             f'&& PYTHONDONTWRITEBYTECODE=1 {materialize_command} '
             f'&& bash {bootstrap}/job.sh {bootstrap} /work/tmp/web-parity/source {selected}')
+
+
+def workload_kind(binding):
+    return {"capture": "dispatch-web-output-capture", "parity": "dispatch-web-parity"}[purpose(binding)]
 
 
 def runner_argv(runner, binding, mode, log, expect_secs, runner_class, owner, project, namespace=None):
@@ -264,6 +272,7 @@ def runner_argv(runner, binding, mode, log, expect_secs, runner_class, owner, pr
             "--ref", binding["runner_ref"], "--input", "parity=" + binding["input"]["pin"],
             *(["--namespace", namespace] if namespace else []),
             "--class", runner_class, "--one-shot", "--owner", owner, "--project", project,
+            "--kind", workload_kind(binding), "--size-source", "placeholder",
             "--cpu-request", str(resources["cpu_request"]), "--cpus", str(resources["cpu_limit"]),
             "--mem-request", resources["memory_request"], "--mem", resources["memory_limit"],
             "--work-disk", resources["work_disk"], "--deadline", str(resources["deadline_seconds"]),
@@ -279,6 +288,16 @@ def check_rendered_job(path, binding, runner_class):
     job = json.loads(path.read_text())
     spec = job["spec"]
     pod = spec["template"]["spec"]
+    job_metadata = job.get("metadata", {})
+    pod_metadata = spec["template"].get("metadata", {})
+    kind = workload_kind(binding)
+    if any(metadata.get("labels", {}).get("theorem.dev/kind") != kind or
+           "theorem.dev/cpu-qos" in metadata.get("labels", {}) or
+           "size.theorem.dev/test" in metadata.get("annotations", {})
+           for metadata in (job_metadata, pod_metadata)) or \
+            "size.theorem.dev/source" in job_metadata.get("annotations", {}) or \
+            pod_metadata.get("annotations", {}).get("size.theorem.dev/source") != "placeholder":
+        raise ValueError("rendered Job workload metadata differs from the sealed purpose and placeholder sizing source")
     expected = {
         "requests": {"cpu": str(runner["cpu_request"]), "memory": runner["memory_request"],
                      "ephemeral-storage": runner["ephemeral_storage_request"]},
@@ -319,6 +338,7 @@ def check_rendered_job(path, binding, runner_class):
 def invoke(args):
     binding = json.loads(args.binding.read_text())
     resources = resource_profile(binding)
+    expected_install_sha256(binding)
     check_payload(Path(binding["payload"]), binding)
     check_runner(args.runner, binding["runner_sha256"])
     out = args.binding.parent
@@ -355,8 +375,14 @@ def invoke(args):
         dump(dry_record, {"binding_sha256": sha256(args.binding), "runner_sha256": binding["runner_sha256"],
                           "expect_secs": args.expect_secs, "runner_class": args.runner_class,
                           "namespace": args.namespace, "owner": args.owner, "project": args.project,
-                          "job": str(job), "job_sha256": sha256(job), "resources": resources,
-                          "rendered_resources": rendered})
+                          "job": str(job), "job_sha256": sha256(job), "job_evidence": "runner-authored",
+                          "manager_admission": {
+                              "object_available": False, "response_evidence": "unparsed runner output",
+                              "stdout": str(recorder.out / "deployment-runner.stdout"),
+                              "stdout_sha256": sha256(recorder.out / "deployment-runner.stdout"),
+                              "stderr": str(recorder.out / "deployment-runner.stderr"),
+                              "stderr_sha256": sha256(recorder.out / "deployment-runner.stderr")},
+                          "resources": resources, "rendered_resources": rendered})
     return status if status >= 0 else 128 - status
 
 
@@ -387,6 +413,7 @@ def materialize(args):
     if resource_sha256(seal) != digest(args.resources_sha256):
         raise ValueError("remote sealed resource profile differs from launcher binding")
     purpose(seal)
+    expected_install_sha256(seal)
     for key in ("candidate", "tree", "measurement", "runner_ref", "runner_sha256", "purpose"):
         if seal[key] != getattr(args, key):
             raise ValueError(f"remote source binding differs: {key}")
@@ -443,6 +470,7 @@ def main():
     prep.add_argument("--purpose", choices=("parity", "capture"), default="parity")
     prep.add_argument("--capture-inventory", type=Path)
     prep.add_argument("--failed-artifact-sha256")
+    prep.add_argument("--expected-install-sha256")
     prep.add_argument("--base-kind", choices=("pull-request", "merged-range"), required=True)
     prep.add_argument("--registry-mode", choices=("head", "merged-range"), required=True)
     prep.add_argument("--expected-userns-exit", type=int, choices=(0, 1), required=True)

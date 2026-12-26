@@ -49,6 +49,16 @@ def purpose(seal):
     return value
 
 
+def expected_install_sha256(seal):
+    if purpose(seal) != "capture":
+        return None
+    reference = seal.get("capture_reference")
+    value = reference.get("expected_install_sha256") if isinstance(reference, dict) else None
+    if not isinstance(value, str) or len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+        raise ValueError("capture reference requires the expected producer install SHA-256")
+    return value
+
+
 def dump(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, sort_keys=True, ensure_ascii=True, indent=2) + "\n")
@@ -432,6 +442,9 @@ def validate_action_inputs(action, execroot, source, out, seal, bun_digest, reco
         shutil.copyfile(path, out / ("install-" + name))
     dump(out / "publisher-sibling-inputs.json", publisher_inputs)
     dump(out / "action-input-digests.json", digests)
+    expected_install = expected_install_sha256(seal)
+    if expected_install is not None and digests[3]["sha256"] != expected_install:
+        raise ValueError("action install.tar differs from the expected producer install SHA-256")
 
 
 def compare_reference(seal, rows, out):
@@ -469,6 +482,7 @@ def run_capture(seal, source, out, bun_digest):
     resources = resource_profile(seal)
     if purpose(seal) != "capture":
         raise ValueError("capture command requires a sealed capture purpose")
+    expected_install_sha256(seal)
     recorder = Recorder(out)
     flags = bazel_flags(seal)
     dump(out / "effective-flags.json", flags)
