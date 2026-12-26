@@ -533,7 +533,10 @@ jobs:
 
   dist_build:
     needs: legion_build
-    if: needs.legion_build.outputs.skip != 'true' && needs.legion_build.outputs.version != ''
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true' &&
+      needs.legion_build.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
