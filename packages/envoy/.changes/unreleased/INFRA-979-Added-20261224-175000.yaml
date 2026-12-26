@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The listener's checks settlement of a pull request's head names its repository by GitHub's ids
+  too, beside owner/name: `repository_id` (the numeric id, in decimal digits) and
+  `repository_node_id` (the GraphQL node id). The CI record of the head keeps the ids of the
+  newest webhook delivery that changed it (a check run, a check suite, a workflow run, a commit
+  status, a verdict run the route left out, or a delivery that only gave the record its webhook
+  mark), and a write that names none, such as a read of GitHub's check runs, keeps the record's;
+  the ids move neither the snapshot nor the quiet period. A record no such delivery has changed since this
+  release, or one only Dispatch's reads wrote, settles without them. The event store's
+  `events.github_deliveries` reads `repository_id` and `repository_node_id` of a stored settlement
+  from these fields, where before it read 0 and empty for every settlement.
+time: 2026-12-24T17:50:00Z
+custom:
+    Issue: INFRA-979

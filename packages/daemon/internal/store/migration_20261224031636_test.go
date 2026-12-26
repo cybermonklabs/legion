@@ -57,6 +57,10 @@ func TestDaemonTaskWritesMigrationKeepsAttestationReadsAndLegacyWaits(t *testing
 	const outboxRows = `select kind || ':' || coalesce(payload->>'kind', concat_ws('/', payload->>'task', payload->>'attempt', payload->>'readAttestations', payload->>'attestationPosition', payload->>'attestationEntry'))
 		from outbox where issue = 'LEGION-208' order by id`
 	const waitRow = `select step_wait || ':' || join_attempt::text from plan_tasks where issue = 'LEGION-208' and task = 'x'`
+	const deletedRows = `select o::text from outbox o where issue = 'LEGION-208' and (kind in ('issue_branch', 'task_pull_requests_close', 'task_copy_remove')
+		or kind = 'task_branch' and payload->>'task' = 'x' and payload->>'readAttestations' is null
+		or kind = 'notice' and payload->>'kind' in ('task-join-failed', 'branch-refused', 'base-merged')) order by id`
+	const kept = `select count(*)::text from pg_tables where schemaname = current_schema() and tablename = 'daemon_task_writes_removed'`
 	const treeFences = `select pg_get_triggerdef(oid) from pg_trigger
 		where not tgisinternal and tgrelid in ('branch_refusals'::regclass, 'close_comments'::regclass)
 		order by tgname`
@@ -64,17 +68,26 @@ func TestDaemonTaskWritesMigrationKeepsAttestationReadsAndLegacyWaits(t *testing
 	if len(beforeFences) != 4 {
 		t.Fatalf("tree fences before the migration = %v, want the row and truncate fences on each table", beforeFences)
 	}
-	assertRows(outboxRows, "issue_branch:", "task_branch:x/3", "task_branch:y/4", "task_branch:x/2/true/1/7", "task_pull_requests_close:", "task_copy_remove:", "notice:task-join-failed", "notice:branch-refused", "notice:base-merged", "notice:task-stopped")
+	everyRow := []string{"issue_branch:", "task_branch:x/3", "task_branch:y/4", "task_branch:x/2/true/1/7", "task_pull_requests_close:", "task_copy_remove:",
+		"notice:task-join-failed", "notice:branch-refused", "notice:base-merged", "notice:task-stopped"}
+	assertRows(outboxRows, everyRow...)
 	assertRows(waitRow, "join:3")
+	beforeDeleted := rowsAsText(t, st, deletedRows)
+	if len(beforeDeleted) != 7 {
+		t.Fatalf("the fixture's rows this migration deletes = %v, want seven", beforeDeleted)
+	}
 
 	migrateThrough(t, st, daemonTaskWritesRemovedVersion)
 	assertRows(outboxRows, "task_branch:y/4", "task_attestation_read:x/2/1/7", "notice:task-stopped")
 	assertRows(waitRow, "join:3")
+	assertRows(kept, "1")
 	assertRows(`select (to_regclass('branch_refusals') is null and to_regclass('close_comments') is null)::text`, "true")
 	assertRows(`select concat_ws(':', cardinality(join_conflicts), join_unmerged::text) from plan_tasks where task='y'`, "1:true")
 
 	exec(wayBackOf(t, daemonTaskWritesRemovedVersion, "the release that stops writing git for tasks"))
-	assertRows(outboxRows, "task_branch:y/4", "task_branch:x/2/true/1/7", "notice:task-stopped")
+	assertRows(outboxRows, everyRow...)
+	assertRows(deletedRows, beforeDeleted...)
+	assertRows(kept, "0")
 	assertRows(waitRow, "join:3")
 	assertRows(`select concat_ws(':', (select count(*) from branch_refusals), (select count(*) from close_comments))`, "0:0")
 	assertRows(treeFences, beforeFences...)
