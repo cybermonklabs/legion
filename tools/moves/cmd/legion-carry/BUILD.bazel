@@ -5,6 +5,8 @@ load(":native_clock.bzl", "native_clock_carried")
 load(":native_clock_carried.bzl", "NATIVE_CLOCK_BUILD")
 load(":native_clock_targets.bzl", "NATIVE_CLOCK_LEFT_OUT", "NATIVE_CLOCK_TARGETS")
 
+JJ_PATCH_TESTS = ["TestPatchConflictJJ"]
+
 go_library(
     name = "legion-carry_lib",
     srcs = [
@@ -46,6 +48,10 @@ go_test(
         "patch_test.go",
         "specifiers_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(JJ_PATCH_TESTS),
+    ],  # keep
     data = [
         ":legion-carry",  # keep
         "//tools/moves/internal/splittest:programs",  # keep
@@ -66,6 +72,7 @@ go_test(
         "jj",
     ],  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
@@ -217,4 +224,20 @@ genquery(
     testonly = True,
     expression = 'attr("tags", "\\b(no-sandbox|requires-network|local)\\b", deps(set(%s)))' % " ".join(_NATIVE_CLOCK_BUILDS),
     scope = _NATIVE_CLOCK_BUILDS,
+)
+
+# keep
+go_test_part(
+    name = "patch_jj_test",
+    of = "legion-carry_test",
+    args = [
+        "-test.run",
+        anchored(JJ_PATCH_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
 )
