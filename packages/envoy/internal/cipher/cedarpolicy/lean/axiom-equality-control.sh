@@ -72,8 +72,14 @@ statements() { # label
     printf '#check @%s\n' "${theorems[@]}"
     printf '#print axioms %s\n' "${theorems[@]}"
   } >"$work/$label/Statements.lean"
-  (cd "$work/$label" && lake env lean Statements.lean) >"$work/$label.statements" 2>&1 ||
-    unknown "$label: the statements were not read"
+  # Read first, filter second: a pipe would report grep's exit code and hide lean's. lake prints a
+  # warning naming the checkout path when the patch is applied, which is noise about where the run
+  # happened rather than about what the statements say.
+  (cd "$work/$label" && lake env lean Statements.lean) >"$work/$label.raw" 2>&1 ||
+    unknown "$label: lean exited non-zero reading the statements"
+  grep -v -e '^warning: Cedar: repository has local changes:' \
+          -e '^  .*/\.lake/packages/Cedar$' "$work/$label.raw" >"$work/$label.statements"
+  [[ -s $work/$label.statements ]] || unknown "$label: the statements were not read"
   n=$(grep -cE "depends on axioms|does not depend on any axioms" "$work/$label.statements")
   [[ $n == "${#theorems[@]}" ]] || unknown "$label: $n axiom readouts, want ${#theorems[@]}"
   # The last line of a statement: absent when the readout is truncated.
@@ -132,7 +138,9 @@ differences "$work/original.statements" "$work/project.statements" "$work/move.d
 } >"$work/differences.txt"
 printf 'compared %s constants and %s theorems\n' \
   "$(wc -l <"$work/original-Cedar.Thm.PolicySlice.constants")" "${#theorems[@]}"
-if diff "$here/axiom-equality-expected.txt" "$work/differences.txt"; then
+grep -v '^#' "$here/axiom-equality-expected.txt" >"$work/expected.txt"
+grep -v '^#' "$work/differences.txt" >"$work/found.txt"
+if diff "$work/expected.txt" "$work/found.txt"; then
   echo "the only differences are the recorded ones"
   exit 0
 fi

@@ -1,2 +1,25 @@
-# the patch, on one toolchain: every constant
-# the move to this project's toolchain and batteries: the statements
+# The differences the comparison is allowed to find, and no others. Measured on 2026-12-26 by
+# axiom-equality-control.sh, over the constants reachable in
+# the imported `Cedar.Thm.PolicySlice` environment: 4529 on the original side, 4524 on the patched
+# one. That is the scope of the comparison; it is not every constant cedar-spec declares.
+#
+# Two comparisons, recorded apart because they answer different questions.
+#
+# 1. The patch, both sides on cedar-spec's own toolchain and batteries. The only difference is that
+#    five private declarations of `Cedar/Thm/Authorization/Authorizer.lean` are gone: the match
+#    compiler's splitter, its two sparse-cases helpers and its two equation lemmas, all artefacts of
+#    the `split` the patch removes, all local to that module and all resting on `propext`. No
+#    statement changes, no definition body changes, and no axiom set changes.
+#    `Cedar.Thm.asEntityUID_of_uid` rests on `propext` on BOTH sides here.
+< def _private.Cedar.Thm.Authorization.Authorizer.0.Cedar.Spec.Value.asEntityUID.match_1.splitter says=3505665482 body=676762731 axioms=[propext]
+< def _private.Cedar.Thm.Authorization.Authorizer.0.Cedar.Spec.Value.asEntityUID.match_1.splitter._sparseCasesOn_2 says=15714227 body=3972491288 axioms=[propext]
+< def _private.Cedar.Thm.Authorization.Authorizer.0.Cedar.Spec.Value.asEntityUID.match_1.splitter._sparseCasesOn_3 says=4124449367 body=3844767867 axioms=[propext]
+< theorem _private.Cedar.Thm.Authorization.Authorizer.0.Cedar.Spec.Value.asEntityUID.match_1.eq_1 says=1145992910 axioms=[propext]
+< theorem _private.Cedar.Thm.Authorization.Authorizer.0.Cedar.Spec.Value.asEntityUID.match_1.eq_2 says=3557512039 axioms=[propext]
+#
+# 2. The move to this project's toolchain and batteries, over the nine printed statements. Here
+#    `Cedar.Thm.asEntityUID_of_uid` gains `Classical.choice`. The difference belongs to the move,
+#    to Lean 4.37.0 with Perennial's batteries, and not to the patch: comparison 1 shows the patched
+#    lemma resting on `propext` alone when the toolchain is held fixed.
+< 'Cedar.Thm.asEntityUID_of_uid' depends on axioms: [propext]
+> 'Cedar.Thm.asEntityUID_of_uid' depends on axioms: [propext, Classical.choice]

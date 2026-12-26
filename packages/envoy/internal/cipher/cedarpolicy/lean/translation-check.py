@@ -1,195 +1,232 @@
 #!/usr/bin/env python3
 """Check that the theorems about the Go are about the Go that translation.lock records.
 
-A theorem over `Envoy.Code...cedarpolicy.scopeCanMatch` is a theorem about whatever the generator
-read. This answers four questions, and refuses rather than passes when it cannot answer one:
+generate  Check the inputs, run the lock's generators into a new directory, and compare every file
+          they write. --install then copies those files into a Lake project.
+consumed  Compare the generated files in a Lake project, and its Lean and Perennial, with the lock.
+          Run it after the build: it is what ties the files Lean read to the lock.
 
-1. Is the package's file set the one the lock names?  An added file is a difference, not a detail:
-   it is how a rebind to a later commit shows up.
-2. Does each named file hash to the recorded digest?
-3. Are the generators the recorded ones?  Their identity is passed in and checked, never printed
-   and assumed.
-4. Do those generators, run here, write the recorded Lean, with the recorded number of `sorry`
-   declarations?
+Exit 0: everything matches. Exit 1: a difference, one line for each. Exit 2: unknown, because an
+input is missing, a generator failed, or the lock lacks a table.
 
-Exit 0 everything matched; 1 something differs; 2 unknown, which includes a missing input, a
-generator that failed, and a table that names nothing.  An earlier shell version of this check
-compared nothing and reported success, because its digest tables were parsed by a `sed` range that
-ended on the line it began, and because `echo "$(rows ...)"` discards the exit code of the
-substitution it prints.  Both are why this is a program with one exit path per verdict rather than
-a script of guarded commands.
+cedar-go is resolved by the Go toolchain, in the module, under the one environment every call here
+uses: a replacement, a version other than the lock's, a checksum other than the lock's, or a
+directory whose bytes hash to something else is a difference. Nothing here searches a cache by
+name, so the directory read is the directory the build resolves.
+
+The lock's `commit` is provenance and is not checked: the file digests identify the source.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
-UNKNOWN, DIFFERS, OK = 2, 1, 0
+KINDS = {"goose": "Code", "proofgen": "GeneratedProof"}
+
+# One environment for `go`, for `go list`, and for the generators, so the module a tool resolves is
+# the module another tool reads. GOMODCACHE and GOPATH are the caller's; everything else is fixed.
+GO_ENV = {"GOTOOLCHAIN": "local", "GOFLAGS": "", "GOWORK": "off", "GOOS": "linux", "GOARCH": "amd64",
+          "CGO_ENABLED": "0"}
 
 
 class Unknown(Exception):
-    """The check cannot be made, which is not the same as the check failing."""
+    pass
 
 
-def digest(path: Path) -> str:
+def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def table(lock: dict, *keys: str) -> dict:
+def get(lock: dict, *keys: str):
     node = lock
     for key in keys:
-        if key not in node:
-            raise Unknown(f"translation.lock has no [{'.'.join(keys)}]")
-        node = node[key]
-    if not isinstance(node, dict) or not node:
-        raise Unknown(f"[{'.'.join(keys)}] names nothing, so comparing against it would pass over nothing")
+        node = node.get(key) if isinstance(node, dict) else None
+        if not node:
+            raise Unknown(f"translation.lock has no {'.'.join(keys)}")
     return node
 
 
-def run(argv: list[str], cwd: Path, env: dict, log: Path) -> None:
-    result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True)
-    log.write_text(result.stdout + result.stderr)
-    if result.returncode != 0:
-        raise Unknown(f"{argv[0]} exited {result.returncode}; see {log}")
+def output(argv: list[str], cwd: Path | None = None) -> str:
+    done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Unknown(f"{' '.join(argv)} exited {done.returncode}: {done.stderr.strip()[-300:]}")
+    return done.stdout
 
 
-def check_generators(lock: dict, go: str, perennial: str, differs: list[str]) -> None:
-    """The recorded generator identity against the identity this run was given."""
-    recorded = lock.get("generators", {})
-    for name, found in (("go", go), ("perennial", perennial)):
-        want = recorded.get(name)
-        if want is None:
-            raise Unknown(f"translation.lock records no generators.{name}")
-        if not found:
-            raise Unknown(f"this run was not told its {name}; pass --{name}")
-        if found != want:
-            differs.append(f"generators.{name}: recorded {want}, this run used {found}")
+def compare(what: str, recorded: str, found: str) -> list[str]:
+    return [] if recorded == found else [f"{what}: recorded {recorded}, found {found}"]
 
 
-def check_source(lock: dict, package: Path, differs: list[str]) -> None:
-    recorded = table(lock, "source", "sha256")
+def module_hash(root: Path, prefix: str) -> str:
+    """Go's h1 hash of a module directory (golang.org/x/mod/sumdb/dirhash, Hash1)."""
+    names = sorted(f"{prefix}/{p.relative_to(root).as_posix()}" for p in root.rglob("*") if p.is_file())
+    lines = "".join(f"{sha256(root / n[len(prefix) + 1:])}  {n}\n" for n in names)
+    return "h1:" + base64.b64encode(hashlib.sha256(lines.encode()).digest()).decode()
+
+
+def check_tools(lock: dict) -> list[str]:
+    go, perennial = get(lock, "generators", "go"), get(lock, "generators", "perennial")
+    found = compare("go", f"go{go}", output(["go", "env", "GOVERSION"]).strip())
+    for tool in KINDS:
+        path = shutil.which(tool)
+        if not path:
+            raise Unknown(f"{tool} is not on PATH")
+        stamp = output(["go", "version", "-m", path])
+        settings = dict(re.findall(r"^\tbuild\t([\w.-]+)=(.*)$", stamp, re.M))
+        if "vcs.revision" not in settings:
+            raise Unknown(f"{tool} carries no revision")
+        found += compare(f"{tool} revision", perennial, settings["vcs.revision"])
+        found += compare(f"{tool} modified", "false", settings.get("vcs.modified", "unstamped"))
+        found += compare(f"{tool} go", f"go{go}", stamp.splitlines()[0].rsplit(": ", 1)[1])
+    return found
+
+
+def resolve_cedar_go(lock: dict, module: Path) -> tuple[Path, list[str]]:
+    """Ask the toolchain, in the module, where cedar-go is and what it is."""
+    name = get(lock, "inputs", "cedar_go", "module")
+    version, want = get(lock, "inputs", "cedar_go", "version"), get(lock, "inputs", "cedar_go", "h1")
+    info = json.loads(output(["go", "list", "-m", "-json", "--", name], cwd=module))
+    found = []
+    if info.get("Replace"):
+        replacement = info["Replace"]
+        found.append(f"cedar-go: replaced by {replacement.get('Path')} {replacement.get('Version', 'a directory')}")
+    found += compare("cedar-go version", version, info.get("Version", "none"))
+    found += compare("cedar-go checksum", want, info.get("Sum", "no checksum"))
+    directory = (info.get("Replace") or info).get("Dir")
+    if not directory:
+        raise Unknown(f"{name} {info.get('Version')} is not unpacked: run `go mod download` first")
+    found += compare("cedar-go directory", want, module_hash(Path(directory), f"{name}@{info.get('Version')}"))
+    return Path(directory), found
+
+
+def check_inputs(lock: dict, module: Path) -> tuple[Path, list[str]]:
+    source = get(lock, "source")
+    recorded = get(lock, "source", "sha256")
+    package = module / Path(source["package"]).relative_to(source["module"])
     if not package.is_dir():
-        raise Unknown(f"no package directory at {package}")
+        raise Unknown(f"no package at {package}")
     present = {
-        str(p.relative_to(package))
+        p.relative_to(package).as_posix(): sha256(p)
         for p in package.rglob("*")
-        if p.is_file()
-        and (p.suffix in {".go", ".cedarschema"})
-        and not p.name.endswith("_test.go")
-        and "testdata" not in p.parts
+        if p.suffix in {".go", ".cedarschema"} and not p.name.endswith("_test.go") and "testdata" not in p.parts
     }
-    for extra in sorted(present - recorded.keys()):
-        differs.append(f"{extra}: in the package and not in translation.lock")
-    for missing in sorted(recorded.keys() - present):
-        differs.append(f"{missing}: in translation.lock and not in the package")
-    for name in sorted(recorded.keys() & present):
-        found = digest(package / name)
-        if found != recorded[name]:
-            differs.append(f"{name}: recorded {recorded[name]}, found {found}")
+    cedargo, found = resolve_cedar_go(lock, module)
+    return cedargo, census("source", recorded, present) + found
 
 
-def generate(out: Path, module: Path, cedargo: Path, lock: dict, logs: Path) -> None:
-    filters = lock.get("generators", {}).get("cedar_go", {})
-    for name in ("types_filter", "ast_filter", "envoy_filter"):
-        if not isinstance(filters.get(name), dict) or not filters[name]:
-            raise Unknown(f"translation.lock records no generators.cedar_go.{name} table")
-
-    def write_filter(path: Path, spec: dict) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lines = []
-        for key, value in spec.items():
-            if isinstance(value, bool):
-                lines.append(f"{key} = {str(value).lower()}")
-            elif isinstance(value, list):
-                lines.append(f"{key} = [" + ", ".join(f'"{v}"' for v in value) + "]")
-            else:
-                raise Unknown(f"{path.name}: {key} is neither a flag nor a list")
-        path.write_text("\n".join(lines) + "\n")
-
-    cfg, cfg_envoy = out / "cfg", out / "cfgenvoy"
-    write_filter(cfg / "github_com/cedar_policy/cedar_go/types.toml", filters["types_filter"])
-    write_filter(cfg / "github_com/cedar_policy/cedar_go/x/exp/ast.toml", filters["ast_filter"])
-    write_filter(cfg_envoy / "github_com/sjawhar/envoy/internal/cipher/cedarpolicy.toml", filters["envoy_filter"])
-
-    env = dict(os.environ, GOTOOLCHAIN="local", GOFLAGS="", GOWORK="off", GOOS="linux", GOARCH="amd64", CGO_ENABLED="0")
-    for tool, where in (("goose", "Code"), ("proofgen", "GeneratedProof")):
-        run([tool, "-out", str(out / "Perennial" / where), "-configdir", str(cfg), "-dir", str(cedargo),
-             "./types", "./x/exp/ast"], cedargo, env, logs / f"{tool}-cedargo.log")
-        run([tool, "-out", str(out / "Envoy" / where), "-configdir", str(cfg_envoy), "-dir", str(module),
-             "-lean-root", "github.com/sjawhar/envoy=Envoy", "./internal/cipher/cedarpolicy"],
-            module, env, logs / f"{tool}-envoy.log")
+def census(kind: str, recorded: dict[str, str], present: dict[str, str]) -> list[str]:
+    found = [f"{kind} {n}: present and not recorded, {present[n]}" for n in sorted(present.keys() - recorded)]
+    found += [f"{kind} {n}: recorded and not present" for n in sorted(recorded.keys() - present)]
+    for n in sorted(recorded.keys() & present):
+        found += compare(f"{kind} {n}", recorded[n], present[n])
+    return found
 
 
-def check_generated(lock: dict, out: Path, differs: list[str]) -> None:
-    for name, want in sorted(table(lock, "generated", "sha256").items()):
-        path = out / name
-        if not path.is_file():
-            differs.append(f"{name}: the generators did not write it")
-            continue
-        found = digest(path)
-        if found != want:
-            differs.append(f"{name}: recorded {want}, found {found}")
-    for name, want in sorted(table(lock, "generated", "sorry_declarations").items()):
-        path = out / name
-        if not path.is_file():
-            differs.append(f"{name}: the generators did not write it")
-            continue
-        found = path.read_text().count("sorry")
-        if found != want:
-            differs.append(f"{name}: recorded {want} sorry declarations, found {found}")
+def describe(sha: str, sorries: int) -> str:
+    return f'sha256 = "{sha}", sorry = {sorries}'
+
+
+def check_generated(kind: str, lock: dict, root: Path) -> list[str]:
+    """`root` holds Perennial/Code and Perennial/GeneratedProof. Only the lock's modules are read:
+    a Lake project also holds Perennial's own generated files there."""
+    recorded = {}
+    for name, row in get(lock, "generated").items():
+        if not isinstance(row, dict) or row.keys() != {"sha256", "sorry"}:
+            raise Unknown(f"generated {name}: a row is a sha256 and a sorry count")
+        recorded[name] = describe(row["sha256"], row["sorry"])
+    present = {}
+    for packages in get(lock, "generators", "packages").values():
+        for spec in packages.values():
+            base = lean_path(spec["module"])
+            for directory in KINDS.values():
+                at = root / "Perennial" / directory / base
+                for p in [at.with_name(at.name + ".lean"), *at.rglob("*.lean")]:
+                    if p.is_file():
+                        count = len(re.findall(r"\bsorry\b", p.read_text()))
+                        present[p.relative_to(root).as_posix()] = describe(sha256(p), count)
+    return census(kind, recorded, present)
+
+
+def lean_path(go_path: str) -> str:
+    return go_path.replace(".", "_").replace("-", "_")
+
+
+def generate(lock: dict, trees: dict[str, Path], work: Path) -> Path:
+    out = Path(tempfile.mkdtemp(prefix="generated-", dir=work))
+    for tree, packages in get(lock, "generators", "packages").items():
+        config = out / f"config-{tree}"
+        for path, spec in packages.items():
+            target = config / (lean_path(spec["module"] + path.removeprefix(".")) + ".toml")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # TOML and JSON write a list of strings and a boolean the same way.
+            target.write_text("".join(f"{k} = {json.dumps(v)}\n" for k, v in spec.items() if k != "module"))
+        for tool, directory in KINDS.items():
+            argv = [tool, "-out", str(out / "Perennial" / directory), "-configdir", str(config), "-dir", str(trees[tree])]
+            done = subprocess.run([*argv, *packages], cwd=trees[tree], capture_output=True, text=True)
+            if done.returncode != 0:
+                raise Unknown(f"{tool} on {tree} exited {done.returncode}: {(done.stdout + done.stderr).strip()[-600:]}")
+    return out
+
+
+def check_project(lock: dict, project: Path) -> list[str]:
+    found = compare("lean", get(lock, "generators", "lean"), (project / "lean-toolchain").read_text().strip())
+    manifest = json.loads((project / "lake-manifest.json").read_text())
+    revisions = {p["name"]: p.get("rev", "no revision") for p in manifest["packages"]}
+    found += compare("perennial", get(lock, "generators", "perennial"), revisions.get("perennial", "not required"))
+    return found
+
+
+def run(args: argparse.Namespace) -> list[str]:
+    lock = tomllib.loads(args.lock.read_text())
+    get(lock, "generated")
+    if args.mode == "consumed":
+        return check_project(lock, args.project) + check_generated("consumed", lock, args.project / ".lake/packages/perennial")
+    found = check_tools(lock)
+    cedargo, inputs = check_inputs(lock, args.module)
+    found += inputs
+    if found:
+        return found
+    args.work.mkdir(parents=True, exist_ok=True)
+    out = generate(lock, {"cedargo": cedargo, "envoy": args.module}, args.work)
+    found = check_generated("generated", lock, out)
+    if not found and args.install:
+        shutil.copytree(out / "Perennial", args.install / ".lake/packages/perennial/Perennial", dirs_exist_ok=True)
+    return found
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--lock", type=Path, default=Path(__file__).resolve().parent / "translation.lock")
-    ap.add_argument("--package", type=Path, required=True, help="the Go package the lock describes")
-    ap.add_argument("--module", type=Path, required=True)
-    ap.add_argument("--cedargo", type=Path, required=True)
-    ap.add_argument("--work", type=Path, required=True)
-    ap.add_argument("--go", default="", help="the Go version this run's generators were built with")
-    ap.add_argument("--perennial", default="", help="the Perennial revision they were built from")
-    args = ap.parse_args()
-
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--lock", type=Path, default=Path(__file__).resolve().with_name("translation.lock"))
+    modes = parser.add_subparsers(dest="mode", required=True)
+    g = modes.add_parser("generate")
+    g.add_argument("--module", type=Path, required=True, help="the Go module that holds the package")
+    g.add_argument("--work", type=Path, required=True)
+    g.add_argument("--install", type=Path, help="a Lake project to copy the checked files into")
+    c = modes.add_parser("consumed")
+    c.add_argument("--project", type=Path, required=True)
+    args = parser.parse_args()
+    os.environ.update(GO_ENV)
     try:
-        if not args.lock.is_file():
-            raise Unknown(f"no lock at {args.lock}")
-        lock = tomllib.loads(args.lock.read_text())
-        logs = args.work / "logs"
-        logs.mkdir(parents=True, exist_ok=True)
-        differs: list[str] = []
-        # Every table is read before anything is generated, so a table that names nothing is
-        # unknown rather than a pass, and it costs no generator run to find out.
-        for keys in (("source", "sha256"), ("generated", "sha256"), ("generated", "sorry_declarations")):
-            table(lock, *keys)
-        check_generators(lock, args.go, args.perennial, differs)
-        check_source(lock, args.package, differs)
-        if differs:
-            # Regenerating from source that already differs would answer a question nobody asked.
-            print("DIFFERS: the source or the generators are not the ones translation.lock records",
-                  file=sys.stderr)
-            for line in differs:
-                print(f"  {line}", file=sys.stderr)
-            return DIFFERS
-        out = args.work / "out"
-        generate(out, args.module, args.cedargo, lock, logs)
-        check_generated(lock, out, differs)
-    except Unknown as why:
-        print(f"UNKNOWN: {why}", file=sys.stderr)
-        return UNKNOWN
-
-    if differs:
-        print("DIFFERS: the translation is not the one translation.lock records", file=sys.stderr)
-        for line in differs:
-            print(f"  {line}", file=sys.stderr)
-        return DIFFERS
-    print("the package, the generators and the generated Lean are the ones translation.lock records")
-    return OK
+        found = run(args)
+    except (Unknown, OSError, KeyError, ValueError) as why:
+        print(f"UNKNOWN {type(why).__name__}: {why}")
+        return 2
+    for line in found:
+        print(f"DIFFERS {line}")
+    if not found:
+        print(f"MATCHES {args.mode}")
+    return 1 if found else 0
 
 
 if __name__ == "__main__":
