@@ -3,18 +3,13 @@ package api
 import (
 	"bufio"
 	"io"
-	"mime"
 	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
-func readMultipartActor(r *http.Request) (*apiError, error) {
-	_, parameters, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil {
-		return nil, http.ErrNotMultipart
-	}
+func readMultipartActor(r *http.Request, parameters map[string]string) (*apiError, error) {
 	boundary, present := parameters["boundary"]
 	if !present {
 		return nil, http.ErrMissingBoundary

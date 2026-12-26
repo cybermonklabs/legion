@@ -26,21 +26,35 @@ func preparedArtifactUpload(r *http.Request) *artifactUploadPreparation {
 	return prepared
 }
 
-func (s *server) prepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *artifactUploadPreparation) {
-	r.Body = http.MaxBytesReader(w, r.Body, keyedBodyMax)
-	requestType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+type artifactUploadMedia struct {
+	requestType string
+	parameters  map[string]string
+	refusal     *apiError
+}
+
+func artifactUploadMediaType(r *http.Request) artifactUploadMedia {
+	requestType, parameters, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil {
-		prepared.err = errorf(apicode.ArtifactInput, "invalid artifact input type")
+		return artifactUploadMedia{refusal: errorf(apicode.ArtifactInput, "invalid artifact input type")}
+	}
+	if requestType != "application/json" && requestType != "multipart/form-data" {
+		return artifactUploadMedia{refusal: errorf(apicode.ArtifactInput, "artifact input must be JSON or multipart")}
+	}
+	return artifactUploadMedia{requestType: requestType, parameters: parameters}
+}
+
+func (s *server) prepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *artifactUploadPreparation, media artifactUploadMedia) {
+	r.Body = http.MaxBytesReader(w, r.Body, keyedBodyMax)
+	if media.refusal != nil {
+		prepared.err = media.refusal
 		return
 	}
-	switch requestType {
+	switch media.requestType {
 	case "application/json":
 		prepared.input, prepared.actorRead, prepared.err = s.jsonArtifactUpload(r)
 	case "multipart/form-data":
 		prepared.input, prepared.file, prepared.actorRead, prepared.err = s.multipartArtifactUpload(r)
 		prepared.form = r.MultipartForm
-	default:
-		prepared.err = errorf(apicode.ArtifactInput, "artifact input must be JSON or multipart")
 	}
 	if prepared.err != nil {
 		prepared.close()
@@ -62,13 +76,16 @@ func (s *server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Reque
 	return prepared.input, true
 }
 
-func repeatedUploadActor(r *http.Request) (*model.Actor, error) {
-	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "application/json" {
+func repeatedUploadActor(r *http.Request, media artifactUploadMedia) (*model.Actor, error) {
+	if media.refusal != nil {
+		return nil, media.refusal
+	}
+	if media.requestType == "application/json" {
 		body, _, err := readJSONArtifactUpload(r.Body)
 		return body.Actor, err
 	}
 	queryErr := r.ParseForm()
-	unstorable, err := readMultipartActor(r)
+	unstorable, err := readMultipartActor(r, media.parameters)
 	if err != nil {
 		return nil, multipartArtifactUploadError(err)
 	}

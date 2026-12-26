@@ -79,7 +79,7 @@ Reversal also refuses any request body at that point, including JSON `null`.
 These pre-key refusals do not echo the key.
 
 A v1 agent upload whose complete body cannot establish its actor keeps ordinary keyed parser failures: a fresh parser `400` echoes the key and is stored, an identical retry replays it, and corrected bytes under that key receive `422 KEY_REUSED`.
-Ordinary and discarded inspection apply the same typed JSON and text-validity checks before establishing the actor.
+Ordinary and discarded inspection apply the same complete request Content-Type, typed JSON and text-validity checks before establishing the actor.
 An established wrong actor is refused before the key is claimed.
 Without an established actor, a request cannot release a saved or recovered success or execute an upload.
 A matching active request still receives `409 KEY_IN_FLIGHT`; a multipart temporary-file `5xx` releases its key so the same request can be tried again.

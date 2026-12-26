@@ -23,7 +23,10 @@ The discarded-repeat path adds no form-part or file-header count limit and does 
 
 The retained subset preserves the standard boundary scanner, LF compatibility, final-boundary handling, MIME-header syntax and unfolding, first duplicate values, public MIME canonicalization, filename normalization and quoted-printable decoding.
 The header subset omits the standard library's private header-count setting and string interning cache.
-Normal and repeat parsing share text validation, the actor field's JSON validation, query-before-multipart `FormValue` precedence and API error mapping.
+Normal and repeat parsing share complete request Content-Type validation, text validation, the actor field's JSON validation, query-before-multipart `FormValue` precedence and API error mapping.
+The caller gate and both readers consume one complete Content-Type classification, including any refusal.
+Invalid media types or parameters and unsupported types receive the ordinary artifact-input refusal before form parsing or actor establishment.
+The discarded reader uses the shared parser's parameters and preserves the standard parser's distinct missing-boundary and empty-boundary errors before query errors.
 A query error or a later upload-semantic error does not unmake an actor that a complete, storable form establishes.
 An incomplete form, an invalid actor, unstorable form text or a normal upload's spool failure establishes no actor, and an unestablished actor receives no kept or recovered success.
 Multipart parse failures precede text refusals even when an invalid text field arrived before the malformed part.

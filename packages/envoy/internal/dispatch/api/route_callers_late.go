@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"strings"
 
@@ -194,11 +193,7 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 			next(w, r)
 			return
 		}
-		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if mediaType != "application/json" && mediaType != "multipart/form-data" {
-			next(w, r)
-			return
-		}
+		media := artifactUploadMediaType(r)
 		var upload *artifactUploadPreparation
 		defer func() {
 			if upload != nil {
@@ -206,16 +201,19 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 			}
 		}()
 		r, prepared, ready := s.prepareKeyedRequest(w, r, &route, wildcards, keyedRoute{refuse: route.RefuseKey}, func(r *http.Request, discarded bool) (bool, error) {
+			if media.refusal != nil {
+				return false, media.refusal
+			}
 			var supplied *model.Actor
 			if discarded {
 				var err error
-				supplied, err = repeatedUploadActor(r)
+				supplied, err = repeatedUploadActor(r, media)
 				if err != nil {
 					return false, err
 				}
 			} else {
 				upload = &artifactUploadPreparation{}
-				s.prepareArtifactUpload(w, r, upload)
+				s.prepareArtifactUpload(w, r, upload, media)
 				if !upload.actorRead {
 					return false, upload.err
 				}
