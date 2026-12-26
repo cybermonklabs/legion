@@ -1154,7 +1154,8 @@ Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` n
 The targets run from declared runfiles with `block-network`, without `no-sandbox` or `external`, so Bazel can reuse their results. Loopback-only networking requires a sandbox that enforces `block-network`.
 `ci` runs them on a pull request whose change reaches them through the build graph.
 The cases make a block unreadable by its mode, which root ignores. Slice targets set `LASTSEQFAULT_REQUIRE=1` so they fail if a trial cannot run.
-Each trial writes `lastseqfault-report.jsonl` to its test outputs.
+Each trial that reaches its outcome writes it to `lastseqfault-report.jsonl` in its test outputs.
+A trial that stops before that point writes no report line.
 Ordinary cacheable runs leave its `head` field empty.
 CI records the commit as build metadata and the cache status in its build event file.
 For a local run, record the tested commit separately.
