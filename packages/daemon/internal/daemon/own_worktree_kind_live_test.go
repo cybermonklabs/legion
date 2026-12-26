@@ -116,6 +116,16 @@ type ownWorktreeWhere struct {
 	at                                 time.Time
 }
 
+// ownWorktreeCodegraphReask is an ask the step answered from a completed invocation of the same
+// process rather than by running the action again: the whole trace is kept, one query runs.
+type ownWorktreeCodegraphReask struct {
+	Invocation string `json:"invocation"`
+	Generation uint64 `json:"generation"`
+	PID        int    `json:"pid"`
+	Repeated   string `json:"repeated"`
+	At         string `json:"at"`
+}
+
 // ownWorktreeCodegraphRun is one action of one invocation of the joiner's step: which process made
 // it, what it ran, and how that ended. The exit is -1 where the process never reported one.
 type ownWorktreeCodegraphRun struct {
@@ -150,8 +160,9 @@ type ownWorktreeCodegraph struct {
 	// Every invocation of the step, the leftover racing process's included, and which of them the
 	// judge reads: the one the daemon's live process made. A build in any of them must fail the
 	// check even where the judged one read cleanly.
-	Runs       []ownWorktreeCodegraphRun `json:"runs"`
-	Generation uint64                    `json:"generation"`
+	Runs       []ownWorktreeCodegraphRun   `json:"runs"`
+	Reasks     []ownWorktreeCodegraphReask `json:"reasks"`
+	Generation uint64                      `json:"generation"`
 	// The planted build's own last exit and how many times it ran, where the joiner built: -1 and
 	// 0 for a joiner that never built. The exit is the index process's, never a loop's.
 	BuildExit  int `json:"build_exit"`
@@ -465,6 +476,15 @@ func ownWorktreeCodegraphStep(builds bool) issueCreateStep {
 		`{ if [ -f "$c/legion-warm.lock" ]; then stat -c '%n %y %s' "$c/legion-warm.lock"; cat "$c/legion-warm.lock"; fi; } >"$m/` + ownWorktreeCodegraphLease + `" 2>/dev/null; ` +
 		`if [ -f "$c/legion-warm.build" ]; then cat "$c/legion-warm.build" >"$m/` + ownWorktreeCodegraphBuild + `"; else : >"$m/` + ownWorktreeCodegraphBuild + `"; fi; ` +
 		`a=none; e=-1; ` +
+		// A session reads once. Where this process already has a completed invocation in the
+		// record, the step was asked again because an answer did not arrive whole, not because the
+		// index wants reading twice: the re-ask is recorded and the first result is re-emitted.
+		`prior=$(awk -F'\t' -v g="$g" -v p="$$" '$2 == g && $3 == p && $4 == "exit" { inv = $1; act = $5; code = $6 } ` +
+		`END { if (inv != "") print inv "\t" act "\t" code }' "$m/` + ownWorktreeCodegraphRuns + `" 2>/dev/null); ` +
+		`if [ -n "$prior" ]; then ` +
+		`printf '%s\t%s\t%s\treask\t%s\t%s\n' "$v" "$g" "$$" "$(printf '%s' "$prior" | cut -f1)" "$(date -u +%FT%TZ)" >>"$m/` + ownWorktreeCodegraphRuns + `"; ` +
+		`a=$(printf '%s' "$prior" | cut -f2); e=$(printf '%s' "$prior" | cut -f3); ` +
+		`printf 'CODEGRAPH\taction\t%s\n' "$a"; printf 'CODEGRAPH\texit\t%s\n' "$e"; exit 0; fi; ` +
 		// A role makes no CodeGraph call while the warm-up holds the lease, the status included: a
 		// read during a build fails with "database is locked", which is the whole reason for the
 		// wait. Where the lease outlasts it, the joiner runs nothing and says so.
@@ -996,6 +1016,8 @@ func ownWorktreeCodegraphReading(id, output, status, runs string) ownWorktreeCod
 			order = append(order, key)
 		}
 		switch f[3] {
+		case "reask":
+			q.Reasks = append(q.Reasks, ownWorktreeCodegraphReask{Invocation: key, Generation: gen, PID: pid, Repeated: f[4], At: f[5]})
 		case "start":
 			byInvocation[key] = append(byInvocation[key], ownWorktreeCodegraphRun{Invocation: key, Generation: gen, PID: pid, Action: f[4], Exit: -1, Started: f[5]})
 		case "exit":
@@ -1354,15 +1376,25 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 			}
 			q := ownWorktreeCodegraphReading("r", string(out), read(ownWorktreeCodegraphStatus), read(ownWorktreeCodegraphRuns))
 			if tc.askedTwice {
+				// One session reads once: the second ask is recorded and answered from the first
+				// invocation's result, so the record holds one invocation and one re-ask, and the
+				// copy holds one log.
 				judged := 0
 				for _, ran := range q.Runs {
 					if ran.Judged {
 						judged++
 					}
 				}
-				if len(q.Runs) != 2 || judged != 1 {
-					t.Fatalf("one process asked twice read as %d invocations with %d judged, want 2 with 1: %q",
-						len(q.Runs), judged, read(ownWorktreeCodegraphRuns))
+				if len(q.Runs) != 1 || judged != 1 || len(q.Reasks) != 1 {
+					t.Fatalf("a session asked twice read as %d invocations (%d judged) and %d re-asks, want one invocation, judged, and one re-ask: %q",
+						len(q.Runs), judged, len(q.Reasks), read(ownWorktreeCodegraphRuns))
+				}
+				if q.Reasks[0].Repeated != q.Runs[0].Invocation {
+					t.Fatalf("the re-ask names %q as the invocation it repeated, want the one that ran, %q", q.Reasks[0].Repeated, q.Runs[0].Invocation)
+				}
+				logs, err := filepath.Glob(filepath.Join(marks, "codegraph-*-query.log"))
+				if err != nil || len(logs) != 1 {
+					t.Fatalf("the copy holds %v query logs, want the one invocation's: %v", logs, err)
 				}
 			}
 			if tc.leftover {

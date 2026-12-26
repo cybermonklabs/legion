@@ -258,6 +258,27 @@ class PlacedTest(unittest.TestCase):
         self.assertEqual(self.failures(early), {'codegraph-read'})
 
 
+    def test_one_session_reading_twice_fails_and_two_sessions_do_not(self):
+        # The owner's question of receipt C: two query tokens in placed. Two complete invocations
+        # sharing a generation and a pid are one session reading twice, which must fail; two that
+        # differ in generation are the leftover and the joiner, which is the positive shape.
+        twice = placed('kubernetes')
+        twice['codegraph'] = {**read_query(),
+                              'runs': [codegraph_run(judged=False, invocation='2-23-1798253155789238756'),
+                                       codegraph_run(invocation='2-23-1798253219299521403', started='2026-12-25T10:23:00Z')],
+                              'generation': 3}
+        for ran in twice['codegraph']['runs']:
+            ran['generation'], ran['pid'] = 2, 23
+        twice['codegraph']['generation'] = 2
+        self.assertEqual(self.failures(twice), {'codegraph-read'})
+        # The same pair of tokens, one per session: the leftover's and the joiner's.
+        apart = placed('kubernetes')
+        apart['codegraph'] = {**read_query(),
+                              'runs': [codegraph_run(generation=2, pid=23, judged=False, invocation='2-23-1798253155789238756'),
+                                       codegraph_run(invocation='3-24-1798253219299521403', pid=24, started='2026-12-25T10:23:00Z')]}
+        self.assertEqual(self.failures(apart), set())
+
+
 class RefusedTest(unittest.TestCase):
     ANSWER = ('PLAN_REFUSED: Legion refused this plan and recorded nothing: '
               'task d asks for a pod of its own, and this deployment runs no pods')
