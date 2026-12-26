@@ -69,25 +69,36 @@ create table policy_conversions (
   change_id uuid not null references policy_changes(id)
 );
 
-create table github_selections (
+create table github_request_decisions (
   id uuid primary key,
   at timestamptz not null default now(),
   revision bigint not null references policy_revisions(revision),
-  route text not null check (route in ('transport','app-operation')),
+  route text not null check (route in ('proxy','app-operation')),
   principal text not null,
+  profile text not null,
+  kind text not null check (kind in ('automatic','judge','person')),
+  lifetime_seconds integer not null,
+  session boolean not null,
+  project text,
+  issue text,
   repositories text[] not null,
   request_type text[] not null,
   host text not null,
   method text not null,
   path text not null,
   graphql jsonb,
-  credential text,
-  installation bigint,
+  allowed boolean not null,
   reason text,
   policies text[] not null,
-  apps text[] not null default '{}',
-  check ((credential is null) = (reason is not null))
+  check (allowed = (reason is null))
 );
-create index github_selections_at on github_selections (at);
+create index github_request_decisions_at on github_request_decisions (at);
+
+create table github_request_decision_drops (
+  minute timestamptz not null,
+  replica text not null,
+  dropped bigint not null check (dropped > 0),
+  primary key (minute, replica)
+);
 
 alter table request_secrets add column deciding_policies text[];
