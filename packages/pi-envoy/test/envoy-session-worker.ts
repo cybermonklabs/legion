@@ -9,6 +9,7 @@ import {
 
 export type WorkerTask =
   | { readonly kind: "resolve"; readonly transcript: string; readonly sessionID: string }
+  | { readonly kind: "asked-wait"; readonly transcript: string; readonly sessionID: string }
   | { readonly kind: "direct-start"; readonly transcript: string; readonly sessionID: string }
   | { readonly kind: "direct-address" | "direct-received" | "direct-written" | "direct-close" }
   | {
@@ -34,6 +35,20 @@ async function answer(request: WorkerRequest): Promise<string> {
   switch (request.kind) {
     case "resolve":
       return resolveEnvoySession(request.transcript, request.sessionID);
+    case "asked-wait": {
+      const real = globalThis.setTimeout;
+      const asked: (number | undefined)[] = [];
+      globalThis.setTimeout = ((run: () => void, ms?: number) => {
+        asked.push(ms);
+        return real(run, 0);
+      }) as unknown as typeof setTimeout;
+      try {
+        await resolveEnvoySession(request.transcript, request.sessionID);
+      } finally {
+        globalThis.setTimeout = real;
+      }
+      return JSON.stringify(asked);
+    }
     case "direct-start":
       received = Promise.withResolvers<string>();
       written = Promise.withResolvers<void>();
