@@ -424,14 +424,16 @@ def top_level_spans(code: str, path) -> list:
 
 
 def race_impossible_tests_of(path: Path) -> set:
-    """The tests of one _test.go file that only a plain run covers: every test of a file the race
-    build does not compile (`//go:build !race`), and every test whose own body reads raceEnabled.
-    The constant's declaration, and a mention in a comment or a string, count for nothing. A
-    `//go:build` that names race in another form, and a raceEnabled no top-level test encloses (a
-    helper's, which a later test may be the one caller of), are problems of the file."""
+    """The tests of one _test.go file that only a plain run covers: every test of a file tagged
+    `!race`, `!race && testhooks` or `linux && !race && testhooks`, and every test whose own body
+    reads raceEnabled. The constant's declaration, and a mention in a comment or a string, count
+    for nothing. A `//go:build` that names race in another form, and a raceEnabled no top-level
+    test encloses (a helper's, which a later test may be the one caller of), are problems of the file."""
     text = path.read_text(errors="replace")
     found = GO_BUILD_LINE.search(text)
     constraint = found.group(1) if found else ""
+    if constraint in ("!race && testhooks", "linux && !race && testhooks"):
+        constraint = "!race"
     if constraint not in ("", "race", "!race") and re.search(r"\brace\b", constraint):
         raise ValueError(f"{path}: `//go:build {constraint}` names race in a form this check does not read; "
                          "teach race_impossible_tests_of() the form, or the plain run loses the file's tests")
