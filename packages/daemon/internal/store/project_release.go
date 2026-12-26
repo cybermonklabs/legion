@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -49,11 +48,6 @@ type ProjectRelease struct {
 
 func (r ProjectRelease) Runs() bool { return r.FinishedAt.IsZero() && r.EndedAt.IsZero() }
 
-type TakenOverIdleRelease struct {
-	Issue     string
-	Suspended []claim.Role
-}
-
 type ProjectReleaseClaim struct {
 	Token   claim.Token
 	Tree    string
@@ -63,25 +57,24 @@ type ProjectReleaseClaim struct {
 	State   supervise.ClaimState
 }
 
-func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []TakenOverIdleRelease, []ProjectReleaseClaim, error) {
+func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []ProjectReleaseClaim, error) {
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
-		return ProjectRelease{}, nil, nil, fmt.Errorf("a project release needs its project: %w", err)
+		return ProjectRelease{}, nil, fmt.Errorf("a project release needs its project: %w", err)
 	}
 	if now == nil {
-		return ProjectRelease{}, nil, nil, fmt.Errorf("a project release of %s needs a clock to read its start from", project)
+		return ProjectRelease{}, nil, fmt.Errorf("a project release of %s needs a clock to read its start from", project)
 	}
 	if bound < 0 {
-		return ProjectRelease{}, nil, nil, fmt.Errorf("a project release of %s needs a bound that is not negative, not %s", project, bound)
+		return ProjectRelease{}, nil, fmt.Errorf("a project release of %s needs a bound that is not negative, not %s", project, bound)
 	}
 	var (
-		release   ProjectRelease
-		takenOver []TakenOverIdleRelease
-		stop      []ProjectReleaseClaim
+		release ProjectRelease
+		stop    []ProjectReleaseClaim
 	)
 	err = pg.UntilCommitted(ctx, pg.RetryDaemonStore, s.pool, func(ctx context.Context, _ int) error {
 		return TransactScoped(ctx, s.pool, "start a project release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			takenOver, stop = nil, nil
+			stop = nil
 			if err := releasePauseRefusal(ctx, tx, project, dispatchProject); err != nil {
 				return err
 			}
@@ -92,7 +85,7 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 			if err != nil {
 				return fmt.Errorf("record the release: %w", err)
 			}
-			if takenOver, err = takeOverIdleReleases(ctx, tx, project); err != nil {
+			if err = finishQueuedCloseChecks(ctx, tx, project); err != nil {
 				return err
 			}
 			stop, err = projectReleaseStopSet(ctx, tx, project)
@@ -100,38 +93,18 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 		})
 	})
 	if err != nil {
-		return ProjectRelease{}, nil, nil, fmt.Errorf("start the project release of %s: %w", project, err)
+		return ProjectRelease{}, nil, fmt.Errorf("start the project release of %s: %w", project, err)
 	}
-	return release, takenOver, stop, nil
+	return release, stop, nil
 }
 
 type ProjectPausedError struct {
 	Project string
 	Pause   Pause
-	Paused  bool
-	Held    []HeldPausePod
-}
-
-type HeldPausePod struct {
-	Issue  string
-	Pause  int64
-	HeldAt time.Time
-	Claims []claim.Token
 }
 
 func (e *ProjectPausedError) Error() string {
-	var why []string
-	if e.Paused {
-		why = append(why, fmt.Sprintf("the project is paused (pause %d)", e.Pause.ID))
-	}
-	if len(e.Held) > 0 {
-		issues := make([]string, len(e.Held))
-		for i, held := range e.Held {
-			issues[i] = held.Issue
-		}
-		why = append(why, "a pause holds the pods of "+strings.Join(issues, ", "))
-	}
-	return fmt.Sprintf("a project release of %s is refused: %s", e.Project, strings.Join(why, ", and "))
+	return fmt.Sprintf("a project release of %s is refused: the project is paused (pause %d)", e.Project, e.Pause.ID)
 }
 
 func (s *Store) PauseRefusesProjectRelease(ctx context.Context, dispatchProject string) error {
@@ -146,54 +119,10 @@ func (s *Store) PauseRefusesProjectRelease(ctx context.Context, dispatchProject 
 
 func releasePauseRefusal(ctx context.Context, tx pgx.Tx, project, dispatchProject string) error {
 	open, paused, err := readOpenPause(ctx, tx, dispatchProject, "")
-	if err != nil {
+	if err != nil || !paused {
 		return err
 	}
-	holds, err := openPausePodHolds(ctx, tx, dispatchProject)
-	if err != nil {
-		return fmt.Errorf("read the pod holds of %s: %w", dispatchProject, err)
-	}
-	if !paused && len(holds) == 0 {
-		return nil
-	}
-	held, err := heldPausePods(ctx, tx, project, holds)
-	if err != nil {
-		return err
-	}
-	return &ProjectPausedError{Project: project, Pause: open, Paused: paused, Held: held}
-}
-
-func heldPausePods(ctx context.Context, tx pgx.Tx, project string, holds []PausePodHold) ([]HeldPausePod, error) {
-	if len(holds) == 0 {
-		return nil, nil
-	}
-	issues := make([]string, len(holds))
-	for i, hold := range holds {
-		issues[i] = hold.Issue
-	}
-	rows, err := tx.Query(ctx, `select issue, token from claims
-		where project = $1 and issue = any($2) and state = $3 and suspended_by = $4 order by token`,
-		project, issues, string(supervise.StateSuspended), string(supervise.SuspendedByReleased))
-	if err != nil {
-		return nil, fmt.Errorf("read the claims of the pods a pause of %s holds: %w", project, err)
-	}
-	defer rows.Close()
-	released := make(map[string][]claim.Token, len(holds))
-	for rows.Next() {
-		var issue, token string
-		if err := rows.Scan(&issue, &token); err != nil {
-			return nil, fmt.Errorf("read the claims of the pods a pause of %s holds: %w", project, err)
-		}
-		released[issue] = append(released[issue], claim.Token(token))
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the claims of the pods a pause of %s holds: %w", project, err)
-	}
-	held := make([]HeldPausePod, len(holds))
-	for i, hold := range holds {
-		held[i] = HeldPausePod{Issue: hold.Issue, Pause: hold.Pause, HeldAt: hold.HeldAt, Claims: released[hold.Issue]}
-	}
-	return held, nil
+	return &ProjectPausedError{Project: project, Pause: open}
 }
 
 func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (ProjectRelease, bool, error) {
@@ -204,52 +133,12 @@ func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (Pr
 	return release, true, nil
 }
 
-func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]TakenOverIdleRelease, error) {
-	rows, err := tx.Query(ctx, `with taken as (delete from issue_releases where project = $1
-		returning issue, first_row, last_row, suspended, kind)
-		select t.issue, t.first_row, t.last_row,
-			array(select coalesce(c.role, '') from unnest(t.suspended) with ordinality s(token, n)
-				left join claims c on c.token = s.token order by s.n),
-			t.kind from taken t order by t.issue`, project)
-	if err != nil {
-		return nil, fmt.Errorf("take over the idle releases of %s: %w", project, err)
-	}
-	type takenMark struct {
-		issue string
-		mark  releaseMark
-		roles []string
-	}
-	var marks []takenMark
-	for rows.Next() {
-		var taken takenMark
-		if err := rows.Scan(&taken.issue, &taken.mark.first, &taken.mark.last, &taken.roles, &taken.mark.kind); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("take over the idle releases of %s: %w", project, err)
-		}
-		marks = append(marks, taken)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("take over the idle releases of %s: %w", project, err)
-	}
-	takenOver := make([]TakenOverIdleRelease, 0, len(marks))
-	for _, taken := range marks {
-		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and id between $2 and $3
-			and (kind in ('issue_bundle', 'issue_release') or (kind = 'supervise' and payload->>'op' = 'release'))`,
-			taken.issue, taken.mark.first, taken.mark.last); err != nil {
-			return nil, fmt.Errorf("finish the rows of the idle release of %s: %w", taken.issue, err)
-		}
-		var suspended []claim.Role
-		for _, role := range taken.roles {
-			suspended = append(suspended, claim.Role(role))
-		}
-		takenOver = append(takenOver, TakenOverIdleRelease{Issue: taken.issue, Suspended: suspended})
-	}
+func finishQueuedCloseChecks(ctx context.Context, tx pgx.Tx, project string) error {
 	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'issue_bundle'
 		and lower(split_part(issue, '-', 1)) = $1`, project); err != nil {
-		return nil, fmt.Errorf("finish the queued close checks of %s: %w", project, err)
+		return fmt.Errorf("finish the queued close checks of %s: %w", project, err)
 	}
-	return takenOver, nil
+	return nil
 }
 
 func (s *Store) ProjectReleaseStopSet(ctx context.Context, project string) ([]ProjectReleaseClaim, error) {
@@ -264,7 +153,7 @@ func projectReleaseStopSet(ctx context.Context, tx pgx.Tx, project string) ([]Pr
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, session, state from claims
-		where project = $1 and not retired and state = any($2) order by token`, project, claimStateNames(supervise.LiveStates()))
+		where project = $1 and not over and state = any($2) order by token`, project, claimStateNames(supervise.LiveStates()))
 	if err != nil {
 		return nil, fmt.Errorf("read the claims the project release of %s stops: %w", project, err)
 	}
