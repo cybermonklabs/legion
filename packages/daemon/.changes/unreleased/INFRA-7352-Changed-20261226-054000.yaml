@@ -2,6 +2,7 @@ kind: Changed
 body: |-
   Verify that a reasoned Dispatch issue close and its supplemental snapshot produce one daemon status move, including when an event page contains only the supplement.
   Honor a single-role launcher's configured GitHub directory during credential refreshes.
+  Correct the branch-close test fixture to validate its inactive goal timer while requiring close-related work to finish, retaining the three-second duplicate-notice observation and controls for invalid timers and unfinished notice delivery.
 time: 2026-12-26T05:40:00Z
 custom:
   Issue: INFRA-7352
