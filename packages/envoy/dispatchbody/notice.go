@@ -32,7 +32,7 @@ func (refusal ArtifactRefusal) Validate() error {
 		return errors.New("artifact refusal code must match [A-Z][A-Z0-9_]{0,127}")
 	}
 	for _, char := range []byte(refusal.Code) {
-		if !(char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '_') {
+		if (char < 'A' || char > 'Z') && (char < '0' || char > '9') && char != '_' {
 			return errors.New("artifact refusal code must match [A-Z][A-Z0-9_]{0,127}")
 		}
 	}

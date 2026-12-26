@@ -125,9 +125,10 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 					run.finished(true)
 					calls := run.transport.forKey(run.row.key())
 					last := 1
-					if fault == "keyed_handler_refusal" {
+					switch fault {
+					case "keyed_handler_refusal":
 						last = 2
-					} else if fault == "render_failure" {
+					case "render_failure":
 						last = 0
 					}
 					run.answer(calls, last, http.StatusCreated, "", "")
@@ -662,7 +663,11 @@ func (run *retentionRun) directMetadata(code string, status int, refusal string)
 	if err != nil {
 		run.t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			run.t.Errorf("close direct metadata response: %v", err)
+		}
+	}()
 	answer, err := io.ReadAll(response.Body)
 	var decoded struct {
 		Code string `json:"code"`
@@ -762,10 +767,13 @@ func (transport *retentionTransport) RoundTrip(request *http.Request) (*http.Res
 		return transport.base.RoundTrip(request)
 	}
 	raw, err := io.ReadAll(request.Body)
+	closeErr := request.Body.Close()
 	if err != nil {
 		return nil, err
 	}
-	request.Body.Close()
+	if closeErr != nil {
+		return nil, closeErr
+	}
 	transport.mu.Lock()
 	fault := transport.fault
 	transport.mu.Unlock()
@@ -804,9 +812,12 @@ func (transport *retentionTransport) RoundTrip(request *http.Request) (*http.Res
 		return nil, err
 	}
 	answer, err := io.ReadAll(response.Body)
-	response.Body.Close()
+	closeErr = response.Body.Close()
 	if err != nil {
 		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
 	}
 	response.Body = io.NopCloser(bytes.NewReader(answer))
 	var decoded struct {

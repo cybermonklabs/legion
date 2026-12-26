@@ -63,7 +63,7 @@ func (p *messageKeyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
 		}
 	}
-	if req.Method != http.MethodPost || !(strings.HasSuffix(req.URL.Path, "/comments") || strings.HasSuffix(req.URL.Path, "/notice-comments")) {
+	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/comments") && !strings.HasSuffix(req.URL.Path, "/notice-comments") {
 		return p.base.RoundTrip(req)
 	}
 	body, err := io.ReadAll(req.Body)
