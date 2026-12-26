@@ -1,0 +1,215 @@
+package refs
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+var _ = declareNodeKind(graphstore.KindRequirement, resolvedKind(loadConversationNodes))
+var _ = declareNodeKind(graphstore.KindCheck, resolvedKind(loadConversationNodes))
+
+func conversationIssueSQL(kind, id string) string {
+	return `(select owner.to_id from (` + CurrentFarEndSQL(kind, id, graphstore.TupleOfIssue) + `) owner where owner.to_kind='issue')`
+}
+
+func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	var projects []string
+	all := false
+	if who.Viewer != nil {
+		projects, all = who.Viewer.Sees, who.Viewer.All
+	}
+	rows, err := q.Query(ctx, `select held.id, held.made_by, held.made_at, held.state, held.visibility,
+		coalesce(held.project_key,''), `+conversationIssueSQL(`held.kind`, `held.id`)+`,
+		coalesce(heads.last_transaction_id::text,''), `+StandingTextSQL(`held`, `$4`)+`,
+		parent.to_kind,parent.to_id,parent_row.project_key, array(select related.to_kind || '/' || related.to_id from (
+			`+graphstore.CurrentTupleRead(`t.to_kind,t.to_id`, `t.to_kind,t.to_id,t.asserted`,
+		`t.from_kind=held.kind and t.from_id=held.id and t.kind='serves'`)+`
+		) related join graph_nodes served on served.kind=related.to_kind and served.id=related.to_id
+		where related.asserted and served.state<>'gone'
+			and (served.project_key=held.project_key or $5::boolean or served.project_key=any($6::text[]))
+			and `+VisibleRow(`served`, `$4`)+` order by related.to_kind,related.to_id)
+	from graph_nodes held left join graph_node_heads heads on heads.kind=held.kind and heads.id=held.id
+	left join lateral (`+CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`) parent on true
+	left join graph_nodes parent_row on parent_row.kind=parent.to_kind and parent_row.id=parent.to_id
+	where `+heldNodesWhere(kind), kind, ids, graphstore.StateGone, VisibilityArg(who), all, projects)
+	if err != nil {
+		return err
+	}
+	var loaded []resolvedNode
+	for rows.Next() {
+		node := model.GraphNode{Kind: kind}
+		var madeBy []byte
+		var madeAt time.Time
+		var body string
+		var pKind, pID, pProject *string
+		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &node.Project,
+			&node.IssueKey, &node.Revision, &body, &pKind, &pID, &pProject, &node.Serves); err != nil {
+			rows.Close()
+			return err
+		}
+		node.Ref = StoreRef(kind, node.ID)
+		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
+			rows.Close()
+			return err
+		}
+		if pKind != nil && pID != nil && (pProject == nil || *pProject == node.Project || all || slices.Contains(projects, *pProject)) {
+			node.Parent = &model.NodeParent{Kind: *pKind, ID: *pID, Ref: conversationReference(*pKind, *pID)}
+		}
+		for index, held := range node.Serves {
+			toKind, toID, _ := strings.Cut(held, "/")
+			node.Serves[index] = conversationReference(toKind, toID)
+		}
+		loaded = append(loaded, resolvedNode{GraphNode: node, text: body, wholeText: true})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	targets := make([]Target, 0, len(loaded))
+	for _, node := range loaded {
+		targets = append(targets, Target{Kind: node.Kind, ID: node.ID})
+	}
+	attributes, err := conversationReadFields(ctx, q, targets)
+	if err != nil {
+		return err
+	}
+	for _, node := range loaded {
+		node.Fields = attributes[Target{Kind: node.Kind, ID: node.ID}]
+		if node.Parent != nil {
+			present, err := graphstore.ConversationSourcePresent(ctx, q, node.Parent.Kind, node.Parent.ID)
+			if err != nil {
+				return err
+			}
+			if !present {
+				node.Parent.Removed = true
+			} else if parent, visible, err := Node(ctx, q, who, node.Parent.Kind, node.Parent.ID, true); err != nil {
+				return err
+			} else if visible {
+				node.Parent.Ref, node.Parent.NamedDocument = parent.Ref, parent.NamedDocument
+				node.Parent.IssueKey = parent.IssueKey
+			} else {
+				node.Parent = nil
+			}
+		}
+		nodes[[2]string{node.Kind, node.ID}] = node
+	}
+	return nil
+}
+
+func conversationReference(kind, id string) string {
+	if kind == BlockNodeKind {
+		owner, block, ok := strings.Cut(id, "#")
+		if ok {
+			return BlockRef("dispatch://"+owner, block)
+		}
+	}
+	return StoreRef(kind, id)
+}
+
+type ConversationPage struct {
+	Nodes     []model.GraphNode `json:"nodes" required:"true" nullable:"false"`
+	Next      string            `json:"next,omitempty"`
+	MaySettle bool              `json:"may_settle,omitempty"`
+	MayWrite  bool              `json:"may_write,omitempty"`
+}
+
+const conversationPageSize = 200
+const conversationPageBytes = 2_000_000
+
+// ReadConversationPage holds only the nodes of the named issue. The API authorizes the issue
+// separately, and the graph resolver still checks visibility of each endpoint.
+func ReadConversationPage(ctx context.Context, q store.Queryer, who model.Actor, issue, after string) (ConversationPage, error) {
+	rows, err := q.Query(ctx, `select owned.from_kind, owned.from_id
+		from (`+graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
+		`t.to_kind='issue' and t.to_id=$1 and t.kind='of_issue' and t.from_kind in ('requirement','check') and t.from_id collate "C">$2`)+`) owned
+		join graph_nodes live on live.kind=owned.from_kind and live.id=owned.from_id
+		where owned.asserted and live.state<>'gone' and `+VisibleRow("live", "$3")+`
+		order by owned.from_id collate "C" limit $4`, issue, after, VisibilityArg(who), conversationPageSize+1)
+	if err != nil {
+		return ConversationPage{}, err
+	}
+	var targets []Target
+	for rows.Next() {
+		var node Target
+		if err := rows.Scan(&node.Kind, &node.ID); err != nil {
+			rows.Close()
+			return ConversationPage{}, err
+		}
+		targets = append(targets, node)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return ConversationPage{}, err
+	}
+	resolved, err := resolveTargets(ctx, q, who, true, targets)
+	if err != nil {
+		return ConversationPage{}, err
+	}
+	page := ConversationPage{Nodes: []model.GraphNode{}}
+	remaining, last := conversationPageBytes-256, ""
+	for _, target := range targets {
+		held, ok := resolved[[2]string{target.Kind, target.ID}]
+		if !ok {
+			last = target.ID
+			continue
+		}
+		held.Text = held.text
+		item := held.GraphNode
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return ConversationPage{}, err
+		}
+		if len(encoded) >= conversationPageBytes-256 {
+			return ConversationPage{}, fmt.Errorf("conversation node %s exceeds its read budget", item.ID)
+		}
+		if len(page.Nodes) == conversationPageSize || len(encoded)+1 > remaining {
+			page.Next = last
+			break
+		}
+		page.Nodes = append(page.Nodes, item)
+		remaining -= len(encoded) + 1
+		last = target.ID
+	}
+	return page, nil
+}
+
+func conversationReadFields(ctx context.Context, q store.Queryer, targets []Target) (map[Target]map[string]string, error) {
+	var kinds, ids []string
+	for _, node := range targets {
+		kinds, ids = append(kinds, node.Kind), append(ids, node.ID)
+	}
+	fields := make(map[Target]map[string]string)
+	if len(ids) == 0 {
+		return fields, nil
+	}
+	rows, err := q.Query(ctx, `select node.kind,node.id,value.kind,value.to_id
+		from unnest($1::text[],$2::text[]) as node(kind,id) cross join lateral (
+			`+graphstore.CurrentTupleRead(`t.kind`, `t.kind,t.to_id,t.asserted`,
+		`t.from_kind=node.kind and t.from_id=node.id and t.to_kind='value'
+		and t.kind not in ('project','state','visibility','parties','text')`)+`
+		) value where value.asserted`, kinds, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var node Target
+		var name, value string
+		if err := rows.Scan(&node.Kind, &node.ID, &name, &value); err != nil {
+			return nil, err
+		}
+		if fields[node] == nil {
+			fields[node] = make(map[string]string)
+		}
+		fields[node][name] = value
+	}
+	return fields, rows.Err()
+}

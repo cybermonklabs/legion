@@ -4107,6 +4107,73 @@ export const dispatchToolSpecs = byOrderThenName([
     strict: true,
   },
   {
+    name: "dispatch_requirement",
+    order: 6750,
+    example: {
+      issue: "DSP-1",
+      under: "dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001",
+      text: "Retain the saved rows after reload.",
+    },
+    description:
+      "Create a requirement under a conversation source. Use --node to edit, move or delete it. " +
+      "The answer names its address, state and revision. A session proposes changes, and only a credential with approve settles them.",
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE),
+      node: z.string().describe("Address of an existing requirement.").optional(),
+      under: z
+        .string()
+        .describe("Answer, comment, message, constraint or an ancestor's served node.")
+        .optional(),
+      text: z.string().describe("Requirement text.").optional(),
+      serves: z
+        .array(z.string())
+        .describe("Requirements or plan tasks of an ancestor issue.")
+        .optional(),
+      revision: z.string().describe("Revision of the node you read.").optional(),
+      delete: z.boolean().describe("Delete the named requirement.").optional(),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_check",
+    order: 6775,
+    example: {
+      issue: "DSP-1",
+      serves: ["dispatch://requirement/01234567-0000-4000-8000-000000000001"],
+      text: "Reload and count the rows.",
+      negative_control: "Seed one extra row and verify the count fails.",
+    },
+    description:
+      "Create a check under a conversation source or the first requirement it serves. A before-merge check needs " +
+      "a negative control at creation. Use --node to edit, move or delete an existing check. " +
+      "The answer names its address, state and revision.",
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE),
+      node: z.string().describe("Address of an existing check.").optional(),
+      under: z
+        .string()
+        .describe("Source address. By default the first requirement serves as its parent.")
+        .optional(),
+      text: z.string().describe("Check text.").optional(),
+      serves: z
+        .array(z.string())
+        .describe("Requirement addresses of this issue or an ancestor.")
+        .optional(),
+      revision: z.string().describe("Revision of the node you read.").optional(),
+      negative_control: z.string().describe("A change that makes the behavior fail.").optional(),
+      when: z.string().describe("The check's phase.").optional(),
+      surface: z.string().describe("Where the check runs.").optional(),
+      run: z.string().describe("How to run the check.").optional(),
+      subject: z.string().describe("The check's subject.").optional(),
+      program: z.string().describe("The program that records the check.").optional(),
+      ci_check: z.string().describe("The CI job that proves the check.").optional(),
+      ci_repo: z.string().describe("Repository whose CI job proves the check.").optional(),
+      branches: z.string().describe("Branch selectors for the check.").optional(),
+      delete: z.boolean().describe("Delete the named check.").optional(),
+    }),
+    strict: true,
+  },
+  {
     name: "dispatch_constraint",
     order: 6800,
     example: {
