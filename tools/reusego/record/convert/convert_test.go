@@ -488,7 +488,7 @@ func TestWhatNoAnswerNamesHoldsEveryRecordIncomplete(t *testing.T) {
 	}
 	wantRecord(t, store, unitIn(pkgPath, "TestFoo"), false, answered(combine)...)
 	if len(Missing) == 0 {
-		t.Error("Missing names no class, so Run writes complete records, and nothing here covers the file, environment and service a test reads")
+		t.Error("Missing names no class, so Run writes complete records, and nothing here covers what a test reads or starts")
 	}
 }
 

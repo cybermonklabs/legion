@@ -58,11 +58,13 @@ const RawSuffix = ".jsonl"
 const SyntaxKind = "go-decl-syntax"
 
 // Missing names what a Go test can use that no record of this converter yet names: the files and
-// directories it read, the environment variables it read, and the services it reached. While it
-// names anything, no record is complete. A record that named only what the recorder can see would
-// say that a changed data file left the test's inputs as they were, which is the one fault that
-// lets a wrong skip through. The trace of a run closes these three.
-var Missing = []string{"file", "env", "service"}
+// directories it read, the environment variables it read, the services it reached, and the
+// programs it started. A program built from this repository, the test's own binary among them,
+// writes no raw file unless it begins a test, so what it ran is in no record. While Missing names
+// anything, no record is complete. A record that named only what the recorder can see would say
+// that a changed data file left the test's inputs as they were, which is the one fault that lets
+// a wrong skip through. The trace of a run closes these four.
+var Missing = []string{"file", "env", "service", "process"}
 
 // Options say which run wrote the raw files, and who writes the records.
 type Options struct {
