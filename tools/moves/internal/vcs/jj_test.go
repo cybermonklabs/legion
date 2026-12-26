@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
@@ -24,7 +25,7 @@ var jjHistoryTemplates [2]struct {
 }
 
 func TestMain(m *testing.M) {
-	code := m.Run()
+	code := testwait.Run(m)
 	for i := range jjHistoryTemplates {
 		if dir := jjHistoryTemplates[i].dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
