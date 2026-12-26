@@ -1344,8 +1344,13 @@ func TestBridgeRecordsRelayConsumptionBeforeForwardingTheInput(t *testing.T) {
 	if err := os.MkdirAll(receipts, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fence := filepath.Join(receipts, "wait-declaration-sequence")
-	if err := os.WriteFile(fence, []byte("1"), 0o600); err != nil {
+	const fenceVector = "../../../contracts/fixtures/codex-phase/wait-declaration-sequence"
+	fence := filepath.Join(receipts, filepath.Base(fenceVector))
+	publication, err := os.ReadFile(fenceVector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fence, publication, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{consumed, pending} {
@@ -1428,7 +1433,16 @@ func TestBridgeRecordsRelayConsumptionBeforeForwardingTheInput(t *testing.T) {
 func TestBridgeSealsOnlyCurrentParentObservationInZeroFenceReceipt(t *testing.T) {
 	const clientID = "01a16d62-8b29-72ab-88b3-77a7bc9478e0"
 	const otherThread = "01a16d62-8b29-72ab-88b3-77a7bc9478d3"
-	const observedWait = "managed-fixture-original-wait"
+	const observationVector = "../../../contracts/fixtures/codex-phase/observed-wait-7"
+	const fenceVector = "../../../contracts/fixtures/codex-phase/wait-declaration-sequence"
+	observation, err := os.ReadFile(observationVector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication, err := os.ReadFile(fenceVector)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, observationThread, observationGeneration, declarationFence string
 		wantsObservation                                                 bool
@@ -1459,12 +1473,16 @@ func TestBridgeSealsOnlyCurrentParentObservationInZeroFenceReceipt(t *testing.T)
 				if err := os.MkdirAll(observedDir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(observedDir, "observed-wait-"+tc.observationGeneration), []byte(observedWait), 0o600); err != nil {
+				name := filepath.Base(observationVector)
+				if tc.observationGeneration != "7" {
+					name = "observed-wait-" + tc.observationGeneration
+				}
+				if err := os.WriteFile(filepath.Join(observedDir, name), observation, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.declarationFence != "" {
-				if err := os.WriteFile(filepath.Join(directory, "wait-declaration-sequence"), []byte(tc.declarationFence), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(directory, filepath.Base(fenceVector)), publication, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

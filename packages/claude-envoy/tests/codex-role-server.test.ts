@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises"
-import { delimiter, join } from "node:path"
+import { join } from "node:path"
 import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
 import { SUBJECT_TOKEN_TYPE_KUBERNETES, TOKEN_PATH } from "@legion/cipher-client/wire"
 import { daemonContract } from "@legion/contracts/daemon-contract"
@@ -27,6 +27,7 @@ import {
   completeCodexHookOutput,
   hasConfirmedCodexHookTake,
   prepareCodexHookNews,
+  writeCodexObservedWait,
 } from "../src/legion/codex-phase-news"
 import { attachCodexEnvoyRole } from "../src/legion/codex-role-binding"
 import {
@@ -60,11 +61,18 @@ test("the Codex parent alone can register and complete through the daemon", asyn
   const privateDir = join(root, "launch-private")
   await mkdir(privateDir, { mode: 0o700 })
   const claimFile = join(privateDir, "claim.json")
-  const bin = join(root, "bin")
-  await mkdir(bin)
+  const legion = join(root, "legion")
   await writeFile(
-    join(bin, "jj"),
-    `#!/bin/sh\n[ "$1" = -R ] && [ "$2" = "$LEGION_WORKSPACE" ] && [ "$3" = log ] || exit 2\ncase "$5" in\n  '@-'|*'remote_bookmarks('*' & ${head}::') printf '%s\\n' '${head}' ;;\n  *) exit 2 ;;\nesac\n`,
+    legion,
+    `#!/bin/sh
+[ "$#" = 9 ] && [ "$1" = codex-workspace-jj ] && [ "$2" = "$LEGION_WORKSPACE" ] && [ "$3" = -- ] || exit 2
+[ "$4" = log ] && [ "$5" = -r ] && [ "$7" = --no-graph ] && [ "$8" = -T ] && [ "$9" = commit_id ] || exit 2
+[ -z "\${LEGION_BOOT_TOKEN_FILE-}" ] && [ -z "\${LEGION_CODEX_CLAIM_FILE-}" ] || exit 2
+case "$6" in
+  '@-'|*'remote_bookmarks('*' & ${head}::') printf '%s\\n' '${head}' ;;
+  *) exit 2 ;;
+esac
+`,
     { mode: 0o700 },
   )
 
@@ -113,7 +121,7 @@ test("the Codex parent alone can register and complete through the daemon", asyn
   })
   const env = {
     ...NO_TRANSPILER_CACHE,
-    PATH: [bin, process.env["PATH"] ?? ""].join(delimiter),
+    PATH: process.env["PATH"] ?? "",
     HOME: root,
     CODEX_HOME: codexHome,
     LEGION_CODEX_THREAD_FILE: marker,
@@ -124,6 +132,7 @@ test("the Codex parent alone can register and complete through the daemon", asyn
     LEGION_ROLE: registration.role,
     LEGION_GENERATION: "3",
     LEGION_WORKSPACE: workspace,
+    LEGION_CODEX_LEGION_BINARY: legion,
   }
   const register = async (override: Record<string, string> = {}) => {
     const run = Bun.spawn([process.execPath, entry, "register"], {
@@ -996,6 +1005,17 @@ test("the shared zero-fence receipt preserves the host's exact observed wait", a
   const { threadId, clientId, declarationSequence, observedWaitId } = observedConsumptionWire
   const directory = codexPhaseNewsDirectory(home, threadId)
   await mkdir(directory, { recursive: true, mode: 0o700 })
+  const sharedObservation = await readFile(new URL("../../contracts/fixtures/codex-phase/observed-wait-7", import.meta.url))
+  const source = { home, sessionID: threadId, claimToken: registration.claimToken, generation: 7 }
+  const previous = { ...source, generation: 6 }
+  writeCodexObservedWait(previous, "previous-generation-wait")
+  writeCodexObservedWait(source, observedWaitId)
+  const publishedObservation = join(directory, "observed-wait-7")
+  expect(await readFile(publishedObservation)).toEqual(sharedObservation)
+  expect((await stat(publishedObservation)).mode & 0o777).toBe(0o600)
+  writeCodexObservedWait(source, undefined)
+  expect(await readFile(publishedObservation, "utf8")).toBe("")
+  expect(await readFile(join(directory, "observed-wait-6"), "utf8")).toBe("previous-generation-wait")
   await writeFile(join(directory, `${clientId}.json`), JSON.stringify({ threadId }), { mode: 0o600 })
   await writeFile(
     join(directory, `${clientId}.consumed.json`),

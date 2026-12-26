@@ -25,8 +25,10 @@ go_test(
     srcs = ["bridge_test.go"],
     data = [
         "//packages/contracts:fixtures/codex-phase/hook-context.json",
+        "//packages/contracts:fixtures/codex-phase/observed-wait-7",
         "//packages/contracts:fixtures/codex-phase/relay-consumption.json",
         "//packages/contracts:fixtures/codex-phase/relay-consumption-zero.json",
+        "//packages/contracts:fixtures/codex-phase/wait-declaration-sequence",
     ],  # keep
     embed = [":codexbridge"],
 )

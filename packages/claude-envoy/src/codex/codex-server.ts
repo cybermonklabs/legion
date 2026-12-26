@@ -77,6 +77,7 @@ import {
   readCodexPhaseNews,
   readPreparedCodexHandoffs,
   recordManagedCodexNativeTake,
+  releaseCodexHookTake,
   retainManagedCodexAcceptance,
   retryManagedCodexAdmission,
 } from "../legion/codex-phase-news"
@@ -1494,6 +1495,12 @@ function startCodexThreadRuntime(
         ? null
         : await readManagedCodexHandoff(managed, handoff.inbox, handoff.entry)
       if (registered !== null && (registered.admission !== "prepared" || registered.hostConfirmed !== 0)) return
+      if (managed !== undefined && handoff !== undefined && registered?.reservation != null) {
+        if (await hookTakeState(handoff.inbox, handoff.entry) !== "server") {
+          throw new Error("The native queue does not own the reserved Codex inbox item")
+        }
+        await releaseCodexHookTake(managed, handoff.inbox, handoff.entry, registered.reservation)
+      }
       const phase = managed === undefined ? undefined : await readCodexPhaseNews(managed, handoff !== undefined)
       const pending = handoff === undefined ? undefined : phase?.hooks.find(
         (row) => row.inbox === handoff.inbox && row.entry === handoff.entry,
@@ -1502,13 +1509,15 @@ function startCodexThreadRuntime(
         : pending === undefined ? phase?.wait?.sequence : pending.declaration ?? undefined
       const waitId = registered !== null ? registered.waitId
         : pending === undefined ? phase?.wait?.id : pending.waitId
-      const prepared = managed === undefined || declaration === undefined ? undefined : {
-        claimToken: managed.claimToken,
-        generation: managed.generation,
-        target: waitId == null
-          ? { kind: "declaration" as const, sequence: declaration }
-          : { kind: "wait" as const, id: waitId },
-      }
+      const prepared = managed === undefined || (declaration === undefined && !registered?.hookTargetCaptured)
+        ? undefined
+        : {
+            claimToken: managed.claimToken,
+            generation: managed.generation,
+            target: declaration !== undefined && waitId == null
+              ? { kind: "declaration" as const, sequence: declaration }
+              : { kind: "wait" as const, id: waitId ?? null },
+          }
       if (target !== record) {
         throw new Error(
           "the Codex session changed while preparing its queue; the message is sent again",
@@ -1575,7 +1584,7 @@ function startCodexThreadRuntime(
           const lane = await hookTakeState(directory, handoff.entry)
           if (lane === "server") {
             recovered.push({ name: handoff.entry, item: managedItem(handoff) })
-          } else if (lane === undefined) {
+          } else if (lane === undefined && handoff.reservation === null) {
             await putInbox(directory, managedItem(handoff), handoff.entry)
           }
         }

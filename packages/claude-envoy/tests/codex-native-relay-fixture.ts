@@ -23,14 +23,17 @@ import { z } from "zod"
 import relayConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption.json"
 import observedConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption-zero.json"
 import { queueCodexRelayDelivery, readCodexRelayDelivery, readRecoverableCodexRelayDeliveries } from "../src/codex/codex-cli"
-import { codexInboxDirectory, takenBy } from "../src/codex/codex-inbox"
+import { codexInboxDirectory, takeInbox, takenBy } from "../src/codex/codex-inbox"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
 import {
   codexPhaseNewsDirectory,
+  prepareCodexHookNews,
   readCodexPhaseNews,
+  readCodexWait,
   readManagedCodexHandoff,
   readPreparedCodexHandoffs,
+  releaseCodexHookTake,
 } from "../src/legion/codex-phase-news"
 import { FakeNatsServer } from "./fake-nats-server"
 import { recordedTakes } from "./recorded-takes"
@@ -197,7 +200,19 @@ export type ManagedCase =
   | "pending before POST"
   | "pending after pre-commit 500"
   | "confirmed direct wait"
+  | "wait publication commits the predecessor before the fence and rejects a superseded writer"
+  | "ordinary fallback keeps the returned hook reservation wait"
+  | "ordinary fallback keeps the returned hook reservation without a wait"
+  | "ordinary fallback remains unbound when the hook loses the inbox move"
+  | "ordinary fallback recovers the server-owned item after the losing hook dies"
+  | "ordinary fallback preserves the observed wait from a returned zero-fence hook"
   | "ordinary idle delivery"
+  | "ordinary native input keeps a submitted replacement uncertain until exact confirmation"
+  | "ordinary native input keeps the confirmed wait when a replacement dies before fence publication"
+  | "ordinary native input keeps its accepted wait when the native fence advances"
+  | "ordinary native input follows the published predecessor after definitive refusal"
+  | "ordinary native input sees the replacement after exact owed reconciliation"
+  | "ordinary native input reports a replacement confirmed before its delivery"
   | "ordinary hook-deferred delivery"
   | "ordinary consumption binds a wait declared after queueing"
   | "no-wait handoff survives Envoy restart and interruption before add"
@@ -262,6 +277,26 @@ async function checkManagedLifecycle(
   const observeReply = "Waiting for CI."
   const acceptCommitted = Promise.withResolvers<void>()
   const releaseAccept = Promise.withResolvers<void>()
+  const waitPOSTPaused = Promise.withResolvers<void>()
+  const releaseWaitPOST = Promise.withResolvers<void>()
+  const pausedReplacement = variant === "ordinary native input keeps a submitted replacement uncertain until exact confirmation"
+  const unpublishedReplacement = variant === "ordinary native input keeps the confirmed wait when a replacement dies before fence publication"
+  const confirmedReplacement = variant === "ordinary native input reports a replacement confirmed before its delivery"
+  const acceptanceCrossing = variant === "ordinary native input keeps its accepted wait when the native fence advances"
+  const refusedAfterOrphan = variant === "ordinary native input follows the published predecessor after definitive refusal"
+  const reconcileReplacement = variant === "ordinary native input sees the replacement after exact owed reconciliation"
+  const replacementWaitingOn = "the replacement check"
+  const refusedWaitingOn = "the definitively refused check"
+  const publicationRace = variant === "wait publication commits the predecessor before the fence and rejects a superseded writer"
+  const hookWait = variant === "ordinary fallback keeps the returned hook reservation wait"
+  const hookNoWait = variant === "ordinary fallback keeps the returned hook reservation without a wait"
+  const observedHook = variant === "ordinary fallback preserves the observed wait from a returned zero-fence hook"
+  const returnedHook = hookWait || hookNoWait || observedHook
+  const abandonedHook = variant === "ordinary fallback recovers the server-owned item after the losing hook dies"
+  const lostHookMove = abandonedHook || variant === "ordinary fallback remains unbound when the hook loses the inbox move"
+  const replacementCommitted = Promise.withResolvers<void>()
+  const releaseReplacementResponse = Promise.withResolvers<void>()
+  let refuseOwedRead = false
   const acceptPosts: { key: string | null; body: string }[] = []
   const acceptedAt = new Date().toISOString()
   const server = Bun.serve({
@@ -296,7 +331,7 @@ async function checkManagedLifecycle(
                 id: `msg_${id}`, type: "message", role: "assistant", status: "completed",
                 content: [{
                   type: "output_text",
-                  text: zeroRecovery && users.at(-1) === observePrompt ? observeReply : "Managed fixture turn finished.",
+                  text: (zeroRecovery || observedHook) && users.at(-1) === observePrompt ? observeReply : "Managed fixture turn finished.",
                   annotations: [],
                 }],
               } },
@@ -320,6 +355,10 @@ async function checkManagedLifecycle(
           })
         case "/legion/v1/claims/ready":
           return new Response(null, { status: 204 })
+        case "/fixture/pause-before-wait-post":
+          waitPOSTPaused.resolve()
+          await releaseWaitPOST.promise
+          return new Response(null, { status: 204 })
         case "/legion/v1/claims/wait": {
           const body = LegionWaitRequest.parse(await request.json())
           expect(body).toMatchObject({ claimToken, sessionId: threadId, secret: activeSecret })
@@ -327,11 +366,28 @@ async function checkManagedLifecycle(
           if (variant === "pending after pre-commit 500") {
             return Response.json({ code: "FACT_APPLY_FAILED", error: "fixture refused before committing" }, { status: 500 })
           }
-          waiting = { id: generation === 1 ? firstWait : replacementWait, waitingOn: body.waitingOn, wakeAt: body.wakeAt }
+          if (body.waitingOn === refusedWaitingOn) {
+            return Response.json({ code: "WAIT_NOT_OPEN_PHASE", error: "fixture refused the later wait" }, { status: 409 })
+          }
+          waiting = {
+            id: generation === 1 && body.waitingOn !== replacementWaitingOn ? firstWait : replacementWait,
+            waitingOn: body.waitingOn,
+            wakeAt: body.wakeAt,
+          }
+          if (reconcileReplacement && waiting.id === replacementWait) {
+            replacementCommitted.resolve()
+            await releaseReplacementResponse.promise
+          }
           return Response.json({ wait: waiting })
         }
         case "/legion/v1/claims/owed":
-          if (zeroRecovery) {
+          if (refuseOwedRead) return Response.json({ code: "WAIT_READ_FAILED", error: "fixture owed unavailable" }, { status: 503 })
+          if (reconcileReplacement) {
+            expect(LegionOwedRequest.parse(await request.json())).toEqual({
+              claimToken, sessionId: threadId, secret: activeSecret,
+            })
+          }
+          if (zeroRecovery || observedHook) {
             expect(LegionOwedRequest.parse(await request.json())).toEqual({
               claimToken, sessionId: threadId, secret: activeSecret,
             })
@@ -473,7 +529,10 @@ async function checkManagedLifecycle(
     return phase
   }
 
-  async function declareWait(waitingOn = "CI", preload?: string, interrupt?: () => Promise<void>) {
+  async function declareWait(
+    waitingOn = "CI", preload?: string, interrupt?: () => Promise<void>,
+    wakeAt = new Date(Date.now() + 60_000).toISOString(),
+  ) {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [...(preload === undefined ? [] : ["--preload", preload]), roleEntry],
@@ -483,7 +542,7 @@ async function checkManagedLifecycle(
     try {
       await client.connect(transport)
       const call = client.callTool({ name: "legion", _meta: { threadId }, arguments: {
-        op: "declare_wait", waiting_on: waitingOn, wake_at: new Date(Date.now() + 60_000).toISOString(),
+        op: "declare_wait", waiting_on: waitingOn, wake_at: wakeAt,
       } })
       if (interrupt !== undefined) {
         void call.catch(() => undefined)
@@ -602,22 +661,22 @@ async function checkManagedLifecycle(
     await registerRole()
     let role = await startPhase()
 
-    if (zeroRecovery) {
+    const postWait = async (waitingOn: string, id: string) => {
+      const response = await fetch(new URL("/legion/v1/claims/wait", server.url), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          claimToken, sessionId: threadId, secret: activeSecret,
+          waitingOn, wakeAt: new Date(Date.now() + 300_000).toISOString(),
+        }),
+      })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ wait: { id } })
+    }
+    if (zeroRecovery || observedHook) {
       const stateFile = join(home, `phase-${threadId}.json`)
       const receipts = codexPhaseNewsDirectory(home, threadId)
       const source = () => ({ home, sessionID: threadId, claimToken, generation })
-      const postWait = async (waitingOn: string, id: string) => {
-        const response = await fetch(new URL("/legion/v1/claims/wait", server.url), {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            claimToken, sessionId: threadId, secret: activeSecret,
-            waitingOn, wakeAt: new Date(Date.now() + 300_000).toISOString(),
-          }),
-        })
-        expect(response.status).toBe(200)
-        expect(await response.json()).toMatchObject({ wait: { id } })
-      }
       await postWait("the out-of-band CI check", firstWait)
       const observationTurn = await startTurn(observePrompt)
       await role.send({ event: "turn-started", text: observePrompt })
@@ -635,6 +694,12 @@ async function checkManagedLifecycle(
       expect((await readCodexPhaseNews(source(), false)).wait).toBeNull()
       expect(await Bun.file(join(receipts, "wait-declaration-sequence")).exists()).toBe(false)
 
+    }
+
+    if (zeroRecovery) {
+      const stateFile = join(home, `phase-${threadId}.json`)
+      const receipts = codexPhaseNewsDirectory(home, threadId)
+      const source = () => ({ home, sessionID: threadId, claimToken, generation })
       if (staleZero) {
         await role.stop()
         const originalOwner = { claimToken, sessionId: threadId, secret: activeSecret, waitId: firstWait }
@@ -716,6 +781,306 @@ async function checkManagedLifecycle(
       await role.send({ event: "probe" })
       expect(reports).toEqual(recovered)
       return
+    }
+
+    if (
+      pausedReplacement || unpublishedReplacement || confirmedReplacement || acceptanceCrossing ||
+      refusedAfterOrphan || reconcileReplacement || publicationRace
+    ) {
+      const receipts = codexPhaseNewsDirectory(home, threadId)
+      const source = () => ({ home, sessionID: threadId, claimToken, generation })
+      const first = await declareWait("the original check")
+      expect(first.content).toEqual([{ type: "text", text: expect.stringContaining(firstWait) }])
+      await role.send({ event: "probe" })
+      const firstDeclaration = (await readCodexPhaseNews(source(), false)).wait
+      if (firstDeclaration?.id !== firstWait) throw new Error("the original wait is not durably confirmed")
+      const confirmedWire = await readFile(
+        new URL("../../contracts/fixtures/codex-phase/wait-declaration-sequence", import.meta.url), "utf8",
+      )
+      expect(await readFile(join(receipts, "wait-declaration-sequence"), "utf8")).toBe(confirmedWire)
+      expect(waiting?.id).toBe(firstWait)
+
+      let replacement: ReturnType<typeof declareWait> | undefined
+      let symbolic: number | undefined
+      let refusalSequence: number | undefined
+      let capturedClientId: string | undefined
+      const fence = join(receipts, "wait-declaration-sequence")
+      async function insertUnpublishedWait(waitingOn: string, expectedFence: number, wakeAt?: string) {
+        const gate = join(root, `replacement-inserted-${crypto.randomUUID()}`)
+        const preload = `${gate}.ts`
+        await writeFile(preload, `
+import { Database } from "bun:sqlite"
+import { writeFileSync } from "node:fs"
+const query = Database.prototype.query
+Database.prototype.query = function (sql, ...arguments_) {
+  const statement = query.call(this, sql, ...arguments_)
+  if (!sql.includes("INSERT INTO phase_input (claim_token, generation, waiting_on, wake_at)")) return statement
+  return new Proxy(statement, {
+    get(target, property, receiver) {
+      if (property !== "get") return Reflect.get(target, property, receiver)
+      return (...bindings) => {
+        const row = target.get(...bindings)
+        writeFileSync(${JSON.stringify(gate)}, JSON.stringify(row), { mode: 0o600 })
+        process.kill(process.pid, "SIGSTOP")
+        return row
+      }
+    },
+  })
+}
+`)
+        let orphanSequence: number | undefined
+        await expect(declareWait(waitingOn, preload, async () => {
+          await until("the real replacement row to be inserted before fence publication", () =>
+            Bun.file(gate).exists(),
+          )
+          const inserted = z.object({ sequence: z.number() }).parse(await Bun.file(gate).json())
+          orphanSequence = inserted.sequence
+          expect(await readCodexWait(source(), inserted.sequence)).toMatchObject({
+            sequence: inserted.sequence, id: null, waitingOn,
+          })
+          expect(inserted.sequence).toBeGreaterThan(expectedFence)
+          expect(Number(await readFile(fence, "utf8"))).toBe(expectedFence)
+        }, wakeAt)).rejects.toThrow("Connection closed")
+        if (orphanSequence === undefined) throw new Error("the unpublished wait was not observed")
+        return orphanSequence
+      }
+      try {
+        if (publicationRace) {
+          const gate = join(root, "predecessor-committed")
+          const preload = `${gate}.ts`
+          await writeFile(preload, `
+import { Database } from "bun:sqlite"
+import { readFileSync, writeFileSync } from "node:fs"
+const exec = Database.prototype.exec
+let parked = false
+Database.prototype.exec = function (sql, ...args) {
+  const result = exec.call(this, sql, ...args)
+  if (sql === "COMMIT" && !parked) {
+    parked = true
+    const link = this.query("SELECT sequence, predecessor FROM wait_publication ORDER BY sequence DESC LIMIT 1").get()
+    writeFileSync(${JSON.stringify(gate)}, JSON.stringify({
+      link, fence: readFileSync(${JSON.stringify(fence)}, "utf8"), pid: process.pid,
+    }), { mode: 0o600 })
+    process.kill(process.pid, "SIGSTOP")
+  }
+  return result
+}
+`)
+          const loser = declareWait("the superseded check", preload)
+          void loser.catch(() => undefined)
+          const parked = await until("the predecessor commit to finish before the fence write", async () => {
+            if (!(await Bun.file(gate).exists())) return undefined
+            return z.object({
+              pid: z.number().int().positive(), fence: z.string(),
+              link: z.object({ sequence: z.number(), predecessor: z.number() }),
+            }).parse(await Bun.file(gate).json())
+          })
+          try {
+            expect(parked.link.predecessor).toBe(firstDeclaration.sequence)
+            expect(parked.fence).toBe(confirmedWire)
+            expect(waitRequests.map(({ waitingOn }) => waitingOn)).toEqual(["the original check"])
+            const winner = await declareWait(replacementWaitingOn)
+            expect(winner.content).toEqual([{ type: "text", text: expect.stringContaining(replacementWait) }])
+            expect(Number(await readFile(fence, "utf8"))).toBeGreaterThan(parked.link.sequence)
+          } finally {
+            process.kill(parked.pid, "SIGCONT")
+          }
+          await expect(loser).rejects.toThrow("has been superseded")
+          expect(waitRequests.map(({ waitingOn }) => waitingOn)).toEqual(["the original check", replacementWaitingOn])
+          expect((await readCodexPhaseNews(source(), false)).wait?.id).toBe(replacementWait)
+          return
+        }
+        if (pausedReplacement) {
+          const preload = join(root, "hold-replacement-before-POST.ts")
+          await writeFile(preload, `
+const fetch = globalThis.fetch
+globalThis.fetch = async (url, options) => {
+  if (String(url).endsWith("/legion/v1/claims/wait")) {
+    const gate = await fetch(${JSON.stringify(`${server.url.origin}/fixture/pause-before-wait-post`)})
+    if (!gate.ok) throw new Error("the pre-POST gate refused the declaration")
+  }
+  return fetch(url, options)
+}
+`)
+          replacement = declareWait(replacementWaitingOn, preload)
+          void replacement.catch(() => undefined)
+          await settled("the role to finish private insertion before entering the replacement POST", waitPOSTPaused.promise)
+          const pending = (await readCodexPhaseNews(source(), false)).wait
+          if (pending === null) throw new Error("the published replacement is missing")
+          expect(pending).toMatchObject({ id: null, waitingOn: replacementWaitingOn })
+          expect(pending.sequence).toBeGreaterThan(firstDeclaration.sequence)
+          symbolic = pending.sequence
+          expect(Number(await readFile(fence, "utf8"))).toBe(pending.sequence)
+          expect(waitRequests.map(({ waitingOn }) => waitingOn)).toEqual(["the original check"])
+          expect(waiting?.id).toBe(firstWait)
+        } else if (unpublishedReplacement || refusedAfterOrphan) {
+          const orphanSequence = await insertUnpublishedWait(replacementWaitingOn, firstDeclaration.sequence)
+          expect(waitRequests.map(({ waitingOn }) => waitingOn)).toEqual(["the original check"])
+          if (refusedAfterOrphan) {
+            await expect(declareWait(refusedWaitingOn)).rejects.toThrow("fixture refused the later wait")
+            refusalSequence = Number(await readFile(fence, "utf8"))
+            expect(refusalSequence).toBeGreaterThan(orphanSequence)
+            expect((await readCodexPhaseNews(source(), false)).wait?.id).toBe(firstWait)
+          }
+        } else if (reconcileReplacement) {
+          await expect(declareWait(replacementWaitingOn, undefined, async () => {
+            await settled("the daemon to commit the replacement without returning its reply", replacementCommitted.promise)
+            const pending = (await readCodexPhaseNews(source(), false)).wait
+            if (pending === null) throw new Error("the published replacement is missing")
+            expect(pending).toMatchObject({ id: null, waitingOn: replacementWaitingOn })
+            symbolic = pending.sequence
+            expect(Number(await readFile(fence, "utf8"))).toBe(pending.sequence)
+          })).rejects.toThrow("Connection closed")
+          releaseReplacementResponse.resolve()
+          const submitted = waitRequests.at(-1)
+          if (symbolic === undefined || submitted?.waitingOn !== replacementWaitingOn) {
+            throw new Error("the replacement POST was not observed")
+          }
+          const orphan = await insertUnpublishedWait(submitted.waitingOn, symbolic, submitted.wakeAt)
+          expect(await readCodexWait(source(), orphan)).toMatchObject({
+            id: null, waitingOn: submitted.waitingOn, wakeAt: submitted.wakeAt,
+          })
+          expect(waitRequests.map(({ waitingOn }) => waitingOn)).toEqual(["the original check", replacementWaitingOn])
+          await role.send(
+            { event: "turn-started" },
+            { event: "turn-ended", lastAssistantText: "Waiting for the replacement check." },
+          )
+          expect(owedWaits.has(replacementWait)).toBe(true)
+          expect((await readCodexPhaseNews(source(), false)).wait).toMatchObject({
+            sequence: symbolic, id: replacementWait,
+          })
+        } else if (confirmedReplacement) {
+          const next = await declareWait(replacementWaitingOn)
+          expect(next.content).toEqual([{ type: "text", text: expect.stringContaining(replacementWait) }])
+          expect((await readCodexPhaseNews(source(), false)).wait).toMatchObject({ id: replacementWait })
+          expect(waiting?.id).toBe(replacementWait)
+        }
+
+        let preload: string | undefined
+        const acceptanceGate = join(root, "accepted-before-native-add")
+        if (acceptanceCrossing) {
+          preload = join(root, "hold-after-ordinary-acceptance.ts")
+          await writeFile(preload, `
+import { writeFileSync } from "node:fs"
+const Ws = require("ws")
+const send = Ws.prototype.send
+Ws.prototype.send = function (data, ...args) {
+  if (this.url === "ws://localhost/" && typeof data === "string" && JSON.parse(data).method === "initialized") {
+    writeFileSync(${JSON.stringify(acceptanceGate)}, "paused")
+    process.kill(process.pid, "SIGSTOP")
+  }
+  return send.call(this, data, ...args)
+}
+`)
+        }
+        const envoy = await startEnvoy(preload)
+        holdPrompt = queuedOrdinary
+        sendOrdinary()
+        await until("the real Envoy process to accept the ordinary Dispatch delivery", () => accepted.length === 1)
+        if (acceptanceCrossing) {
+          await until("the accepted A handoff to pause before native submission", () => Bun.file(acceptanceGate).exists())
+          const inbox = codexInboxDirectory(state, threadId)
+          const [acceptedA] = await readPreparedCodexHandoffs(source(), inbox)
+          expect(acceptedA).toMatchObject({ waitId: firstWait, declaration: firstDeclaration.sequence })
+          if (acceptedA === undefined) throw new Error("the original wait's managed handoff is missing")
+          capturedClientId = acceptedA.clientId
+          const next = await declareWait(replacementWaitingOn)
+          expect(next.content).toEqual([{ type: "text", text: expect.stringContaining(replacementWait) }])
+          const confirmedB = (await readCodexPhaseNews(source(), false)).wait
+          expect(confirmedB?.id).toBe(replacementWait)
+          expect(await readFile(fence, "utf8")).toBe(String(confirmedB?.sequence))
+          expect(await readPreparedCodexHandoffs(source(), inbox)).toEqual([acceptedA])
+          envoy.resume()
+        }
+        const consumed = await until("the pinned native parent to consume the accepted input", () => {
+          native.check()
+          return managedUserItems(native.frames).find(({ threadId: owner, item }) =>
+            owner === threadId && item.content.some(({ text }) => text === queuedOrdinary),
+          )
+        })
+        await until("the consuming native turn to enter the pinned provider", () =>
+          providerRequests.some((users) => users.at(-1) === queuedOrdinary),
+        )
+        const clientId = consumed.item.clientId
+        if (clientId == null) throw new Error("the accepted native input has no client ID")
+        const receipt = await readCodexRelayDelivery(home, threadId, clientId)
+        expect(receipt).toMatchObject({ clientId, consumed: false, binding: undefined, deliveryKey: undefined })
+        expect(receipt?.prepared).toMatchObject({ claimToken, generation })
+        expect(waiting?.id).toBe(confirmedReplacement || acceptanceCrossing || reconcileReplacement ? replacementWait : firstWait)
+        if (capturedClientId !== undefined) {
+          expect(clientId).toBe(capturedClientId)
+          expect(receipt?.prepared?.target).toEqual({ kind: "wait", id: firstWait })
+        }
+        if (pausedReplacement) {
+          if (symbolic === undefined) throw new Error("the consumed replacement has no published sequence")
+          expect(receipt?.prepared?.target).toEqual({ kind: "declaration", sequence: symbolic })
+        }
+        if (refusedAfterOrphan) {
+          expect(receipt?.prepared?.target).toEqual({ kind: "wait", id: firstWait })
+        }
+
+        // Copy the production fence at actual native parent consumption, before the sidecar handles the input.
+        const publicationAtConsumption = await readFile(join(receipts, "wait-declaration-sequence"), "utf8")
+        const sequence = Number(publicationAtConsumption)
+        expect(Number.isSafeInteger(sequence) && sequence > 0).toBe(true)
+        const marker = { threadId, clientId, declarationSequence: sequence }
+        await writeFile(join(receipts, `${clientId}.consumed.json`), JSON.stringify(marker), { mode: 0o600, flag: "wx" })
+        await role.stop()
+        await envoy.stop()
+        expect(reports).toEqual([])
+
+        if (replacement !== undefined) {
+          owedWaits.clear()
+          role = await startPhase()
+          await role.send({ event: "probe" })
+          expect(owedWaits.has(firstWait)).toBe(true)
+          refuseOwedRead = true
+          await role.send({ event: "probe" })
+          expect(reports).toEqual([])
+          expect(waiting?.id).toBe(firstWait)
+          expect(await readCodexRelayDelivery(home, threadId, clientId)).toMatchObject({
+            binding: { target: { kind: "declaration", sequence: symbolic } },
+          })
+          await role.stop()
+          refuseOwedRead = false
+          releaseWaitPOST.resolve()
+          const next = await settled("the paused replacement to commit", replacement)
+          expect(next.content).toEqual([{ type: "text", text: expect.stringContaining(replacementWait) }])
+        }
+        const confirmed = (await readCodexPhaseNews(source(), false)).wait
+        const expectedWait = unpublishedReplacement || acceptanceCrossing || refusedAfterOrphan ? firstWait : replacementWait
+        const standingAtRestart = unpublishedReplacement || refusedAfterOrphan ? firstWait : replacementWait
+        const expectedSequence = refusalSequence ?? confirmed?.sequence
+        if (expectedSequence === undefined) throw new Error("the captured publication has no sequence")
+        expect(waiting?.id).toBe(standingAtRestart)
+        holdPrompt = undefined
+        heldResponse.resolve()
+        await completed(consumed.turnId)
+        generation += 1
+        activeSecret = fixtureSecret("resumed")
+        await registerRole()
+        owedWaits.clear()
+        role = await startPhase()
+        await role.send({ event: "probe" })
+        await until("the cold lifecycle to process the input or read the standing wait", () =>
+          reports.length > 0 || owedWaits.has(standingAtRestart),
+        )
+        expect(reports).toEqual([{
+          claimToken, sessionId: threadId, secret: activeSecret,
+          waitId: expectedWait,
+        }])
+        expect(waiting?.id).toBe(acceptanceCrossing ? replacementWait : undefined)
+        expect(sequence).toBe(expectedSequence)
+        if (unpublishedReplacement) expect(publicationAtConsumption).toBe(confirmedWire)
+        expect(await readRecoverableCodexRelayDeliveries(home, threadId)).toEqual([])
+        await role.send({ event: "probe" })
+        expect(reports).toHaveLength(1)
+        return
+      } finally {
+        releaseWaitPOST.resolve()
+        releaseReplacementResponse.resolve()
+        await replacement?.catch(() => undefined)
+      }
     }
 
     if (variant === "pending before POST" || variant === "pending after pre-commit 500" || variant === "confirmed direct wait") {
@@ -851,7 +1216,7 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
           return row.success && row.data.payload.turn_id === earlierTurn
         })
       })
-      await role.send({ event: "turn-started", text: holdPrompt })
+      await role.send(observedHook ? { event: "turn-started" } : { event: "turn-started", text: holdPrompt })
     }
     const receipts = codexPhaseNewsDirectory(home, threadId)
     if (unbound) {
@@ -859,7 +1224,7 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       expect(Queued.parse(await native.rpc("thread/queue/list", { threadId })).data).toHaveLength(1)
       expect(waitRequests).toEqual([])
     }
-    if (!beforeAdd) {
+    if (!beforeAdd && !returnedHook && !lostHookMove) {
       await declareWait()
       expect(waiting?.id).toBe(firstWait)
       const declared = (await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, false)).wait
@@ -937,8 +1302,71 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       }
     }
 
-    if (cleanup) {
+    if (lostHookMove) {
+      if (entry === undefined || earlierTurn === undefined) throw new Error("the reserved inbox entry is missing")
+      const turnId = earlierTurn
+      const reservation = crypto.randomUUID()
+      const takeServerInbox = async (name: string) => {
+        expect(await takeInbox(inbox, "server")).toEqual([
+          expect.objectContaining({ name, item: expect.objectContaining({ dispatchMessageId: fixtureMessage }) }),
+        ])
+      }
+      if (abandonedHook) {
+        const reserved = join(root, "hook-reserved-before-inbox-move")
+        const childEntry = `${reserved}.ts`
+        const inboxModule = resolve(import.meta.dir, "../src/codex/codex-inbox.ts")
+        const journal = resolve(import.meta.dir, "../src/legion/codex-phase-news.ts")
+        await writeFile(childEntry, `
+import { takeInbox } from ${JSON.stringify(inboxModule)}
+import { prepareCodexHookNews, releaseCodexHookTake } from ${JSON.stringify(journal)}
+import { writeFileSync } from "node:fs"
+const source = ${JSON.stringify(source())}
+const inbox = ${JSON.stringify(inbox)}
+const reservation = ${JSON.stringify(reservation)}
+await takeInbox(inbox, "hook", undefined, async (name) => {
+  if (!(await prepareCodexHookNews(source, inbox, name, {
+    messageId: ${JSON.stringify(fixtureMessage)}, turnId: ${JSON.stringify(turnId)}, reservation,
+  }))) throw new Error("the hook reservation was refused")
+  writeFileSync(${JSON.stringify(reserved)}, "prepared", { mode: 0o600 })
+  process.kill(process.pid, "SIGSTOP")
+  return () => releaseCodexHookTake(source, inbox, name, reservation)
+})
+`)
+        const hook = Bun.spawn([process.execPath, childEntry], { cwd: workspace, env: environment })
+        try {
+          await until("the hook subprocess to reserve before moving the inbox entry", () => Bun.file(reserved).exists())
+          await takeServerInbox(entry)
+        } finally {
+          if (hook.exitCode === null && hook.signalCode === null) hook.kill("SIGKILL")
+          await hook.exited
+        }
+        expect(hook.signalCode).toBe("SIGKILL")
+        const { hooks } = await readCodexPhaseNews(source(), true)
+        expect(hooks).toEqual([expect.objectContaining({ entry, reservation, hostConfirmed: 0 })])
+        await envoy.stop()
+        envoy = await startEnvoy()
+      } else {
+        expect(await takeInbox(inbox, "hook", undefined, async (name) => {
+          expect(await prepareCodexHookNews(source(), inbox, name, {
+            messageId: fixtureMessage, turnId, reservation,
+          })).toBe(true)
+          await takeServerInbox(name)
+          return () => releaseCodexHookTake(source(), inbox, name, reservation)
+        })).toEqual([])
+      }
+      expect(await takenBy(inbox, entry)).toBe("server")
+      await declareWait(replacementWaitingOn)
+      expect(waiting?.id).toBe(replacementWait)
+    }
+
+    if (cleanup || returnedHook) {
       if (entry === undefined || earlierTurn === undefined) throw new Error("the recovery fixture needs a held turn and its inbox entry")
+      if (returnedHook) {
+        expect(await readManagedCodexHandoff(source(), inbox, entry)).toMatchObject({
+          admission: "prepared", declaration: null, waitId: null,
+        })
+        if (hookWait) await declareWait("the hook's captured check")
+      }
       const hook = Bun.spawn([process.execPath, hookEntry], {
         cwd: workspace, env: environment, stdin: new TextEncoder().encode(JSON.stringify({
           session_id: threadId, turn_id: earlierTurn, hook_event_name: "PostToolUse", tool_name: "Bash",
@@ -951,38 +1379,53 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       expect(output).toContain(queuedOrdinary)
       expect(await takenBy(inbox, entry)).toBe("hook")
       expect(await recordedTakes(state, threadId)).toEqual(new Set())
-      const old = await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, true)
+      const old = await readCodexPhaseNews(source(), true)
       expect(old.hooks).toEqual([expect.objectContaining({ inbox, entry, hostConfirmed: 0 })])
-      await envoy.stop()
-      await role.stop()
-      generation = 2
-      activeSecret = fixtureSecret("resumed")
-      await registerRole()
-      if (variant === "restart Envoy before lifecycle") {
-        envoy = await startEnvoy()
-        expect(await takenBy(inbox, entry)).toBe("hook")
-      }
-      role = await startPhase()
-      const restored = Bun.file(join(inbox, "waiting", entry))
-      const waitingItem = await restored.json()
-      expect(waitingItem).toMatchObject({ dispatchMessageId: fixtureMessage, content: queuedOrdinary })
-      if (variant === "restart lifecycle before Envoy") envoy = await startEnvoy()
-      expect(await restored.exists()).toBe(true)
-      if (variant === "restart Envoy before lifecycle") {
+      if (returnedHook) {
+        expect(old.hooks[0]).toMatchObject({ waitId: hookNoWait ? null : firstWait })
+        if (observedHook) {
+          expect(old.wait).toBeNull()
+          expect(await readFile(join(receipts, `observed-wait-${generation}`), "utf8")).toBe(firstWait)
+          expect(await Bun.file(join(receipts, "wait-declaration-sequence")).exists()).toBe(false)
+        }
+        await declareWait(replacementWaitingOn)
+        await role.send({ event: "turn-ended", turnId: earlierTurn, lastAssistantText: "Continuing the implementation." })
+        expect(await takenBy(inbox, entry)).toBeUndefined()
+        expect(await Bun.file(join(inbox, "waiting", entry)).exists()).toBe(true)
+        expect(await recordedTakes(state, threadId)).toEqual(new Set())
+        expect(waiting?.id).toBe(replacementWait)
+      } else {
         await envoy.stop()
-        envoy = await startEnvoy()
+        await role.stop()
+        generation = 2
+        activeSecret = fixtureSecret("resumed")
+        await registerRole()
+        if (variant === "restart Envoy before lifecycle") {
+          envoy = await startEnvoy()
+          expect(await takenBy(inbox, entry)).toBe("hook")
+        }
+        role = await startPhase()
+        const restored = Bun.file(join(inbox, "waiting", entry))
+        const waitingItem = await restored.json()
+        expect(waitingItem).toMatchObject({ dispatchMessageId: fixtureMessage, content: queuedOrdinary })
+        if (variant === "restart lifecycle before Envoy") envoy = await startEnvoy()
         expect(await restored.exists()).toBe(true)
+        if (variant === "restart Envoy before lifecycle") {
+          await envoy.stop()
+          envoy = await startEnvoy()
+          expect(await restored.exists()).toBe(true)
+        }
+        await role.send({ event: "probe" })
+        expect(await restored.json()).toEqual(waitingItem)
+        expect(await recordedTakes(state, threadId)).toEqual(new Set())
+        expect(hub.published.some(({ subject, payload }) =>
+          subject === "_INBOX.managed-ordinary" && payload === "done",
+        )).toBe(false)
+        expect(reports).toEqual([])
+        const recovered = await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, true)
+        expect(recovered.hooks).toEqual([expect.objectContaining({ inbox, entry, hostConfirmed: 0 })])
+        return
       }
-      await role.send({ event: "probe" })
-      expect(await restored.json()).toEqual(waitingItem)
-      expect(await recordedTakes(state, threadId)).toEqual(new Set())
-      expect(hub.published.some(({ subject, payload }) =>
-        subject === "_INBOX.managed-ordinary" && payload === "done",
-      )).toBe(false)
-      expect(reports).toEqual([])
-      const recovered = await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, true)
-      expect(recovered.hooks).toEqual([expect.objectContaining({ inbox, entry, hostConfirmed: 0 })])
-      return
     }
 
     if (earlierTurn !== undefined) {
@@ -1121,8 +1564,8 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
     expect(receipt).toMatchObject({ threadId })
     expect(receipt).not.toHaveProperty("deliveryKey")
     expect(receipt).not.toHaveProperty("binding")
-    if (unbound || beforeAdd) expect(receipt).not.toHaveProperty("prepared")
-    else expect(receipt).toMatchObject({ prepared: { target: { kind: "wait", id: firstWait } } })
+    if (unbound || beforeAdd || lostHookMove) expect(receipt).not.toHaveProperty("prepared")
+    else expect(receipt).toMatchObject({ prepared: { target: { kind: "wait", id: hookNoWait ? null : firstWait } } })
     await writeFile(
       join(receipts, `${clientId}.consumed.json`),
       `${JSON.stringify({
@@ -1159,20 +1602,23 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
     generation = 2
     activeSecret = fixtureSecret("resumed")
     await registerRole()
-    await declareWait("replacement CI")
+    if (!returnedHook && !lostHookMove) await declareWait("replacement CI")
+    owedWaits.clear()
     role = await startPhase()
     await role.send({ event: "probe" })
     await until("the resumed role to report news or reach the replacement's owed read", () =>
       reports.length > 0 || owedWaits.has(replacementWait),
     )
-    expect(reports).toEqual([expect.objectContaining({
-      claimToken, sessionId: threadId, secret: activeSecret, waitId: firstWait,
-    })])
-    expect(waiting?.id).toBe(replacementWait)
+    const expectedReports = hookNoWait ? [] : [expect.objectContaining({
+      claimToken, sessionId: threadId, secret: activeSecret,
+      waitId: lostHookMove ? replacementWait : firstWait,
+    })]
+    expect(reports).toEqual(expectedReports)
+    expect(waiting?.id).toBe(lostHookMove ? undefined : replacementWait)
     expect(await readRecoverableCodexRelayDeliveries(home, threadId)).toEqual([])
     await role.send({ event: "probe" })
-    expect(reports).toHaveLength(1)
-    expect(waiting?.id).toBe(replacementWait)
+    expect(reports).toEqual(expectedReports)
+    expect(waiting?.id).toBe(lostHookMove ? undefined : replacementWait)
     if (beforeAdd || lostReply || failedAdd || acceptCrash) {
       expect(await recordedTakes(state, threadId)).toEqual(new Set([fixtureMessage]))
     }

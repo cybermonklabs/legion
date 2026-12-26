@@ -176,8 +176,10 @@ filegroup(
     name = "reads_claude_envoy",
     srcs = [
         "fixtures/codex-phase/hook-context.json",
+        "fixtures/codex-phase/observed-wait-7",
         "fixtures/codex-phase/relay-consumption.json",
         "fixtures/codex-phase/relay-consumption-zero.json",
+        "fixtures/codex-phase/wait-declaration-sequence",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
@@ -442,8 +444,10 @@ filegroup(
 exports_files(
     [
         "fixtures/codex-phase/hook-context.json",
+        "fixtures/codex-phase/observed-wait-7",
         "fixtures/codex-phase/relay-consumption.json",
         "fixtures/codex-phase/relay-consumption-zero.json",
+        "fixtures/codex-phase/wait-declaration-sequence",
     ],
     visibility = ["//packages/daemon/internal/codexbridge:__pkg__"],
 )

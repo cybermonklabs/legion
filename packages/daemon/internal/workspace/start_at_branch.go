@@ -19,15 +19,29 @@ type WorkingCopyStart struct {
 	AuthorizedOrigin               string
 }
 
-func WorkingCopyGitDir(dir string) (string, error) {
-	issue, err := layoutWorkspace(dir)
+func CheckedWorkingCopy(issueDir, dir string) (Workspace, error) {
+	issue, err := layoutWorkspace(issueDir)
 	if err != nil {
-		return "", err
+		return Workspace{}, err
 	}
-	if _, err := guardWorkspace(issue.Dir, issue.Clone, true); err != nil {
-		return "", err
+	copy := issue
+	if dir != issue.Dir {
+		suffix, ok := strings.CutPrefix(dir, issue.Dir+".")
+		if !ok {
+			return Workspace{}, fmt.Errorf("the Codex workspace is outside the retained issue and its tasks")
+		}
+		copy, err = taskLocation(issue, Bookmark(strings.ToUpper(filepath.Base(issue.Dir)))+"."+suffix)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if copy.Dir != dir {
+			return Workspace{}, fmt.Errorf("the Codex workspace is not the retained task working copy")
+		}
 	}
-	return filepath.Join(issue.Clone, ".git"), nil
+	if _, err := guardWorkspace(copy.Dir, copy.Clone, true); err != nil {
+		return Workspace{}, err
+	}
+	return copy, nil
 }
 
 // Prepare ensures the branch exists on origin. For the issue's first or next change it also
