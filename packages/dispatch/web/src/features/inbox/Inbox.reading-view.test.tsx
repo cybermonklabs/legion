@@ -1681,7 +1681,7 @@ test("below the split width picking an option after j does not hand off the prev
   }
 });
 
-test("below the split width Enter that opens a row leaves the focus where the next Enter reaches the answer box", async () => {
+test("below the split width Enter opens the focused row with the caret in its answer box", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -1697,9 +1697,7 @@ test("below the split width Enter that opens a row leaves the focus where the ne
     shortRow("ask-b").focus();
     await user.keyboard("{Enter}");
     const view = await screen.findByTestId("inbox-reading-view");
-    await waitFor(() => expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus());
-    await user.keyboard("{Enter}");
-    expect(view.querySelector("[data-ask-answer]")).toHaveFocus();
+    await waitFor(() => expect(view.querySelector("[data-ask-answer]")).toHaveFocus());
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -1733,7 +1731,8 @@ test("below the split width the reading view's scroller answers x, j, k and Ente
     shortRow("ask-b").focus();
     await user.keyboard("{Enter}");
     const scroller = await screen.findByTestId("inbox-pane-scroller");
-    await waitFor(() => expect(scroller).toHaveFocus());
+    act(() => scroller.focus());
+    expect(scroller).toHaveFocus();
     expect(scroller.matches(":focus-visible")).toBe(true);
     expect([...scroller.classList]).toEqual(
       expect.arrayContaining(["focus-visible:ring-2", ...focusVisibleRing.split(" ")])

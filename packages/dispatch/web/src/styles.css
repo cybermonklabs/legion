@@ -662,6 +662,28 @@ html[data-issue-page-drawn] {
   padding-block: 0;
 }
 
+[data-inbox-head] :is(
+  [data-control="segmented-control"] button,
+  [data-control="panel-trigger"],
+  [data-control="display-menu"],
+  [data-control="more-menu"],
+  [data-control="bar-action"]
+),
+[data-inbox-phone-bar] [data-control="bar-action"] {
+  gap: 4px;
+}
+
+[data-inbox-head] :is(
+  [data-control="segmented-control"] button .rounded-full,
+  [data-row-search] span:has(> kbd)
+) {
+  padding-inline: 4px;
+}
+
+[data-inbox-head] .bar-search-input {
+  font-size: 0.875rem;
+}
+
 @media (pointer: coarse) {
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
     --bar-control-height: 36px;

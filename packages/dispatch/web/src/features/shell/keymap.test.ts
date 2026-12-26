@@ -102,6 +102,28 @@ test("? matches the shifted character and $mod matches the platform's command ke
   expect(priority.fired()).toBe(1);
 });
 
+test("a held shortcut that opens a reply field types nothing until a fresh key press", () => {
+  const { keymap, press } = harness();
+  const reply = document.createElement("textarea");
+  document.body.appendChild(reply);
+  const action = binding("reply", "r", {
+    effect: "moves the reader",
+    run: () => reply.focus(),
+    suppressRepeat: true,
+  });
+  keymap.register("inbox", [action.definition]);
+  keymap.pushScope("inbox");
+  try {
+    expect(press("r", { code: "KeyR" })).toBe(true);
+    expect(reply).toHaveFocus();
+    expect(press("r", { code: "KeyR", repeat: true, target: reply })).toBe(true);
+    expect(press("r", { code: "KeyR", target: reply })).toBe(false);
+    expect(press("r", { code: "KeyR", repeat: true, target: reply })).toBe(false);
+  } finally {
+    reply.remove();
+  }
+});
+
 test("$mod+Alt+m preserves AltGr typing away from a Mac and matches Option's physical M key on one", () => {
   const nonMac = harness();
   const nonMacComment = binding("comment", "$mod+Alt+m");

@@ -517,7 +517,7 @@ export function ControlRow<TData = unknown>({
 
   const searchBox =
     search === undefined ? null : <SearchBox {...search} className="w-full" inBar size={size} />;
-  const searchFloorClass = `invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`;
+  const searchFloorClass = `invisible h-0 border-x text-sm whitespace-pre ${searchGivesWay ? "" : "max-xl:text-base"} ${controlSidePadding[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`;
 
   const searchSlot =
     inPhone || search === undefined ? null : (

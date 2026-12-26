@@ -162,7 +162,7 @@ import {
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { outsideAskCard } from "./ask-card";
-import { askCardActions, useAskCardKeys } from "./ask-card-keys";
+import { ASK_OPTION_KEYS, askCardActions, askOptionIndex, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
@@ -309,7 +309,11 @@ const MARK_ALL_GLYPH = textGlyph("✓");
 
 /** **New message**'s glyph, drawn before its words and alone below 640 px of the bar's width,
  *  where its words stay its name. */
-const NEW_MESSAGE_GLYPH = textGlyph("✎");
+const NEW_MESSAGE_GLYPH = (
+  <span aria-hidden="true" className="text-sm leading-none">
+    ✎
+  </span>
+);
 
 /** The size the Inbox draws its selection bar at, the comfortable one: the one value the bar
  *  takes (`SelectionBar`'s `size`) and its actions' chrome reads, so the two cannot drift apart. */
@@ -3165,17 +3169,16 @@ function InboxBody({
   // The card's own `1`–`9` and Enter, which act on the card the reading column or the focused
   // row shows. Below 1280 px with no row open the list's own `1`–`9` and Enter open the focused
   // row instead (`open-option`, `open-row`), so these stand down there.
-  const answerKeys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] as const;
-  const optionIndex = (key: string): number => (key === "0" ? 9 : Number(key) - 1);
   const cardLead: KeyBinding[] = [
     {
       effect: "moves nothing",
       id: "option",
-      keys: answerKeys,
+      keys: ASK_OPTION_KEYS,
       label: "Pick an option",
+      suppressRepeat: true,
       run: (event) => {
         const options = cardHand()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-        options?.[optionIndex(event.key)]?.click();
+        options?.[askOptionIndex(event.key)]?.click();
       },
       when: () => mode !== "list" && cardHand()?.querySelector("[data-ask-option]") != null,
     },
@@ -3184,6 +3187,7 @@ function InboxBody({
       id: "answer",
       keys: "Enter",
       label: "Put the cursor in the answer box",
+      suppressRepeat: true,
       // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
       // one a decision block hosts among them, so Enter puts the caret in it.
       run: () => inAnswerHand("[data-ask-answer]")?.focus(),
@@ -3306,6 +3310,7 @@ function InboxBody({
       id: "open-row",
       keys: "Enter",
       label: "Open the focused row",
+      suppressRepeat: true,
       run: (event) => {
         const row = handRow();
         const target: ReadingViewTarget | undefined =
@@ -3320,11 +3325,12 @@ function InboxBody({
       // reader.
       effect: "moves the reader",
       id: "open-option",
-      keys: answerKeys,
+      keys: ASK_OPTION_KEYS,
       label: `Pick an option of the ${acted} ask`,
+      suppressRepeat: true,
       run: (event) => {
         if (focusedAskWithOptions() !== undefined) {
-          openFocused({ index: optionIndex(event.key), kind: "option" }, event);
+          openFocused({ index: askOptionIndex(event.key), kind: "option" }, event);
         }
       },
       when: () => mode === "list" && focusedAskWithOptions() !== undefined,
@@ -3334,6 +3340,7 @@ function InboxBody({
       id: "reply",
       keys: "r",
       label: "Put the cursor in the thread's reply box",
+      suppressRepeat: true,
       run: (event) => {
         if (mode === "list") openFocused({ kind: "reply" }, event);
         else inHand(INBOX_REPLY_BOX)?.focus();

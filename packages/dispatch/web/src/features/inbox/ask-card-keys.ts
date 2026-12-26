@@ -19,6 +19,12 @@ const cards = new WeakMap<Element, AskCardActions>();
 
 const ANSWERING = "[data-ask-answering]";
 
+export const ASK_OPTION_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] as const;
+
+export function askOptionIndex(key: string): number {
+  return key === "0" ? 9 : Number(key) - 1;
+}
+
 export function registerAskCard(element: Element, actions: AskCardActions): () => void {
   cards.set(element, actions);
   return () => {
@@ -36,11 +42,12 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
     {
       effect: "moves nothing",
       id: "option",
-      keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      keys: ASK_OPTION_KEYS,
       label: "Pick an option",
+      suppressRepeat: true,
       run: (event) => {
         const options = card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-        options?.[Number(event.key) - 1]?.click();
+        options?.[askOptionIndex(event.key)]?.click();
       },
       when: () => card()?.querySelector("[data-ask-option]") != null,
     },
@@ -49,10 +56,16 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
       id: "answer",
       keys: "Enter",
       label: "Put the cursor in the answer box",
+      suppressRepeat: true,
       run: () => card()?.querySelector<HTMLElement>("[data-ask-answer]")?.focus(),
       when: () => {
         const held = card();
-        return held !== null && document.activeElement === held;
+        const focus = document.activeElement;
+        return (
+          held !== null &&
+          (focus === held ||
+            (focus?.hasAttribute("data-ask-option") === true && held.contains(focus)))
+        );
       },
     },
   ];
