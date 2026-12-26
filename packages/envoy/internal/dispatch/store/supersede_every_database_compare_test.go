@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -230,7 +232,11 @@ func supersedeSeededDatabase(t *testing.T, ctx context.Context, prefix fs.FS) st
 	if !loaded {
 		template.err = fmt.Errorf("the test building the supersede seed ended before publishing it")
 		func() {
-			defer close(template.built)
+			defer func() {
+				published := supersedeSeedStage(t, template.name, "template_publication")
+				close(template.built)
+				published(template.err)
+			}()
 			template.name, template.err = buildSupersedeSeed(t, ctx, admin, prefix)
 		}()
 	} else {
@@ -247,46 +253,179 @@ func supersedeSeededDatabase(t *testing.T, ctx context.Context, prefix fs.FS) st
 	return template.name
 }
 
-func buildSupersedeSeed(t *testing.T, ctx context.Context, admin url.URL, prefix fs.FS) (string, error) {
+func buildSupersedeSeed(t *testing.T, ctx context.Context, admin url.URL, prefix fs.FS) (seed string, err error) {
 	t.Helper()
 	name := "dispatch_template_" + randomDatabaseSuffix(t)
+	built := supersedeSeedStage(t, name, "build")
+	defer func() { built(err) }()
+	connected := supersedeSeedStage(t, name, "admin_connect")
 	conn, err := pgx.Connect(ctx, admin.String())
+	connected(err)
 	if err != nil {
 		return "", fmt.Errorf("connect to make the supersede seed: %w", err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
+	created := supersedeSeedStage(t, name, "create_database")
 	if _, err := conn.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy"); err != nil {
+		created(err)
 		return "", fmt.Errorf("create the supersede seed: %w", err)
 	}
+	created(nil)
 	migratedTemplates.mu.Lock()
 	migratedTemplates.made = append(migratedTemplates.made, name)
 	migratedTemplates.mu.Unlock()
+	configured := supersedeSeedStage(t, name, "disable_jit")
 	if _, err := conn.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" set jit = off"); err != nil {
+		configured(err)
 		return "", fmt.Errorf("disable JIT on the supersede seed: %w", err)
 	}
+	configured(nil)
+	opened := supersedeSeedStage(t, name, "open_store")
 	store, err := Open(ctx, databaseOn(admin, name))
+	opened(err)
 	if err != nil {
 		return "", fmt.Errorf("open the supersede seed: %w", err)
 	}
 	defer func() { store.Pool.Close() }()
 	withTestDeadline(t, store)
+	migrated := supersedeSeedStage(t, name, "migrate_exact_prefix")
+	stopObserver := observeSupersedeSeed(t, ctx, admin, name)
+	defer stopObserver()
 	if err := store.migrate(ctx, prefix); err != nil {
+		migrated(err)
+		stopObserver()
 		return "", fmt.Errorf("migrate the supersede seed through its exact prefix: %w", err)
 	}
+	migrated(nil)
+	stopObserver()
+	acquired := supersedeSeedStage(t, name, "acquire_seed_connection")
 	seedConn, err := store.Pool.Acquire(ctx)
+	acquired(err)
 	if err != nil {
 		return "", fmt.Errorf("acquire the supersede seed connection: %w", err)
 	}
+	populated := supersedeSeedStage(t, name, "seed_every_table")
 	seeded := seedEveryTable(t.Logf)(ctx, seedConn.Conn())
+	populated(seeded)
 	seedConn.Release()
 	if seeded != nil {
 		return "", fmt.Errorf("seed every table of the supersede prefix: %w", seeded)
 	}
+	closed := supersedeSeedStage(t, name, "close_seed_pool")
 	store.Pool.Close()
+	closed(nil)
+	published := supersedeSeedStage(t, name, "disable_template_connections")
 	if _, err := conn.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" with allow_connections false"); err != nil {
+		published(err)
 		return "", fmt.Errorf("close the supersede seed to new connections: %w", err)
 	}
+	published(nil)
 	return name, nil
+}
+
+func supersedeSeedDiagnostic(t *testing.T, database, format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "supersede-seed-diagnostic at=%s test=%q database=%q %s\n",
+		time.Now().UTC().Format(time.RFC3339Nano), t.Name(), database, fmt.Sprintf(format, args...))
+}
+
+func supersedeSeedDiagnosticError(err error) string {
+	if err == nil {
+		return "none"
+	}
+	var sqlError interface{ SQLState() string }
+	var state string
+	if errors.As(err, &sqlError) {
+		state = sqlError.SQLState()
+	}
+	return fmt.Sprintf("type=%T sqlstate=%q canceled=%t deadline_exceeded=%t",
+		err, state, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded))
+}
+
+func supersedeSeedStage(t *testing.T, database, stage string) func(error) {
+	started := time.Now()
+	supersedeSeedDiagnostic(t, database, "stage=%s event=begin", stage)
+	return func(err error) {
+		supersedeSeedDiagnostic(t, database, "stage=%s event=end elapsed=%s error={%s}",
+			stage, time.Since(started), supersedeSeedDiagnosticError(err))
+	}
+}
+
+func observeSupersedeSeed(t *testing.T, ctx context.Context, admin url.URL, database string) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		connected := supersedeSeedStage(t, database, "observer_connect")
+		connectCtx, connectCancel := context.WithTimeout(ctx, time.Second)
+		conn, err := pgx.Connect(connectCtx, admin.String())
+		connectCancel()
+		connected(err)
+		if err != nil {
+			return
+		}
+		defer func() {
+			closed := supersedeSeedStage(t, database, "observer_close")
+			closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer closeCancel()
+			closed(conn.Close(closeCtx))
+		}()
+		availableCtx, availableCancel := context.WithTimeout(ctx, 750*time.Millisecond)
+		var progressAvailable bool
+		err = conn.QueryRow(availableCtx, "select to_regclass('pg_catalog.pg_stat_progress_create_index') is not null").Scan(&progressAvailable)
+		availableCancel()
+		supersedeSeedDiagnostic(t, database, "stage=migrate_exact_prefix event=observer_progress_available available=%t error={%s}",
+			progressAvailable, supersedeSeedDiagnosticError(err))
+		if err != nil {
+			return
+		}
+		query := `select clock_timestamp(),
+			coalesce((select jsonb_agg(to_jsonb(a) order by a.pid) from (
+				select pid, backend_type, application_name, state, xact_start, query_start,
+					backend_xid::text, backend_xmin::text, wait_event_type, wait_event,
+					pg_blocking_pids(pid) as blockers, left(query, 1024) as query
+				from pg_stat_activity
+				where datname = $1 and pid <> pg_backend_pid()
+				order by pid limit 8
+			) a), '[]'::jsonb)::text, `
+		if progressAvailable {
+			query += `coalesce((select jsonb_agg(to_jsonb(p) order by p.pid) from (
+				select * from pg_stat_progress_create_index
+				where datname = $1 order by pid limit 8
+			) p), '[]'::jsonb)::text`
+		} else {
+			query += `'unavailable'::text`
+		}
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for sample := 1; sample <= 60; sample++ {
+			if ctx.Err() != nil {
+				return
+			}
+			started := time.Now()
+			sampleCtx, sampleCancel := context.WithTimeout(ctx, 750*time.Millisecond)
+			var databaseAt time.Time
+			var activity, progress string
+			err := conn.QueryRow(sampleCtx, query, database).Scan(&databaseAt, &activity, &progress)
+			sampleCancel()
+			supersedeSeedDiagnostic(t, database,
+				"stage=migrate_exact_prefix event=sample sample=%d started=%s elapsed=%s database_at=%s activity=%s progress_create_index=%s error={%s}",
+				sample, started.UTC().Format(time.RFC3339Nano), time.Since(started),
+				databaseAt.UTC().Format(time.RFC3339Nano), activity, progress, supersedeSeedDiagnosticError(err))
+			if err != nil {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+		supersedeSeedDiagnostic(t, database, "stage=migrate_exact_prefix event=observer_sample_limit samples=60")
+	}()
+	return sync.OnceFunc(func() {
+		cancel()
+		<-done
+	})
 }
 
 func addSequenceVarying(ctx context.Context, q pgmigrate.Querier, varying runVaryingColumns, allowed []supersedecases.Entry) error {
