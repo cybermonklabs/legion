@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -70,6 +71,9 @@ func TestASubscriberListFromAListenerThatIgnoresIdsIsRefused(t *testing.T) {
 	}
 	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" {
 		t.Fatalf("status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "elsewhere") {
+		t.Errorf("the refusal's body names a session the read did not ask for: %s", response.Body.String())
 	}
 	if _, found := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
 		return line["level"] == "ERROR" && line["route"] == "GET /v1/sessions" && line["session"] == "elsewhere"
