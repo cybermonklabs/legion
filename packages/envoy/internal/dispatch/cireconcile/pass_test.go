@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -1283,6 +1284,31 @@ func (h *harness) requireFormerHead(repository string, number int64, sha string)
 	if !former {
 		h.t.Fatalf("%s is no former head of %s#%d", sha, repository, number)
 	}
+}
+
+func TestAMergedPullRequestsKeptFormerHeadIsNotReadAsOpen(t *testing.T) {
+	t.Parallel()
+	const number = 70
+	database := storetest.Open(t)
+	h := &harness{t: t, ctx: t.Context(), pool: database.Pool}
+	before, after := head(number).sha, head(number+1).sha
+	h.storeHeads(gitHubRepository, number, number, false, "null")
+	h.push(gitHubRepository, number, before, after)
+
+	requireHead := func(state string, former bool) {
+		t.Helper()
+		row, found, err := authoritativeHead(h.ctx, h.pool, gitHubRepository, number, before)
+		if err != nil || !found || row.state != state || row.sha != after || row.former != former {
+			t.Fatalf("read the former head with the pull request %s: row=%+v, found=%t, error=%v; want current head %s and former=%t",
+				state, row, found, err, after, former)
+		}
+	}
+	requireHead("open", true)
+
+	h.exec(`update pull_request_heads set state = 'merged', event_at = now() where repo = $1 and number = $2`,
+		gitHubRepository, number)
+	h.requireFormerHead(gitHubRepository, number, before)
+	requireHead("merged", false)
 }
 
 // pushWhileLocked starts a push of repository's pull request number from before to after (pushTo)

@@ -3,11 +3,13 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -263,35 +265,6 @@ func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "round one", Phase: "implementing", Generation: 5})
-	h.must(StreamTurnStart{Claim: testToken})
-	for range testLimits().LaunchFailures - 1 {
-		h.observe(runtime.Gone)
-		h.relaunched()
-		h.must(StreamTurnStart{Claim: testToken})
-	}
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
-	}
-	h.observe(runtime.Gone)
-	h.wantState(StateSuspended)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("pending %+v after the daemon's suspension, want the finished phase's task retired", p)
-	}
-
-	h.must(RequestDeliver{Claim: testToken, Task: "round two", Phase: "implementing", Generation: 6})
-	h.relaunched()
-	h.must(StreamTurnStart{Claim: testToken})
-	h.observe(runtime.Gone)
-
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
-}
-
 func TestACompletedTurnAfterEachDeathKeepsTheClaimRelaunching(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -331,7 +304,7 @@ func TestAFailedClaimSuspendsTheProcessItStillRecords(t *testing.T) {
 	}
 
 	h.wantState(StateFailed)
-	if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != dead {
+	if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != dead {
 		t.Errorf("suspended %+v, want the process the claim failed on %+v", suspends[0].Locator, dead)
 	}
 	h.wantCalls("Release", 0)
@@ -341,7 +314,7 @@ func TestAFailedClaimWhoseSuspendFailsStillFails(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailStop(errBoom)
 	for range 3 {
 		h.observe(runtime.Gone)
 	}
@@ -375,7 +348,7 @@ func TestASpawnCutShortByItsContextIsChargedNothing(t *testing.T) {
 	h := newBareHarness(t)
 	gated := &gatedSpawn{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -429,7 +402,7 @@ func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{LaunchFailures: 3})
 	h.wantCalls("Spawn", 3)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 }
 
 const testLaunchBackoff = 2 * time.Second
@@ -558,7 +531,7 @@ func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 
 	h.advance(testRPC)
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != retiring {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != retiring {
 		t.Errorf("suspended %+v, want the pane that took the prompts", suspend.Locator)
 	}
 	resume := h.wantCalls("Resume", 1)[0]
@@ -584,7 +557,7 @@ func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{PromptFailures: 3, PromptRetires: 2})
-	h.wantCalls("Suspend", 2)
+	h.wantCalls("Stop", 2)
 	h.wantCalls("Resume", 1)
 	if h.pending().Task != "the task" {
 		t.Errorf("pending %+v, want the undelivered task kept on the failed claim", h.pending())
@@ -595,7 +568,7 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailStop(errBoom)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.advance(testRPC)
 	h.observe(runtime.Alive)
@@ -604,7 +577,7 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 
 	h.advance(testRPC)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantBudgets(Budgets{PromptFailures: 2})
 	h.wantState(StateReady)
 	if lines := h.logs.lines("suspend"); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), errBoom.Error()) {
@@ -613,9 +586,9 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	h.observe(runtime.Alive)
 	h.wantPrompts(4)
 
-	h.rt.FailSuspend(nil)
+	h.rt.FailStop(nil)
 	h.advance(testRPC)
-	h.wantCalls("Suspend", 2)
+	h.wantCalls("Stop", 2)
 	h.wantBudgets(Budgets{PromptRetires: 1})
 	h.wantState(StateLaunching)
 }
@@ -643,12 +616,197 @@ func TestAStartedTurnResetsBothPromptBudgets(t *testing.T) {
 	}
 }
 
+func TestAnAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
+	h.advance(testRPC)
+	h.observe(runtime.Alive)
+	h.advance(testRPC)
+	h.wantBudgets(Budgets{PromptFailures: 2})
+
+	h.conn.RefusePrompt("the model provider refused the request")
+	h.observe(runtime.Alive)
+
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Stop", 0)
+	h.wantState(StateReady)
+
+	h.conn.FailPrompt(nil)
+	h.observe(runtime.Alive)
+	h.advance(testRPC)
+	h.observe(runtime.Alive)
+	h.advance(testRPC)
+	h.observe(runtime.Alive)
+	h.wantBudgets(Budgets{PromptFailures: 2})
+	h.wantCalls("Stop", 0)
+
+	h.advance(testRPC)
+
+	h.wantCalls("Stop", 1)
+	h.wantBudgets(Budgets{PromptRetires: 1})
+	h.wantState(StateLaunching)
+
+	h.relaunched()
+	h.advance(testRPC)
+	h.wantBudgets(Budgets{PromptFailures: 1, PromptRetires: 1})
+	h.conn.RefusePrompt("the model provider refused the request")
+	h.observe(runtime.Alive)
+	h.wantBudgets(Budgets{PromptRetires: 1})
+
+	h.conn.FailPrompt(nil)
+	for range 2 {
+		h.observe(runtime.Alive)
+		h.advance(testRPC)
+	}
+	h.wantBudgets(Budgets{PromptFailures: 2, PromptRetires: 1})
+	h.wantCalls("Stop", 1)
+	h.observe(runtime.Alive)
+	h.advance(testRPC)
+
+	h.wantCalls("Stop", 2)
+	h.wantCalls("Resume", 1)
+	h.wantBudgets(Budgets{PromptFailures: 3, PromptRetires: 2})
+	h.wantState(StateFailed)
+}
+
+func TestATurnOfTheAgentsOwnResetsTheRetirementCount(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
+	for range 2 {
+		h.advance(testRPC)
+		h.observe(runtime.Alive)
+	}
+	h.advance(testRPC)
+	h.wantBudgets(Budgets{PromptRetires: 1})
+	h.conn.RefusePrompt("the model provider refused the request")
+	h.relaunched()
+	h.wantBudgets(Budgets{PromptRetires: 1})
+
+	h.must(StreamTurnStart{Claim: testToken})
+
+	if p := h.pending(); !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending %+v, want the task unconfirmed by a turn of the agent's own", p)
+	}
+	h.wantBudgets(Budgets{})
+	if got := h.store.load(testToken).Budgets; got != (Budgets{}) {
+		t.Errorf("stored budgets %+v, want the reset persisted", got)
+	}
+}
+
+func TestEveryAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		answer func(h *harness, first string)
+	}{
+		{name: "the agent refuses the re-send", answer: func(h *harness, _ string) {
+			h.conn.FailPrompt(outcomeRefusal(runtime.OutcomePromptRefused))
+			h.observe(runtime.Alive)
+		}},
+		{name: "the agent refuses the re-send with no code", answer: func(h *harness, _ string) {
+			h.conn.RefusePrompt("the model provider refused the request")
+			h.observe(runtime.Alive)
+		}},
+		{name: "the agent refuses the re-send busy", answer: func(h *harness, _ string) {
+			h.conn.FailPrompt(busyRefusal())
+			h.observe(runtime.Alive)
+		}},
+		{name: "the agent refuses the acknowledged re-send with no turn of its own", answer: func(h *harness, _ string) {
+			h.observe(runtime.Alive)
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: "No API key found for anthropic.",
+				Outcome: runtime.OutcomePromptRefused, ConnSequence: h.conn.Sequence()})
+		}},
+		{name: "the agent refuses the acknowledged re-send busy", answer: func(h *harness, _ string) {
+			h.observe(runtime.Alive)
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: busyWords,
+				Outcome: runtime.OutcomeAgentBusy, ConnSequence: h.conn.Sequence()})
+		}},
+		{name: "the shim replays the agent's refusal of the acknowledged re-send", answer: func(h *harness, _ string) {
+			h.observe(runtime.Alive)
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: "No API key found for anthropic.",
+				Outcome: runtime.OutcomePromptRefused, Replayed: true, ConnSequence: h.conn.Sequence()})
+		}},
+		{name: "the shim replays the agent's busy refusal of the acknowledged re-send", answer: func(h *harness, _ string) {
+			h.observe(runtime.Alive)
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: busyWords,
+				Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: h.conn.Sequence()})
+		}},
+		{name: "the agent refuses a re-send after its send's wait ran out", answer: func(h *harness, _ string) {
+			h.conn.FailPrompt(unansweredFrame)
+			h.observe(runtime.Alive)
+			h.conn.FailPrompt(nil)
+			prompts := h.prompts()
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: "the model provider refused the request",
+				Outcome: runtime.OutcomePromptRefused, Unanswered: true, SendID: prompts[len(prompts)-1].SendID})
+		}},
+		{name: "Oh My Pi runs no turn for the re-send", answer: func(h *harness, _ string) {
+			h.observe(runtime.Alive)
+			h.must(StreamPromptResult{Claim: testToken, DeliveryID: h.pending().ID, AgentInvoked: false, Error: "the command ran locally",
+				Outcome: runtime.OutcomeNoTurnRun})
+		}},
+		{name: "Oh My Pi runs no turn for the re-send, busy", answer: func(h *harness, _ string) {
+			h.observe(runtime.Alive)
+			h.must(StreamPromptResult{Claim: testToken, DeliveryID: h.pending().ID, AgentInvoked: false, Error: busyWords,
+				Outcome: runtime.OutcomeAgentBusy})
+		}},
+		{name: "a late answer to the prompt whose wait ran out", answer: func(h *harness, first string) {
+			h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: false, Error: "the command ran locally",
+				Outcome: runtime.OutcomeNoTurnRun})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := readyHarness(t)
+			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing})
+			first := h.wantPrompts(1)[0].DeliveryID
+			h.advance(testRPC)
+			h.observe(runtime.Alive)
+			h.advance(testRPC)
+			h.wantBudgets(Budgets{PromptFailures: 2})
+
+			tc.answer(h, first)
+
+			h.wantBudgets(Budgets{})
+			if stored := h.store.load(testToken).Budgets; stored != (Budgets{}) {
+				t.Errorf("stored budgets %+v, want the end of the run persisted", stored)
+			}
+			h.wantCalls("Stop", 0)
+		})
+	}
+	for _, o := range append(runtime.Outcomes(), unknownOutcome) {
+		name, want := fmt.Sprintf("a send refused as %q, which is no answer, leaves the run as it stood and charges nothing", o), Budgets{PromptFailures: 2}
+		if agentAnswered(o) {
+			name, want = fmt.Sprintf("a send refused as %q is an answer: it ends the run and charges nothing", o), Budgets{}
+		}
+		t.Run(name, func(t *testing.T) {
+			h := readyHarness(t)
+			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing})
+			h.advance(testRPC)
+			h.observe(runtime.Alive)
+			h.advance(testRPC)
+			h.wantBudgets(Budgets{PromptFailures: 2})
+
+			h.conn.FailPrompt(outcomeRefusal(o))
+			h.observe(runtime.Alive)
+
+			h.wantBudgets(want)
+			if p := h.pending(); !p.ConfirmedAt.IsZero() {
+				t.Fatalf("after the refused send the task is %+v, want it still owed", p)
+			}
+			h.wantCalls("Stop", 0)
+		})
+	}
+}
+
 func TestEveryLimitAndTimeoutIsAConstructorParameter(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	h.deps.Limits = Limits{LaunchFailures: 1, PromptFailures: 1, PromptRetires: 1}
 	h.deps.Timeouts = Timeouts{Boot: 7 * testBoot, RegistrationIntervals: 1, RPC: 2 * testRPC, Probe: testProbe, Stop: testStop, LaunchBackoff: testLaunchBackoff}
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -661,7 +819,7 @@ func TestEveryLimitAndTimeoutIsAConstructorParameter(t *testing.T) {
 
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{PromptFailures: 1, PromptRetires: 1})
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 }
 
 func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
@@ -695,8 +853,8 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 		retry Event
 	}{
 		{"the architect's retry of a worker", queuedClaim(), RequestRetry{Claim: testToken}},
-		{"the operator's retry of an architect", rootClaim(), RequestAskedRetry{Claim: rootToken, By: SuspendedByOperator}},
-		{"the operator's retry of a phase worker", queuedClaim(), RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}},
+		{"the operator's retry of an architect", rootClaim(), RequestAskedRetry{Claim: rootToken, By: AskedByOperator}},
+		{"the operator's retry of a phase worker", queuedClaim(), RequestAskedRetry{Claim: testToken, By: AskedByOperator}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.claim)
@@ -742,7 +900,7 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 			h.advance(time.Hour)
 			before, calls, puts := h.claim(), len(h.rt.Calls()), len(h.store.history())
 
-			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: SuspendedByOperator})
+			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: AskedByOperator})
 
 			var refused *RefusedError
 			if !errors.As(err, &refused) || !errors.Is(err, ErrRetryNotTheController) || refused.State != StateFailed ||
@@ -779,13 +937,13 @@ func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 		h.reach(StateIdle)
 		last := h.locator()
 		h.must(RequestExit{Claim: testToken, Generation: h.generation(), Session: session, Reason: "phase complete"})
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		wantRetryWaitsOut(t, h, last)
 	})
 	t.Run("failed with its suspension refused", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
-		h.rt.FailSuspend(errBoom)
+		h.rt.FailStop(errBoom)
 		h.observe(runtime.Gone)
 		h.observe(runtime.Gone)
 		last := h.locator()

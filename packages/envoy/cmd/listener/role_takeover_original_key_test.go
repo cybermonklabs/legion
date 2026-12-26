@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ func TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey(t *testing.T) {
 	t.Parallel()
 	const role = "architect"
 	const original = "legion.notice.ISSUE-1.0123456789abcdef"
-	copied := contracts.Envelope{EventID: "evt-notice", Topic: contracts.RoleTopicPrefix + role, DedupeKey: takenFrameDedupeKey(original, 41)}
+	copied := contracts.Envelope{EventID: "evt-notice", Topic: contracts.RoleTopicPrefix + role, DedupeKey: takenFrameDedupeKey(original, "", 41)}
 	if got := takenFrameOriginal(copied, takenFrameMsgID(original, role, 41), role); got.DedupeKey != original || got.EventID != copied.EventID {
 		t.Fatalf("the exception's envelope for a takeover copy = %+v, want the message's own key %q and the same event", got, original)
 	}
@@ -34,6 +35,7 @@ func TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove(t *testing.T) {
 	t.Parallel()
 	const role = "architect"
 	post := bus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"})
+	minted := regexp.MustCompile(contracts.MintedDedupeKeyPattern)
 	for _, row := range []struct {
 		name, key, sourceEventID string
 		want                     bus.KeptCopyKind
@@ -43,14 +45,18 @@ func TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove(t *testing.T) {
 		{"control: a copy of an outbox frame is the outbox's", "dispatch-0123456789abcdef", "42", bus.KeptCopyOutbox},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			once := contracts.Envelope{EventID: "evt", Source: "dispatch", SourceEventID: row.sourceEventID, Topic: contracts.RoleTopicPrefix + role, DedupeKey: takenFrameDedupeKey(row.key, 7)}
+			once := contracts.Envelope{EventID: "evt", Source: "dispatch", SourceEventID: row.sourceEventID, Topic: contracts.RoleTopicPrefix + role, DedupeKey: takenFrameDedupeKey(row.key, "dispatch", 7)}
 			twice := once
-			twice.DedupeKey = takenFrameDedupeKey(once.DedupeKey, 9)
+			twice.DedupeKey = takenFrameDedupeKey(once.DedupeKey, once.Source, 9)
 			for move, copied := range []contracts.Envelope{once, twice} {
 				if got := bus.ClassifyKeptCopy(copied); got != row.want {
 					t.Fatalf("kind after takeover %d of key %q (copy key %q) = %d, want %d", move+1, row.key, copied.DedupeKey, got, row.want)
 				}
-				if !regexp.MustCompile(contracts.MintedDedupeKeyPattern).MatchString(copied.DedupeKey) {
+				if strings.HasPrefix(row.key, bus.PublishDedupePrefix) {
+					if !strings.HasPrefix(copied.DedupeKey, "publish.takeover.") || minted.MatchString(copied.DedupeKey) {
+						t.Fatalf("copy key %q after takeover %d is not in the non-minted publish.takeover. form", copied.DedupeKey, move+1)
+					}
+				} else if !minted.MatchString(copied.DedupeKey) {
 					t.Fatalf("copy key %q after takeover %d is not in the minted form", copied.DedupeKey, move+1)
 				}
 			}

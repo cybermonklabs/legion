@@ -157,6 +157,15 @@ exports_files(
     ],
 )
 
+exports_files(
+    [
+        "src/content/docs/dispatch/server/access-log.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/accesslog:__pkg__",
+    ],
+)
+
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = ["media/broker/rig.sh"],

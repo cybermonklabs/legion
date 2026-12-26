@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -100,7 +99,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	token := claim.Token("legion-legion-legion-208-planner")
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RolePlanner,
 		State: supervise.StateLaunching, Generation: 1, Session: "saved-planner", SessionFile: "/legion/sessions/planner.jsonl"}
-	if err := st.PutClaim(ctx, stored); err != nil {
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "close", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: issue.Title, Rank: "U"}, engine); err != nil {
@@ -115,14 +114,14 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	}
 	var pendingStop bool
 	if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'suspend' and payload->>'role' = 'planner')`, issue.Key).Scan(&pendingStop); err != nil || !pendingStop {
+		and payload->>'op' = 'end_session' and payload->>'role' = 'planner')`, issue.Key).Scan(&pendingStop); err != nil || !pendingStop {
 		t.Fatalf("close lost the stored launching role's stop before its machine appeared: pending=%t, err=%v", pendingStop, err)
 	}
 	stopRuntime()
 	restarted, _ := newSupervisorRuntime()
 	runner = newRunner(restarted)
-	stored.State = supervise.StateSuspended
-	if err := st.PutClaim(ctx, stored); err != nil {
+	stored.State = supervise.StateQueued
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	clock = clock.Add(time.Minute)
@@ -142,8 +141,8 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || !live {
 		t.Fatalf("close started tree cleanup: live=%t, err=%v", live, err)
 	}
-	stored.State = supervise.StateRetired
-	if err := st.PutClaim(ctx, stored); err != nil {
+	stored.State = supervise.StateQueued
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	clock = clock.Add(2 * time.Hour)
@@ -198,12 +197,7 @@ func (r *sandboxTeardowns) SuspendIssue(ctx context.Context, issue, tree string,
 	return r.sandboxes.SuspendIssue(ctx, issue, tree, authorize, settle...)
 }
 
-func (r *sandboxTeardowns) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	return r.sandboxes.ReleaseIssue(ctx, issue, tree, authorize, writing)
-}
-
-func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
+func TestACloseDeletesAKeptVolumesSandbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	overSandbox := func(t *testing.T, kept bool) (*idleRig, *issueSandboxAPI, string) {
@@ -227,140 +221,6 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 			t.Fatalf("the runtime sent %d PVC requests, want none", api.pvcRequests)
 		}
 	}
-	for _, release := range []struct {
-		name        string
-		queue       func(t *testing.T, rig *idleRig)
-		backstops   int
-		line        string
-		recordsGone bool
-	}{
-		{"the idle release", func(_ *testing.T, rig *idleRig) { rig.w.releaseIdlePod(ctx, rig.issue.Key) }, 1, idleRigIdleTeardown, true},
-		{"the release of a pod no claim owns", func(t *testing.T, rig *idleRig) {
-			rig.stoppedImplementer(t, false)
-			rig.w.releaseUnownedPods(ctx)
-		}, 0, idleRigUnownedTeardown, false},
-	} {
-		t.Run(release.name+" keeps a kept volume's Sandbox", func(t *testing.T) {
-			rig, api, name := overSandbox(t, true)
-			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
-				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-			}
-			rig.drain(t)
-			if rig.marked(t) {
-				t.Fatal("the release left its mark behind, so its teardown never finished")
-			}
-			if got := api.mode(name); got != "Suspended" {
-				t.Fatalf("the kept volume's Sandbox after the release is %s, want it kept, Suspended", got)
-			}
-			if got := api.uid(name); got != "sandbox-uid" {
-				t.Fatalf("the kept volume's Sandbox after the release has uid %q, want sandbox-uid kept", got)
-			}
-			if options, deleted := api.deleted(name); deleted {
-				t.Fatalf("the release deleted the kept volume's Sandbox (%+v), want it kept", options)
-			}
-			served(t, api)
-		})
-		t.Run(release.name+" deletes a Sandbox with an ephemeral volume", func(t *testing.T) {
-			rig, api, name := overSandbox(t, false)
-			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
-				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-			}
-			rig.drain(t)
-			if rig.marked(t) {
-				t.Fatal("the release left its mark behind, so its teardown never finished")
-			}
-			if got := api.mode(name); got != "deleted" {
-				t.Fatalf("the Sandbox with an ephemeral volume after the release is %s, want it deleted", got)
-			}
-			if options, deleted := api.deleted(name); !deleted || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
-				t.Fatalf("the Sandbox's delete = %+v (requested %t), want foreground propagation", options, deleted)
-			}
-			served(t, api)
-		})
-		t.Run(release.name+" that finds the Sandbox already gone", func(t *testing.T) {
-			rig, api, name := overSandbox(t, false)
-			var logs syncBuffer
-			rig.runner.log = jsonLogger(&logs)
-			rig.runner.backstop = time.Hour
-			var ended []string
-			rig.runner.podEnded = func(_ context.Context, issues []string) { ended = append(ended, issues...) }
-			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
-				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-			}
-			api.mu.Lock()
-			api.deleteLocked("sandboxes", name)
-			api.mu.Unlock()
-
-			rig.drain(t)
-
-			if rig.marked(t) {
-				t.Fatal("the release left its mark behind, so its teardown never finished")
-			}
-			records, lines, found := 1, 1, 0
-			if !release.recordsGone {
-				records, lines, found = 0, 0, 1
-			}
-			if releases := rig.records(t).Releases; len(releases) != records {
-				t.Fatalf("releases recorded = %+v, want %d", releases, records)
-			}
-			if got := loggedMessages(t, logs.String(), release.line); len(got) != lines {
-				t.Fatalf("the teardown logged %d lines %q, want %d", len(got), release.line, lines)
-			}
-			nothing := loggedMessages(t, logs.String(), idleRigUnownedFoundNothing)
-			if len(nothing) != found || (found == 1 && nothing[0]["issue"] != rig.issue.Key) {
-				t.Fatalf("the teardown's lines saying it found no Sandbox to release = %v, want %d for %s", nothing, found, rig.issue.Key)
-			}
-			if options, deleted := api.deleted(name); deleted {
-				t.Fatalf("the runtime sent a delete of the Sandbox another hand took (%+v), want none", options)
-			}
-			if !slices.Equal(ended, []string{rig.issue.Key}) {
-				t.Fatalf("the end of the pod ran for %v, want %s once: the pod is gone whoever took it", ended, rig.issue.Key)
-			}
-			var backstops int
-			if err := rig.pool.QueryRow(ctx, `select count(*) from pod_wake_backstops where issue = $1 and not fired`,
-				rig.issue.Key).Scan(&backstops); err != nil {
-				t.Fatal(err)
-			}
-			if backstops != release.backstops {
-				t.Fatalf("backstops armed = %d, want %d", backstops, release.backstops)
-			}
-			served(t, api)
-		})
-	}
-	t.Run("the release of a pod no claim owns releases a kept volume's Sandbox once", func(t *testing.T) {
-		rig, api, name := overSandbox(t, true)
-		pods := rig.sup.deps.Runtime.(*sandboxTeardowns).sandboxes
-		rig.w.idleRuntime = pods
-		idleRigEventually(t, "the runtime's store to hold the running kept Sandbox", func() bool {
-			got, present := pods.IssueSandbox(rig.issue.Key)
-			return present && got == name
-		})
-		release := make(chan struct{})
-		let := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(let)
-		api.holdWatches(release, heldReleaseRecord)
-		rig.stoppedImplementer(t, false)
-		if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Contains(queued, "issue_release") {
-			t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-		}
-		rig.drain(t)
-		if got := api.mode(name); got != "Suspended" {
-			t.Fatalf("the kept volume's Sandbox after the release is %s, want it kept, Suspended", got)
-		}
-
-		if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); slices.Contains(queued, "issue_release") {
-			t.Fatalf("the pass after the release queued %v, want no second release of the kept Sandbox it released", queued)
-		}
-		let()
-		rig.drain(t)
-		if releases := rig.records(t).Releases; len(releases) != 1 {
-			t.Fatalf("releases recorded = %+v, want the one release of the kept Sandbox", releases)
-		}
-		if rig.marked(t) {
-			t.Fatal("a release's mark is left behind")
-		}
-		served(t, api)
-	})
 	t.Run("a close deletes a kept volume's Sandbox", func(t *testing.T) {
 		rig, api, name := overSandbox(t, true)
 		engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
@@ -429,7 +289,7 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	if _, touched := api.deleted(rootSandbox); touched || api.pvcRequests != 0 {
 		t.Fatalf("the child's close deleted the root's Sandbox (%t) or sent %d PVC requests, want neither", touched, api.pvcRequests)
 	}
-	if got := storedClaim(planner.Token); got.State != supervise.StateRetired || got.Session != planner.Session || got.SessionFile != planner.SessionFile || got.Locator != nil {
+	if got := storedClaim(planner.Token); got.State != supervise.StateQueued || got.Session != planner.Session || got.SessionFile != planner.SessionFile || got.Locator != nil {
 		t.Fatalf("done child's planner after the close = %+v, want retired with its session, its resume path and no locator", got)
 	}
 	if got := storedClaim(architect.Token); got.State != supervise.StateWorking || got.Session != "saved-architect" {
@@ -455,7 +315,7 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	if options, deleted := api.deleted(parkedSandbox); !deleted || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
 		t.Fatalf("parked child's Sandbox delete = %+v (requested %t), want foreground propagation", options, deleted)
 	}
-	if got := storedClaim(tester.Token); got.State != supervise.StateSuspended || got.Session != "saved-tester" || got.SessionFile != "/legion/sessions/tester.jsonl" {
+	if got := storedClaim(tester.Token); got.State != supervise.StateQueued || got.Session != "saved-tester" || got.SessionFile != "/legion/sessions/tester.jsonl" {
 		t.Fatalf("parked child's tester = %+v, want it suspended with its session kept", got)
 	}
 	if left := effectsLeft(parked.Key); left != 0 {
@@ -603,11 +463,11 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	for i, spec := range setup.children {
 		child := children[i].Issue
 		stopped = append(stopped, supervise.Claim{Token: mustClaimToken(t, child.Key, spec.role), Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: child.Key, Role: spec.role,
-			State: supervise.StateSuspended, Generation: 1, Session: "saved-" + string(spec.role), SessionFile: "/legion/sessions/" + string(spec.role) + ".jsonl"})
+			State: supervise.StateQueued, Generation: 1, Session: "saved-" + string(spec.role), SessionFile: "/legion/sessions/" + string(spec.role) + ".jsonl"})
 		children[i].suspended = stopped[i]
 	}
 	for _, c := range append(seeded, stopped...) {
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -706,7 +566,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		}
 		rig.run("the child's close, with a start queued before it")
 		departed(t, rig, child, start)
-		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateRetired {
+		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateQueued {
 			t.Fatalf("the closed issue's planner = %s, want it left retired as its close retired it", got.State)
 		}
 	})
@@ -720,7 +580,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		start := rig.enqueueStart(child.Key, claim.RolePlanner, rig.base.Add(time.Second))
 		rig.run("the child's close, with a start queued after it")
 		departed(t, rig, child, start)
-		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateRetired {
+		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateQueued {
 			t.Fatalf("the closed issue's planner = %s, want it left retired as its close retired it", got.State)
 		}
 	})
@@ -734,7 +594,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		}
 		rig.run("the child's park, with a start queued before it")
 		departed(t, rig, child, start)
-		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateSuspended || got.Session != "saved-planner" || got.SessionFile != "/legion/sessions/planner.jsonl" {
+		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateQueued || got.Session != "saved-planner" || got.SessionFile != "/legion/sessions/planner.jsonl" {
 			t.Fatalf("the parked issue's planner = %+v, want it left suspended with its session kept", got)
 		}
 	})
@@ -752,7 +612,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 				t.Fatalf("the start of the issue at %s created %v, want no Sandbox built behind it", status, rig.api.created)
 			}
 			got := rig.storedClaim(child.suspended.Token)
-			if got.LastStartRow != 0 || got.State != supervise.StateSuspended || got.Session != "saved-planner" {
+			if got.LastStartRow != 0 || got.State != supervise.StateQueued || got.Session != "saved-planner" {
 				t.Fatalf("the planner of the issue at %s = %s with last start %d and session %q, want start row %d declined and the claim untouched",
 					status, got.State, got.LastStartRow, got.Session, start)
 			}
@@ -789,7 +649,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		if slices.Contains(rig.api.created, child.sandbox) {
 			t.Fatalf("the park's drain created %v, want the start of the parked child declined and no pod built behind it", rig.api.created)
 		}
-		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateSuspended || got.SessionFile != child.suspended.SessionFile {
+		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateQueued || got.SessionFile != child.suspended.SessionFile {
 			t.Fatalf("the parked child's implementer = %s with last start %d and session file %q, want start row %d declined and the claim left suspended with its session",
 				got.State, got.LastStartRow, got.SessionFile, startID)
 		}
@@ -836,7 +696,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		if got := rig.storedClaim("legion-legion-legion-209-planner"); got.LastStartRow == 0 || got.SessionFile != "" {
 			t.Fatalf("the re-entered child's planner = %+v, want a fresh launch of the new run's first phase", got)
 		}
-		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateSuspended || got.Session != child.suspended.Session {
+		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateQueued || got.Session != child.suspended.Session {
 			t.Fatalf("the re-entered child's implementer = %+v, want the old run's role left suspended with its session and no start recorded against it", got)
 		}
 	})
@@ -860,7 +720,7 @@ func checkReopenedMembers(t *testing.T) {
 		Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	trees := outboxTreeStore(t, pool, root.Key)
-	sup.store, sup.deps.Store = trees, trees
+	onTheClaimsStore(sup, trees, false)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
 		trees: trees, tokens: outboxTokens{}, stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
@@ -887,7 +747,7 @@ func checkReopenedMembers(t *testing.T) {
 		t.Helper()
 		tok := mustClaimToken(t, issue, role)
 		machine, release, _, err := sup.Create(ctx, supervise.Claim{Token: tok, Project: "legion", Tree: root.Tree, Issue: issue,
-			Role: role, State: supervise.StateQueued, Generation: generation}, "")
+			Role: role, State: supervise.StateQueued, Generation: generation})
 		if err != nil {
 			t.Fatalf("create the %s of %s: %v", role, issue, err)
 		}
@@ -916,12 +776,18 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	run("the linger's close of the tree")
 	for _, tok := range []claim.Token{worker, earlier} {
-		if _, found := sup.Machine(tok); found {
-			t.Fatalf("the retired claim %s still has a machine", tok)
+		machine, found := sup.Machine(tok)
+		if !found {
+			t.Fatalf("the queued claim %s, of a member whose issue stays in the workflow, has no machine after the linger closed the tree", tok)
+		}
+		testwait.Returns(t, string(tok)+"'s machine's decisions in flight to end", machine.Wait)
+		if held := machine.Claim(); held.State != supervise.StateQueued || held.SessionFile == "" || held.Over {
+			t.Fatalf("%s after the linger closed the tree = %s with over %t and session file %q, want it queued, not over, its session kept",
+				tok, held.State, held.Over, held.SessionFile)
 		}
 		stopped, found, err := trees.ClaimOfProject(ctx, "legion", tok)
-		if err != nil || !found || stopped.State != supervise.StateRetired || stopped.SessionFile == "" {
-			t.Fatalf("%s after close = %+v, found=%t err=%v; want its retired stored claim and session", tok, stopped, found, err)
+		if err != nil || !found || stopped.State != supervise.StateQueued || stopped.Over || stopped.SessionFile == "" {
+			t.Fatalf("%s after close = %+v, found=%t err=%v; want its stored claim queued, not over, with its session", tok, stopped, found, err)
 		}
 	}
 
@@ -1031,8 +897,12 @@ func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	machine, _ := queuedImplementer(t, sup, root)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root.Key}, nil
+		}}}
 
 	row := checkStart(t, root, 1)
 	if err := runner.execute(ctx, row); err != nil {

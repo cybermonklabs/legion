@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -282,7 +283,11 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, reason strin
 }
 
 func taskReported(issue record.Issue, at Standing, report, reason string) string {
-	text := taskOpening(issue, at) + at.lines + report + at.own + at.pullNotes + at.links
+	pulls := at.own + at.pullNotes + at.links
+	if at.phase == phase.Accepting {
+		pulls = at.pull + at.pullNotes
+	}
+	text := taskOpening(issue, at) + at.lines + report + pulls
 	if reason != "" {
 		text += " " + reasonLabel + ": " + sentence(reason)
 	}

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The caller lookup of the GitHub proxy, of logout and of the RUM forward now logs one WARN line,
+  "dispatch: caller lookup failed", beside each 5xx it answers, naming the route, the code and the
+  cause's kind but never the error's text, which can name the person. A client that closes the
+  request during that lookup, or during the proxy's read of whether it is a restricted member, is
+  recorded as 499 with one DEBUG line instead of a 500. The proxy's line for a failed
+  restricted-member read, and the sign-in issuer's line for a lapsed membership it could not
+  confirm, now name their cause without the error's text, and the latter no longer names the
+  person's address.
+time: 2026-12-23T01:45:00Z
+custom:
+    Issue: INFRA-7397
