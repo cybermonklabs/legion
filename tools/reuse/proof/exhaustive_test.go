@@ -60,6 +60,9 @@ func exhaustivePart(t *testing.T, index int) {
 	if seen.Walked != enum.Product {
 		t.Errorf("part %d walked %d requests, the bound declares %d", index, seen.Walked, enum.Product)
 	}
+	if err := enum.CheckReasons(seen.Reasons); err != nil {
+		t.Error(err)
+	}
 	for _, reason := range enum.RequiredReasons {
 		t.Logf("reason %-44s %d", reason, seen.Reasons[reason])
 	}

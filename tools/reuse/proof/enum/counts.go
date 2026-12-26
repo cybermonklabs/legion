@@ -93,8 +93,8 @@ func (c *Counts) Count(w *Walker, req reuse.Request) {
 	}
 }
 
-// CheckReasons fails with ErrIncomplete, naming each reason a comparison of the whole bound never
-// answered. A comparison decides every request, so the reasons are counted there and not here.
+// CheckReasons fails with ErrIncomplete, naming each reason a comparison never answered. A
+// comparison decides the requests of its partition, so the reasons are counted there and not here.
 func CheckReasons(reasons map[reuse.Reason]int) error {
 	var gaps []error
 	for _, reason := range RequiredReasons {

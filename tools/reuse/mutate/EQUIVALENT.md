@@ -79,15 +79,19 @@ untaken: eight are taken on every request and read there exactly as the original
 render every line of the bound by a longer road. Each section below names what would kill its
 mutants, or says that nothing can.
 
-## Records that are only ever compared with themselves
+## Records that are only ever compared with their equals
 
 `gate:89:22:logic-swap`, `gate:89:50:logic-swap`, `gate:89:74:logic-swap`, `gate:89:92:logic-swap`,
 `gate:90:24:logic-swap`, `gate:90:48:logic-swap` and `gate:90:76:logic-swap` change an `&&` of
 `sameRecord` to an `||`, and `gate:52:16:logic-swap` changes the `&&` of `readable` the same way.
-Every call `sameRecord` gets from the bound compares a record with itself, or with the record the
-refused list holds under its identity, which is that same record; and `readable` reaches
-`sameRecord` only for a record the refused list names. A conjunction of terms that all hold reads
-the same as a disjunction of them, so these eight are taken on every request and decide nothing.
+Every call the bound makes to `sameRecord` compares two records of equal content: in `readable`
+a record and the entry the refused list holds under its identity, which is that same record, and
+in the checks of `enum.go`, `stored.go` and `verdicts.go` a record and the record the bound built,
+its decoded form, or the record a decision says it reused. A conjunction of terms that all hold
+reads the same as a disjunction of them, so these eight are taken on every request and decide
+nothing. `readable` also reaches `sameRecord` only for a record the refused list names: the
+mutated `||` there answers `named` alone, which is what the conjunction answers when the named
+entry is that record.
 
 A record whose identity the refused list holds for other content kills all eight: giving a
 request the undamaged record whose identity the refused list carries for its damaged twin fails
@@ -129,9 +133,11 @@ loop writes such a field out character by character unchanged, so both render ev
 bound as the original does. Nothing can tell either from the original: the branch they drop is
 there to save work, not to decide anything.
 
-`gate:195:2:loop-once` stops that loop after one character, so a field that holds a separator is
-cut to its first. No two values of the bound differ only past the first character of their
-escaped form, so every request still renders a line of its own and the whole bound agrees.
-`TestEveryLineNamesOneRequest` kills it, and no other survivor, by rendering the hashes `a,b` and
-`a;b`, which the mutant writes as one line.
+`gate:195:2:loop-once` breaks out of that loop after the first character it writes, so a field
+that holds a separator keeps its leading separators and loses everything past the character that
+follows them. One value of the bound holds a separator, the answer hash `h1` followed by every
+delimiter, whose token the mutant writes as `#h` where the original writes `#h1` and the nine
+escapes. No other answer of the bound renders `#h`, so every request still renders a line of its
+own and the whole bound agrees. `TestEveryLineNamesOneRequest` kills it, and no other survivor,
+by rendering the hashes `a,b` and `a;b`, which the mutant writes as one line.
 
