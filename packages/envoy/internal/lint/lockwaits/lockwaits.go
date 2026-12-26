@@ -469,8 +469,9 @@ var Exemptions = map[string]map[string][]exemption{
 		"guardedDropTextTreePartition": {{"in access exclusive mode", lockUnderABoundOfItsOwn}},
 		"withTextTreePartitionKey":     {{"select pg_advisory_xact_lock($1)", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/textversions/fill.go": {
-		"lockCursor":      {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}},
-		"lockCursorQuery": {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}}},
+		"LockCursorStatement": {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}},
+		"lockCursor":          {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}},
+		"lockCursorQuery":     {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/workflowstore/write.go": {
 		"putNode": {{"select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/pgmigrate/lock.go": {
