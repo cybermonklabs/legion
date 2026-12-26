@@ -182,6 +182,7 @@ func (w *lrWorld) compareSlot(d *lrDiff, at string, m slot, c *rolelease.Pending
 		kind, pub, nonce, readState, seq = string(n.Reason), n.PublicationID, n.Nonce, string(n.ReadState), n.Sequence
 	} else {
 		kind, pub, nonce, seq = "refused", c.Refusal.PublicationID, c.Refusal.Nonce, c.Refusal.Sequence
+		d.want(at+"pending refusal reason", c.Refusal.Reason, lrRefusalReason(m.Pub))
 		if e := c.Refusal.Evidence; e.Sequence > 0 {
 			seq = e.Sequence
 		}
@@ -257,7 +258,18 @@ func (w *lrWorld) compareMailbox(m mailbox) error {
 	var deadLetters []int64
 	for _, c := range w.notes.Stored() {
 		if strings.HasPrefix(c.Subject, native.RoleDeadLetterPrefix) {
-			deadLetters = append(deadLetters, w.modelPub(c.PublicationID))
+			pub := w.modelPub(c.PublicationID)
+			deadLetters = append(deadLetters, pub)
+			stored, err := native.DecodeDeadLetter(c.Body)
+			if err != nil {
+				d.add("the dead-letter record of publication %d cannot decode: %v", pub, err)
+				continue
+			}
+			reason := native.DeadLetterReason{Kind: lrRefusalReason(pub)}
+			if reason.Kind == native.AgentInputRefused {
+				reason.Case = native.AgentInputRefusalRoleMailbox
+			}
+			d.want(fmt.Sprintf("publication %d's dead-letter reason", pub), stored.Reason, reason)
 		}
 	}
 	slices.Sort(deadLetters)

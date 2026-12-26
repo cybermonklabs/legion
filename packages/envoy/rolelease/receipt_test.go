@@ -165,19 +165,20 @@ type s2Msg struct {
 }
 
 type s2World struct {
-	impl      s2Impl
-	journal   *leasetest.Journal
-	leases    *leasetest.Bucket
-	mailbox   *leasetest.Mailbox
-	notes     *leasetest.Mailbox
-	presence  *leasetest.Presence
-	key       string
-	n         int
-	byPub     map[string]string
-	credits   int
-	waiting   []rolelease.Batch
-	budget    int
-	applyHook func(b *rolelease.Batch) *rolelease.Batch
+	impl          s2Impl
+	journal       *leasetest.Journal
+	leases        *leasetest.Bucket
+	mailbox       *leasetest.Mailbox
+	notes         *leasetest.Mailbox
+	presence      *leasetest.Presence
+	key           string
+	n             int
+	byPub         map[string]string
+	credits       int
+	waiting       []rolelease.Batch
+	budget        int
+	applyHook     func(b *rolelease.Batch) *rolelease.Batch
+	refusalReason string
 }
 
 func newS2World(impl s2Impl) *s2World {
@@ -188,12 +189,13 @@ func newS2World(impl s2Impl) *s2World {
 	}
 	return &s2World{
 		impl: impl, journal: journal, key: key,
-		leases:   leasetest.NewBucket(rolelease.LeaseBucket, journal),
-		mailbox:  leasetest.NewMailbox("ENVOY_MAILBOXES", s3MailboxStream, journal),
-		notes:    leasetest.NewMailbox("ENVOY_NOTIFICATIONS", s2NotesStream, journal),
-		presence: leasetest.NewPresence(),
-		byPub:    map[string]string{},
-		budget:   -1,
+		leases:        leasetest.NewBucket(rolelease.LeaseBucket, journal),
+		mailbox:       leasetest.NewMailbox("ENVOY_MAILBOXES", s3MailboxStream, journal),
+		notes:         leasetest.NewMailbox("ENVOY_NOTIFICATIONS", s2NotesStream, journal),
+		presence:      leasetest.NewPresence(),
+		byPub:         map[string]string{},
+		budget:        -1,
+		refusalReason: s2RefusalKind,
 	}
 }
 
@@ -941,7 +943,7 @@ func (w *s2World) helpRefusal(ctx context.Context, project string) (bool, error)
 func (w *s2World) refuse(ctx context.Context, req rolelease.ReceiptRequest, complete bool) (rolelease.ReceiptDecision, error) {
 	var scan rolelease.PrefixScan
 	for range 60 {
-		d, err := w.impl.refusal(w, w.read(), rolelease.RefusalRequest{Receipt: req, Reason: s2RefusalKind}, w.evidence(ctx, req.Sequence), scan)
+		d, err := w.impl.refusal(w, w.read(), rolelease.RefusalRequest{Receipt: req, Reason: w.refusalReason}, w.evidence(ctx, req.Sequence), scan)
 		if err != nil {
 			return d, err
 		}

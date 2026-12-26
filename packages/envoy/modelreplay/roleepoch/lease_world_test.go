@@ -26,7 +26,6 @@ const (
 	lrNoticeTopic = "notifications.envoy.kept.session.ALPHA.ses_02sender"
 	lrWakeTopic   = "notifications.legion.wake"
 	lrNotesStream = "99999999999999999999999999999999"
-	lrRefusalKind = "unsupported_input"
 	lrRecoveryID  = rolelease.BootstrapRecoveryID
 	lrPage        = 1
 	lrMaxCopies   = 1 << 10
@@ -85,6 +84,13 @@ func lrPub(n int64) string {
 		panic(fmt.Sprintf("the replay names publications 0 to %d, not %d", len(lrPubs)-1, n))
 	}
 	return lrPubs[n]
+}
+
+func lrRefusalReason(pub int64) string {
+	if pub%2 != 0 {
+		return native.AgentInputRefused
+	}
+	return "unsupported_input"
 }
 
 func lrStream(history int64) string { return fmt.Sprintf("%032x", 0x5eed0000+history) }
@@ -490,7 +496,7 @@ func (w *lrWorld) codeLease(generation uint64, l lease) (rolelease.Lease, error)
 			}}
 		case "refused":
 			state.Pending = &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: lrPub(sl.Pub), Sequence: uint64(sl.Seq), Reason: lrRefusalKind, Nonce: w.fixtureNonce(sl.Nonce),
+				PublicationID: lrPub(sl.Pub), Sequence: uint64(sl.Seq), Reason: lrRefusalReason(sl.Pub), Nonce: w.fixtureNonce(sl.Nonce),
 				Holder: lrSession(l.Holder), Pair: pair, StreamID: w.streamID(), Subject: lrSubject(lrProject(p)),
 			}}
 		}

@@ -565,7 +565,7 @@ func (w *lrWorld) refusalMoveStep(o outcome) (string, error) {
 
 func (w *lrWorld) refuseStep(o outcome) (string, error) {
 	l := w.before().Lease
-	req := rolelease.RefusalRequest{Receipt: w.receiptRequest(l.Holder, l.Pair, o.Seq), Reason: lrRefusalKind}
+	req := rolelease.RefusalRequest{Receipt: w.receiptRequest(l.Holder, l.Pair, o.Seq), Reason: lrRefusalReason(o.Pub)}
 	d, err := w.settleReceipt(req.Receipt, func(read rolelease.LeaseRead, r rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 		return rolelease.DecideRefusal(read, rolelease.RefusalRequest{Receipt: r, Reason: req.Reason}, e, scan)
 	}, rolelease.PrefixScan{})
