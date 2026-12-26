@@ -22,13 +22,12 @@ type gateGroupReader interface {
 	Members(string) ([]string, bool)
 }
 
-// readGroups reads every group the serving broker reads, so that the gate's reader holds what
-// Current's reload holds, and reports as unknown only the groups this comparison uses: the ones
-// a converted policy references, the roster's, and the owner and requester paths of the App
-// secrets, profiles and access words the gate compares. A group that only a secret of another
-// kind names is read for that parity alone, and no comparison asks about it, so not reading it
-// hides nothing from this gate.
-func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *Report) []string {
+// comparedGroups is every group this gate's comparison consults: the ones a converted policy
+// names, the owner table's, the App secrets' owner and requester paths, the persons group and the
+// rosters'. readGroups blocks on these when it cannot read them, and controlGroupAddress avoids
+// them when it picks the witness's owner group. One derivation, so the two cannot drift apart:
+// they were computed twice by rules that already differed.
+func comparedGroups(in Inputs, policyGroups []string) []string {
 	var compared []string
 	for _, name := range policyGroups {
 		if address, ok := record.GroupOf(name); ok {
@@ -59,14 +58,25 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 	}
 	compared = append(compared, in.RosterGroups...)
 	slices.Sort(compared)
-	compared = slices.Compact(compared)
+	return slices.Compact(compared)
+}
+
+// readGroups reads every group the serving broker reads, so that the gate's reader holds what
+// Current's reload holds. A group the comparison consults is reported as unknown when it cannot
+// be read, and blocks. A group that only a secret of another kind names is read for that parity
+// alone and no comparison asks about it, so it does not block — but an unread one is still
+// recorded, because the members it would have supplied are principals of this comparison and are
+// now absent from it.
+func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *Report) []string {
+	compared := comparedGroups(in, policyGroups)
 	names := append(slices.Clone(compared), in.Set.GroupNames()...)
 	slices.Sort(names)
 	names = slices.Compact(names)
 	reader, ok := in.Groups.(gateGroupReader)
 	if !ok {
 		// With no directory the gate reads no membership at all, so a group a comparison
-		// consults is as unknown here as one whose read failed below.
+		// consults is as unknown here as one whose read failed below. Sources["groups"] = 0
+		// already says the gate holds no members of any group, so no second list is needed.
 		report.Sources["groups"] = 0
 		for _, name := range compared {
 			report.Unknown = append(report.Unknown, "group:"+name)
@@ -79,13 +89,13 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 	var people []string
 	for _, name := range names {
 		members, fresh := reader.Members(name)
-		switch {
-		case fresh:
-			report.Sources["groups"]++
-			people = append(people, members...)
-		case slices.Contains(compared, name):
-			report.Unknown = append(report.Unknown, "group:"+name)
+		if !fresh {
+			_, consulted := slices.BinarySearch(compared, name)
+			report.unreadGroup(name, consulted)
+			continue
 		}
+		report.Sources["groups"]++
+		people = append(people, members...)
 	}
 	return people
 }

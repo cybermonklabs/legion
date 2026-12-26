@@ -123,7 +123,7 @@ func TestPolicyGateWitnessDoesNotReplaceOccupiedBindings(t *testing.T) {
 	}
 	out, _, account, err := addControlWitness(t.Context(), Inputs{Inputs: cedarconvert.Inputs{
 		Set: policy.NewSet(nil), Legacy: config.LegacyGitHubInputs{AppOperations: bindings},
-	}}, nil)
+	}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestControlWitnessTakesAGroupTheDeploymentDoesNotName(t *testing.T) {
 		Inputs: cedarconvert.Inputs{Owners: map[string]string{"THEIR_APP": record.GroupPrefix + controlGroupBase}},
 		Groups: directory,
 	}
-	out, name, _, err := addControlWitness(t.Context(), base, nil)
+	out, name, _, err := addControlWitness(t.Context(), base, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,5 +253,28 @@ func TestControlWitnessTakesAGroupTheDeploymentDoesNotName(t *testing.T) {
 	}
 	if listed, fresh := groups.Membership(groups.group, requestOwner); listed || !fresh {
 		t.Fatalf("the witness's own group: listed %t, fresh %t; want not a member, read", listed, fresh)
+	}
+}
+
+// The witness must avoid a group a converted POLICY names too, not only one the inputs' own
+// fields name. Those two sets were computed by separate rules, and this is the group that was in
+// one and not the other: a policy references the witness's base address while nothing else does.
+func TestControlWitnessTakesAGroupNoPolicyNames(t *testing.T) {
+	base := Inputs{Groups: groupstest.New()}
+	out, name, _, err := addControlWitness(t.Context(), base, nil, []string{record.GroupPrefix + controlGroupBase})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.Owners[name]; got == record.GroupPrefix+controlGroupBase {
+		t.Fatalf("the witness took the group a converted policy names: %s", got)
+	}
+	// The near miss: a policy naming some other group leaves the base address available, so the
+	// witness is not pushed off it for nothing.
+	plain, plainName, _, err := addControlWitness(t.Context(), base, nil, []string{record.GroupPrefix + "unrelated@example.invalid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plain.Owners[plainName]; got != record.GroupPrefix+controlGroupBase {
+		t.Fatalf("an unrelated policy group moved the witness off its base address: %s", got)
 	}
 }

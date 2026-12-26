@@ -88,7 +88,7 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 			return nil
 		}
 		var err error
-		augmented, witnessApp, witnessAccount, err = addControlWitness(ctx, in, rows.Credentials)
+		augmented, witnessApp, witnessAccount, err = addControlWitness(ctx, in, rows.Credentials, snapshot.Groups())
 		if err != nil {
 			return err
 		}
@@ -503,7 +503,7 @@ func changeRequester(text, outsider string) string {
 }
 
 func fixtureControlInputs(ctx context.Context, base Inputs) (Inputs, error) {
-	in, _, _, err := addControlWitness(ctx, base, nil)
+	in, _, _, err := addControlWitness(ctx, base, nil, nil)
 	return in, err
 }
 
@@ -516,7 +516,7 @@ func withControlEntry[K comparable, V any](original map[K]V, key K, value V) map
 
 // Add the witness only to the gate's copy; the converter and comparisons still see the
 // deployment's other credentials, profiles, principals and existing bindings.
-func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev.CredentialRow) (Inputs, string, string, error) {
+func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev.CredentialRow, policyGroups []string) (Inputs, string, string, error) {
 	const prefix = "policy-gate/agent-secrets/"
 	name := strings.ReplaceAll(freshProbeName("POLICY_GATE_CONTROL_APP", func(name string) bool {
 		name = strings.ReplaceAll(name, "-", "_")
@@ -558,7 +558,7 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 	applied := loader.ApplyProfiles(sources)
 	out := base
 	out.Sources = withControlEntry(base.Sources, name, sources.Secrets[name])
-	group := controlGroupAddress(base)
+	group := controlGroupAddress(base, policyGroups)
 	out.Owners = withControlEntry(base.Owners, name, record.GroupPrefix+group)
 	out.Groups = controlGroups{base: base.Groups, group: group}
 	out.AppIDs = withControlEntry(base.AppIDs, name, appID)
@@ -650,10 +650,15 @@ func (g controlGroups) Members(name string) ([]string, bool) {
 	return nil, false
 }
 
-// controlGroupAddress picks the witness App's owner group against the groups the inputs name, so
-// that the wrapper answers for no group the deployment configured.
-func controlGroupAddress(base Inputs) string {
+// controlGroupAddress picks the witness App's owner group against every group the inputs name, so
+// that the wrapper answers for no group the deployment configured. It is a strict superset of the
+// groups a comparison consults: comparedGroups filters the owner table by ActsAsGitHubApp, and a
+// non-App owner's group is still one this must not take, so that loop stays unfiltered here.
+func controlGroupAddress(base Inputs, policyGroups []string) string {
 	named := map[string]bool{}
+	for _, group := range comparedGroups(base, policyGroups) {
+		named[group] = true
+	}
 	if base.Set != nil {
 		for _, group := range base.Set.GroupNames() {
 			named[group] = true
@@ -663,12 +668,6 @@ func controlGroupAddress(base Inputs) string {
 		if group, ok := record.GroupOf(policy.CanonicalConversionOwner(owner)); ok {
 			named[group] = true
 		}
-	}
-	if base.PersonGroup != "" {
-		named[base.PersonGroup] = true
-	}
-	for _, group := range base.RosterGroups {
-		named[group] = true
 	}
 	return unusedPrincipal(controlGroupBase, named)
 }

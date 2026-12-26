@@ -131,6 +131,10 @@ type Report struct {
 	ConfigurationDifferences []string             `json:"configuration_differences,omitempty"`
 	Duration                 time.Duration        `json:"duration_ns"`
 	AllowUnknown             bool                 `json:"allow_unknown,omitempty"`
+	// UnreadGroups names a group the gate could not read that no comparison consults, so it does
+	// not block. It is recorded because the members it would have supplied are principals of this
+	// comparison and are now absent from it: a census that enumerated fewer principals, saying so.
+	UnreadGroups []string `json:"unread_groups,omitempty"`
 }
 
 func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
@@ -171,8 +175,9 @@ func (r Report) Summary() ([]byte, error) {
 		"controls_caught": caught,
 		"owner_controls":  r.OwnerControls,
 		"tokens":          r.Tokens,
-		"unknown":         r.Unknown, "configuration_differences": r.ConfigurationDifferences,
-		"duration_ms": r.Duration.Milliseconds(), "exit_code": r.ExitCode(),
+		"unknown":         r.Unknown, "unread_groups": r.UnreadGroups,
+		"configuration_differences": r.ConfigurationDifferences,
+		"duration_ms":               r.Duration.Milliseconds(), "exit_code": r.ExitCode(),
 	})
 }
 
@@ -352,6 +357,18 @@ type comparison func(context.Context, Inputs, *cedarpolicy.Snapshot, []policy.Re
 func (r *Report) missingPopulation(reason string) {
 	r.AllowUnknown = false
 	r.Unknown = append(r.Unknown, reason)
+}
+
+// unreadGroup records a group the gate could not read. A group the comparison consults is
+// unavailable evidence about a membership some comparison asks, so it blocks. A group only a
+// secret of another kind names is asked about by no comparison and does not block, but its
+// members would have been principals here, so the shortfall is named rather than dropped.
+func (r *Report) unreadGroup(name string, consulted bool) {
+	if consulted {
+		r.Unknown = append(r.Unknown, "group:"+name)
+		return
+	}
+	r.UnreadGroups = append(r.UnreadGroups, "group:"+name)
 }
 
 func (r *Report) expect(route, profile string, n int) {

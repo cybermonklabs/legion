@@ -162,3 +162,72 @@ func TestRecordsModeBlocksOnlyOnAGroupTheComparisonUses(t *testing.T) {
 		t.Fatalf("a nonempty database with a required unknown must exit 3, got %d", report.ExitCode())
 	}
 }
+
+// The same inputs with a directory configured: the reader branch, which no test drove until now.
+// A group the comparison consults and the directory could not read still blocks. A group only a
+// non-App secret names does not block — the ruling — but it is recorded in UnreadGroups, because
+// the members it would have supplied are principals of this comparison and are now absent from
+// it. Without that the census simply enumerates fewer principals and says nothing.
+func TestAnUnreadParityGroupIsRecordedWithoutBlocking(t *testing.T) {
+	const requesterGroup = "requesters@example.com"
+	app := policytest.TypeSecret("FIRST_APP", requestOwner, policy.TierAgent, policy.TypeGitHubAppKMS, requestAppValue)
+	app.Tags[policy.TagGitHubOwners] = "acme"
+	app.Tags[policy.TagRequesters] = record.GroupPrefix + requesterGroup
+	app.Tags[policy.TagMaxGrant] = "1h"
+	stored := []memory.Secret{app, policytest.Secret("TEAM_TOKEN", record.GroupPrefix+gateTeamGroup, policy.TierAgent, "team-value")}
+	loader := policytest.Loader(memory.New(stored...))
+	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
+		`{"name":"FIRST_APP_READ","source":"FIRST_APP","github":{"accounts":["acme"],"repositories":["acme/widgets"],"permissions":{"metadata":"read"},"value":"token"}}`))
+	raw, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := Inputs{
+		Inputs:       cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Sources: raw.Secrets, Owners: map[string]string{"FIRST_APP": record.GroupPrefix + gateOwnerGroup}},
+		RosterGroups: []string{gateRosterGroup},
+		// The directory holds the roster group alone, so every other name comes back unread.
+		Groups: fixtureDirectory{groups: map[string][]string{gateRosterGroup: {requestOwner}}},
+	}
+	report := Report{Sources: map[string]Count{}}
+	people := readGroups(t.Context(), in, []string{record.GroupPrefix + gatePolicyGroup}, &report)
+	if !slices.Contains(people, requestOwner) || report.Sources["groups"] != 1 {
+		t.Fatalf("the group the directory holds was not read: people %v, groups read %d", people, report.Sources["groups"])
+	}
+	for _, want := range []string{gatePolicyGroup, gateOwnerGroup, requesterGroup} {
+		if !slices.Contains(report.Unknown, "group:"+want) {
+			t.Fatalf("the comparison uses %s and its failed read was not reported: %v", want, report.Unknown)
+		}
+	}
+	if slices.Contains(report.Unknown, "group:"+gateTeamGroup) {
+		t.Fatalf("a group only a non-App secret names blocked the gate: %v", report.Unknown)
+	}
+	if !slices.Contains(report.UnreadGroups, "group:"+gateTeamGroup) {
+		t.Fatalf("a parity group the directory could not read was recorded nowhere: %+v", report.UnreadGroups)
+	}
+	if report.ExitCode() != 3 {
+		t.Fatalf("a nonempty database with a required unknown must exit 3, got %d", report.ExitCode())
+	}
+}
+
+// The near miss: with no group the comparison consults, a parity group that stays unread is
+// recorded and the gate still exits 0. A rule that blocked on UnreadGroups would fail here.
+func TestAnUnreadParityGroupAloneDoesNotBlock(t *testing.T) {
+	stored := []memory.Secret{policytest.Secret("TEAM_TOKEN", record.GroupPrefix+gateTeamGroup, policy.TierAgent, "team-value")}
+	loader := policytest.Loader(memory.New(stored...))
+	raw, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := Inputs{
+		Inputs: cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Sources: raw.Secrets},
+		Groups: fixtureDirectory{groups: map[string][]string{}},
+	}
+	report := Report{Sources: map[string]Count{}}
+	readGroups(t.Context(), in, nil, &report)
+	if len(report.Unknown) != 0 || report.ExitCode() != 0 {
+		t.Fatalf("a parity group alone must not block: exit %d, unknown %v", report.ExitCode(), report.Unknown)
+	}
+	if !slices.Contains(report.UnreadGroups, "group:"+gateTeamGroup) {
+		t.Fatalf("it must still be recorded: %+v", report.UnreadGroups)
+	}
+}
