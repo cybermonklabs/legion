@@ -267,7 +267,7 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 	}
 	for _, row := range rows {
 		seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
-		token := putWorkerClaim(t, pool, row.root, row.key, row.role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+		token := putWorkerClaim(t, pool, row.root, row.key, row.role, 1, supervise.StateQueued)
 		seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: row.role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 		if starts := startsOf(t, pool, row.key); len(starts) != 0 {
 			t.Fatalf("the starts of %s before the pass = %+v, want none: the row's own premise", row.key, starts)

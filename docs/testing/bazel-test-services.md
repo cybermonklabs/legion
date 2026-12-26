@@ -28,9 +28,20 @@ This requires a sandbox implementation that isolates the network, such as CI's l
 Under gVisor, such as a build-cluster pod, a linux-sandbox action that gets a network namespace of its own fails (`"ioctl": Inappropriate ioctl for device`): gVisor refuses the loopback ioctl that namespace needs.
 `.bazelrc` gives every action without `requires-network` such a namespace, so there add `build --sandbox_default_allow_network` to `~/.bazelrc`, which Bazel reads after the workspace's `.bazelrc`.
 An action tagged `block-network` still gets the namespace with that line, so run those targets on a host whose kernel gives linux-sandbox its namespaces.
-On GitHub Actions, `setup-bazel` configures Linux's namespace-isolating sandbox before running Bazel.
+On GitHub Actions, `setup-bazel` configures Linux's namespace-isolating sandbox and mounts a dedicated tmpfs at `/mnt/legion-bazel-sandbox` for test sandboxes, including their `TEST_TMPDIR` and private `/tmp`.
+The mount is outside `/dev/shm`, which Bazel makes writable in every action, and has a different filesystem device so tests can exercise real cross-filesystem operations.
+Its `size=50%` is a ceiling, not reserved memory: both tmpfs mounts, the tests and Bazel share the runner's RAM.
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
-On Linux with unprivileged user namespaces, run both canaries with `bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:all`.
+On Linux with unprivileged user namespaces, the manual canary command also requires that mount.
+If `setup-bazel` has not mounted it, create it before running the canaries:
+
+```sh
+sudo mkdir -p /mnt/legion-bazel-sandbox
+sudo mount -t tmpfs -o "size=50%,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/legion-bazel-sandbox
+bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:all
+```
+
+Keep it mounted while Bazel is running; run `bazel shutdown` before `sudo umount /mnt/legion-bazel-sandbox`.
 One canary asks for a separate network namespace; the other checks that the default gives it one.
 Both also check that the runner's sockets are unreachable.
 CI adds its sandbox policy digest to the test environment, and both canaries declare `.bazelrc` because it sets the default network policy.
@@ -49,7 +60,7 @@ Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child 
 
 The timeline history part (`telemetry_containers_8_test`) puts its own ClickHouse data in a private directory in `/dev/shm` when that memory filesystem has at least 256 MiB free and the launcher can write there.
 On other hosts it logs why it uses the test's disk directory instead.
-Both routes keep the replicated tables and file sync settings; other ClickHouse parts keep their existing storage.
+Both routes use the same replicated fixture and table settings; other ClickHouse parts keep their existing storage.
 The health check follows the test directory's restore marker to the memory-backed data directory. An earlier marker cannot authorize a new restore; after falling back to disk, the launcher removes the old memory-backed marker link.
 
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
@@ -58,6 +69,8 @@ Without either opt-in, `tests3` keeps its container route.
 
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
+`clickhouse_migrated` uses `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture. Both set `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied. A later `Start` in the same binary, for example under `-test.count`, clears the store. The `clickhouse` service starts empty and each test applies its migrations.
+After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk. Production migrations keep the syncs that make acknowledged rows survive a crash.
 `state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes. The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day. The seeded write times come from their fixed read times.
 On Linux the fixture builder reserves its TCP ports until it exits, using the shared non-listening reservation. It keeps four endpoint ports and one interserver port for each of migration, restore and restart. ClickHouse can bind beside the reservations; an unrelated listener cannot take a port by binding normally or requesting port zero. Test services still receive their ports from the test runner.
 These outputs do not contain a server's data directory, stored password hashes or Keeper log.
