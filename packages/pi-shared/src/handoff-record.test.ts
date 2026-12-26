@@ -311,7 +311,7 @@ test("the implementer of a SHA-256 repository whose branch went after its pull r
       env,
       jj,
       report,
-      pullRequest: { ...MERGED, head: SHA256_STANDING },
+      readPullRequest: readsOnly({ ...MERGED, head: SHA256_STANDING }),
     })
   ).resolves.toEqual({ commit: SHA256_STANDING, report });
   expect(calls).toHaveLength(3);
