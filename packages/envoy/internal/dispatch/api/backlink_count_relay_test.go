@@ -452,7 +452,9 @@ func TestBacklinkCountView(t *testing.T) {
 		rig.listening(t)
 		open := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 		judged.Set(iap.pastExpiry(t, expiring))
-		driveHeartbeats(t, fake, opened.Add(check), 1, check, 2)
+		first := opened.Add(check)
+		awaitArmedCountAt(t, fake, "both sockets' first check", first, 2)
+		driveHeartbeats(t, fake, first, 1, check, 1)
 		if closed := short.closeError(t); closed.Code != contracts.LiveSocketMaxAgeClose {
 			t.Fatalf("the socket whose assertion expired closed with %d %q, want %d", closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose)
 		}

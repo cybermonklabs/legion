@@ -41,7 +41,7 @@ var runtimeControls = map[string]runtimeControl{
 	"always-split":              {"red", "one", "server", []runtimeMutation{{runtimeBot + "cause.go", "if len(leave) > 0 {", "if len(leave) > 0 { return CauseSplits, nil }; if len(leave) > 0 {"}}},
 	"never-split":               {"red", "two", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several { return CauseLands, nil }; if several || !c.Complete {"}}},
 	"hold-unrelated":            {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
-	"hold-ignored":              {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)", "out.Members = kept"}}},
+	"hold-ignored":              {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "types.go", "return h.Count >= 3 || (h.Count > 0 && h.BaseSHA == base)", "return false"}}},
 	"stale-metadata":            {"red", "stale", "server", []runtimeMutation{{runtimeBot + "cause.go", "if member.Truncated {", "if false && member.Truncated {"}}},
 	"missing-metadata":          {"red", "missing", "server", []runtimeMutation{{runtimeBot + "cause.go", "if c.Unknown != \"\" {", "if false && c.Unknown != \"\" {"}, {runtimeBot + "cause_projection.go", "if cause.Unknown != \"\" {", "if false && cause.Unknown != \"\" {"}}},
 	"incomplete-work":           {"red", "incomplete", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several {"}}},
@@ -508,9 +508,14 @@ func runtimeStaging(t *testing.T) {
 			return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && ready
 		})
 
-		h.awaitStagingClaims(3)
-
-		rows := h.stagings()
+		var rows []mergebot.Staging
+		testwait.Until(t, "a subsequent staging's push to be sent", func() (withOutput[string], bool) {
+			rows = h.stagings()
+			sent := slices.ContainsFunc(rows, func(s mergebot.Staging) bool {
+				return s.ID != first.ID && len(s.Pushes) > 0 && !s.Pushes[0].SentAt.IsZero()
+			})
+			return readWith(fmt.Sprintf("%+v", rows), h.process.Output), sent
+		})
 		heldAgain, otherProceeded, sameBase := false, false, first.BaseSHA == h.base
 		for _, s := range rows {
 			if s.ID == first.ID {

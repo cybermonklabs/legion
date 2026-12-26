@@ -44,6 +44,9 @@ const runtimeBEPFailedLabel = "//tools/tagged-tests:ci_acceptance_failure"
 const runtimeBEPMixedTestLabel = "//tools/tagged-tests:interrupted_test"
 
 func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
+	if run.Event == "pull_request" && name == mergebot.CICheck {
+		return run.ID * 100
+	}
 	i := slices.Index(h.jobNames, name)
 	if i < 0 {
 		panic(fmt.Sprintf("runtime fixture has no job %q", name))
@@ -53,7 +56,11 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 
 func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	jobs := []any{}
-	for _, name := range h.jobNames {
+	names := h.jobNames
+	if run.Event == "pull_request" {
+		names = []string{mergebot.CICheck}
+	}
+	for _, name := range names {
 		conclusion := "success"
 		step := "Judge every job of this run"
 		switch name {
@@ -87,6 +94,9 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		}
 		id := h.jobID(run, name)
 		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
+		if run.Event == "pull_request" {
+			job["run_attempt"] = run.Attempt
+		}
 		jobs = append(jobs, job)
 	}
 	return jobs

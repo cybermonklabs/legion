@@ -81,6 +81,8 @@ two servers never count one issue at once, since each count takes that issue's o
   While a long count holds an issue's claim past that second with a mark of the issue waiting, each such read finds it, and the loop passes once every 5 seconds until the count commits.
   It counts an issue only once the oldest mark it owes the issue is 250 ms old, so the writer's page reads the issue again before the count runs and a burst of writes to one issue is counted once;
   after a pass leaves such issues, it wakes when the first of them reaches that age, so each is counted at its own 250 ms.
+
+- **The count transaction.**
   The count takes the issue's `issue_backlink_count_claims` row with `for update skip locked`, checks the full fingerprint in its own transaction, and acknowledges the marks it read at the count's commit.
   Changed parts, including a first stored count, take the next generation, notify `dispatch_issue_backlink_counts`, and log `dispatch: backlink count stored` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at`, and `committed_at`.
   Unchanged parts keep their generation and `counted_at`, send no count notice, and log `dispatch: backlink count unchanged` with the same fields.
