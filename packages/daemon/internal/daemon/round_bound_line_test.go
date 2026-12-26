@@ -11,7 +11,7 @@ import (
 func TestALaunchsReplacementAtTheBoundWritesTheBoundsLineOnceThoughItsFinishIsRefused(t *testing.T) {
 	t.Parallel()
 	launching := releasedUnasked(claim.RoleTester)
-	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
+	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	launching.reasons, heldAsk.reasons = roundBreakingDrift, roundBreakingDrift
 	rig := newPodUpdateRig(t, launching, heldAsk)
 	rig.drifts(roundBreakingDrift)
