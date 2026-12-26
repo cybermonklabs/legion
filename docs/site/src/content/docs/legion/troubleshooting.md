@@ -1532,6 +1532,11 @@ Another is `the claim holds work of the phase`: the claim still holds a task, an
 Another is `a queued start or stop covers the role`: a start row the outbox still holds carries the phase's task, and delivers it when it runs, or a stop is about to end the claim.
 The boot writes no start row for a claim whose unfinished launch its own relaunch takes up, so a worker the boot relaunched is given its task at its ready.
 
+### A retro still holds a pod after its issue closes
+
+Read the issue key from the pod's `legion.dev/issue` label and run `dispatch steps --issue <KEY>` to find a `retro` run marked `running`.
+Match its agent claim to `token` in `legion claims list --issue <KEY> --json --operator-token-file <FILE>`, then check that session's transcript for progress.
+
 ## An acceptance waits and its architect says nothing
 
 The issue stands in `accepting`, and its architect writes nothing on it.

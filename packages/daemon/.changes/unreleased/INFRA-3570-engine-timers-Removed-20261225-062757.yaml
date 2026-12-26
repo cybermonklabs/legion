@@ -21,9 +21,10 @@ body: |-
   A retro after close no longer ends at 24 hours. Its report, its claim failing, or the
   issue moving to another run ends it. Until one of those events the retro keeps its
   agent and pod. A next change waits for the merger's completion without the one-hour
-  fallback. The completion records the result of the merged run. The daemon searches for
-  owed design news at boot. Design approvals and workflow moves queue the news they
-  make due, so the controller tick no longer scans for it. The release's migration
+  fallback. The completion records the result of the merged run. The controller tick no
+  longer scans for owed design news. Approvals, phase starts and task deliveries that
+  drop carried news still queue a reconcile. Owed news those paths do not queue waits
+  for the next daemon boot that finds the project running. The release's migration
   drops the queued notice, production-check look and retro deadline rows that these
   removals retire, and takes the removed lists off queued ticks.
 time: 2026-12-25T06:27:57Z
