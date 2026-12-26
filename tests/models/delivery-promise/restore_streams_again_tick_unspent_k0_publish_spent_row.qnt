@@ -1,7 +1,7 @@
-module restoreStreamsAgainTickUnspentK0Row {
+module restoreStreamsAgainTickUnspentK0PublishSpentRow {
   import promise.* from "./delivery_promise"
 
-  action init = initProfile("restoreStreamsAgainTickUnspentK0")
+  action init = initProfile("restoreStreamsAgainTickUnspentK0PublishSpent")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds

@@ -394,5 +394,40 @@ module deliveryPromise {
     .expect(client("N").rseq == 10 and client("N").mseq == 10 and activated("N"))
     .then(readNext("N"))
     .expect(client("N").rseq == 11 and client("N").mseq == 11 and activated("N"))
+
+  run publicationUnspentRestoreThenPublishTest = initProfile("restoreStreamsAgainTickUnspentK0PublishUnspent")
+    .then(registerN).expect(restoreAllowed("streams"))
+    .then(restore(0, 3)).then(publish(msg("A"))).then(registerN).then(tick)
+    .expect(mailbox.sid == 2 and mailbox.restoredThrough == 0 and stream.length() == 5 and
+      src(4).topic == "A" and src(5).topics == Set("A", "B") and client("N").reg == 5 and
+      not(allowed("restore")) and not(allowed("publish")) and not(allowed("registerAgain")) and now == 1)
+
+  run publicationSpentRestoreAfterPublishTest = initProfile("restoreStreamsAgainTickUnspentK0PublishSpent")
+    .then(registerN).then(publish(msg("A"))).expect(restoreAllowed("streams"))
+    .then(restore(0, 4)).then(registerN).then(tick)
+    .expect(mailbox.sid == 2 and mailbox.restoredThrough == 0 and stream.length() == 5 and
+      src(4).topic == "A" and src(5).topics == Set("A", "B") and client("N").reg == 5 and
+      not(allowed("restore")) and not(allowed("publish")) and not(allowed("registerAgain")) and now == 1)
+
+  run publicationUnspentRejectsPublishedRestoreTest = initProfile("restoreStreamsAgainTickUnspentK0PublishUnspent")
+    .then(registerN).then(publish(msg("A")))
+    .expect(not(restoreAllowed("streams")) and allowed("restore") and allowed("tick") and keepAllowed(0))
+
+  run publicationSpentRejectsUnpublishedRestoreTest = initProfile("restoreStreamsAgainTickUnspentK0PublishSpent")
+    .then(registerN)
+    .expect(not(restoreAllowed("streams")) and allowed("restore") and allowed("tick") and keepAllowed(0))
+
+  run publicationUnspentWithoutRestoreTest = initProfile("restoreStreamsAgainTickUnspentK0PublishUnspent")
+    .then(registerN).then(publish(msg("A"))).then(tick)
+    .expect(mailbox.sid == 1 and allowed("restore") and stream.length() == 4 and src(4).topic == "A" and now == 1)
+
+  run publicationSpentWithoutRestoreTest = initProfile("restoreStreamsAgainTickUnspentK0PublishSpent")
+    .then(registerN).then(publish(msg("A"))).then(tick)
+    .expect(mailbox.sid == 1 and allowed("restore") and stream.length() == 4 and src(4).topic == "A" and now == 1)
+
+  run publicationUnspentRestoreWithoutPublicationTest = initProfile("restoreStreamsAgainTickUnspentK0PublishUnspent")
+    .then(registerN).then(restore(0, 3)).then(registerN).then(tick)
+    .expect(mailbox.sid == 2 and stream.length() == 4 and client("N").reg == 4 and
+      src(4).topics == Set("A", "B") and allowed("publish") and not(allowed("restore")) and now == 1)
 }
 

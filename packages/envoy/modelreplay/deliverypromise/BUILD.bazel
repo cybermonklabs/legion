@@ -206,8 +206,8 @@ _AGAIN_PIECES = [
     for prop, suffix in _AGAIN_PROPERTIES
 ] + [
     {
-        "name": "formal_model_delivery_promise_restore_streams_again_tick_" + tick + "_" + kept.replace("-", "_") + "_exhaustive",
-        "model": "delivery-promise-restore-streams-again-tick-" + tick + "-" + kept,
+        "name": "formal_model_delivery_promise_restore_streams_again_tick_" + tick + "_" + leaf.replace("-", "_") + "_exhaustive",
+        "model": "delivery-promise-restore-streams-again-tick-" + tick + "-" + leaf,
         "selectors": [
             "--stage",
             "typecheck",
@@ -225,6 +225,7 @@ _AGAIN_PIECES = [
         "k2",
         "k3-up",
     ]
+    for leaf in (["k0-publish-unspent", "k0-publish-spent"] if tick == "unspent" and kept == "k0" else [kept])
 ]
 
 # keep
