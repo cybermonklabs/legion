@@ -118,8 +118,11 @@ Malformed input is safe: a non-JSON frame becomes a TOON block naming its topic 
 `unrecognised` parse failure, and a JSON frame that is no envelope becomes one naming only what
 was unrecognised. A Legion controller's renderer (`skipNothing`) shows the topic and the frame's
 text, as a TOON string, in both; no other renderer shows a malformed frame's text. Dispatch envelopes
-(`source: "dispatch"`) render through the same TOON path as every other source, nesting the
-parsed event under `dispatch` as a block. Its `owner` is the issue key, else `PROJECT / slug` from a
+(`source: "dispatch"`) normally render through the same TOON path as every other source, nesting the
+parsed event under `dispatch` as a block.
+A subscription removal or an ask or thread follower change naming the reader's session renders as a plain sentence instead.
+One naming another session reaches only a Legion controller.
+Its `owner` is the issue key, else `PROJECT / slug` from a
 document topic, else the artifact id; an event with none of those, as a direct message, has no
 `owner`. The block has `type`, `actor`, and `relation` where the card says why it reached the
 session, and in place of `payload` a compact record where the card has one (an ask's `question`,
@@ -147,10 +150,10 @@ payload`. On a `notifications.dispatch.*` topic, which carries every event of it
 renderer skips each event Dispatch marks `quiet`, before a host can steer or record it in its
 inbox: an event that carries nothing for a reader of the topic, such as a delivery receipt or a
 version nobody named. `events.Quiet` (`packages/envoy/internal/dispatch/events/broker.go`) decides
-which events are quiet. On any topic the renderer also skips the events the reader's own session
-wrote. A Legion controller's renderer skips none of them. It does not skip on `notify`, which
+which events are quiet. On any topic the renderer also skips events whose actor is the reader's own session.
+A Legion controller's renderer skips none of them. It does not skip on `notify`, which
 answers whether the event wakes agents and goes to the owner's route (`Notify`, beside `Quiet`).
-`notify` is false for every event an agent wrote but a change to an issue's children, and a
+`notify` is false for every event a session wrote as itself but a change to an issue's children, and a
 session that subscribed to an issue's topic subscribed to read that activity. A frame that
 carries no `quiet` is judged by `notify` instead and skipped where `notify` is false, so a delivery
 receipt or an autosave in such a frame stays hidden when the stream replays it. The stream keeps

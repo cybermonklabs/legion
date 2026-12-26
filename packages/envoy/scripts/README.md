@@ -1117,7 +1117,7 @@ An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout.
 If it is unset or empty, a Bazel `-binaries` run uses `TEST_TIMEOUT`, and other runs use `10m`.
 Under a Bazel target's deadline (`LEGION_DEADLINE_END`, from `bazel/sh/deadline.sh`), each test binary's timeout is held to what the deadline leaves at that binary's own start, less 60 s for a goroutine dump, so a hung test prints every goroutine's stack before the deadline's TERM, which prints nothing; go test starts each binary through a launcher (`-exec`) that takes the cap, a timeout of 0 takes it too, a binary that starts with 60 s or less left fails at once, and the timeout must be whole hours, minutes and seconds.
-The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener` and `internal/dispatch/legion` against the version the workspace links. Each test runs in its own process.
+The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener`, `cmd/dispatch` and `internal/dispatch/legion` against the version the workspace links. Each test runs in its own process.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 In the repository's declared forced-order targets, the Legion package's three regressions run only in `forced_order_linked_test`.
 They need `DISPATCH_TEST_DATABASE_URL`, which that target's own Postgres service gives them (`services = ["postgres"]`).
@@ -1202,7 +1202,7 @@ the refusal's text is proved in process only. It needs uv, curl, python3 and go.
 
 This script holds the airlock model's theorems to the axioms Lean's own kernel admits.
 The Bazel target `//packages/envoy/internal/cipher/proxyrules:formal_model_airlock` and `k15` of `airlock-check.sh` both run it.
-Both count the `#print axioms` lines of `Axioms.lean`, so both check each theorem added there.
+`k15` checks the script's exit status, so it checks every theorem printed in `Axioms.lean`; `formal_model_airlock` judges only the theorems listed in `tests/models/manifest.json`, so a new theorem must be added to both.
 
 ```bash
 packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean

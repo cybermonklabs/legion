@@ -4592,8 +4592,8 @@ The next step's reset drops the database, and with it the rows behind a mismatch
 update=` line names it), the check exports that document's rows before the step ends, into
 `<step>/stored-order-evidence/<artifact uuid>/`, as gzipped CSVs with a header line:
 
-- From database `dispatch` at the step's end: one file per table that `stored-order` reads for
-  it, `artifacts.csv.gz` (`id`), `doc_checkpoints.csv.gz`, `artifact_versions.csv.gz` (by
+- From database `dispatch` at the step's end: one file for each exported document table,
+  `artifacts.csv.gz` (`id`), `doc_checkpoints.csv.gz`, `artifact_versions.csv.gz` (by
   `number`) and `doc_updates.csv.gz` (by `version`, the `update` bytes as psql's hex), and
   `doc_snapshots.csv.gz` (by `name`), each the rows `artifact_id` names.
 - `artifact_version_forms.csv.gz`: all form columns of those versions, joined to

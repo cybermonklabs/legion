@@ -74,8 +74,10 @@ It discards the observations and deletes the migration record in the same transa
 
 ### The `merge-window` check run
 
-The window counts an approval as GitHub counts it under rules that neither dismiss an approval on a push nor require an approval of the last push: an approving review GitHub has not dismissed counts at every later head, after an ordinary commit, a merge of the base or of another branch, a merge of three or more parents, and a rebase or force push alike.
-A review GitHub dismissed counts for nothing, and a writer's request for changes stands at every head until that writer approves or GitHub dismisses it.
+When approval is by review, the window counts it as GitHub counts it under rules that neither dismiss an approval on a push nor require an approval of the last push: an approving review GitHub has not dismissed counts at every later head, after an ordinary commit, a merge of the base or of another branch, a merge of three or more parents, and a rebase or force push alike.
+A review GitHub dismissed counts for nothing.
+In review approval mode, a writer's request for changes stands at every head until that writer approves or GitHub dismisses it.
+When the base's rules require the configured approval check, that check supplies approval instead.
 
 A pull request that is not in the merge queue waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
 
@@ -84,6 +86,7 @@ A layer of a stack enters the queue only after every layer below it, and GitHub 
 A passing verdict for another pull request at the same head cannot establish that a pull request's own stack is current or that its queue place was read under strict head checks.
 A pull request missing either keeps its own verdict and is not offered to the merge bot.
 Under a queue cap, a head whose check still fails for that reason takes no place: the cap cannot free a head that its own check holds.
+At any other shared head, a pull request that may already be in the queue still takes a place, even when another pull request fails that head's check.
 
 A run that the window judges `Not judged` can still be published as a conflict with the default branch.
 Only a base-settled run qualifies: the worker has confirmed that its landing conflicts with the default branch and answered every conflict question of that run, and none of the run's own facts remains unread.

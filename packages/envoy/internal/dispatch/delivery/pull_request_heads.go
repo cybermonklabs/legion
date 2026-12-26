@@ -170,7 +170,7 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // ErrHeadNotStored marks a failure that left a pull request's head row unwritten and that
 // making the same attempt again may get past, as against a failure to attribute one: nothing
 // else in Dispatch repairs a head row that write did not reach — the reconcile's passes read only
-// the rows a write left unread (ListStalePullRequestHeads), so a row no write ever made is offered
+// existing rows of pull_request_heads (ListStalePullRequestHeads), so a row no write ever made is offered
 // to nothing, and a row the write did not reach keeps the head of the write before it until the
 // pull request's next event. The `pull_request` envelope's handler tests for it and hands the
 // envelope back for redelivery rather than acking it (Intake.handlePullRequestEnvelope,
