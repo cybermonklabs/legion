@@ -24,6 +24,7 @@ type ScopeCache struct {
 	Pool         *store.Pool
 	Clock        clock.Clock
 	BeforeCommit func()
+	Manifest     string
 }
 
 // Run follows commit/reconnect wakes and checks idle storage for restore or rewrite changes.
@@ -80,11 +81,15 @@ func (w *ScopeCache) Pass(ctx context.Context) (worked bool, err error) {
 	if !mine {
 		return false, nil
 	}
-	var storage string
-	if err := tx.QueryRow(ctx, `select `+store.ScopeCacheStorageSQL).Scan(&storage); err != nil {
+	var storage, manifest string
+	if err := tx.QueryRow(ctx, `select `+store.ScopeCacheStorageSQL+`, (`+store.ScopeCacheManifestSQL+`)`).Scan(&storage, &manifest); err != nil {
 		return false, fmt.Errorf("read scope dependency storage: %w", err)
 	}
-	if storage == "" {
+	expected := w.Manifest
+	if expected == "" {
+		expected = store.ScopeCacheManifest
+	}
+	if storage == "" || expected == "" || manifest != expected {
 		return false, nil
 	}
 	var generation, active int64
