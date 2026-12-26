@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -284,7 +283,6 @@ func claimsSpawn(c *claimsCall) clicmd.Action {
 	tree := c.flags.String("tree", "", "issue key of the tree's root (required)")
 	issue := c.flags.String("issue", "", "issue key the claim is on (required)")
 	role := c.flags.String("role", "", "role the claim holds on the issue (required)")
-	promptFile := c.flags.String("prompt-file", "", "file holding an operator role-prompt override")
 	task := c.flags.String("task", "", "the claim's first task, sent once its agent is ready")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("tree", "issue", "role"); !ok {
@@ -294,17 +292,8 @@ func claimsSpawn(c *claimsCall) clicmd.Action {
 		if !ok {
 			return 1
 		}
-		prompt := ""
-		if *promptFile != "" {
-			body, err := os.ReadFile(*promptFile)
-			if err != nil {
-				fmt.Fprintf(c.stderr, "%s: read the role prompt: %v\n", c.name(), err)
-				return 1
-			}
-			prompt = string(body)
-		}
 		return c.send(ctx, op, http.MethodPost, "", api.SpawnRequest{
-			Tree: *tree, Issue: *issue, Role: legionclaim.Role(*role), Prompt: prompt, Task: *task,
+			Tree: *tree, Issue: *issue, Role: legionclaim.Role(*role), Task: *task,
 		}, printClaim)
 	}
 }

@@ -104,7 +104,7 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
-	in.mergedHeadRecords = newMergedHeadRecords(natsClient)
+	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.heldDurable.bound = func() { in.records.start(in.hold) }

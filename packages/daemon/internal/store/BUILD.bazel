@@ -93,7 +93,7 @@ go_test(
         "@daemon_migrations_base//:base",
     ] + glob(["testdata/**"]),  # keep
     embed = [":store"],
-    embedsrcs = ["task_preparation_precheck.sql"],
+    embedsrcs = ["testdata/legion-v34.1.0-migrations.zip"],
     env = {"DAEMON_MIGRATION_BASE_STATE": "$(rlocationpath @daemon_migrations_base//:base)"},
     services = ["postgres"],
     shards = 12,  # keep
@@ -122,7 +122,6 @@ go_test(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testpg/claimseed",
         "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",

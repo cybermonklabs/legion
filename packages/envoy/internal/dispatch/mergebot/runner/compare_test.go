@@ -128,6 +128,8 @@ func TestNativeLoadsCapturedSingleJobCI(t *testing.T) {
 
 func TestRecordedSingleJobInventory(t *testing.T) {
 	text := readNativeFixtureFile(t, filepath.Join("testdata", "native", "50944622511"), "ci.yaml")
+	checks := append(slices.Clone(commonSingleJobChecks),
+		notNeeded("failed-targets", "ci", "Collect failed test reports", singleJobReason, true))
 	for _, row := range []struct {
 		name, text string
 		want       []string
@@ -148,14 +150,21 @@ func TestRecordedSingleJobInventory(t *testing.T) {
 		{"unmodified", text, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if problems := singleJobInventoryProblems(t, row.text); !slices.Equal(problems, row.want) {
+			if problems := singleJobInventoryProblems(t, row.text, checks); !slices.Equal(problems, row.want) {
 				t.Fatalf("inventory problems %q, want %q", problems, row.want)
 			}
 		})
 	}
 }
 
-func singleJobInventoryProblems(t *testing.T, text string) []string {
+func TestCurrentSingleJobInventory(t *testing.T) {
+	text := readNativeFixtureFile(t, "../../../../../..", ".github/workflows/ci.yaml")
+	if problems := singleJobInventoryProblems(t, text, RequiredChecks); len(problems) != 0 {
+		t.Fatalf("current ci.yaml and RequiredChecks disagree:\n%s", strings.Join(problems, "\n"))
+	}
+}
+
+func singleJobInventoryProblems(t *testing.T, text string, checks []Check) []string {
 	t.Helper()
 	workflow, err := ParseWorkflow([]byte(text))
 	if err != nil {
@@ -163,11 +172,11 @@ func singleJobInventoryProblems(t *testing.T, text string) []string {
 	}
 	jobs := workflow.GroupJobs()
 	if len(jobs) != 1 || jobs[0].Key != "ci" || len(jobs[0].Steps) == 0 {
-		t.Fatalf("the recorded group route has no sole ci job with steps: %+v", jobs)
+		t.Fatalf("the group route has no sole ci job with steps: %+v", jobs)
 	}
 	entries := map[string]Check{}
 	var problems []string
-	for _, check := range RequiredChecks {
+	for _, check := range checks {
 		if check.Job != "ci" {
 			continue
 		}

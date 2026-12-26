@@ -120,6 +120,7 @@ type Store interface {
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error)
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
+	RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error)
 	GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error)
 	GatewayClasses(ctx context.Context, project string) (map[string]runtime.GatewayClass, error)
 	RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error)

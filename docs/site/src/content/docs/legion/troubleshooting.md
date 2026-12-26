@@ -2460,8 +2460,10 @@ tree out.
 
 A person's move between the workflow's own statuses on a running issue does not stick either. The
 daemon's status repair runs at each boot and then every `controller_wake_interval_seconds` (an
-hour by default), and writes back the status of the phase the issue stands in. `backlog` or
-`icebox` takes the tree out of the workflow, and the repair leaves it there.
+hour by default), and writes back the status of the phase the issue stands in. On an issue in
+`verifying`, the repair keeps a status the daemon took as it is, such as a person's `in_progress`
+or `needs_review`. `backlog` or `icebox` takes the tree out of the workflow, and the repair leaves
+it there.
 
 When the daemon's own status writes to Dispatch are failing, `legion state` says so on its
 `pending Dispatch status writes` line:

@@ -237,7 +237,8 @@ root's architect who wrote it. A move of your own between the workflow's own sta
 closed child, or on an issue in `verifying`, `todo` runs the issue again: as one next change where
 its work merged) — on a running issue does not stay either: the daemon's status repair writes back
 the status of the phase the issue stands in, at each boot and then every
-`controller_wake_interval_seconds` (an hour by default). `backlog` or `icebox` is how you stop the work.
+`controller_wake_interval_seconds` (an hour by default). On an issue in `verifying`, a move of
+yours that the daemon takes as it is stays. `backlog` or `icebox` is how you stop the work.
 
 ## What each status means
 

@@ -175,6 +175,8 @@ test("a review submission names its event, a body for every event but approve, i
     pullRequest: { repo: "acme/widgets", number: 1247 },
   };
   expect(LegionReviewSubmitRequest.parse(changes)).toEqual(changes);
+  const sha256 = { ...changes, head: "b".repeat(64) };
+  expect(LegionReviewSubmitRequest.parse(sha256)).toEqual(sha256);
   const refused = [
     { ...approve, event: "dismiss" },
     { ...changes, body: " \t\n" },
@@ -185,6 +187,8 @@ test("a review submission names its event, a body for every event but approve, i
     { ...changes, comments: [{ path: "src/a.ts", line: 3, body: "x", position: 4 }] },
     { ...changes, pullRequest: { repo: "acme/widgets" } },
     { ...changes, pullRequest: { repo: "acme/widgets", number: 0 } },
+    { ...changes, head: "b".repeat(63) },
+    { ...changes, head: "B".repeat(64) },
     { ...approve, footer: "<!-- legion: {} -->" },
   ];
   for (const body of refused) {
@@ -1733,7 +1737,14 @@ test("a review assignment refuses an empty field, a head that is no full commit 
   for (const field of ["grantId", "issue", "repo", "head"] as const) {
     expect(LegionReviewAssignRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
   }
-  for (const head of ["51de0000", "51DE000000000000000000000000000000000042"]) {
+  const sha256Head = `51de${"0".repeat(58)}46`;
+  expect(LegionReviewAssignRequest.safeParse({ ...request, head: sha256Head }).success).toBeTrue();
+  for (const head of [
+    "51de0000",
+    "51DE000000000000000000000000000000000042",
+    sha256Head.slice(0, 63),
+    sha256Head.toUpperCase(),
+  ]) {
     expect(LegionReviewAssignRequest.safeParse({ ...request, head }).success).toBeFalse();
   }
   for (const pullRequest of [0, -1, 4.2]) {
