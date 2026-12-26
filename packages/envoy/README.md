@@ -412,9 +412,11 @@ The person's own token is therefore refused, and a session restored from a build
 Recovery is an operator action, not a step the refused caller takes: the refusal establishes that a caller presented no key and no proof, and nothing in it establishes who owns the session.
 So the owner asks an operator, and the operator decides.
 
-Before deleting anything, establish that the person asking owns the name.
-The broker holds the session name against a principal of its own, which this delete does not touch: read it with `select principal, expires_at from oauth_session_bindings where session = '<session-id>'` against the broker's database, and go on only where that principal is the person asking (`person:<login>`, or a `named:` or `consented:` principal of that login).
-Then stop every other process that still registers that id, the old machine's session among them: a client that is still retrying is eligible to register, and the delete gives it the same opening it gives the owner.
+Before deleting anything, establish two things: that the person asking owns the name, and that you can keep every other eligible registration out for the whole window below.
+The broker holds the session name against a principal of its own, with an expiry, and this delete touches neither: read both with `select principal, expires_at from oauth_session_bindings where session = '<session-id>'` against the broker's database.
+Go on only where that row is still live, `expires_at` in the future, **and** its principal is the person asking (`person:<login>`, or a `named:` or `consented:` principal of that login).
+An expired row names its last holder and holds nothing: `bindSession` lets any principal take a row whose `expires_at` has passed (`internal/cipher/oauthstore/session_bindings.go`), so a matching principal on an expired row is no evidence of ownership.
+Then stop every process that registers that id except the one being restored, the old machine's session among them: a client that is still retrying is eligible to register, and the delete gives it the same opening it gives the owner.
 
 The recovery is one command, run by an operator whose NATS user reaches the hub's `envoy_known_sessions` bucket:
 
@@ -426,19 +428,22 @@ The session's next registration then records its new key and returns a fresh pro
 Delete the record; never write one by hand, since nothing verifies that a written copy is the session's last registration.
 
 The delete removes the listener's key binding alone.
-The broker's own hold on the name stays, and the listener does not read it, so from the delete until the next registration lands **any** caller whose broker token names that session id may take the key: the owner's restored process, the old machine still retrying, and a pod or box of another principal whose token names the id.
-Nothing fences that window; the first registration to land wins and every later one is refused `403` as before.
-Keep it short, and close it by hand: bring the intended process up first with every other one stopped, and do the delete and the registration in one sitting.
+The broker's own hold on the name stays, and the listener does not read it, so from the delete until the readback below agrees **any** caller whose broker token names that session id may take the key: the owner's restored process, the old machine still retrying, and a pod or box of another principal whose token names the id.
+A member's promotion leaves the session's old token and its new one both live, so either can register.
+Nothing in the code fences that window, and the first registration to land does not close it: a later registration of the same person takes the key again with no proof, and a different eligible caller that lands first leaves the owner refused `403`.
+So this reset belongs to an operator who can establish exclusive registration of that session id and hold it from the delete until the readback agrees.
+An operator who cannot establish that deletes nothing: the session waits for a recovery that fences the window.
 
 Then check the record itself, which is the only authority on what landed:
 
 ```sh
-nats kv get envoy_known_sessions <session-id>
+nats kv get --raw envoy_known_sessions <session-id>
 ```
 
-Its `principal` must be the owner's and its `key_thumbprint` must be the key the restored process now holds; the process itself has the `registration_proof` its registration answered.
+`--raw` is not optional here: without it the CLI prints `Showing first 120 bytes of <size>, use --raw for full data` and stops before both fields.
+The record's `principal` must be the owner's and its `key_thumbprint` must be the key the restored process now holds; that process has the `registration_proof` its registration answered.
 A recovery writes no `listener re-keyed a session's registration` line: that line records a key **replaced** on a record that held one, and this path leaves no record to replace.
-If the record names another principal, the window was taken: stop that process, and run the delete again with it down.
+If the record names another principal, or a key that is not the restored process's, the window was taken: stop whatever took it, and run the delete again with it down.
 
 ## Private projects on a shared listener
 
