@@ -19,7 +19,7 @@ import {
 } from "./owner-cases-contracts";
 import { hasJoinedSteps, storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
-import { OWNER_CASES, runFields } from "./run-names";
+import { OWNER_CASES, runFields } from "./run-names/run-names";
 import {
   APPROVAL_PATHS,
   type ApprovalPathRequest,
