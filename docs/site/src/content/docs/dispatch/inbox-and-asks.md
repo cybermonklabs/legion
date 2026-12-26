@@ -37,7 +37,7 @@ Tap the link to open the new address.
 
 ## The two columns
 
-From a window 1280 px wide or wider, the Inbox page is two columns. The left column lists
+From a window 1024 px wide or wider, the Inbox page is two columns. The left column lists
 everything waiting for you, each as a short row: what kind of row it is, what it is about, when
 it was last written in, and the issue or document it belongs to. The right column holds the row
 you selected, whole.
@@ -79,25 +79,22 @@ into, which is shown closed with your text to copy; a question whose answer you 
 server has not decided yet; and a thread you have just read, which is drawn as read where it
 stands rather than disappearing under you.
 
-## Below 1280 px
+## Below 1024 px
 
-In a window narrower than 1280 px the Inbox page lists the same short rows, and opens nothing by
-itself. Click a row, or focus it and press `Enter`, and what the right column would show takes the
-place of the list, full width: the same head with **Priority**, **Assign to me**, **Snooze** and
-the copy button, then the question's card, the document or the thread. A phone draws the list and
-the opened row in its own way ([On a phone](#on-a-phone)): its strip's **←** stands for
-**← Inbox**, and the rest of this section holds there too.
+In a window narrower than 1024 px the Inbox page lists the same short rows, and opens nothing by
+itself. Click a row, or focus it and press `Enter`, to open its question, document or thread in
+place of the list. **More** on the reading strip opens the item's controls.
 
-**← Inbox**, above the opened row, goes back to the list, at the row you opened, and so do the
-browser's **Back** and `Escape`; a screen reader names it "Back to the Inbox list". The opened row
-has no checkbox: `x` marks it, or its row's checkbox in the list. Answering, snoozing or
-dismissing the row opens the next one, as the right column does; after the last one you are back
-at the list. A row that leaves your Inbox while you read it - the agent withdraws it, or it is
-answered elsewhere - takes you back to the list at its place, which says "This item left your
-Inbox." until your next key or click, or until the window is 1280 px wide.
+**←** on the reading strip, the browser's **Back**, and `Escape` from the reading view go back
+to the list at the row you opened. A screen reader names the strip button "Back to the Inbox
+list". The opened row has no checkbox. Press `x` to mark it, or use its checkbox in the list.
+Answering, snoozing or dismissing the row opens the next one, as the right column does.
+After the last one you are back at the list. If the agent withdraws an item or somebody answers
+it elsewhere while you read it, the list returns to where the row stood. It says "This item left
+your Inbox." until your next key or click, or until the window is at least 1024 px wide.
 
 The row you opened is in the address, so a link or a reload opens it again. The first row the
-right column picks by itself at 1280 px is not one you opened: when the window narrows, the list
+right column picks by itself at 1024 px is not one you opened: when the window narrows, the list
 shows.
 
 The [Inbox drawer](#opening-the-inbox-as-a-drawer), at any width, has no right column either: each
@@ -382,7 +379,8 @@ Under those two lines the row has its own line of controls:
   **Agree** is shown only while your newest answer is the ask's current answer.
   If Dispatch cannot load your marks, Done says `Could not load your Agree marks:` and why, and **Agree** takes no press until they load.
 - **Change answer** opens the ask's card with your answer in its form, without leaving the list ([Changing your answer](#changing-your-answer)).
-  From 1280 px the card opens in the right column; below 1280 px the row opens in place of the list; in the drawer the card opens in the row.
+  From 1024 px the card opens in the right column. Below 1024 px the row opens in place of the
+  list. In the drawer the card opens in the row.
   After **Save answer** the row stays where it was and reads **Answer changed**.
 - Where Dispatch takes no change, the reason stands in its place: `An approval can't be changed`, `Closed, so it can't be changed`, `Open again: answer it from the Inbox`, or `Changed since` when a later answer replaced yours.
 
@@ -477,7 +475,7 @@ session. Opening **New message** again does not reopen that draft.
 ## Answering an ask
 
 An ask card holds the question and the answer. The Inbox page draws it in the right column, or
-below 1280 px in place of the list, for a question anchored on a quote and a question on no
+below 1024 px in place of the list, for a question anchored on a quote and a question on no
 document, and in the document itself for an ask block. The drawer draws it in the ask's own
 row.
 
@@ -724,7 +722,7 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 ## On a phone
 
-On a phone the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
+Below 1024 px the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
 the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
 **Inbox options**, which opens **Done**, the **All** / **Blocked on you** switch,
 **Filter**, **Mark all read** and **View** in a panel over the list, and **New message** last
@@ -741,6 +739,7 @@ thread shows its subject and, under its issue, who replied.
 
 Tap a row to open it.
 One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More), which opens the item's controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and **Request changes** for an approval.
+Swipe left across an open item to read the next one, or right to read the previous one.
 An open question's card shows its urgency on its coloured edge alone, with no label in the strip.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it; it stays while **⋯** is open.
 The item's words start right under the strip, also while the keyboard is up.
